@@ -507,7 +507,7 @@ test "apply_jobs_at_cut batches job_slot_left and skips unchanged UPDATE job" {
   let _ = jot_ok(t.core.events.apply_jobs(jot_parse("[" + list_jobs.join(",") + "]")))
   let point_lookups = t.count_sql(at, "SELECT sj.ord FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3")
   let batch_lookups = t.count_sql(at, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)")
-  let noop_updates = t.count_sql(at, "UPDATE job SET json = ?3 WHERE station = ?1 AND id = ?2 AND json IS NOT ?3")
+  let noop_updates = t.count_sql(at, store::sql_job_open_text())
   jot_must(point_lookups == 0, "expected 0 point job_slot_left queries, got " + point_lookups.to_string())
   jot_must(batch_lookups == 1, "expected 1 batch job_slots_left_batch query, got " + batch_lookups.to_string())
   jot_must(noop_updates == 0, "expected 0 unchanged UPDATE job statements, got " + noop_updates.to_string())
@@ -529,6 +529,8 @@ test "apply_jobs_at_cut batches job_slot_left and skips unchanged UPDATE job" {
   let _ = jot_ok(t.core.events.apply_jobs(jot_parse("[" + mixed_jobs.join(",") + "]")))
   jot_must(t.count_sql(at_mix, "SELECT sj.ord FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3") == 0, "mixed: expected 0 point lookups")
   jot_must(t.count_sql(at_mix, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)") == 1, "mixed: expected 1 batch lookup")
+  let mix_updates = t.count_sql(at_mix, store::sql_job_open_text())
+  jot_must(mix_updates == 8, "mixed: expected 8 sql_job_open_text updates for even items, got " + mix_updates.to_string())
   let got_ids : Array[String] = []
   for j in t.core.events.authoritative_jobs_snapshot() { got_ids.push(j_str(j, "id")) }
   jot_must(got_ids.join(",") == want_ids.join(","), "mixed order preserved: " + got_ids.join(",") + " vs " + want_ids.join(","))

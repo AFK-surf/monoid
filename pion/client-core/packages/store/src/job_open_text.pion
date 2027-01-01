@@ -655,6 +655,8 @@ pub fn sql_job_open_put() -> String {
 /// Job `id` of `station` as its station says it, over its row `held`. One open and staying open in its session is
 /// written in place; one going over (or another session's now) anew, the latest of those kept (`jobs_kept.pion` lets
 /// go by `rowid`), the slot that left its text to the row written whole first.
+/// When `held = Some(h)` takes the guarded in-place path and the underlying row no longer matches `h`, 0 rows are
+/// affected, the cache entry is dropped, and `Ok(())` is returned; pass `held = None` for an unconditional upsert.
 pub fn job_put_in_burst(
   b : sql::Burst,
   station : String,
