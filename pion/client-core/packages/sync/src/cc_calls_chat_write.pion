@@ -305,6 +305,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
             }
             None => ()
           }
+          self.maybe_wake_for_user_send(station)
           return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
         }
         Ok(None) => return no_chat
@@ -323,6 +324,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
             sql::SqlResult::Ok(_) => {
               // (a chat answered by session alone, a notice's window: kept in 待处理 as handled)
               self.inbox_auto_keep_chat_by_session(station, session, only_if_marked=true)
+              self.maybe_wake_for_user_send(station)
               return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(idem))]), None))
             }
             sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -356,6 +358,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     sql::SqlResult::Ok(_) => {
       // (a chat answered by session, a notice's window or a new chat's: kept in 待处理 as handled)
       self.inbox_auto_keep_chat(station, thread, only_if_marked=true, cache=Some(cache))
+      self.maybe_wake_for_user_send(station)
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("id", base_codec::json_str(idem)),
         ("station", base_codec::json_str(station)),
@@ -420,7 +423,10 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     }
     if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_some() {
       return match self.local_outbox.edit_first_send(self.rt, station, session, entry, retry) {
-        sql::SqlResult::Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        sql::SqlResult::Ok(_) => {
+          if retry { self.maybe_wake_for_user_send(station) }
+          Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        }
         sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       }
     }
@@ -446,7 +452,10 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
           }
         }
         return match kept {
-          None => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+          None => {
+            if retry { self.maybe_wake_for_user_send(station) }
+            Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+          }
           Some(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
         }
       }
@@ -470,7 +479,10 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     for message in first.queue {
       if proto_str(message, "id") != Some(entry) { continue }
       return match self.local_outbox.edit_first_send(self.rt, station, first.session, entry, retry) {
-        sql::SqlResult::Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        sql::SqlResult::Ok(_) => {
+          if retry { self.maybe_wake_for_user_send(station) }
+          Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        }
         sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       }
     }
@@ -484,6 +496,7 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     Ok(_) => {
       if retry {
         self.inbox_auto_keep_chat(station, thread, only_if_marked=true)
+        self.maybe_wake_for_user_send(station)
       }
       Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
@@ -594,6 +607,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   ) {
     sql::SqlResult::Ok(_) => {
       self.inbox_auto_keep_chat(station, th, seq=Some(seq.to_int64()), cache=Some(cache))
+      self.maybe_wake_for_user_send(station)
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("station", base_codec::json_str(station)),
         ("queued", base_codec::json_bool(true)),

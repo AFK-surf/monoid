@@ -38,7 +38,7 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
     sfbase::workspace_ways_view((core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(settings::text(view(), "id")))]; collections::ordered_map_from_array(pairs) })).get().value)
   }
   // (every shell already subscribes to the workspace's `lock`; only shows the switch card while a legacy still.fail origin is active)
-  let lock = fn() { (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let lock = fn() { settings::lock_view_of(core, here().workspace) }
   sf::page_node(v, fn() {
     sf::t("android-settings.workspace.title")
   }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() {
@@ -51,7 +51,7 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
         // leaving it a guest's alone, deleting it the org's: no block where neither is left)
         let org = ws_org(w)
         let ways_off = match ways() { Some(ww) => ww.off > 0L; None => false }
-        ws_block_keys(manager() || settings::strings(w, "relays").length() > 0 || ways_off, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager() && !org, garden=(!manager() && garden_slug != "") || (org && manager()), leave=!org || ws_member_source(w, here().sub) == "guest")
+        ws_block_keys(manager() || settings::strings(w, "relays").length() > 0 || ways_off, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=l is Some(lv) && lv.locked && lv.legacy_origin.unwrap_or("") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager() && !org, garden=(!manager() && garden_slug != "") || (org && manager()), leave=!org || ws_member_source(w, here().sub) == "guest")
       }
     }
   }, fn(b, key) {
@@ -78,7 +78,7 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
 /// A block of the workspace's page by its `key`, as its view (`view`) says it now: its name and its mark ("name",
 /// renamed and picked by its managers), what is on for everyone in it ("everyone"), how its members' devices reach its stations ("ways"),
 /// switching a legacy still.fail workspace to monoid ("switch-monoid"), leaving or deleting it ("leave").
-fn workspace_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], ways : () -> Option[core_bus::TypedWorkspaceWaysView], stint : () -> Int, tips : Option[sf::TipLayer], key : String) -> Unit {
+fn workspace_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[core_bus::TypedLockView], ways : () -> Option[core_bus::TypedWorkspaceWaysView], stint : () -> Int, tips : Option[sf::TipLayer], key : String) -> Unit {
   let role = fn() { settings::text(view(), "role") }
   let manager = fn() { role() == "owner" || role() == "admin" }
   let ws = fn() { settings::text(view(), "id") }
@@ -300,17 +300,18 @@ fn ws_member_editable(w : Option[codec::Json], m : Option[codec::Json]) -> Bool 
 ///|
 /// Switch a workspace bound to a legacy still.fail origin to monoid (`lock.switchToMonoid`),
 /// shown in Workspace settings only to the root owner when `legacyOrigin` is set.
-fn switch_monoid_node(parent : view::View, core : settings::Core, ws : () -> String, name : () -> String, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> Unit {
+fn switch_monoid_node(parent : view::View, core : settings::Core, ws : () -> String, name : () -> String, here : () -> settings::Here, lock : () -> Option[core_bus::TypedLockView]) -> Unit {
   let busy = fn() { settings::is_doing(core, ["lock.switchToMonoid"], [("workspace", ws())]) }
   let label = fn() { sf::t("web-pages.security.switchMonoidAction") }
+  let legacy = fn() { match lock() { Some(l) => host_of_origin(l.legacy_origin.unwrap_or("")); None => "" } }
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { sf::t("web-pages.security.switchMonoidTitle") }, fn() { sec_state_lines }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
-    sf::words_node(k, fn() { sf::t("web-pages.security.switchMonoidLead", args=[("origin", host_of_origin(settings::text(lock(), "legacyOrigin")))]) }, fn() { sec_said }, loc="src/sfpages/workspace_page.pion@stillfail")
+    sf::words_node(k, fn() { sf::t("web-pages.security.switchMonoidLead", args=[("origin", legacy())]) }, fn() { sec_said }, loc="src/sfpages/workspace_page.pion@stillfail")
     |> ignore
     k.box(fn(a) {
       sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/workspace_page.pion@stillfail")
       sf::button_node(a, label, fn() {
-        let origin = signals::untracked(fn() { host_of_origin(settings::text(lock(), "legacyOrigin")) })
+        let origin = signals::untracked(legacy)
         let ws_id = signals::untracked(ws)
         let ws_name = match signals::untracked(name) {
           "" => signals::untracked(here).name
@@ -335,7 +336,7 @@ pub fn switch_monoid_dialog(core : settings::Core, ws : String, ws_name : String
 ///|
 /// A person among the workspace's people (`who`: "m/" one in it, "a/" one added who has not signed in, "i/" an
 /// invitation out; `pv` what the view says of them now) as a row of their list card in `row`.
-fn ws_people_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], ws : () -> String, who : String, pv : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
+fn ws_people_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[core_bus::TypedLockView], ws : () -> String, who : String, pv : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
   match who {
     k if k.starts_with("m/") => ws_member_row_node(row, core, here, view, lock, pv, stint, tips)
     k if k.starts_with("a/") => {
@@ -405,7 +406,7 @@ fn ws_person_node(parent : view::View, picture : (view::View) -> Unit, name : ()
 /// A person in the workspace (MemberRow), `m` as it is now: their picture, name (你 for the viewer) and email, their
 /// role at its end; pressed (where the viewer may), what can be done about them: their role (by the owner), moving them
 /// out, asked first (ws_member_panel: a sheet with a finger, a popover with a mouse, beside the row).
-fn ws_member_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], m : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
+fn ws_member_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[core_bus::TypedLockView], m : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
   let sub = fn() { settings::text(m(), "sub") }
   let email = fn() { settings::text(m(), "email") }
   let name = fn() {
@@ -459,15 +460,12 @@ fn ws_lower_role(a : String, b : String) -> String {
 /// Member `sub`'s role as a station lets them act (`cloud_role` the cloud's, `lock_v` the workspace's `lock` topic),
 /// and the role the lock signs where it says another than the cloud: only where the lock is on, read and this device
 /// not waiting to be let in, and names them; else the cloud's alone, never said to differ while unknown.
-fn ws_member_effective_role(cloud_role : String, lock_v : Option[codec::Json], sub : String) -> (String, Option[String]) {
-  guard settings::flag(lock_v, "locked") && !settings::flag(lock_v, "waiting") && !settings::flag(settings::field(lock_v, "me"), "waiting") else {
+fn ws_member_effective_role(cloud_role : String, lock_v : Option[core_bus::TypedLockView], sub : String) -> (String, Option[String]) {
+  guard lock_v is Some(l) && l.locked && !(l.me is Some(me) && me.waiting) else {
     return (cloud_role, Option::None)
   }
-  match collections::arr_iter(settings::items(lock_v, "members")).find_first(fn(x) { settings::text(Some(x), "sub") == sub }) {
-    Some(x) => {
-      let signed = settings::text(Some(x), "role")
-      if signed == "" || signed == cloud_role { (cloud_role, Option::None) } else { (ws_lower_role(cloud_role, signed), Some(signed)) }
-    }
+  match collections::arr_iter(l.members.items.to_array()).find_first(fn(x) { x.sub == sub }) {
+    Some(x) => if x.role == "" || x.role == cloud_role { (cloud_role, Option::None) } else { (ws_lower_role(cloud_role, x.role), Some(x.role)) }
     None => (cloud_role, Option::None)
   }
 }
@@ -555,7 +553,7 @@ fn workspace_sample() -> codec::Json {
 /// opens, bound to the workspace as the core says it now (`here`'s): their role set elsewhere moves the check, the
 /// viewer made owner or no longer shows or hides the roles; closed once they are no longer in it or the viewer may no
 /// longer do anything about them (ws_member_row_node's `can`), what it showed last kept as it goes.
-fn ws_member_panel(core : settings::Core, here : settings::Here, lock : () -> Option[codec::Json], m : codec::Json, name : String, from : sf::Anchor) -> Unit {
+fn ws_member_panel(core : settings::Core, here : settings::Here, lock : () -> Option[core_bus::TypedLockView], m : codec::Json, name : String, from : sf::Anchor) -> Unit {
   let sub = settings::text(Some(m), "sub")
   let email = settings::text(Some(m), "email")
   let member_label = if email != "" && email != name { name + " · " + email } else { name }
@@ -747,22 +745,22 @@ fn ws_auto_chats_panel(core : settings::Core, here : settings::Here, from : sf::
     }
     let ws = fn() { settings::text(view(), "id") }
     let stations = fn() {
-      let list = match (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value {
-        Some(Array(a)) => a
-        _ => []
+      let list = match settings::stations_rows((core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value) {
+        Some(a) => a.to_array()
+        None => []
       }
       let n = list.length()
       collections::arr_mapi(list, fn(i, s) { (i, i + 1 == n, s) })
     }
     v.box(fn(body) {
       sf::style_node(body, fn() { ws_way_body() }, loc="src/sfpages/workspace_page.pion@stillfail")
-      body.each(stations, fn(x) { settings::text(Some(x.2), "station") }, fn(row, item) {
-        let st = fn() { Some(item.get().2) }
-        let addr = fn() { settings::text(st(), "station") }
-        let title = fn() { settings::text(st(), "name") }
-        let tasks_only = fn() { settings::text(st(), "mode") == "tasks" }
-        let online = fn() { settings::flag(st(), "online") }
-        let on = fn() { !tasks_only() && settings::flag(st(), "acceptAutoChats") }
+      body.each(stations, fn(x) { x.2.station }, fn(row, item) {
+        let st = fn() { item.get().2 }
+        let addr = fn() { st().station }
+        let title = fn() { st().name }
+        let tasks_only = fn() { st().mode == Some("tasks") }
+        let online = fn() { st().online }
+        let on = fn() { !tasks_only() && st().accept_auto_chats }
         let busy = fn() { settings::is_doing(core, ["autoChats.save"], [("station", addr())]) }
         let note = fn() {
           if tasks_only() {
@@ -882,17 +880,17 @@ fn ws_way_label_node(parent : view::View, words : () -> String) -> Unit {
 
 ///|
 /// The workspace's people (成员) on a page of their own, made once as nodes (page_node) in node `v`: 添加成员 at its
-/// title's end (its managers'), those in it, then those still to come (its managers' to see: added and not signed in,
-/// invited), each part under how many it has; while the workspace is read the first time, a made-up one's in their
-/// bones. `here`, `stint`, `tips`: workspace_node's.
-pub fn members_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+/// title's end (its managers', or in a frame's bar via `bar_actions`), those in it, then those still to come (its
+/// managers' to see: added and not signed in, invited), each part under how many it has; while the workspace is read the
+/// first time, a made-up one's in their bones. `here`, `stint`, `tips`: workspace_node's.
+pub fn members_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let topic = fn() { settings::workspace_view(core, here()) }
   let view = fn() { topic().value }
   let manager = fn() {
     let role = settings::text(view(), "role")
     role == "owner" || role == "admin"
   }
-  let lock = fn() { (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let lock = fn() { settings::lock_view_of(core, here().workspace) }
   let ws = fn() { settings::text(view(), "id") }
   // (one computed for what each of their blocks reads)
   let parts = signals::computed(fn(_) {
@@ -907,12 +905,20 @@ pub fn members_node(v : view::View, core : settings::Core, here : () -> settings
     (inside, coming, at)
   }, loc="src/sfpages/workspace_page.pion@stillfail")
   let part = fn(inside : Bool) { let (joined, coming, _) = parts.get(); if inside { joined } else { coming } }
-  sf::page_node(v, fn() { sf::t("android-settings.members.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=fn(a) {
+  let make_actions = fn(a : view::View) {
     a.show(fn() { manager() && (!ws_org(view()) || ws_org_allows(view(), "allow_guests")) }, fn(s) {
       sf::button_opens_node(s, fn() { sf::t("web-pages.settings.members.add") }, fn(k) {
         settings::open_add_people(core, signals::untracked(here), signals::untracked(view), from=.Node(k))
       }, icon="user-plus", loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_page.pion@stillfail")
+  }
+  match bar_actions {
+    Some(f) => f(make_actions, fn(_) { sf::button_height() })
+    Option::None => ()
+  }
+  sf::page_node(v, fn() { sf::t("android-settings.members.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions?=match bar_actions {
+    Some(_) => Option::None
+    Option::None => Some(make_actions)
   }, fn() {
     if view() is Option::None { return ["waiting"] }
     let out : Array[String] = []

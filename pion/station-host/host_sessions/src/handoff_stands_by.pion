@@ -20,7 +20,7 @@ let HANDOFF_DONE_WITH : String = "SELECT 1 FROM (SELECT ended_at FROM turns WHER
 /// What chat `key` stands by as it goes (`HANDOFF_DELTAS`): the turn, by its thread `thread` alone, when its person let that be,
 /// the words it goes on with by itself, but for a wait, which the turn says, and whether what was said to it last is done with.
 /// `cut`: the turn that the move cuts off at `now_ms`, for `reason`. Asked before the chat is anybody else's. Null: nothing.
-fn handoff_stands_by(db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, cut : String, reason : String, now_ms : Int64) -> Result[base_codec::Json, String] {
+fn handoff_stands_by(db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, cut : String, reason : String, now_ms : Int64, is_model_switch~ : Bool = false) -> Result[base_codec::Json, String] {
   let none = base_codec::json_null()
   // (one that was only to name the chat is nothing to go on with: the one before it is. Not where the station has told it something
   // that it was not given yet: that stays here)
@@ -31,6 +31,11 @@ fn handoff_stands_by(db : sql_db::Db, owner : TurnOwner, key : String, thread : 
   if int_column(row, "about_thread") != thread { turn = without_key(without_key(turn, "about_n"), "about_ts") }
   let detail = text_column(row, "detail")
   if detail != "" { turn = with_key(turn, "detail", base_codec::json_str(rate_limit_detail_elsewhere(detail))) }
+  let turn_let_be = int_column(row, "let_be") == 1L
+  let let_be = match ix(cut_off_let_be_at(db, key, id))? { Some(at) => sql_db::int64_to_json(at); None => none }
+  let is_let_be = turn_let_be || !(let_be is Null)
+  let done = ix(db.first(HANDOFF_DONE_WITH, [base_codec::json_str(key), sql_db::int64_to_json(thread)]))?.is_some()
+  let quota_model_switch = (reason == "model_change" || is_model_switch) && text_column(row, "outcome") == "failed" && (detail.starts_with("rate_limit") || detail.starts_with("limit:"))
   let goes_on = if id == cut {
     // (as `end_or_owe` writes it here once the chat went)
     for kv in [("ended_at", sql_db::int64_to_json(now_ms)), ("outcome", base_codec::json_str("aborted")), ("detail", base_codec::json_str(TURN_HANDED_OFF)), ("declared", none), ("wait_seconds", none)] { turn = with_key(turn, kv.0, kv.1) }
@@ -40,19 +45,42 @@ fn handoff_stands_by(db : sql_db::Db, owner : TurnOwner, key : String, thread : 
     station_drivers::GO_ON_AFTER_SPENT
   } else {
     match ix(goes_on_in_store(db, owner, key))? {
-      Some((ResumeWake(_, words, _, _, _, _), _)) => if words == "" { cut_off_words(db, owner, key) } else { words }
-      _ => ""
+      Some((ResumeWake(_, words, _, _, _, _, _), _)) => if words == "" { cut_off_words(db, owner, key) } else { words }
+      _ => if cut == "" && quota_model_switch && !is_let_be {
+        with_unread_words(station_drivers::GO_ON_AFTER_SPENT, detail.ends_with(WORDS_UNREAD))
+      } else {
+        ""
+      }
     }
   }
-  let let_be = match ix(cut_off_let_be_at(db, key, id))? { Some(at) => sql_db::int64_to_json(at); None => none }
-  let done = ix(db.first(HANDOFF_DONE_WITH, [base_codec::json_str(key), sql_db::int64_to_json(thread)]))?.is_some()
-  let said = base_codec::json_obj([("turn", turn), ("letBe", let_be), ("goesOn", base_codec::json_str(goes_on)), ("doneWith", base_codec::json_bool(done))])
+  let drop_stale_quota = cut == "" && quota_model_switch
+  let said = base_codec::json_obj([
+    ("turn", if drop_stale_quota { none } else { turn }),
+    ("letBe", if drop_stale_quota { none } else { let_be }),
+    ("goesOn", base_codec::json_str(goes_on)),
+    ("doneWith", base_codec::json_bool(done)),
+    ("clearQuota", base_codec::json_bool(drop_stale_quota)),
+  ])
   Ok(if base_codec::json_stringify(said).to_bytes().length() > HANDOFF_STANDS_BYTES { none } else { said })
+}
+
+/// Neutralizes the latest standing quota-failure turn for `key` so a later bounce-back (`A -> B -> A`)
+/// cannot resurrect stale rate-limit / limit errors from the previous model.
+fn clear_stale_quota_turn_in_tx(t : sql_db::Db, key : String) -> Result[Unit, String] {
+  let _ = ix(t.run_outflow_session(
+    "UPDATE turns SET outcome='aborted', detail='other: model_switched', declared=NULL, wait_seconds=NULL, wait_for=NULL, wait_watch=NULL, need=NULL WHERE session_key=?1 AND id=(SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND " + STANDS_SQL + " ORDER BY started_at DESC, rowid DESC LIMIT 1) AND outcome='failed' AND (detail LIKE 'rate_limit%' OR detail LIKE 'limit:%')",
+    [base_codec::json_str(key)],
+    key,
+  ))?
+  Ok(())
 }
 
 /// Puts what chat `key` stood by where it was (`said`) here, in its thread `thread`: the last of its turns here, begun before
 /// `since`, when it came. One without an end, and one that this station cannot keep, is left out.
 fn handoff_stands_by_here(t : sql_db::Db, key : String, thread : Int64, said : base_codec::Json, since : Int64) -> Result[Unit, String] {
+  if prop(said, "clearQuota") is Bool(true) {
+    clear_stale_quota_turn_in_tx(t, key)?
+  }
   let turn = prop(said, "turn")
   let (id, began) = (field(turn, "id"), handoff_json_i64(turn, "started_at", 0L))
   if id == "" || began <= 0L || handoff_json_i64(turn, "ended_at", 0L) <= 0L { return Ok(()) }

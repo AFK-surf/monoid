@@ -131,6 +131,8 @@ test "enforce elsewhere: placed on the policy's station in one go, made there as
   // account, which Maple does not have)
   let made = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:k1\"}")
   ch_must(ch_s(made, "station") == ch_st("st1") && ch_s(made, "model") == "claude-opus-5-5" && st1.count("POST", "/scheduling/place") == 0, "made on Maple: " + base_codec::json_stringify(made))
+  let body1 = match core.local_outbox.pending_of("new:k1") { Some(op) => match op.ask { Some(a) => base_codec::json_stringify(a); None => "" }; None => "" }
+  ch_must(body1.contains("\"autoStation\":true") && !body1.contains("\"stationLabels\""), "policy redirect sends autoStation:true without hard stationLabels: " + body1)
   // (the policy's account, where the station has it)
   let _ = cp_place(rt, core, oak, 3, "st3", "new:k3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"p3\"}}"))
   match core.choose_placed_taken("new:k3", ch_st("st1"), cp_gen(core)) {
@@ -183,24 +185,26 @@ test "the workspace's permissions changed while it was asked: the answer dropped
   ch_must(core.choose_placed_taken("new:k1", ch_st("st1"), cp_gen(core)).is_none(), "nothing placed")
 }
 
-test "no station on the allowlist: the policy is still asked, of a station up" {
+test "no station on the allowlist: explicit whitelist labels return labels_empty even with policy enforced" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
-  ch_must(ch_s(ch_new_chat(core, 2), "blocked") == "auto_empty", "none on the allowlist")
-  let placed = cp_place(rt, core, st1, 3, "", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
-  ch_must(cp_at(placed) == ch_st("st1"), "Maple, as the policy says: " + base_codec::json_stringify(placed))
+  ch_must(ch_s(ch_new_chat(core, 2), "blocked") == "labels_empty", "none on the allowlist")
+  let (_, words) = ch_refused(core, 3, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"\",\"key\":\"new:k1\"}")
+  ch_must(words == i18n::tr("zh", "core-logic.choose.error.labels_empty"), "policy cannot borrow non-matching station: " + words)
+  ch_must(st1.count("POST", "/scheduling/place") == 0, "fails fast before /scheduling/place")
   // (no policy: as before, nowhere to make it)
-  let (_, words) = cp_refused(cp_place(rt, core, st1, 4, "", "new:k2", 200, CP_OFF))
-  ch_must(words == i18n::tr("zh", "core-logic.choose.error.auto_empty"), "nowhere: " + words)
+  let (_, words2) = ch_refused(core, 4, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"\",\"key\":\"new:k2\"}")
+  ch_must(words2 == i18n::tr("zh", "core-logic.choose.error.labels_empty"), "nowhere: " + words2)
 }
 
 test "a station picked by hand: placed where it is, nothing asked; newChat.create of a key never placed asks and makes it only where shown" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let (core, elm, oak) = cp_core(rt, st1)
-  // (a key never placed, the policy putting it elsewhere: nothing made, said where)
+  // (a key never placed, the policy putting it elsewhere in All mode: nothing made, said where)
+  let _ = ch_ok(core, 10, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true}")
   let (_, words) = cp_refused(cp_create(rt, core, oak, 1, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}")))
   ch_must(words == i18n::tr("zh", "core-logic.choose.error.place_elsewhere", [("name", "Maple")]), "elsewhere: " + words)
   ch_must(oak.count("POST", "/sessions") == 0, "nothing made")
@@ -244,21 +248,23 @@ test "a placement made under other permissions is never taken" {
   ch_must(core.choose_placed_taken("new:k1", ch_st("st1"), cp_gen(core)).is_none(), "not taken")
 }
 
-test "none on the allowlist, the workspace's policy in force: a station up that says so is shown and asked; with none in force, nothing to send as before" {
+test "none on the allowlist, the workspace's policy in force: explicit whitelist labels stay labels_empty; All mode uses the enforcing station" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
-  ch_must(ch_s(ch_new_chat(core, 2), "blocked") == "auto_empty", "none in force: as before")
+  ch_must(ch_s(ch_new_chat(core, 2), "blocked") == "labels_empty", "explicit whitelist stays labels_empty")
   let ov = ch_ov1()
   ch_overview(core, "st1", ov.slice(0, ov.length() - 1) + ",\"schedulingEnforced\":true}")
-  let v = ch_new_chat(core, 3)
-  ch_must(ch_text(v, ["station", "id"]) == "st1" && ch_s(v, "blocked") != "auto_empty", "Maple shown: " + base_codec::json_stringify(v))
-  let placed = cp_place(rt, core, st1, 4, "st1", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  ch_must(ch_s(ch_new_chat(core, 3), "blocked") == "labels_empty", "explicit whitelist stays labels_empty even with enforcing")
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true}")
+  let v = ch_new_chat(core, 5)
+  ch_must(ch_text(v, ["station", "id"]) == "st1" && ch_s(v, "blocked") != "all_empty", "All mode shows Maple: " + base_codec::json_stringify(v))
+  let placed = cp_place(rt, core, st1, 6, "st1", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
   ch_must(cp_at(placed) == ch_st("st1"), "placed on Maple")
 }
 
-test "none on the allowlist, the policy in force: a station that runs the model is shown over one that runs none, and picks on the page are taken" {
+test "none on the allowlist, the policy in force: All mode shows the station running the model and takes picks on the page" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
@@ -267,7 +273,7 @@ test "none on the allowlist, the policy in force: a station that runs the model 
   ch_overview(core, "st3", "{\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
   let oak = ChStation::new()
   core.attach_station_transport(ch_st("st3"), oak.transport(), workspace=CH_WS)
-  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true}")
   let v = ch_new_chat(core, 2)
   ch_must(ch_text(v, ["station", "id"]) == "st3" && ch_s(v, "blocked") != "auto_empty", "Oak shown: " + base_codec::json_stringify(v))
   // (a pick on the page: taken, never the allowlist's refusal)
@@ -326,7 +332,7 @@ test "cross-station placement carries Codex ultrafast without false ultrafast_un
   ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true}," + ov_base + "}")
   // Target station st1 remembers Claude + tui:true; shown station st3 picks Codex + ultrafast.
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"tui\":true}")
-  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true}")
   let _ = ch_ok(core, 20, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"runtime\":\"codex\",\"model\":\"gpt-5.4\",\"speed\":\"ultrafast\"}")
   let placed = cp_place(rt, core, oak, 3, "st3", "new:k-uf", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"cx\"}}"))
   ch_must(cp_at(placed) == ch_st("st1"), "placed on st1")
@@ -343,7 +349,7 @@ test "cross-station placement carries Codex ultrafast without false ultrafast_un
   }
   // Pick Claude + tui:true on st3 while st1 has tui:false -> tui carries.
   let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"tui\":false}")
-  let _ = ch_ok(core, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let _ = ch_ok(core, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true}")
   let _ = ch_ok(core, 50, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"tui\":true}")
   let placed2 = cp_place(rt, core, oak, 6, "st3", "new:k-tui", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"cl\"}}"))
   ch_must(cp_at(placed2) == ch_st("st1"), "placed2 on st1")
@@ -699,7 +705,7 @@ test "async place: cross-station rebind writes moved, routes chat/chatRow/chat.s
   ch_must(match core.local_outbox.pending_of(k1) { Some(op) => op.station == ch_st("st1"); None => false }, "pending rebound to st1")
   ch_must(oak.count("POST", "/sessions") == 0 && maple.count("POST", "/sessions") == 1, "POST /sessions sent only to st1")
   ch_must(core.local_outbox.pending_thread(ch_st("st3"), k1) == Some(None), "pending_thread follows moved from st3 to st1")
-  ch_must(core.composers.value(ch_st("st1") + ":" + k1) |> fn(v : base_codec::Json) { present::cj_text(v, "text").unwrap_or("") == "草稿随迁移" }, "draft moved to st1")
+  ch_must(core.composers.value(ch_st("st1") + ":" + k1).text == "草稿随迁移", "draft moved to st1")
   // Reconcile chat moves with server_complete=true on st3 must NOT drop our local pending moved row.
   core.reconcile_chat_moves(ch_st("st3"), ChatMoveRead::{ rows: Map::new(), newer: Map::new() }, true)
   ch_must(store::get_moved(core.db, ch_st("st3"), k1) is sql::SqlResult::Ok(Some(_)), "reconcile keeps came pending moved row")

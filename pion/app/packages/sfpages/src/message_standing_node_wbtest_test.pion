@@ -90,7 +90,7 @@ fn st_table() -> Array[(sfbase::Message, Option[core_bus::TypedChatSwitchStation
     (nt_msg(words="Station 重启，中断了这一轮", state="stopped", cont=true), Option::None, "stopped: Station 重启，中断了这一轮 [继续]"),
     (nt_msg(words="上下文超出上限", failed=true, state="stopped", compact=true, note="先压缩，再接着做"), Option::None, "stopped: 上下文超出上限 / 先压缩，再接着做 [压缩上下文]"),
     (nt_msg(words="Fable 的额度用完了", failed=true, state="stopped", at=9000000.0, reassign=true), Option::None, "stopped: Fable 的额度用完了 (refills 9000000) [换账号]"),
-    (nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="重新登录", again=true), Option::None, "stopped: Gemini-Pro 的登录失效了 [重新登录] 重试"),
+    (nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="查看 Profile", again=true), Option::None, "stopped: Gemini-Pro 的登录失效了 [查看 Profile] 重试"),
     (nt_msg(words="没有能用的账号", failed=true, state="stopped", note="去设置里添加一个，再发一条消息"), Option::None, "stopped: 没有能用的账号 / 去设置里添加一个，再发一条消息"),
     // (what its runtime lacks or needs mended first, its turn tried again once that is done)
     (nt_msg(words="Willow 上没有 Codex", failed=true, state="stopped", install=st_install("missing", "Willow 上没有 Codex", "安装"), again=true), Option::None, "stopped: Willow 上没有 Codex [安装]"),
@@ -103,9 +103,9 @@ fn st_table() -> Array[(sfbase::Message, Option[core_bus::TypedChatSwitchStation
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("update", "重试", title="Codex 没更新成功"), note="网络错误", again=true), Option::None, "stopped: Codex 没更新成功 / 网络错误 [重试]"),
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true), Option::None, "stopped: Codex 太旧了 [重试] 软件设置"),
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置")), Option::None, "stopped: Codex 太旧了 [软件设置]"),
-    // (another station is the way on wherever there is one; 忽略 where nothing else puts it away)
+    // (another station is the way on wherever there is one; 不切换 where nothing else puts it away)
     (quota("refill", 7200000.0, ""), Some(st_switch()), "waits: 额度用完了 (refills 7200000) / Maple 还有 84% 额度 [去 Maple 接着做] 立即重试 停止等待"),
-    (quota("stopped", 0.0, ""), Some(st_switch(two=true)), "stopped: 额度用完了 / Maple 还有 84% 额度 [在其他 station 继续] 继续 忽略"),
+    (quota("stopped", 0.0, ""), Some(st_switch(two=true)), "stopped: 额度用完了 / Maple 还有 84% 额度 [在其他 station 继续] 继续 不切换"),
     // (nobody stands there any more, something still to do about it)
     (nt_msg(words="Codex 太旧了", failed=true, software=st_software("update", "更新")), Option::None, "stopped: Codex 太旧了 [更新]"),
     (nt_msg(words="没有回复到对话里，只在后台写了这段：", said="四项都查完了。"), Option::None, "none: 没有回复到对话里，只在后台写了这段："),
@@ -124,7 +124,7 @@ test "each notice's row says how its agent stands and offers one way on where a 
   }
   // (and a chat whose agent may go on elsewhere where no notice says why)
   let alone = st_line(standing_of(Option::None, Some(st_switch()), nt_view()))
-  if alone != "stopped: 额度用完了 / Maple 还有 84% 额度 [去 Maple 接着做] 忽略" { wrong.push("alone: " + alone) }
+  if alone != "stopped: 额度用完了 / Maple 还有 84% 额度 [去 Maple 接着做] 不切换" { wrong.push("alone: " + alone) }
   // FB-293 PR 3: single-layer station button, active_jobs skip note, 0-target no empty button, and strict resetAt vs retryAt clock
   let sw_unified = core_bus::TypedChatSwitchStation::{
     ..st_switch(two=true),
@@ -440,12 +440,8 @@ test "dismiss a stopped turn from the row just as from the bell, in the thread's
     let expected_buttons = if offline { "off on on" } else { "on on on" }
     if st_buttons(t, ["重试", "忽略", "详情"]) != expected_buttons { panic("stopped: " + nt_drawn(t)) }
     nt_click(t, "忽略")
-    let expected = if inbox {
-      ("inbox.dismiss", settings::obj([("workspace", settings::str("ws2")), ("key", settings::str("fail:" + failure))]))
-    } else {
-      ("prefs.set", settings::obj([("failsGone", settings::obj([("ws2", codec::Json::Array([settings::str(failure)]))]))]))
-    }
-    if calls != [expected] { panic("dismiss did not write this failure alone") }
+    // (whichever way the inbox stands: let go on all of the person's devices)
+    if calls != [("inbox.dismiss", settings::obj([("workspace", settings::str("ws2")), ("key", settings::str("fail:" + failure))]))] { panic("dismiss did not write this failure alone") }
   }
 }
 
@@ -464,7 +460,7 @@ test "dismiss a stopped turn only if the same failure is still offered when rele
   t.run_for(ui::move_most_ms)
   if !calls.is_empty() { panic("the old press dismissed a failure") }
   nt_click(t, "忽略")
-  if calls.length() != 1 || calls[0].0 != "prefs.set" || settings::strings(settings::field(Some(calls[0].1), "failsGone"), "ws1") != [failure.get()] { panic("the new failure was not dismissed") }
+  if calls.length() != 1 || calls[0].0 != "inbox.dismiss" || settings::text(Some(calls[0].1), "key") != "fail:" + failure.get() { panic("the new failure was not dismissed") }
 }
 
 ///|
@@ -533,7 +529,7 @@ test "a row's ways on are seen and not pressed read only, its station not reache
     (nt_msg(failed=true, state="retry", at=42000.0, retry=true), ["停止重试"], "off", "off"),
     (nt_msg(failed=true, state="stopped", install=st_install("missing", "没有 Codex", "安装")), ["安装"], "off", "off"),
     (nt_msg(failed=true, state="stopped", software=st_software("repair", "用 npm 修复")), ["用 npm 修复"], "off", "off"),
-    (nt_msg(failed=true, state="stopped", profile_action="重新登录", again=true), ["重新登录", "重试"], "off off", "on off"),
+    (nt_msg(failed=true, state="stopped", profile_action="查看 Profile", again=true), ["查看 Profile", "重试"], "off off", "on off"),
     (nt_msg(failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true), ["软件设置", "重试"], "off off", "on off"),
   ] {
     let (m, labels, read, away) = one
@@ -644,10 +640,10 @@ test "Set proxy asks the station page to show the editor without changing settin
 }
 
 ///|
-test "重新登录 opens its account's page and 软件设置 its station's, asking the station for nothing" {
+test "查看 Profile opens its account's page and 软件设置 its station's, asking the station for nothing" {
   let calls : Array[(String, codec::Json)] = []
-  let auth = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="重新登录", profile="p-row", again=true) })
-  auth.click(.Button, label="重新登录")
+  let auth = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="查看 Profile", profile="p-row", again=true) })
+  auth.click(.Button, label="查看 Profile")
   auth.frame()
   if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p-row")) { panic("its account's page not opened") }
   let old = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true) })
@@ -672,7 +668,7 @@ test "dismiss a stopped turn with a station offer once, keeping its details and 
     let labels = ["去 Maple 接着做", label, "忽略", "详情"]
     if st_buttons(t, labels) != "on on on on" || t.all(.Button, label="忽略").length() != 1 { panic("before dismissal: " + nt_drawn(t)) }
     nt_click(t, "忽略")
-    if calls.length() != 1 || calls[0].0 != "prefs.set" || settings::strings(settings::field(Some(calls[0].1), "failsGone"), "ws1") != [failure] {
+    if calls.length() != 1 || calls[0].0 != "inbox.dismiss" || settings::text(Some(calls[0].1), "key") != "fail:" + failure {
       panic("expected only the failure dismissal, asked " + collections::arr_map(calls, fn(c) { c.0 }).join(", "))
     }
     // The core confirms the failure without changing the station offer.
@@ -693,7 +689,7 @@ test "dismiss a stopped turn with a station offer once, keeping its details and 
 }
 
 ///|
-test "停止等待 lets the station offer go with it; without a failure key 忽略 lets the offer go alone" {
+test "停止等待 lets the station offer go with it; without a failure key 不切换 lets the offer go alone" {
   let view = sfbase::ChatView::{ ..nt_view(), switch_station: Some(st_switch()) }
   let dismissed = fn(calls : Array[(String, codec::Json)]) {
     let of = collections::arr_filter(calls, fn(c) { c.0 == "chat.dismissSwitchStation" })
@@ -703,14 +699,14 @@ test "停止等待 lets the station offer go with it; without a failure key 忽�
   }
   let calls : Array[(String, codec::Json)] = []
   let waits = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="额度用完了", failed=true, state="refill", at=42000.0, retry=true, cont=true) }, view=fn() { view })
-  if st_buttons(waits, ["去 Maple 接着做", "立即重试", "停止等待", "忽略"]) != "on on on none" { panic("a wait offers: " + nt_drawn(waits)) }
+  if st_buttons(waits, ["去 Maple 接着做", "立即重试", "停止等待", "忽略", "不切换"]) != "on on on none none" { panic("a wait offers: " + nt_drawn(waits)) }
   nt_click(waits, "停止等待")
   if calls.length() != 2 || calls[0].0 != "session.cancelRetry" { panic("the wait not stopped first") }
   dismissed(calls)
   let stood : Array[(String, codec::Json)] = []
   let stopped = nt_new(760.0, nt_src(calls=stood), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", cont=true) }, view=fn() { view })
-  if st_buttons(stopped, ["去 Maple 接着做", "继续", "忽略"]) != "on on on" { panic("stopped, it offers: " + nt_drawn(stopped)) }
-  nt_click(stopped, "忽略")
+  if st_buttons(stopped, ["去 Maple 接着做", "继续", "不切换", "忽略"]) != "on on on none" { panic("stopped, it offers: " + nt_drawn(stopped)) }
+  nt_click(stopped, "不切换")
   if stood.length() != 1 { panic("more than the offer let go of") }
   dismissed(stood)
   let alone : Array[(String, codec::Json)] = []
@@ -718,7 +714,7 @@ test "停止等待 lets the station offer go with it; without a failure key 忽�
     message_standing_node(f, nt_src(calls=alone), here, fn() { None }, fn() { view.switch_station }, sf::LiveMap::new(), sf::LiveMap::new())
   }, view=fn() { view })
   offer.run_for(ui::move_most_ms)
-  nt_click(offer, "忽略")
+  nt_click(offer, "不切换")
   if alone.length() != 1 { panic("more than the standalone offer let go of") }
   dismissed(alone)
   // (not offered of a chat put away, or whose station is not reached)

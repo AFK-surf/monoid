@@ -90,7 +90,7 @@ fn fake_core(calls : Array[Made], kept? : codec::Json, read_only? : Bool, now? :
     over(name, base.topic(name, params).get().snapshot())
   }, now: fn() { now }, read_only: read_only }
   made.v = Some(src)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, corners_held?=corners_held, begun?=begun, loc="src/sfapp/composer_wbtest.mbt:85:11-85:99@stillfail")
   // the chat pushed in over Home
   t.run_for(ui::move_most_ms)
@@ -318,7 +318,7 @@ test "a message going up says how far it has gone" {
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("chat-uploading")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_wbtest.mbt:317:13-317:102@stillfail")
     t.run_for(ui::move_most_ms)
     if !(t.find("第二屏的截图，帮我看看") is Some(_)) { panic("assertion failed at composer_wbtest.mbt:319: expected true") }
@@ -335,7 +335,7 @@ test "a video waiting is told apart from a picture waiting by its play mark" {
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("chat-attach-video")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_wbtest.mbt:334:13-334:102@stillfail")
     t.run_for(ui::move_most_ms)
     t.run_for(ui::image_fade_ms)
@@ -370,7 +370,7 @@ test "a waiting picture's and video's ground is composited into their still, nev
   for dark in [false, true] {
     new_run()
     let src = sffixture::fixture("chat-attach-video")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_wbtest.mbt:369:13-369:102@stillfail")
     t.set_dark(dark)
     t.run_for(ui::move_most_ms)
@@ -408,7 +408,7 @@ test "the fixture's station: sending, then the message, then an answer; a failur
     let clock : signals::Ref[Double] = signals::ref_new(0.0)
     sffixture::fix_clock.v = Some(fn() { clock.v })
     let src = sffixture::fixture("chat")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_wbtest.mbt:410:13-410:102@stillfail")
     // the chat pushed in over Home
     t.run_for(ui::move_most_ms)
@@ -479,7 +479,7 @@ test "a picture sent from here is drawn in its message as it was picked, up befo
     let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
     let t = fake_core(calls, made=made)
     let src = collections::opt_unwrap(made.v)
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     // a PNG's header (IHDR 1600 × 900): a picture
     let png = collections::bytes_from_array(collections::arr_map([
       0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x06, 0x40,
@@ -487,7 +487,7 @@ test "a picture sent from here is drawn in its message as it was picked, up befo
     ], fn(i) { i.to_byte() }))
     let w = sfbase::writing(src, draft_key(r))
     sfbase::writing_add(src, w, r.station, "shot.png", png)
-    let id = settings::text(Some(w.files.get()[0]), "id")
+    let id = w.files.get()[0].id
     let shot = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, id))
     let file = fn(path : String, upload : String) {
       sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("shot.png")), ("path", codec::Json::String(path)), ("size", codec::Json::Number(29.0, Option::None)), ("upload", codec::Json::String(upload))])))
@@ -496,7 +496,7 @@ test "a picture sent from here is drawn in its message as it was picked, up befo
     if !(sfbase::sent_picture(r.station, file("/w/s-c1/uploads/2026-10-23-c3-shot.png", id)) == Some(shot)) { panic("assert_eq failed at composer_wbtest.mbt:499") }
     // up (the core says where the station keeps it): its message's file by that name, wherever it is moved
     t.draw()
-    let up = settings::text(settings::field(Some(sfbase::writing(src, draft_key(r)).files.get()[0]), "done"), "path")
+    let up = (match sfbase::writing(src, draft_key(r)).files.get()[0].done { Some(d) => d.path; Option::None => "" })
     if !(up != "") { panic("assertion failed at composer_wbtest.mbt:503: expected true") }
     if !(sfbase::sent_picture(r.station, file("/w/s-c1/" + up, "")) == Some(shot)) { panic("assert_eq failed at composer_wbtest.mbt:504") }
     // not another station's of that name
@@ -511,7 +511,7 @@ test "a video picked shows as the host's still of it in its tile and its message
     let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
     let _ = fake_core(calls, made=made)
     let src = collections::opt_unwrap(made.v)
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     let w = sfbase::writing(src, draft_key(r))
     let picked = fn(name : String, held : Int, src : String) -> hostapi::Picked {
       hostapi::Picked::{ name: name, bytes: if held == 0 { "\x00\x00\x00\x18ftypmp42".to_bytes() } else { "".to_bytes() }, held: held, size: 12.0, src: src }
@@ -519,7 +519,7 @@ test "a video picked shows as the host's still of it in its tile and its message
     sfbase::writing_add_picked(src, w, r.station, picked("短片.mp4", 0, "content://media/video/7"))
     sfbase::writing_add_picked(src, w, r.station, picked("长片.mov", 3, "content://media/video/8"))
     sfbase::writing_add_picked(src, w, r.station, picked("合同.pdf", 0, "content://docs/9"))
-    let ids = collections::arr_map(w.files.get(), fn(f) { settings::text(Some(f), "id") })
+    let ids = collections::arr_map(w.files.get(), fn(f) { f.id })
     if !(ids.length() == 3) { panic("assert_eq failed at composer_wbtest.mbt:526") }
     if !(collections::ordered_map_get_mapkey(sfbase::writing_pictures, ids[0]) == Some("content://media/video/7")) { panic("assert_eq failed at composer_wbtest.mbt:527") }
     if !(collections::ordered_map_get_mapkey(sfbase::writing_pictures, ids[1]) == Some("content://media/video/8")) { panic("assert_eq failed at composer_wbtest.mbt:528") }
@@ -537,7 +537,7 @@ test "a video picked or pasted that the host has no picture of shows its first f
     let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
     let t = fake_core(calls, made=made)
     let src = collections::opt_unwrap(made.v)
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     let w = sfbase::writing(src, draft_key(r))
     // (macOS's pasteboard and pickers, Windows', iOS's say no address for a file: no still of the host's)
     let clip = "\x00\x00\x00\x14ftypqt  \x00\x00\x00\x08wide".to_bytes()
@@ -545,7 +545,7 @@ test "a video picked or pasted that the host has no picture of shows its first f
     // next frame is built)
     let before = t.views().length()
     sfbase::writing_add(src, w, r.station, "录屏.mov", clip)
-    let id = settings::text(Some(w.files.get()[0]), "id")
+    let id = w.files.get()[0].id
     let seen = "ws1/st1//draft:" + id
     if !(collections::ordered_map_get_mapkey(sfbase::writing_pictures, id) == Option::None) { panic("assert_eq failed at composer_wbtest.mbt:558") }
     // (its tile, 56 × 56, and the picture drawn in it: the old composer's as it noted it (thumb_of's), the one made as
@@ -590,7 +590,7 @@ test "a video picked or pasted that the host has no picture of shows its first f
     let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("录屏.mov")), ("path", codec::Json::String(sfbase::upload_path(id))), ("size", codec::Json::Number(clip.length().to_double(), Option::None)), ("upload", codec::Json::String(id))])))
     if !(sfbase::sent_picture(r.station, file) == Some(still)) { panic("assert_eq failed at composer_wbtest.mbt:604") }
     // up before its first frame was ready: its message still draws it by the station's path
-    let up = settings::text(settings::field(Some(sfbase::writing(src, draft_key(r)).files.get()[0]), "done"), "path")
+    let up = (match sfbase::writing(src, draft_key(r)).files.get()[0].done { Some(d) => d.path; Option::None => "" })
     if !(up != "") { panic("assertion failed at composer_wbtest.mbt:607: expected true") }
     if !(sfbase::sent_picture(r.station, sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("录屏.mov")), ("path", codec::Json::String("/w/s-c1/" + up)), ("size", codec::Json::Number(clip.length().to_double(), Option::None)), ("upload", codec::Json::String(""))])))) == Some(still)) { panic("assert_eq failed at composer_wbtest.mbt:608") }
     // the player let go
@@ -665,7 +665,7 @@ test "at its end, a row that comes at it: the core told the end is not in view w
       }
       (base.call)(name, params, done)
     } }
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_wbtest.mbt:696:13-696:102@stillfail")
     t.run_for(ui::move_most_ms)
     if !(ends == [true]) { panic("assert_eq failed at composer_wbtest.mbt:698") }
@@ -797,7 +797,7 @@ test "words sent fly to their own row though an older page with the viewer's mes
         (base.call)(name, params, done)
       }
     } }
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/composer_wbtest.mbt:831:13-831:102@stillfail")
     t.run_for(ui::move_most_ms)
     t.tap_text("发消息")

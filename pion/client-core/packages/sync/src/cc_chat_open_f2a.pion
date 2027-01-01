@@ -166,7 +166,12 @@ fn ClientCore::run_f2a_continuation_k(
             _ => ()
           }
           match self.chat_pages.get(chat_page_key(st, th)) {
-            Some(p) => if p.last.is_none() { p.entries = None }
+            Some(p) => if p.last.is_none() {
+              match p.entries {
+                Some(raw) if raw.length() > 0 => p.tail_changed = true
+                _ => p.entries = None
+              }
+            }
             None => ()
           }
         }

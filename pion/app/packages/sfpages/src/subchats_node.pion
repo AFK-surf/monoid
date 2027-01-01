@@ -833,7 +833,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
 
   let tips = match tips { Some(t) => t, None => sf::panel_tips_of(row).unwrap_or(sf::window_tips()) }
   let none : sfbase::OpenedChat = sfbase::OpenedChat::{
-    chat: sfbase::ChatRef::{ station: "", session: "", title: "", station_name: "" },
+    chat: sfbase::ChatRef::{ station: "", session: "", title: "", station_name: "", chat_id: "" },
     mark: "",
     state_lead: "",
     state_text: "",
@@ -923,7 +923,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
       sf::style_node(s, fn() { kind_slot }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
       s.gone_empty(.Is(true), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
       s.says(.By(fn() { Some(view::said(.Image, label=o().chat.station_name)) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
-      sf::station_mark_node(s, fn() { o().station_emoji }, fn() { o().station_icon }, size, fn() { t().p.muted }, fn() { 0 }, visible_only=true, loc="src/sfpages/subchats_node.pion@stillfail")
+      sf::station_mark_node(s, fn() { o().station_emoji }, fn() { sfbase::station_auto_os_display_icon(o().chat.station, o().station_emoji, o().station_icon, o().chat.station_name) }, size, fn() { t().p.muted }, fn() { 0 }, visible_only=true, loc="src/sfpages/subchats_node.pion@stillfail")
       sf::tip_node(tips, s, fn() { o().chat.station_name }, within=true) |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
   }, fn(u) {

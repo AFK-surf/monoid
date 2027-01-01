@@ -422,7 +422,7 @@ fn archive_open(it : core_bus::TypedArchiveItem) -> Unit {
     station: it.station,
     session: it.session,
     title: it.title,
-    station_name: it.place.unwrap_or(""),
+    station_name: it.place.unwrap_or(""), chat_id: "",
   }
   sfbase::history_push()
   match sfbase::app.nav.top() {

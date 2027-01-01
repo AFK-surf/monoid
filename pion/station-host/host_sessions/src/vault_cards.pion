@@ -474,8 +474,7 @@ fn say_vault_reused(db : sql_db::Db, box : host_runtime::Mailbox[Request], calle
       })
       match said {
         Ok(n) => {
-          thread_told(Some(box), tid, [])
-          // (written on this pool's connection: the actor is told, to say it in the thread)
+          // (written on this pool's connection: the actor is told, to emit the thread entry and say it in the platform thread)
           if box.try_send(Request::StationSaid(tid, n, session)) { wake() }
         }
         Err(_) => ()

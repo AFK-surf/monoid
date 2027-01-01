@@ -716,10 +716,10 @@ fn MarksSummaryProbe::row(
   } else if row.id.length() > 0 {
     "chat:" + st_addr + "/" + row.id
   } else {
-    "chat:" + st_addr + "/thread:" + (match row.thread { Some(th) if th >= 0 => th.to_string(); _ => "" })
+    "chat:" + st_addr + "/thread:" + (match row.thread_i64 { Some(th) if th >= 0L => th.to_string(); _ => "" })
   }
   let seq : Option[Int64] = match marks_item_seq(tone, row) {
-    Some(sq) if sq >= 0 => Some(sq.to_int64())
+    Some(sq) if sq >= 0L => Some(sq)
     _ => None
   }
   self.out.push(MarksSummaryItem::{ kind: tone, dismiss_key, failure, seq })
@@ -741,7 +741,7 @@ fn MarksSummaryProbe::unsent(
   if !st_unsent.contains(th) { return }
   if let Some(st) = st_opt {
     let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
-    if let Some(rows) = st.by_thread.get(th) {
+    if let Some(rows) = st.by_thread.get(th.to_int64()) {
       for row in rows {
         if row.thread == Some(th) && !changing.being_archived(row.id, row.session, row.change_thread) { return }
       }

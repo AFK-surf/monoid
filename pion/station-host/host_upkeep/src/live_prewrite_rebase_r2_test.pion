@@ -46,7 +46,7 @@ test "R2 P1-1: stepped partial publish keeps real head digest so next step rebas
   let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
-    if step1_done && !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+    if step1_done && !injected && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && method == "PUT" && w8b_is_idx_enc(key) {
       injected = true
       let side_client = station_replica::S3Client::new(rig.target, fn() { 1700000005000L }, base_send)
       let other = w10j4_open(side_client, pin_ref)
@@ -306,7 +306,7 @@ test "R2 P1-3: next_plan sets inv_refreshed=true so stale deferred absent chunk 
   let asked_h_after_s1 = [false]
   let level = lpu_level(rig.target, fn(m, u, hs, b) {
     let key = dcu_url_key(rig.target.bucket, u)
-    if !injected && !step1_done && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !injected && !step1_done && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       injected = true
       let sc = w10j4_open(plain_client, pin_ref)
       let enc = live_ok(station_replica::sfb1_seal(
@@ -383,11 +383,11 @@ test "R2 P1-4: rebase drains 1 unconfirmed previous on new pin with pw_root=hit 
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
     if clm_is_delete(m, u) {
-      if catalog_write_locks_held() > 0 { let _ = locked_dels.fetch_add(1) } else { let _ = unlocked_dels.fetch_add(1) }
+      if catalog_is_write_locked(rig.target, "w1", ORIGIN) { let _ = locked_dels.fetch_add(1) } else { let _ = unlocked_dels.fetch_add(1) }
     }
-    if catalog_write_locks_held() > 0 && m == "PUT" && w8b_is_idx_enc(key) { let _ = locked_idx_puts.fetch_add(1) }
+    if catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) { let _ = locked_idx_puts.fetch_add(1) }
     let resp = base_send(m, u, hs, b)
-    if !injected[0] && catalog_write_locks_held() == 0 && m == "PUT" && key.contains("/objects/log/") {
+    if !injected[0] && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && key.contains("/objects/log/") {
       injected[0] = true
       let ps = czld_seed_unconfirmed_prev(fn() { czld_w8h_open(rig, plain) }, rig.bucket, rig.target.bucket, "r2-p14-1", 1)
       for p in ps { side_1.push(p) }
@@ -424,7 +424,7 @@ test "R2 P2-3/P2-5/P2-6/tombstone: sweep carry, split leaf pruning, exact pw_lea
   let carry = LiveCarry::new()
   // P2-3 + mark-only sweep fix: live_rebase_abort marks carry.swept = true whenever sweep_seq
   // moved since cur_plan, while keeping reason "pre_mod" unless sweep_retire_seq moved.
-  let ab = live_ok(live_rebase_abort(RetryKeepPacks, live_empty_prewrite(), [], init_plan, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
+  let ab = live_ok(live_rebase_abort(RetryKeepPacks, live_empty_prewrite(), [], init_plan.sweep_retire_seq, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
   debug_assert(carry.swept && match ab { AbortToRetry(_, _, r) => r == "pre_mod"; _ => false }, "mark-only sweep sets carry.swept without mislabeling pre_swept")
 
   // P2-5: 6 consecutive splits prune every stale base_page_id from accum_leaves while tracked_paths stays intact.
@@ -435,7 +435,7 @@ test "R2 P2-3/P2-5/P2-6/tombstone: sweep carry, split leaf pruning, exact pw_lea
     let old_prefix = "S" + i.to_string()
     let rows : Map[String, String] = Map::new()
     rows.set("x:k" + i.to_string(), "v" + i.to_string())
-    accum.set(old_prefix, PrewrittenLeaf::{ base_page_id: Some("old-id-" + i.to_string()), rows_count: rows.length(), rows_digest: catalog_rows_digest(rows), children: [(old_prefix, "h")], paths: ["/p/" + i.to_string()], uploaded_at_ms: 1000L })
+    accum.set(old_prefix, PrewrittenLeaf::{ base_page_id: Some("old-id-" + i.to_string()), rows_count: rows.length(), rows_digest: catalog_rows_digest(rows), edits_count: -1, edits_digest: "", children: [(old_prefix, "h")], paths: ["/p/" + i.to_string()], uploaded_at_ms: 1000L })
     fresh_pages.set(old_prefix + "0", "split-a-" + i.to_string())
     fresh_pages.set(old_prefix + "1", "split-b-" + i.to_string())
   }
@@ -451,9 +451,9 @@ test "R2 P2-3/P2-5/P2-6/tombstone: sweep carry, split leaf pruning, exact pw_lea
   np_parents.set("B0", 2)
   np_parents.set("B", 2)
   let accum_none : Map[String, PrewrittenLeaf] = Map::new()
-  accum_none.set("B0", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", children: [("B0", "h")], paths: ["/p/n0"], uploaded_at_ms: 1000L })
-  accum_none.set("", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", children: [("", "h")], paths: ["/p/n1"], uploaded_at_ms: 1000L })
-  accum_none.set("B1", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", children: [("B1", "h")], paths: ["/p/keep"], uploaded_at_ms: 1000L })
+  accum_none.set("B0", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", edits_count: -1, edits_digest: "", children: [("B0", "h")], paths: ["/p/n0"], uploaded_at_ms: 1000L })
+  accum_none.set("", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", edits_count: -1, edits_digest: "", children: [("", "h")], paths: ["/p/n1"], uploaded_at_ms: 1000L })
+  accum_none.set("B1", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", edits_count: -1, edits_digest: "", children: [("B1", "h")], paths: ["/p/keep"], uploaded_at_ms: 1000L })
   let _ = live_rebase_prune_reuse(accum_none, None, np_pages, np_parents, Map::new(), Map::new(), 1000L)
   debug_assert(!accum_none.contains("B0") && !accum_none.contains("") && accum_none.contains("B1") && accum_none.length() == 1,
     "R3 P2-2 None split B0 and root pruned while unsplit B1 retained, got len=" + accum_none.length().to_string())
@@ -525,7 +525,7 @@ test "R2 P2-4: LIVE_PRECHECK_RETRY keeps old archive hash so next rebase round r
     if injected && a_page_id != "" && w10j6b_in_commit_lock(fence_key) && m == "GET" && key.ends_with("/idx/" + a_page_id + ".enc") {
       locked_a_gets += 1
     }
-    if !injected && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !injected && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       injected = true
       let sc = w10j4_open(plain_client, pin_ref)
       live_ok(sc.set(ref_k, Some(ref_v)))
@@ -533,7 +533,7 @@ test "R2 P2-4: LIVE_PRECHECK_RETRY keeps old archive hash so next rebase round r
       let sc_after = w10j4_open(plain_client, pin_ref)
       a_page_id = sc_after.pages.get("A").unwrap_or("")
     }
-    if injected && a_page_id != "" && precheck_stale_404 == 0 && catalog_write_locks_held() == 0 && m == "GET" && key.ends_with("/idx/" + a_page_id + ".enc") {
+    if injected && a_page_id != "" && precheck_stale_404 == 0 && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "GET" && key.ends_with("/idx/" + a_page_id + ".enc") {
       // Deterministically return 404 once on the A page GET to trigger LIVE_PRECHECK_RETRY.
       precheck_stale_404 += 1
       return Ok(cb_res(404, Bytes::new(0)))

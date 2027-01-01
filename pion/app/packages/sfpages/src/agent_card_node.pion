@@ -18,6 +18,27 @@ import "view"
 // ticker; what can be done to its context opens beside its figure (usage_tiles_node's), not at the card's right.
 
 ///|
+pub fn card_compaction_text(c : core_bus::TypedAgentCardView) -> String {
+  if collections::arr_any(c.attention.items.to_array(), fn(n) { n.kind == Some("compaction") }) { "" }
+  else { match c.context { Some(x) => x.compaction_text.unwrap_or(""); _ => "" } }
+}
+
+///|
+pub fn card_compaction_runs(lead : Array[String], c : core_bus::TypedAgentCardView, ct : String) -> Array[text::Run] {
+  let t = sf::theme()
+  let out = if lead.length() > 0 { [text::span(lead.join(" · "))] } else { [] }
+  if ct != "" {
+    if lead.length() > 0 { out.push(text::span(" · ")) }
+    match (match c.context { Some(x) => x.compaction_level.unwrap_or(""); _ => "" }) {
+      "red" => out.push(text::span(ct, color=t.p.red))
+      "amber" => out.push(text::span(ct, color=t.p.warn_ink))
+      _ => out.push(text::span(ct))
+    }
+  }
+  out
+}
+
+///|
 /// Agent `key` of chat `r` in `v` (agent_card's): what it runs as (its mark, its label, the account it runs on and what
 /// is left of it), pressed how it runs, beside the card; where it stands and for how long, a stop for its turn alone
 /// while it works; its latest lines, each to its history; what it has going in the background; its figures (its
@@ -30,12 +51,12 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let close = match close { Some(f) => f, None => fn() { } }
 
   let station = sfbase::chat_live_station(src, r)
-  let card_topic = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
+  let (card_name, card_params) = agent_card_ask(station, key)
+  let card_topic = src.topic(card_name, card_params)
   let a = fn() { sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key) }
   let card = fn() { sfbase::agent_card_of(card_topic.get().value) }
   let latest = fn() { card().latest.items.to_array() }
   let attention = fn() { card().attention.items.to_array() }
-  let ctx = fn() { card().context }
   let work_line = fn() { card().work_line.unwrap_or("") }
   let jobs = fn() { card().jobs.unwrap_or("") }
   // (what was last opened from it, while it is presented: the card kept open)
@@ -137,31 +158,12 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       let c = card()
       collections::arr_filter([c.work.unwrap_or(""), c.tokens.unwrap_or("")], fn(q) { q != "" })
     }
-    let has_compaction_attention = fn() { collections::arr_any(attention(), fn(n) { n.kind == Some("compaction") }) }
-    let compaction_text = fn() { if has_compaction_attention() { "" } else { match ctx() { Some(x) => x.compaction_text.unwrap_or(""); _ => "" } } }
-    let compaction_level = fn() { match ctx() { Some(x) => x.compaction_level.unwrap_or(""); _ => "" } }
-    b.show(fn() { quiet_base().length() > 0 || compaction_text() != "" }, fn(x) {
+    b.show(fn() { quiet_base().length() > 0 || card_compaction_text(card()) != "" }, fn(x) {
       x.box(fn(w) {
         w
         .words_runs(.By(fn() {
-          let base = quiet_base()
-          let ct = compaction_text()
-          let t = sf::theme()
-          let runs = []
-          if base.length() > 0 {
-            runs.push(text::span(base.join(" · ")))
-          }
-          if ct != "" {
-            if base.length() > 0 {
-              runs.push(text::span(" · "))
-            }
-            match compaction_level() {
-              "red" => runs.push(text::span(ct, color=t.p.red))
-              "amber" => runs.push(text::span(ct, color=t.p.warn_ink))
-              _ => runs.push(text::span(ct))
-            }
-          }
-          runs
+          let c = card()
+          card_compaction_runs(quiet_base(), c, card_compaction_text(c))
         }), loc="src/sfpages/agent_card_node.pion@stillfail")
         .words_look(.By(fn() { ui::style_words(agent_card_quiet) }), loc="src/sfpages/agent_card_node.pion@stillfail")
         .ink(.By(fn() { ui::style_ink(agent_card_quiet) }), loc="src/sfpages/agent_card_node.pion@stillfail")

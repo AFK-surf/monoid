@@ -45,7 +45,7 @@ fn model_switch_failed(db : sql_db::Db,key : String,why : String,now : Int64) ->
 
 fn submit_resolved_change(w : World,db : sql_db::Db,owner : TurnOwner,key : String,text : String,done : HandoffReply) -> Result[Int64,String] {
   let c = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err("invalid settings") }
-  try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",owner.wall_ms(w),"","",TurnFailKind::Other,Some(done),change=Some(c))
+  try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",owner.wall_ms(w),"","",TurnFailKind::Other,Some(done),change=Some(c),resume_unanswered=last_turn_is_quota_failed(db,key))
 }
 
 // The caller has already released the probe token. A real transfer must recheck

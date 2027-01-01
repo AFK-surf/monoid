@@ -1,4 +1,5 @@
-// The agent's request for help at the end of its chat (views.ts's state line and asks).
+// The agent's request for help at the end of its chat (views.ts's state line and asks). The row is as this device has it
+// (`with_let_go`): what the viewer lets go of or takes back from here is on it at once.
 
 import "base_codec"
 import "core_bus"
@@ -10,6 +11,8 @@ struct ChatNeedState {
   state_text : Option[String]
   state_rest : Option[String]
   state_ask : Option[Int64]
+  /// The post of what is said, asked still (`state_ask`) or let go of.
+  asked : Option[Int64]
 }
 
 fn chat_need_state(
@@ -18,12 +21,11 @@ fn chat_need_state(
   shown_agents : Array[ShownChatAgent],
   messages : Array[core_bus::TypedChatMessage],
   outbox : Array[core_bus::TypedOutgoing],
-  dismissed : Array[Int],
   lang : String,
   archived : Bool,
   outbox_raw : Array[base_codec::Json] = [],
 ) -> ChatNeedState {
-  let none_state = ChatNeedState::{ state_lead: None, state_text: None, state_rest: None, state_ask: None }
+  let none_state = ChatNeedState::{ state_lead: None, state_text: None, state_rest: None, state_ask: None, asked: None }
   if archived || card_of_row(row).is_some() {
     return none_state
   }
@@ -31,11 +33,11 @@ fn chat_need_state(
     Some(value) => value
     None => return none_state
   }
-  let seq = match j_opt_int(need, "seq") {
+  let seq = match j_opt_int64(need, "seq") {
     Some(n) => n
     None => return none_state
   }
-  let let_go = dismissed.contains(seq) || is_dismissed_card(need)
+  let let_go = is_dismissed_card(need)
   let mut waiting_words = ""
   let mut busy = false
   let mut latest_turn = 0L
@@ -56,7 +58,7 @@ fn chat_need_state(
   }
   let need_ts = j_str(base_codec::json_get(need, "message").unwrap_or(base_codec::Json::Null), "ts")
   for i, message in outbox {
-    if message.state != "failed" && (i >= outbox_raw.length() || outbox_answers(outbox_raw[i], seq, need_ts)) { busy = true }
+    if message.state != "failed" && (i >= outbox_raw.length() || outbox_answers_i64(outbox_raw[i], seq, need_ts)) { busy = true }
   }
   for message in messages {
     if message.outgoing.is_some() && message.created_at > latest_turn {
@@ -74,6 +76,7 @@ fn chat_need_state(
     state_text: Some(text),
     state_rest: Some(waiting_words),
     state_ask: if !let_go { Some(seq.to_int64()) } else { None },
+    asked: Some(seq.to_int64()),
   }
 }
 

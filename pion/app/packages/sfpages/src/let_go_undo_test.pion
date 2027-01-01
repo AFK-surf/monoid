@@ -1,0 +1,485 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// What an agent asks let go of and asked again (忽略 and 撤销: `decision.dismiss` and its `undo`), where the chat's core
+// says it can be (`askBack`): said here at once both ways, whichever the look, and till the chat's view says it, which
+// comes after the core's answer.
+
+///|
+/// `src`'s calls to let an ask go, or to ask it again.
+fn lgu_calls(calls : Array[(String, codec::Json)]) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for c in calls { if c.0 == "decision.dismiss" { out.push(c.1) } }
+  out
+}
+
+///|
+fn lgu_done() -> Result[codec::Json, codec::Json] {
+  Ok(codec::Json::Object(collections::ordered_map_from_array([("undo", codec::Json::True)])))
+}
+
+///|
+fn lgu_failed() -> Result[codec::Json, codec::Json] {
+  Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("Willow 没有回应"))])))
+}
+
+///|
+/// Whether there is a button that says `label` in full.
+fn lgu_offers(t : ui::Tester, label : String) -> Bool {
+  t.query(.Button, label=label) is Some(_)
+}
+
+///|
+test "a card let go of: 已忽略 and 撤销 in its place at the press; 撤销 brings it back as it was, what was ticked with it; not done, as it was before" {
+  let tick = "构建发布包, 跳过签名与公证步骤"
+  for comma in [true, false] {
+    let at = if comma { "Comma's look" } else { "the old look" }
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(dec_multi_msg("asked"))
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { m.get() }, comma=comma, view=dec_still(back=8.0))
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    t.click(.Checkbox, label=tick)
+    settle()
+    if !lgu_offers(t, "回复 1 项") { panic(at + ": what was ticked not counted") }
+    let felt = t.haptics().length()
+    t.click(.Button, label="忽略")
+    settle()
+    if lgu_calls(calls).length() != 1 || settings::flag(Some(lgu_calls(calls)[0]), "undo") { panic(at + ": not let go of") }
+    if t.haptics().length() != felt + 1 { panic(at + ": letting go not felt once") }
+    // before anything is heard of it
+    if t.find("已忽略") is Option::None || !lgu_offers(t, "撤销") { panic(at + ": 已忽略 and 撤销 not there at once") }
+    if t.query(.Checkbox, label=tick) is Some(_) || lgu_offers(t, "忽略") { panic(at + ": its card still there") }
+    // the core's answer, and its view after
+    (held[0])(lgu_done())
+    settle()
+    if t.find("已忽略") is Option::None || t.query(.Checkbox, label=tick) is Some(_) { panic(at + ": its card back at the core's answer") }
+    m.set(dec_multi_msg("dismissed"))
+    settle()
+    if let_go_said.length() != 0 { panic(at + ": held after the core's word") }
+    if t.find("已忽略") is Option::None || !lgu_offers(t, "撤销") { panic(at + ": 已忽略 and 撤销 not there as the core says it") }
+    // asked again, and that not done
+    t.click(.Button, label="撤销")
+    settle()
+    if lgu_calls(calls).length() != 2 || !settings::flag(Some(lgu_calls(calls)[1]), "undo") || settings::number(Some(lgu_calls(calls)[1]), "seq") != 8.0 {
+      panic(at + ": not asked again")
+    }
+    if t.query(.Checkbox, label=tick) is Option::None || t.find("已忽略") is Some(_) { panic(at + ": its card not back at once") }
+    (held[1])(lgu_failed())
+    settle()
+    if t.find("已忽略") is Option::None || !lgu_offers(t, "撤销") { panic(at + ": not let go of as it was, once asking again failed") }
+    // asked again
+    t.click(.Button, label="撤销")
+    settle()
+    (held[2])(lgu_done())
+    settle()
+    if t.query(.Checkbox, label=tick) is Option::None || t.find("已忽略") is Some(_) { panic(at + ": its card gone again at the core's answer") }
+    m.set(dec_multi_msg("asked"))
+    settle()
+    if let_go_said.length() != 0 || t.find("已忽略") is Some(_) || !lgu_offers(t, "忽略") { panic(at + ": not asked as before") }
+    if t.get(.Checkbox, label=tick).check != Some(.On) || !lgu_offers(t, "回复 1 项") { panic(at + ": what was ticked is gone") }
+    let faults = if comma { audit_but_card_marks(t) } else { t.corner_faults() }
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "忽略, 撤销 and 忽略 before anything is heard of them: the last one stands through each answer and each view on the way" {
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let m = signals::signal(dec_msg("asked"))
+  let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { m.get() }, comma=true, view=dec_still(back=8.0))
+  let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+  settle()
+  for label in ["忽略", "撤销", "忽略"] {
+    t.click(.Button, label=label)
+    settle()
+  }
+  if lgu_calls(calls).length() != 3 { panic("not three calls") }
+  let gone = fn(at : String) {
+    settle()
+    if t.find("已忽略") is Option::None || !lgu_offers(t, "撤销") || lgu_offers(t, "忽略") { panic("not let go of " + at) }
+  }
+  (held[0])(lgu_done())
+  gone("at the first answer")
+  m.set(dec_msg("dismissed"))
+  gone("as the first is said")
+  (held[1])(lgu_done())
+  gone("at the second answer")
+  m.set(dec_msg("asked"))
+  gone("as the second is said")
+  if let_go_said.length() != 1 { panic("the last press let go of before its answer") }
+  (held[2])(lgu_done())
+  gone("at the last answer")
+  m.set(dec_msg("dismissed"))
+  gone("as the last is said")
+  if let_go_said.length() != 0 { panic("held after the core's word") }
+  // asked again from another device since: as the view says it
+  m.set(dec_msg("asked"))
+  settle()
+  if t.find("已忽略") is Some(_) || !lgu_offers(t, "忽略") { panic("not asked again as the core says it") }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "a card of questions let go of and asked again: what was picked in it still picked; asked again no more, that is gone too" {
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let view = signals::signal(dec_view(back=19.0))
+  let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { dec_questions_msg("asked") }, comma=true, view=fn() { view.get() })
+  let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+  settle()
+  t.click(.Button, label="生产集群")
+  settle()
+  if !lgu_offers(t, "回复 (1/2)") { panic("what was picked not counted") }
+  t.click(.Button, label="忽略")
+  settle()
+  if t.find("部署目标？") is Some(_) || !lgu_offers(t, "撤销") { panic("not let go of at once") }
+  t.click(.Button, label="撤销")
+  settle()
+  if t.find("部署目标？") is Option::None || !lgu_offers(t, "回复 (1/2)") { panic("what was picked is gone") }
+  t.click(.Button, label="忽略")
+  settle()
+  for i in 0..<3 { (held[i])(lgu_done()) }
+  settle()
+  if question_picks.is_empty() { panic("what was picked let go of while it can be asked again") }
+  view.set(dec_view())
+  settle()
+  if !question_picks.is_empty() || lgu_offers(t, "撤销") { panic("what was picked kept once it can be asked again no more") }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "a card let go of whose station cannot take it back, or that can be asked again no more: 已忽略 alone; the chat not reached, 撤销 goes and comes back with it" {
+  for comma in [true, false] {
+    let at = if comma { "Comma's look" } else { "the old look" }
+    rows_reset()
+    let view = signals::signal(dec_view())
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), []), fn() { dec_msg("dismissed") }, comma=comma, view=fn() { view.get() })
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    if t.find("已忽略") is Option::None || lgu_offers(t, "撤销") { panic(at + ": 撤销 where it cannot be done") }
+    view.set(dec_view(back=8.0))
+    settle()
+    if t.find("已忽略") is Option::None || !lgu_offers(t, "撤销") { panic(at + ": no 撤销 where it can be done") }
+    view.set(sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([
+      ("title", codec::Json::String("发布")),
+      ("messages", codec::Json::Array([])),
+      ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(7.0, Option::None))]))),
+      ("offline", codec::Json::True),
+      ("askBack", codec::Json::Number(8.0, Option::None)),
+    ]))))
+    settle()
+    if t.find("已忽略") is Option::None || lgu_offers(t, "撤销") { panic(at + ": 撤销 while its station is not reached") }
+    view.set(dec_view(back=8.0))
+    settle()
+    if !lgu_offers(t, "撤销") { panic(at + ": no 撤销 once its station is reached again") }
+    // another asked since
+    view.set(dec_view(back=9.0))
+    settle()
+    if t.find("已忽略") is Option::None || lgu_offers(t, "撤销") { panic(at + ": 撤销 once another was asked") }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+}
+
+///|
+test "忽略 pressed in a window closed before its answer: that answer is taken still, the card back in the other windows at once where it was not done, else once the chat's view goes on asking it" {
+  for done in [true, false] {
+    let at = if done { "done" } else { "not done" }
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    sfbase::window_shells_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = sfbase::shell_answers(dec_src(signals::signal(Option::None), calls, held=held))
+    let t = dec_new_row(390.0, src, fn() { dec_msg("asked") }, comma=true, view=dec_still(back=8.0))
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    sfbase::window_shell_begin(1)
+    t.click(.Button, label="忽略")
+    sfbase::window_shells_reset()
+    settle()
+    if t.find("已忽略") is Option::None || lgu_offers(t, "忽略") { panic(at + ": not let go of at the press") }
+    (held[0])(if done { lgu_done() } else { lgu_failed() })
+    settle()
+    if done {
+      if t.find("已忽略") is Option::None { panic(at + ": its card back at the answer") }
+      t.run_for(let_go_waits_ms)
+    }
+    if let_go_said.length() != 0 || t.find("已忽略") is Some(_) || !lgu_offers(t, "忽略") { panic(at + ": held for good, the answer not taken") }
+  }
+  sf::set_comma_look(false)
+  sfbase::window_shells_reset()
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "what a chat needs at its end let go of: 忽略 pressed twice is one call; the line saying so with 撤销 beside it, which asks it again" {
+  let s = dec_states()
+  for comma in [true, false] {
+    let at = if comma { "Comma's look" } else { "the old look" }
+    rows_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let needs = dec_view(state=Some(s[0].1), ask=s[0].2, back=12.0)
+    let view = signals::signal(needs)
+    let t = dec_new_state(760.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { view.get() }, comma=comma)
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    if sf::comma_look_now() != comma { panic("not in " + at) }
+    settle()
+    if lgu_offers(t, "撤销") { panic(at + ": 撤销 while it is asked") }
+    let line = "已忽略：" + sffixture::need_state.2
+    t.click(.Button, label="忽略")
+    // (the old look's card stays till the core says it, 忽略 faded; Comma's is the line at the press)
+    for heard in ["the press", "the core's answer"] {
+      settle()
+      if comma {
+        if t.find(line) is Option::None || !lgu_offers(t, "撤销") || lgu_offers(t, "忽略") {
+          panic(at + ": not let go of at " + heard + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join(" | "))
+        }
+      } else {
+        if !t.get(.Button, label="忽略").disabled { panic(at + ": 忽略 not faded at " + heard) }
+        t.click(.Button, label="忽略")
+        settle()
+      }
+      if lgu_calls(calls).length() != 1 || settings::number(Some(lgu_calls(calls)[0]), "seq") != 12.0 { panic(at + ": not let go of once") }
+      if heard == "the press" { (held[0])(lgu_done()) }
+    }
+    view.set(dec_view(state=Some(s[1].1), ask=s[1].2, back=12.0))
+    settle()
+    if t.find(line) is Option::None || lgu_offers(t, "忽略") { panic(at + ": not said that it was let go of") }
+    if let_go_said.length() != 0 { panic(at + ": held after the core's word") }
+    t.click(.Button, label="撤销")
+    settle()
+    if lgu_calls(calls).length() != 2 || !settings::flag(Some(lgu_calls(calls)[1]), "undo") || settings::number(Some(lgu_calls(calls)[1]), "seq") != 12.0 {
+      panic(at + ": not asked again")
+    }
+    for heard in ["the press", "the core's answer"] {
+      if t.find(line) is Some(_) || !lgu_offers(t, "忽略") { panic(at + ": its card not back at " + heard) }
+      if heard == "the press" { (held[1])(lgu_done()) }
+      settle()
+    }
+    view.set(needs)
+    settle()
+    if let_go_said.length() != 0 { panic(at + ": held after the core's word, asked again") }
+    if t.find(sffixture::need_state.2) is Option::None || t.find("已忽略") is Some(_) || t.get(.Button, label="忽略").disabled { panic(at + ": not asked as before") }
+    // (Comma's: the bell's strokes start on the card's margin, its box 1.4 before it, which is what rule 4 reads)
+    let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) { !(comma && f.starts_with("rule 4: ") && f.contains("holds stands 14.6") && f.contains(" in from its left, 16 from its right")) })
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+}
+
+///|
+test "what a post asks with no card, in Comma's look: 待你决策 and 忽略 beside it; let go of, the line goes" {
+  rows_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls, held=held), fn() { dec_msg("alone") }, comma=true)
+  let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+  settle()
+  let (wx, wy, ww, wh) = collections::opt_unwrap(t.rect_of("待你决策"))
+  let (x, y, _, h) = collections::opt_unwrap(t.rect_of("忽略"))
+  if (y + h / 2.0 - wy - wh / 2.0).abs() > 0.6 || x < wx + ww + 11.0 || x > wx + ww + 13.0 { panic("忽略 not right beside 待你决策") }
+  t.click(.Button, label="忽略")
+  settle()
+  if lgu_calls(calls).length() != 1 { panic("not let go of") }
+  if t.find("待你决策") is Some(_) || t.find("忽略") is Some(_) { panic("its line still there") }
+  sf::set_comma_look(false)
+  rows_reset()
+}
+
+///|
+test "撤销 on a card let go of: the line in its place fades as it stood, saying nothing else on its way" {
+  for comma in [true, false] {
+    let at = if comma { "Comma's look" } else { "the old look" }
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_msg("dismissed") }, comma=comma, view=dec_still(back=8.0))
+    t.run_for(msg_part_leave_ms + ui::move_most_ms)
+    let (x, _, _, _) = collections::opt_unwrap(t.rect_of("已忽略"))
+    t.click(.Button, label="撤销")
+    // (said while it goes: how many frames show it, and the most it shows after the first)
+    let mut shown = 0
+    let mut last = 1.0
+    for _ in 0..<40 {
+      t.run_for(1000.0 / 60.0)
+      let mut now = 0.0
+      for w in t.words() {
+        let (said, wx, _, _, _, a) = w
+        if a < 0.02 || (wx - x).abs() > 1.0 { continue }
+        if said == "已忽略" { now = a } else if said == "待你决策" { panic(at + ": the line in its place says it is asked as it goes") }
+      }
+      if now > last + 0.02 { panic(at + ": the line in its place comes back as it goes") }
+      if now > 0.0 { shown = shown + 1 }
+      last = now
+    }
+    if shown < 3 { panic(at + ": the line in its place gone in \{shown} frames, not faded") }
+    if last > 0.0 { panic(at + ": the line in its place still there") }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "what a card asks let go of and answered: held by its post till its view says it, never by the line at the chat's end that says the chat needs it" {
+  rows_reset()
+  let_go_said.clear()
+  let s = dec_states()
+  // (the card's post is the one that can be asked again, none asked at the chat's end)
+  let view = signals::signal(dec_view(state=Some(s[0].1), back=8.0))
+  let t = dec_new_state(760.0, dec_src(signals::signal(Option::None), []), fn() { view.get() }, comma=true)
+  let key = sfbase::seq_key("ws1/st1", 7.0, 8.0)
+  let_go_said.put(key, LetGoSaid::{ gone: true, press: 1, answered: false })
+  t.run_for(ui::move_most_ms)
+  let_go_said.put(key, LetGoSaid::{ gone: true, press: 1, answered: true })
+  t.run_for(ui::move_most_ms)
+  if let_go_said.length() != 1 { panic("the line at the chat's end took a card's word for said") }
+  if t.find(sffixture::need_state.2) is Option::None || t.find("忽略") is Some(_) { panic("not said that the chat needs it, or let go of there") }
+  let_go_said.clear()
+  sf::set_comma_look(false)
+  rows_reset()
+}
+
+///|
+test "忽略 where it cannot be taken back (an older station): what was picked is there still where it was not done, that heard a frame before the view says so, and gone once it was" {
+  let cards : Array[(String, (String) -> sfbase::Message, (ui::Tester) -> Unit, String)] = [
+    ("several choices", fn(state) { dec_multi_msg(state) }, fn(t) { t.click(.Checkbox, label="构建发布包, 跳过签名与公证步骤") }, "回复 1 项"),
+    ("questions", fn(state) { dec_questions_msg(state) }, fn(t) { t.click(.Button, label="生产集群") }, "回复 (1/2)"),
+  ]
+  for comma in [true, false] { for card in cards {
+    let (name, msg, pick, reply) = card
+    let at = (if comma { "Comma's look, " } else { "the old look, " }) + name
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(msg("asked"))
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, comma=comma, view=dec_still())
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    pick(t)
+    settle()
+    if !lgu_offers(t, reply) { panic(at + ": what was picked not counted") }
+    t.click(.Button, label="忽略")
+    m.set(msg("dismissed"))
+    settle()
+    if lgu_offers(t, reply) || lgu_offers(t, "撤销") { panic(at + ": not let go of, or said to be taken back") }
+    // (the core answers, then says the chat as it was: a frame may come between)
+    (held[0])(lgu_failed())
+    t.run_for(1000.0 / 60.0)
+    if !lgu_offers(t, reply) { panic(at + ": not back at the answer as it was") }
+    m.set(msg("asked"))
+    settle()
+    if !lgu_offers(t, reply) || !lgu_offers(t, "忽略") || let_go_said.length() != 0 { panic(at + ": what was picked is gone, 忽略 not done") }
+    t.click(.Button, label="忽略")
+    m.set(msg("dismissed"))
+    settle()
+    if option_picks.is_empty() && question_picks.is_empty() { panic(at + ": what was picked gone before the core took it") }
+    (held[1])(lgu_done())
+    settle()
+    if !option_picks.is_empty() || !question_picks.is_empty() { panic(at + ": what was picked kept once let go of") }
+  } }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "忽略 and 撤销 pressed before either is answered, neither done: asked all along, never let go of again on its way" {
+  for comma in [true, false] {
+    let at = if comma { "Comma's look" } else { "the old look" }
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(dec_msg("asked"))
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, comma=comma, view=dec_still(back=8.0))
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    for press in [("忽略", "dismissed"), ("撤销", "asked")] {
+      t.click(.Button, label=press.0)
+      m.set(dec_msg(press.1))
+      settle()
+    }
+    for answer in held {
+      answer(lgu_failed())
+      for _ in 0..<12 {
+        t.run_for(1000.0 / 60.0)
+        if t.find("已忽略") is Some(_) || !lgu_offers(t, "忽略") { panic(at + ": said let go of") }
+      }
+    }
+    if held.length() != 2 || let_go_said.length() != 0 { panic(at + ": held after both answers") }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "what was pressed, done and never said by the view (another device pressed the other way since): as pressed for let_go_waits_ms after the answer, then as the view says it" {
+  let settle_ms = msg_part_leave_ms + ui::move_most_ms
+  for comma in [true, false] {
+    for undo in [false, true] {
+      let at = (if comma { "Comma's look" } else { "the old look" }) + (if undo { ", 撤销" } else { ", 忽略" })
+      let (press, back) = if undo { ("撤销", "忽略") } else { ("忽略", "撤销") }
+      sf::presenters_reset()
+      rows_reset()
+      decision_reply_reset()
+      let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+      let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_msg(if undo { "dismissed" } else { "asked" }) }, comma=comma, view=dec_still(back=8.0))
+      t.run_for(settle_ms)
+      t.click(.Button, label=press)
+      t.run_for(settle_ms)
+      (held[0])(lgu_done())
+      t.run_for(let_go_waits_ms - 100.0)
+      if !lgu_offers(t, back) || lgu_offers(t, press) { panic(at + ": not as pressed while the view has its time") }
+      t.run_for(100.0 + settle_ms)
+      if lgu_offers(t, back) || !lgu_offers(t, press) || let_go_said.length() != 0 { panic(at + ": not as the view says it once that is over") }
+    }
+    // the card at the chat's end
+    let at = (if comma { "Comma's look" } else { "the old look" }) + ", at the chat's end"
+    rows_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let need = dec_states()[0]
+    let t = dec_new_state(760.0, dec_src(signals::signal(Option::None), [], held=held), dec_still(state=Some(need.1), ask=need.2, back=12.0), comma=comma)
+    t.run_for(settle_ms)
+    t.click(.Button, label="忽略")
+    (held[0])(lgu_done())
+    t.run_for(let_go_waits_ms + settle_ms)
+    if lgu_offers(t, "撤销") || t.get(.Button, label="忽略").disabled || let_go_said.length() != 0 { panic(at + ": not as the view says it once that is over") }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}

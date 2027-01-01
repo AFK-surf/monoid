@@ -60,7 +60,7 @@ test "mobile: same-workspace Chat A with draft -> item notice opens bottom sheet
     new_run()
     let src = sffixture::fixture("home")
     let t = mns_tester(src, platform)
-    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(chat_a)
     t.run_for(ui::move_most_ms)
     let page_src = sfbase::page_source_for_chat(src, chat_a)
@@ -112,7 +112,7 @@ test "mobile: cross-workspace Chat A with draft -> ws2 item notice opens drawer,
     new_run()
     let src = sffixture::fixture("home")
     let t = mns_tester(src, platform)
-    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(chat_a)
     t.run_for(ui::move_most_ms)
     let draft_key = "ws1/st1:s-c1"
@@ -301,7 +301,7 @@ test "mobile: same chat already on top does not open drawer; open drawer updates
       new_run()
       let src = sffixture::fixture("home")
       let t = mns_tester(src, platform)
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
       t.run_for(ui::move_most_ms)
       let depth_before = sfbase::app.nav.depth()
       sfbase::app.menu = true
@@ -375,7 +375,7 @@ test "mobile: notices with service and history push over existing page without c
     new_run()
     let src1 = sffixture::fixture("home")
     let t1 = mns_tester(src1, platform)
-    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(chat_a)
     t1.run_for(ui::move_most_ms)
     let d1 = sfbase::app.nav.depth()
@@ -500,7 +500,7 @@ test "mobile: notice drawer -> image preview sits above drawer -> confirm above 
     new_run()
     let src = sffixture::fixture("home")
     let t = mns_tester(src, platform)
-    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(chat_a)
     t.run_for(ui::move_most_ms)
     let draft_key = "ws1/st1:s-c1"
@@ -678,7 +678,7 @@ test "mobile: notice drawer -> fullscreen viz and publish picture sit above draw
   }
 
   // Publish picture above drawer
-  let chat_ref = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  let chat_ref = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
   sfpages::open_publish(src, chat_ref, 2.0)
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -704,7 +704,7 @@ test "mobile: side chat sheet -> image preview sits above side sheet" {
   new_run()
   let src = sffixture::fixture("home")
   let t = mns_tester(src, 1)
-  let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(chat_a)
   t.run_for(ui::move_most_ms)
 
@@ -733,7 +733,7 @@ test "mobile: side chat sheet -> image preview sits above side sheet" {
 
 ///|
 test "mobile: notice drawer -> opening Screen, Terminal, or History dismisses drawer so pushed page is visible" {
-  let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   for kind in ["screen", "terminal", "history"] {
     new_run()
     let src = sffixture::fixture("home")
@@ -859,7 +859,7 @@ test "mobile: notice sheet & side sheet avoid >40% live glass, keep typing/blink
   t.check_looks(false)
   t.run_for(ui::move_most_ms)
 
-  let bg_chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  let bg_chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(bg_chat)
   t.run_for(ui::move_most_ms)
 
@@ -947,7 +947,7 @@ test "mobile: notice sheet & side sheet avoid >40% live glass, keep typing/blink
   // Close notice drawer and verify open_side_sheet also has 0 >40% live glass
   t.back()
   t.run_for(ui::move_most_ms)
-  let side_chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let side_chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   open_side_sheet(src, bg_chat, sfpages::side_tab_of(side_chat))
   t.run_for(ui::move_most_ms)
   let lg_side = mns_large_live_glass(t, vw, vh)
@@ -1046,7 +1046,7 @@ test "mobile: scrolled-up Chat A covered by notice drawer B reports B focus and 
     let cancelled : Array[String] = []
     mns_spy_cancel(cancelled)
 
-    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "一个很长的对话", station_name: "Willow" }
+    let chat_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "一个很长的对话", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(chat_a)
     t.run_for(ui::move_most_ms)
 
@@ -1102,7 +1102,7 @@ test "mobile: Chat Y on top with drawer X open -> chat notice for Y closes drawe
       new_run()
       let src = sffixture::fixture("home")
       let t = mns_tester(src, platform)
-      let chat_y = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+      let chat_y = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
       sfbase::open_chat(chat_y)
       t.run_for(ui::move_most_ms)
       let depth_before = sfbase::app.nav.depth()
@@ -1295,7 +1295,7 @@ test "mobile: a notice drawer's and a side chat sheet's composer have the chat's
     // (a side chat's sheet: the same over its composer)
     t.back()
     t.run_for(ui::move_most_ms)
-    let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     open_side_sheet(src, chat, sfpages::side_tab_of(chat))
     t.run_for(ui::move_most_ms)
     for label in [station_label, agent_label] {
@@ -1386,7 +1386,7 @@ test "mobile: the notice drawer's composer stands where the chat page's does ove
     new_run()
     let src = sffixture::fixture("home")
     let t = mns_tester(src, 2)
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     t.run_for(ui::move_most_ms)
     let page = mns_foot_field(t)
     new_run()
@@ -1411,7 +1411,7 @@ test "mobile: the notice drawer's head is compact: its title one line on the ↗
     let src = sffixture::fixture("home")
     let t = mns_tester(src, 2)
     let title = if long { "完善 Monoid Comma 风格 UI 贯彻与跨端视觉核对清单" } else { "整理发布清单" }
-    open_notice_chat_sheet(src, sfbase::ChatRef::{ station: "ws1/st1", session: if long { "s-notice" } else { "s-c1" }, title: title, station_name: "Willow" })
+    open_notice_chat_sheet(src, sfbase::ChatRef::{ station: "ws1/st1", session: if long { "s-notice" } else { "s-c1" }, title: title, station_name: "Willow", chat_id: "" })
     |> ignore
     t.run_for(ui::move_most_ms)
     let heads = collections::arr_filter(t.words(), fn(w) { w.0.starts_with(if long { "完善" } else { "整理" }) && w.2 > 60.0 && w.2 < 200.0 })
@@ -1478,10 +1478,10 @@ test "mobile: only a chat's drawers take the page's ground and the compact head:
   // own has its title 27pt under its top)
   new_run()
   let src1 = sffixture::fixture("chat")
-  let r1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r1)
   let t1 = mns_tester(src1, 2)
-  open_side_sheet(src1, r1, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }))
+  open_side_sheet(src1, r1, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow", chat_id: "" }))
   t1.run_for(ui::move_most_ms)
   match mns_sheet_grounds(t1) {
     Some((top, grounds)) => {
@@ -1498,7 +1498,7 @@ test "mobile: only a chat's drawers take the page's ground and the compact head:
   // (a chat's things, a sheet of its own: the glass's mix, its head where it was)
   new_run()
   let src2 = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t2 = mns_tester(src2, 2)
   open_things(src2, r, 7.0)

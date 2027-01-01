@@ -5,13 +5,12 @@
   //   stillfail-cloud this one: the API, on the paths below
   //   stillfail-relay the relay (wrangler.relay.jsonc)
   //   stillfail-web      the web app, static, on PUBLIC_ORIGIN's Custom Domain (wrangler.web.jsonc)
-//   stillfail-web-beta the same files, on BETA_ORIGIN's: the test channel (wrangler.web-beta.jsonc)
-  //   stillfail-admin    the admin's console, static, on ADMIN_ORIGIN's (wrangler.admin.jsonc)
+  //   stillfail-web-beta the same files, on BETA_ORIGIN's: the test channel (wrangler.web-beta.jsonc)
   //   stillfail-preview  the preview host, static, on PREVIEW_ORIGIN's (wrangler.preview.jsonc)
   // A route takes precedence over a Custom Domain on the same host, so the API's and the relay's paths reach their
   // Workers and every other path the static ones.
   // Each host has its new name (still.fail) and its old one (3720.org), both bound for good:
-  // PUBLIC_ORIGIN and ADMIN_ORIGIN are the new ones, which every link is made with; the *_ALIASES the old ones,
+  // PUBLIC_ORIGIN is the new one, which every link is made with; PUBLIC_ORIGIN_ALIASES the old one,
   // answered the same (src/compat.ts). If a Worker is renamed, transfer existing Durable Objects first.
   // namespace IDs and signing keys must remain unchanged. The release bucket migrates separately.
   "name": "stillfail-cloud",
@@ -21,7 +20,6 @@
   "workers_dev": false,
   "routes": [
     { "pattern": "app.still.fail/v1/*", "zone_name": "still.fail" },
-    { "pattern": "admin.still.fail/v1/*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/healthz*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/install.sh*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/install-tui.sh*", "zone_name": "still.fail" },
@@ -59,7 +57,6 @@
     { "pattern": "app.youdid.wtf/releases/*", "zone_name": "youdid.wtf" },
     { "pattern": "app.youdid.wtf/.well-known/*", "zone_name": "youdid.wtf" },
     { "pattern": "ember.3720.org/v1/*", "zone_name": "3720.org" },
-    { "pattern": "admin.ember.3720.org/v1/*", "zone_name": "3720.org" },
     { "pattern": "ember.3720.org/healthz*", "zone_name": "3720.org" },
     { "pattern": "ember.3720.org/install.sh*", "zone_name": "3720.org" },
     { "pattern": "ember.3720.org/install-tui.sh*", "zone_name": "3720.org" },
@@ -77,14 +74,10 @@
   "vars": {
     "PUBLIC_ORIGIN": "https://app.still.fail",
     "PUBLIC_ORIGIN_ALIASES": "https://ember.3720.org",
-    "ADMIN_ORIGIN": "https://admin.still.fail",
-    "ADMIN_ORIGIN_ALIASES": "https://admin.ember.3720.org",
     // The web app's test channel (stillfail-web-beta); removing it turns the channel off (its calls answer 421).
     "BETA_ORIGIN": "https://app.youdid.wtf",
     // The site's host in front of each of these, where the commands a person types are short (api.ts pairCommands).
     "SHORT_ORIGINS": { "https://app.still.fail": "https://still.fail", "https://app.youdid.wtf": "https://youdid.wtf" },
-    // The relays probed from China's carriers every half hour by Globalping's free probes (src/probes.ts).
-    "RELAY_PROBES": "globalping",
     // The pages still.fail/status checks (src/status.ts).
     "STATUS_PAGES": { "site": "https://still.fail/", "web": "https://app.still.fail/" },
     // Whose issues labelled `incident` it shows, and whose workflows say a release is out: the id of AFK-surf's
@@ -108,16 +101,13 @@
       { "name": "STATIONS", "class_name": "Station" },
       { "name": "LOGINS", "class_name": "LoginAttempt" },
       { "name": "LOGIN_LIMITS", "class_name": "LoginLimiter" },
-      { "name": "TELEMETRY_LIMITS", "class_name": "TelemetryLimiter" },
       // The codes stations are being added by, one object a slot (src/pairing.ts).
       { "name": "PAIRINGS", "class_name": "Pairing" },
-      // How loaded the relays are, for the console (src/relay-load.ts).
-      { "name": "RELAY_LOAD", "class_name": "RelayLoad" },
       // What still.fail/status shows (src/status.ts).
       { "name": "SERVICE_STATUS", "class_name": "ServiceStatus" },
-      // still.fail's relay process, in the relay's Worker: the cron reads its counters (src/relay-load.ts).
+      // still.fail's relay process, in the relay's Worker.
       { "name": "RELAY", "class_name": "Relay", "script_name": "stillfail-relay" },
-      // Its budget: what it counted today and whether it ran out (src/relay-load.ts sampleOwnRelay).
+      // Its budget: what it counted today and whether it ran out.
       { "name": "RELAY_BUDGET", "class_name": "RelayBudget", "script_name": "stillfail-relay" },
     ],
   },
@@ -126,8 +116,8 @@
   // Fresh installs create these. Existing production namespaces were transferred with the same
   // stillfail-v1 tag before route cutover; never replay the old Worker's migrations here.
   "migrations": [
-    { "tag": "stillfail-v1", "new_sqlite_classes": ["Account", "Directory", "LoginAttempt", "LoginLimiter", "TelemetryLimiter"] },
-    { "tag": "stillfail-v2", "new_sqlite_classes": ["RelayLoad"] },
+    { "tag": "stillfail-v1", "new_sqlite_classes": ["Account", "Directory", "LoginAttempt", "LoginLimiter"] },
+    { "tag": "stillfail-v2" },
     { "tag": "stillfail-v3", "new_sqlite_classes": ["ServiceStatus"] },
     { "tag": "stillfail-v4", "new_sqlite_classes": ["Station"] },
     { "tag": "stillfail-v5", "new_sqlite_classes": ["Pairing"] },

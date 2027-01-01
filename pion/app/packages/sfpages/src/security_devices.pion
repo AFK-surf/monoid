@@ -6,31 +6,71 @@ import "sf"
 import "signals"
 import "view"
 
-fn sec_device_key(d : codec::Json) -> String {
-  let key = settings::text(Some(d), "key")
-  if key == "" { settings::text(Some(d), "id") } else { "own/" + key }
+fn os(v : Option[String]) -> String { v.unwrap_or("") }
+fn sec_me(l : Option[core_bus::TypedLockView]) -> core_bus::TypedLockMe {
+  match l { Some(x) => x.me.unwrap_or(core_bus::TypedLockMe::empty()); None => core_bus::TypedLockMe::empty() }
+}
+fn me_pair(m : core_bus::TypedLockMe) -> core_bus::TypedLockPair { m.pair.unwrap_or(core_bus::TypedLockPair::empty()) }
+fn sec_up(l : Option[core_bus::TypedLockView]) -> core_bus::TypedLockUpgrade {
+  match l { Some(x) => x.upgrade.unwrap_or(core_bus::TypedLockUpgrade::empty()); None => core_bus::TypedLockUpgrade::empty() }
 }
 
-fn may_add_device(l : Option[codec::Json]) -> Bool {
-  if settings::flag(l, "locked") {
-    settings::flag(l, "signs") && settings::lock_stand_of(l) != settings::LockStand::RootReset &&
-    !settings::flag(settings::field(l, "me"), "ownLock")
+#derive(Eq)
+struct SecDevice {
+  id : String
+  own_key : String
+  kind : String
+  signs : Bool
+  mine : Bool
+  name : String
+  full : String
+  note : String
+  removable : Bool
+  renews : Bool
+  left : String
+  recent : Bool
+  icon : String
+}
+
+fn sec_dev_icon(kind : String, machine : String) -> String {
+  if kind == "web" { "web" } else if machine == "phone" { "phone" } else { "monitor" }
+}
+
+fn sec_dev_own(x : core_bus::TypedLockOwnDevice) -> SecDevice {
+  SecDevice::{ id: x.id, own_key: x.key, kind: x.kind, signs: x.signs, mine: x.mine, name: x.name_text, full: x.full_text, note: x.note_text, removable: x.removable, renews: false, left: "", recent: false, icon: sec_dev_icon(x.kind, x.machine) }
+}
+
+fn sec_dev_lock(x : core_bus::TypedLockDevice) -> SecDevice {
+  let note = x.note_text.unwrap_or(x.meta_text)
+  let left = if x.renew_soon { os(x.left_text) } else { "" }
+  SecDevice::{ id: x.id, own_key: "", kind: x.kind, signs: x.signs, mine: x.mine, name: x.name_text, full: x.full_text, note, removable: x.removable, renews: x.days_left.is_some(), left, recent: x.recent, icon: sec_dev_icon(x.kind, os(x.machine)) }
+}
+
+fn sec_device_key(d : SecDevice) -> String {
+  if d.own_key == "" { d.id } else { "own/" + d.own_key }
+}
+
+fn may_add_device(l : Option[core_bus::TypedLockView]) -> Bool {
+  guard l is Some(v) else { return false }
+  if v.locked {
+    v.signs && settings::lock_stand_of(l) != settings::LockStand::RootReset &&
+    !(v.me is Some(m) && m.own_lock == Some(true))
   } else {
-    settings::flag(l, "canSign") && settings::text(settings::field(l, "own"), "standing") == "member"
+    v.can_sign && v.own is Some(o) && o.standing == "member"
   }
 }
 
-fn trusted_keys(l : Option[codec::Json]) -> Array[String] {
+fn trusted_keys(l : Option[core_bus::TypedLockView]) -> Array[String] {
   let keys : Array[String] = []
   for d in sec_mine_devices(l) {
-    if settings::text(Some(d), "kind") == "app" && settings::flag(Some(d), "signs") { keys.push(sec_device_key(d)) }
+    if d.kind == "app" && d.signs { keys.push(sec_device_key(d)) }
   }
   keys
 }
 
-fn trust_first_node(b : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> Unit {
-  let checking = fn() { settings::flag(settings::field(lock(), "own"), "checking") }
-  b.pick(fn() { settings::flag(lock(), "canSign") && !checking() }, fn(p, app) {
+fn trust_first_node(b : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[core_bus::TypedLockView]) -> Unit {
+  let checking = fn() { lock() is Some(l) && l.own is Some(o) && o.checking == Some(true) }
+  b.pick(fn() { lock() is Some(l) && l.can_sign && !checking() }, fn(p, app) {
     sf::page_card_node(p, footed=app, fn(k) {
       sf::words_node(k, fn() { sf::t(if checking() { "web-pages.security.trustLooking" } else if app { "web-pages.security.trustNone" } else { "web-pages.security.trustWeb" }) }, fn() { sec_said }, loc="src/sfpages/security_devices.pion@stillfail") |> ignore
       if app {
@@ -38,8 +78,7 @@ fn trust_first_node(b : view::View, core : settings::Core, here : () -> settings
           let busy = fn() { settings::is_doing(core, ["adb.personalOpen"], [("sub", here().sub)]) }
           sf::button_node(foot, fn() { sf::t("web-pages.security.trustFirst") }, fn() {
             let sub = signals::untracked(here).sub
-            let own = settings::field(signals::untracked(lock), "own")
-            if sub != "" && !settings::flag(own, "checking") && settings::text(own, "standing") == "none" {
+            if sub != "" && signals::untracked(lock) is Some(l) && l.own is Some(o) && o.checking != Some(true) && o.standing == "none" {
               settings::act(core, sf::t("web-pages.security.trustFirst"), "adb.personalOpen", settings::obj([("sub", settings::str(sub))]), done=sf::t("web-pages.security.trustAdded"))
             }
           }, tone=.Primary, card_words=true, busy=busy, disabled=busy, loc="src/sfpages/security_devices.pion@stillfail") |> ignore
@@ -71,7 +110,7 @@ fn my_new_pending(prompts : Option[core_bus::TypedLockPromptsView], email : Stri
 }
 
 /// Watch the device list on the page, so a hand-off to the existing code sheet can still finish here.
-fn add_device_action(v : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> () -> Unit {
+fn add_device_action(v : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[core_bus::TypedLockView]) -> () -> Unit {
   let adding : signals::Signal[Option[(String, Array[String])]] = signals::signal_ref(None)
   v.reacts(fn() {
     match adding.get() {

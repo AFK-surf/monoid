@@ -12,9 +12,10 @@ import "view"
 
 #derive(Eq)
 enum PlaceRowData {
-  St(codec::Json)
+  St(core_bus::TypedStationRow)
   Rig(core_bus::TypedRigRow)
   Dev(core_bus::TypedDeviceRow)
+  Hub(codec::Json)
 }
 
 // The sidebars of the rail's Station and Profile places (StationsNav, ProfilesNav), made once over the block as nodes of
@@ -50,9 +51,9 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       if folders.is_empty() { return Option::None }
       let all = stations_listed(src, w)
       let local = settings::this_machine_id()
-      let first = fn(st : codec::Json) { settings::is_this_machine_of(Some(st), local) }
+      let first = fn(st : core_bus::TypedStationRow) { settings::station_row_is_this(st, local) }
       let rows = collections::arr_concat(collections::arr_filter(all, first), collections::arr_filter(all, fn(st) { !first(st) }))
-      Some(sfbase::station_folder_groups(folders, items, rows, settings::rigs_listed(core, here())))
+      Some(sfbase::station_folder_groups(folders, items, rows, settings::rigs_listed(core, here()), here_id=local))
     })
     let sc = view::Scroll::list()
     q.on_menu(fn(m) {
@@ -62,11 +63,11 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let out = []
       let raw = stations_listed(src, w)
       let here_id = settings::this_machine_id()
-      let here_st = collections::arr_filter(raw, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
+      let here_st = collections::arr_filter(raw, fn(st) { settings::station_row_is_this(st, here_id) })
       let listed = if here_st.length() == 0 {
         raw
       } else {
-        collections::arr_concat(here_st, collections::arr_filter(raw, fn(st) { !settings::is_this_machine_of(Some(st), here_id) }))
+        collections::arr_concat(here_st, collections::arr_filter(raw, fn(st) { !settings::station_row_is_this(st, here_id) }))
       }
       let rigs = settings::rigs_listed(core, here())
       if listed.length() > 0 || rigs.length() > 0 {
@@ -74,7 +75,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         if sfpages::scheduling_offered(listed) { out.push(PlaceLine::{ key: "sc", data: None }) }
       }
       let hub = if (sfbase::hub_enabled.v)() { settings::hub_of(core, w.id).value } else { Option::None }
-      if sfbase::hub_view_of(hub) is Some(_) { out.push(PlaceLine::{ key: "hb", data: collections::opt_map(hub, fn(h) { PlaceRowData::St(h) }) }) }
+      if sfbase::hub_view_of(hub) is Some(_) { out.push(PlaceLine::{ key: "hb", data: collections::opt_map(hub, fn(h) { PlaceRowData::Hub(h) }) }) }
       let groups = grouped.get()
       if groups is Some(g) {
         out.push(PlaceLine::{ key: "folders", data: Option::None })
@@ -85,8 +86,8 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           if folded_of(f.realm, f.id) { continue }
           if group.members.is_empty() { out.push(PlaceLine::{ key: "fe/" + fk, data: Option::None }) }
           for m in group.members {
-            let kind = if m.rig { "r" } else if settings::is_this_machine_of(m.row, here_id) { "m" } else if settings::station_console_only(m.row) { "c" } else if settings::station_console_managed(m.row) { "k" } else { "s" }
-            let d = match (m.rig_row, m.row) { (Some(r), _) => Some(PlaceRowData::Rig(r)); (_, Some(j)) => Some(PlaceRowData::St(j)); _ => None }
+            let kind = if m.rig { "r" } else if m.this_machine { "m" } else if m.console_only { "c" } else if m.console_managed { "k" } else { "s" }
+            let d = match (m.rig_row, m.st_row) { (Some(r), _) => Some(PlaceRowData::Rig(r)); (_, Some(s)) => Some(PlaceRowData::St(s)); _ => None }
             out.push(PlaceLine::{ key: "fi/" + fk + "/" + kind + "/" + w.id + "/" + m.id(), data: d })
           }
         }
@@ -95,8 +96,16 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let loose_stations = match groups { Some(g) => g.stations; None => listed }
       let loose_rigs = match groups { Some(g) => g.rigs; None => rigs }
       for st in loose_stations {
-        let prefix = if settings::is_this_machine_of(Some(st), here_id) { "m/" } else if settings::station_console_only(Some(st)) { "c/" } else if settings::station_console_managed(Some(st)) { "k/" } else { "s/" }
-        out.push(PlaceLine::{ key: (if groups.is_some() { "fu/" } else { "" }) + prefix + settings::text(Some(st), "station"), data: Some(PlaceRowData::St(st)) })
+        let prefix = if settings::station_row_is_this(st, here_id) {
+          "m/"
+        } else if settings::station_row_console_only(st) {
+          "c/"
+        } else if settings::station_row_console_managed(st) {
+          "k/"
+        } else {
+          "s/"
+        }
+        out.push(PlaceLine::{ key: (if groups.is_some() { "fu/" } else { "" }) + prefix + st.station, data: Some(PlaceRowData::St(st)) })
       }
       if loose_rigs.length() > 0 && (groups.is_none() || !loose_stations.is_empty()) {
         out.push(PlaceLine::{ key: "rh", data: Option::None })
@@ -154,9 +163,10 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     let moves = fn(key : String) { key != "folders" && key != "loose" }
     place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, moves=moves, place=list_place, reorders=moves, scroll=sc, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
       let row_data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
-      let data = fn() { match row_data() { Some(PlaceRowData::St(j)) => Some(j); _ => None } }
-      let rig_data = fn() { match row_data() { Some(PlaceRowData::Rig(r)) => Some(r); _ => None } }
-      let dev_data = fn() { match row_data() { Some(PlaceRowData::Dev(d)) => Some(d); _ => None } }
+      let st_data = fn() -> Option[core_bus::TypedStationRow] { match row_data() { Some(PlaceRowData::St(s)) => Some(s); _ => None } }
+      let data = fn() -> Option[codec::Json] { match row_data() { Some(PlaceRowData::Hub(j)) => Some(j); _ => None } }
+      let rig_data = fn() -> Option[core_bus::TypedRigRow] { match row_data() { Some(PlaceRowData::Rig(r)) => Some(r); _ => None } }
+      let dev_data = fn() -> Option[core_bus::TypedDeviceRow] { match row_data() { Some(PlaceRowData::Dev(d)) => Some(d); _ => None } }
       // (a station's or a rig's address as its key now says it)
       let shape = stations_line_shape(signals::untracked(key))
       if shape == 11 || shape == 12 {
@@ -240,26 +250,34 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         } else if made_as == 4 {
           sf::list_heading_node(line, fn() { sf::t("web-pages.rigs.mode.tasks") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else if made_as == 1 || made_as == 5 || made_as == 9 || made_as == 10 {
-          let online = fn() { settings::flag(data(), "online") }
+          let s_name = fn() { settings::sr_str(st_data(), fn(r) { r.name }) }
+          let online = fn() { settings::sr_bool(st_data(), fn(r) { r.online }) }
           let ink = fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } }
           let is_local = made_as == 5
           let is_console_only = made_as == 9
           let is_console_machine = made_as == 10
-          sf::nav_item_node(line, list_at, fn() { lit(if shape >= 20 { key() } else { address() }) }, fn() { settings::text(data(), "name") }, fn(_) { if shape >= 20 { picked_line.set(Some(key())) }; pick(address()) }, fn(m) { sfbase::station_mark_at_node(m, address, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
+          let is_lit = fn() { lit(if shape >= 20 { key() } else { address() }) }
+          let mark = fn(m : view::View) {
+            sfbase::station_mark_row_node(m, address, st_data, .Row, words=ink, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }
+          let title = fn(t : view::View) {
             if is_local {
-              sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-            } else if is_console_only {
-              sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
-                sfpages::console_mark_node(a, 13.0, fn() { true }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail")
-              }, loc="src/sfdesk/places_side_node.pion@stillfail")
-            } else if is_console_machine {
-              sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) {
-                sfpages::console_mark_node(a, 13.0, fn() { false }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail")
-              }, loc="src/sfdesk/places_side_node.pion@stillfail")
+              let tag = fn(a : view::View) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail") }
+              sf::nav_title_node(t, s_name, away=fn() { !online() }, after=tag, loc="src/sfdesk/places_side_node.pion@stillfail")
+            } else if is_console_only || is_console_machine {
+              let only = is_console_only
+              let badge = fn(a : view::View) { sfpages::console_mark_node(a, 13.0, fn() { only }, online, Some(tips), drop=2.0, loc="src/sfdesk/places_side_node.pion@stillfail") }
+              sf::nav_title_node(t, s_name, away=fn() { !online() }, after=badge, loc="src/sfdesk/places_side_node.pion@stillfail")
             } else {
-              sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
+              sf::nav_title_node(t, s_name, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
             }
-          }, end=fn(e) { sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data, nested=child) }, keep_lines=1, more=more, hover_ok?=row_hover_ok, indent?=indent, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }
+          let end_s = fn(e : view::View) { sfpages::station_side_state_node(e, st_data) }
+          let lines_s = fn(ls : view::View) { sfpages::station_side_line_node(ls, src, st_data, nested=child) }
+          sf::nav_item_node(line, list_at, is_lit, s_name, fn(_) {
+            if shape >= 20 { picked_line.set(Some(key())) }
+            pick(address())
+          }, mark, title, end=end_s, lines=lines_s, keep_lines=1, more=more, hover_ok?=row_hover_ok, indent?=indent, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else if made_as == 2 {
           let r0 = fn() { settings::rig_or(rig_data()) }
           let r_name = fn() { r0().name }
@@ -276,7 +294,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           sf::nav_item_node(line, list_at, fn() { false }, d_name, fn(_) {
             if signals::untracked(dev_data) is Some(d) { settings::open_device(core, signals::untracked(here), d.station, d.id, .Unanchored) }
           }, fn(m) {
-            m.pick(fn() { settings::device_icon(d0()) }, fn(k, icon) {
+            m.pick(fn() { settings::device_color_icon(d0()) }, fn(k, icon) {
               sf::icon_node(k, icon, sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
             }, loc="src/sfdesk/places_side_node.pion@stillfail")
           }, fn(t) { sf::nav_title_node(t, d_name, away=fn() { d0().online == Some(false) }, loc="src/sfdesk/places_side_node.pion@stillfail") },
@@ -291,7 +309,14 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       if child || shape >= 15 {
         line.switch_by(key, fn(slot, _k) {
           if child { sf::style_node(slot, fn() { ui::style(pb=sf::room_of(if more() { 0.0 } else { sfpages::folder_kid_foot_now() })) }) }
-          sfpages::station_drag_row(slot, src, w.id, fn() { sfbase::remote_bare_station(address()) }, fn() { settings::text(data(), "name") }, signals::untracked(origin), made_as == 2)
+          let drag_name = fn() {
+            match row_data() {
+              Some(PlaceRowData::St(r)) => r.name
+              Some(PlaceRowData::Rig(r)) => r.name
+              _ => ""
+            }
+          }
+          sfpages::station_drag_row(slot, src, w.id, fn() { sfbase::remote_bare_station(address()) }, drag_name, signals::untracked(origin), made_as == 2)
           draw(slot)
         })
       } else { draw(line) }

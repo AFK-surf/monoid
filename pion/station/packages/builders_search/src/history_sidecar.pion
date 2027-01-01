@@ -88,13 +88,15 @@ pub let HISTORY_BITMAP_BYTES : Int = 69
 
 let HISTORY_WRITER_CACHE_KIB : Int = 8192
 
-let HISTORY_WAL_PASSIVE_CKPT_BYTES : Int64 = 33554432L
+let HISTORY_WAL_PASSIVE_CKPT_BYTES : Int64 = 16777216L
+
+let HISTORY_WAL_HARD_CAP_PRECHECK_BYTES : Int64 = 20971520L
 
 let HISTORY_WAL_PASSIVE_RETRY_GROWTH_BYTES : Int64 = 8388608L
 
 let HISTORY_WAL_PASSIVE_RETRY_COMMITS : Int = 16
 
-let HISTORY_WRITER_JOURNAL_SIZE_LIMIT : Int64 = 67108864L
+let HISTORY_WRITER_JOURNAL_SIZE_LIMIT : Int64 = 33554432L
 
 let HISTORY_PENDING_SHRINK_BYTES : Int = 262144
 
@@ -135,6 +137,8 @@ let HISTORY_STREAM_READ_BYTES : Int = 262144
 let HISTORY_MAX_PARSE_LINE_BYTES : Int64 = 33554432L
 
 let HISTORY_COLD_STAGE_FLUSH_POSTINGS : Int = 100000
+
+let HISTORY_MAX_UNIQUE_GRAMS_PER_TX : Int = 2048
 
 let HISTORY_COLD_STAGE_FLUSH_BLOCKS : Int = 256
 
@@ -188,12 +192,24 @@ let HISTORY_COMMIT_GATES : Mutex[Map[String, HistoryCommitGate]] = Mutex::new(Ma
 
 let HISTORY_COMMIT_GATES_MAX : Int = 256
 
-// Bounded in-process registry of seals just written by this process's own `HistorySidecarWriter`
-// (`file_id -> (file_size, mtime_ns, meta_crc)`, at most 64 entries) so newly opened or resident
+// Bounded FIFO in-process registry of seals just written by this process's own `HistorySidecarWriter`
+// (`file_id -> (file_size, mtime_ns, meta_crc, seq)`, at most 512 entries) so newly opened or resident
 // readers accept a fresh `.seal` within its first 2s mtime window without running full integrity check.
-let HISTORY_INPROC_SEALS : Mutex[Map[String, (Int64, Int64, String)]] = Mutex::new(Map::new())
+struct HistoryInprocSealCache {
+  map : Map[String, (Int64, Int64, String, Int64)]
+  order : Array[(Int64, String)]
+  mut next_seq : Int64
+  mut head : Int
+}
 
-let HISTORY_INPROC_SEALS_MAX : Int = 64
+let HISTORY_INPROC_SEALS : Mutex[HistoryInprocSealCache] = Mutex::new(HistoryInprocSealCache::{
+  map: Map::new(),
+  order: [],
+  next_seq: 0L,
+  head: 0,
+})
+
+let HISTORY_INPROC_SEALS_MAX : Int = 512
 
 let HISTORY_FULL_VERIFY_COUNT : AtomicInt = AtomicInt::new(0)
 let HISTORY_DIRECT_SEAL_COUNT : AtomicInt = AtomicInt::new(0)
@@ -208,28 +224,55 @@ pub fn history_sidecar_direct_seal_count() -> Int64 {
 
 /// Clears process-local verified history sidecar seal & commit caches (for restart simulation tests).
 fn clear_history_inproc_caches_for_test() -> Unit {
-  HISTORY_INPROC_SEALS.with_lock(fn(m) { m.clear() })
+  HISTORY_INPROC_SEALS.with_lock(fn(c) {
+    c.map.clear()
+    c.order.clear()
+    c.next_seq = 0L
+    c.head = 0
+  })
   HISTORY_TRUSTED_COMMITS.with_lock(fn(m) { m.clear() })
 }
 
 fn history_record_inproc_seal(fid : String, file_size : Int64, mtime_ns : Int64, meta_crc : String) -> Unit {
   if fid == "" || file_size < 0L || mtime_ns <= 0L || meta_crc == "" { return }
-  HISTORY_INPROC_SEALS.with_lock(fn(m) {
-    if !m.contains(fid) {
-      let keys = m.keys()
-      if keys.length() >= HISTORY_INPROC_SEALS_MAX {
-        let _ = m.remove(keys[0])
+  HISTORY_INPROC_SEALS.with_lock(fn(c) {
+    if !c.map.contains(fid) {
+      while c.map.length() >= HISTORY_INPROC_SEALS_MAX && c.head < c.order.length() {
+        let (s, k) = c.order[c.head]
+        c.head = c.head + 1
+        match c.map.get(k) {
+          Some((_, _, _, cur_s)) if cur_s == s => {
+            let _ = c.map.remove(k)
+          }
+          _ => ()
+        }
       }
     }
-    m.set(fid, (file_size, mtime_ns, meta_crc))
+    let seq = c.next_seq + 1L
+    c.next_seq = seq
+    c.map.set(fid, (file_size, mtime_ns, meta_crc, seq))
+    c.order.push((seq, fid))
+    if (c.head > 256 && c.head * 2 >= c.order.length()) || (c.order.length() > c.map.length() * 2 && c.order.length() > HISTORY_INPROC_SEALS_MAX) {
+      let kept : Array[(Int64, String)] = []
+      for i in c.head..<c.order.length() {
+        let (s, k) = c.order[i]
+        match c.map.get(k) {
+          Some((_, _, _, cur_s)) if cur_s == s => kept.push((s, k))
+          _ => ()
+        }
+      }
+      c.order.clear()
+      for item in kept { c.order.push(item) }
+      c.head = 0
+    }
   })
 }
 
 fn history_is_inproc_seal(fid : String, file_size : Int64, mtime_ns : Int64, meta_crc : String) -> Bool {
   if fid == "" || file_size < 0L || mtime_ns <= 0L || meta_crc == "" { return false }
-  HISTORY_INPROC_SEALS.with_lock(fn(m) {
-    match m.get(fid) {
-      Some((sz, mt, crc)) => sz == file_size && mt == mtime_ns && crc == meta_crc
+  HISTORY_INPROC_SEALS.with_lock(fn(c) {
+    match c.map.get(fid) {
+      Some((sz, mt, crc, _)) => sz == file_size && mt == mtime_ns && crc == meta_crc
       None => false
     }
   })
@@ -237,8 +280,8 @@ fn history_is_inproc_seal(fid : String, file_size : Int64, mtime_ns : Int64, met
 
 fn history_clear_inproc_seal(fid : String) -> Unit {
   if fid == "" { return }
-  HISTORY_INPROC_SEALS.with_lock(fn(m) {
-    let _ = m.remove(fid)
+  HISTORY_INPROC_SEALS.with_lock(fn(c) {
+    let _ = c.map.remove(fid)
   })
 }
 
@@ -479,20 +522,44 @@ fn history_with_commit_gate[T](fid : String, f : () -> T) -> T {
   }
 }
 
-fn history_wal_size_bytes(db_path : String) -> Int64 {
-  if !is_real_file_path(db_path) { return 0L }
+fn history_wal_size_status(db_path : String) -> Result[Int64, String] {
+  if !is_real_file_path(db_path) { return Ok(0L) }
   let w = match host_shim::world() {
     Some(x) => x
-    None => return 0L
+    None => return Err("seal_checkpoint_busy")
   }
   match fs::lstat(w, db_path + "-wal") {
-    Ok(m) if m.kind == fs::FileKind::File && m.size >= 0L => m.size
-    _ => 0L
+    Ok(m) => {
+      if m.kind != fs::FileKind::File {
+        Err("sidecar_symlink_unsupported")
+      } else if m.size >= 0L {
+        Ok(m.size)
+      } else {
+        Err("seal_checkpoint_busy")
+      }
+    }
+    Err(e) => {
+      if ioerr::is_kind(e, ioerr::ErrorKind::NotFound) {
+        Ok(0L)
+      } else {
+        Err("seal_checkpoint_busy")
+      }
+    }
+  }
+}
+
+fn history_wal_size_bytes(db_path : String) -> Int64 {
+  match history_wal_size_status(db_path) {
+    Ok(sz) => sz
+    Err(_) => -1L
   }
 }
 
 pub fn history_sidecar_wal_bytes(db_path : String) -> Int64 {
-  history_wal_size_bytes(db_path)
+  match history_wal_size_status(db_path) {
+    Ok(sz) => sz
+    Err(_) => 0L
+  }
 }
 
 fn history_committed_wal_bytes_from_stamp(w0 : Int64, w1 : Int64) -> Option[Int64] {
@@ -550,7 +617,7 @@ fn history_wal_clean_status(db_path : String) -> sql_db::FileStatStatus {
         }
       }
     }
-    None => sql_db::file_stat_status(wal_path)
+    None => sql_db::FileStatStatus::Error
   }
 }
 
@@ -916,6 +983,7 @@ struct HistorySidecarMeta {
   next_fid : Int64
   next_bid : Int64
   sealed_max_chunk : Int64
+  sealing_chunk : Int64
   files_count : Int64
   files_xor : Int64
   blocks_count : Int64
@@ -935,6 +1003,7 @@ fn history_empty_meta(format_version~ : String = HISTORY_SIDECAR_FORMAT_VERSION)
     next_fid: 1L,
     next_bid: 1L,
     sealed_max_chunk: -1L,
+    sealing_chunk: -1L,
     files_count: 0L,
     files_xor: 0L,
     blocks_count: 0L,
@@ -1044,6 +1113,10 @@ fn compute_history_meta_crc(meta : HistorySidecarMeta) -> Int64 {
   c = crc32_update_len_str(c, meta.postings_xor.to_string())
   c = crc32_update_len_str(c, meta.active_postings_count.to_string())
   c = crc32_update_len_str(c, meta.active_postings_xor.to_string())
+  if meta.sealing_chunk >= 0L {
+    c = crc32_update_len_str(c, "sealing_chunk")
+    c = crc32_update_len_str(c, meta.sealing_chunk.to_string())
+  }
   (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
 }
 
@@ -1091,6 +1164,13 @@ fn parse_history_meta(
   let postings_xor = match parse_signed_i64(req("postings_xor")?) { Some(v) => v; None => return Err("corrupt_meta") }
   let active_postings_count = match parse_nonneg_i64(req("active_postings_count")?) { Some(v) => v; None => return Err("corrupt_meta") }
   let active_postings_xor = match parse_signed_i64(req("active_postings_xor")?) { Some(v) => v; None => return Err("corrupt_meta") }
+  let sealing_chunk = match m.get("sealing_chunk") {
+    None => -1L
+    Some(s) => match parse_nonneg_i64(s) {
+      Some(v) if v >= 0L && v <= HISTORY_SIDECAR_MAX_CHUNK => v
+      _ => return Err("corrupt_meta")
+    }
+  }
   let stored_crc = req("meta_crc")?
   let meta = HistorySidecarMeta::{
     format_version,
@@ -1100,6 +1180,7 @@ fn parse_history_meta(
     next_fid,
     next_bid,
     sealed_max_chunk,
+    sealing_chunk,
     files_count,
     files_xor,
     blocks_count,
@@ -1121,6 +1202,9 @@ fn parse_history_meta(
   if sealed_max_chunk > history_sealed_limit_for_next_bid(next_bid) {
     return Err("corrupt_meta")
   }
+  if sealing_chunk >= 0L && sealing_chunk != sealed_max_chunk && sealing_chunk != sealed_max_chunk + 1L {
+    return Err("corrupt_meta")
+  }
   Ok(meta)
 }
 
@@ -1133,6 +1217,14 @@ fn write_history_meta_all(tx : sql_db::Db, meta : HistorySidecarMeta) -> Result[
   meta_put(tx, "next_fid", meta.next_fid.to_string())?;
   meta_put(tx, "next_bid", meta.next_bid.to_string())?;
   meta_put(tx, "sealed_max_chunk", meta.sealed_max_chunk.to_string())?;
+  if meta.sealing_chunk >= 0L {
+    meta_put(tx, "sealing_chunk", meta.sealing_chunk.to_string())?;
+  } else {
+    match tx.run_args("DELETE FROM meta WHERE key = 'sealing_chunk'", []) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
   meta_put(tx, "files_count", meta.files_count.to_string())?;
   meta_put(tx, "files_xor", meta.files_xor.to_string())?;
   meta_put(tx, "blocks_count", meta.blocks_count.to_string())?;
@@ -1321,9 +1413,37 @@ struct HistorySidecarCore {
   mut verified_meta : Option[HistorySidecarMeta]
   mut wal_ckpt_next_bytes : Int64
   mut wal_ckpt_skip_commits : Int
+  mut peak_wal_bytes : Int64
+  mut initial_wal_bytes : Int64
+  mut initial_wal_captured : Bool
+  mut has_written : Bool
   parser_tag : String
   format_version : String
   immutable_cold : Bool
+}
+
+fn HistorySidecarCore::capture_initial_wal_val(self : HistorySidecarCore, sz : Int64) -> Unit {
+  if !self.initial_wal_captured && sz >= 0L {
+    self.initial_wal_captured = true
+    self.initial_wal_bytes = sz
+  }
+}
+
+fn HistorySidecarCore::record_wal_val(self : HistorySidecarCore, sz : Int64) -> Unit {
+  if sz > self.peak_wal_bytes { self.peak_wal_bytes = sz }
+}
+
+fn HistorySidecarCore::record_wal_bytes(self : HistorySidecarCore) -> Unit {
+  if !is_real_file_path(self.db_path) { return }
+  let sz = history_sidecar_wal_bytes(self.db_path)
+  if sz > 0L { self.record_wal_val(sz) }
+}
+
+fn HistorySidecarCore::cached_next_bid(self : HistorySidecarCore) -> Int64 {
+  match self.verified_meta {
+    Some(m) if !self.is_suspect() && self.verified_dv >= 0L => m.next_bid
+    _ => 0L
+  }
 }
 
 fn HistorySidecarCore::allows_tombstone(self : HistorySidecarCore) -> Bool {
@@ -1574,6 +1694,10 @@ fn HistorySidecarCore::write_tx_err[T, E](
       None => ()
     }
   }
+  match self.enforce_wal_hard_cap() {
+    Ok(()) => ()
+    Err(e) => return Err(map_sql(sql_db::SqlError::{ code: 5, message: e }))
+  }
   let entered_active = if fid != "" { history_active_write_tx_enter(fid) } else { false }
   let tc_before = self.db.total_changes()
   let res = self.db.tx_err(
@@ -1581,8 +1705,18 @@ fn HistorySidecarCore::write_tx_err[T, E](
     map_sql,
   )
   match res {
-    Ok(v) => after_commit(v)
+    Ok(v) => {
+      if self.db.total_changes() > tc_before {
+        self.has_written = true
+        self.record_wal_bytes()
+      }
+      after_commit(v)
+    }
     Err(_) => {
+      if self.db.total_changes() > tc_before {
+        self.has_written = true
+        self.record_wal_bytes()
+      }
       if self.verified_dv >= 0L && self.verified_tc == tc_before && self.db.autocommit() {
         self.verified_tc = self.db.total_changes()
       }
@@ -1613,6 +1747,9 @@ fn HistorySidecarCore::run_passive_ckpt_and_release(self : HistorySidecarCore) -
   if self.db.stop_said() {
     self.db.release_memory()
     return
+  }
+  if !self.initial_wal_captured && is_real_file_path(self.db_path) {
+    self.capture_initial_wal_val(history_sidecar_wal_bytes(self.db_path))
   }
   let fid = if is_real_file_path(self.db_path) { self.file_id } else { "" }
   let mut stopped = false
@@ -1648,20 +1785,33 @@ fn HistorySidecarCore::run_passive_ckpt_and_release(self : HistorySidecarCore) -
     self.db.release_memory()
     return
   }
-  let post_wal = history_wal_size_bytes(self.db_path)
-  if post_wal < HISTORY_WAL_PASSIVE_CKPT_BYTES {
-    self.wal_ckpt_next_bytes = 0L
-    self.wal_ckpt_skip_commits = 0
-  } else {
-    self.wal_ckpt_next_bytes = post_wal + HISTORY_WAL_PASSIVE_RETRY_GROWTH_BYTES
-    self.wal_ckpt_skip_commits = HISTORY_WAL_PASSIVE_RETRY_COMMITS
+  let post_wal = history_wal_size_status(self.db_path)
+  match post_wal {
+    Ok(sz) if sz < HISTORY_WAL_PASSIVE_CKPT_BYTES => {
+      self.wal_ckpt_next_bytes = 0L
+      self.wal_ckpt_skip_commits = 0
+    }
+    Ok(sz) => {
+      self.wal_ckpt_next_bytes = sz + HISTORY_WAL_PASSIVE_RETRY_GROWTH_BYTES
+      self.wal_ckpt_skip_commits = HISTORY_WAL_PASSIVE_RETRY_COMMITS
+    }
+    Err(_) => {
+      self.wal_ckpt_next_bytes = 0L
+      self.wal_ckpt_skip_commits = 0
+    }
   }
   self.db.release_memory()
 }
 
 fn HistorySidecarCore::maybe_ckpt_if_wal_large(self : HistorySidecarCore) -> Unit {
   if self.closed || !is_real_file_path(self.db_path) || self.db.stop_said() { return }
-  let wal_sz = history_wal_size_bytes(self.db_path)
+  let wal_sz = match history_wal_size_status(self.db_path) {
+    Ok(sz) => sz
+    Err(_) => {
+      self.run_passive_ckpt_and_release()
+      return
+    }
+  }
   if wal_sz < HISTORY_WAL_PASSIVE_CKPT_BYTES {
     self.wal_ckpt_next_bytes = 0L
     self.wal_ckpt_skip_commits = 0
@@ -1982,7 +2132,7 @@ fn history_verify_integrity_inner(
           rec.total_entries < 0L ||
           (rec.trust_level != 0 && rec.trust_level != 1) ||
           rec.commit_gen < 0L || rec.commit_gen > meta.commit_gen ||
-          rec.prefix_crc < 0L || rec.prefix_crc > 0xFFFFFFFFL ||
+          rec.prefix_crc < 0L || ((!rec.is_zst || rec.status != 1) && rec.prefix_crc > 0xFFFFFFFFL) ||
           rec.tail_crc < 0L || rec.tail_crc > 0xFFFFFFFFL ||
           rec.head_crc < 0L || (!rec.is_zst && rec.head_crc > 0xFFFFFFFFL) ||
           decode_read_state(rec.end_read_state).is_err() {
@@ -2086,7 +2236,8 @@ fn history_verify_integrity_inner(
       if p_bad { return false }
       let g = match read_strict_trigram_col(cur, 0) { Some(v) => v; None => { p_bad = true; return false } }
       let ch = match cur.strict_i64(1) { Some(v) => v; None => { p_bad = true; return false } }
-      if ch < 0L || ch > meta.sealed_max_chunk {
+      let allow_p_ch = ch >= 0L && (ch <= meta.sealed_max_chunk || (meta.sealing_chunk == meta.sealed_max_chunk + 1L && ch == meta.sealing_chunk))
+      if !allow_p_ch {
         p_bad = true
         return false
       }
@@ -2136,7 +2287,8 @@ fn history_verify_integrity_inner(
       let g = match read_strict_trigram_col(cur, 0) { Some(v) => v; None => { ap_bad = true; return false } }
       let bid = match cur.strict_i64(1) { Some(v) => v; None => { ap_bad = true; return false } }
       let ch = bid >> HISTORY_CHUNK_SHIFT
-      if bid < 1L || bid >= meta.next_bid || ch <= meta.sealed_max_chunk || ch > HISTORY_SIDECAR_MAX_CHUNK {
+      let allow_ap_ch = ch > meta.sealed_max_chunk || (meta.sealing_chunk >= 0L && meta.sealing_chunk == meta.sealed_max_chunk && ch == meta.sealing_chunk)
+      if bid < 1L || bid >= meta.next_bid || !allow_ap_ch || ch > HISTORY_SIDECAR_MAX_CHUNK {
         ap_bad = true
         return false
       }
@@ -3734,6 +3886,7 @@ pub fn HistorySidecarWriter::open(
         }
         let _ = unsafe { db.stop_on(word) }
       }
+      let init_wal = if is_real_file_path(path) { history_sidecar_wal_bytes(path) } else { 0L }
       Ok(HistorySidecarWriter::{
         core: HistorySidecarCore::{
           db,
@@ -3750,6 +3903,10 @@ pub fn HistorySidecarWriter::open(
           verified_meta: None,
           wal_ckpt_next_bytes: 0L,
           wal_ckpt_skip_commits: 0,
+          peak_wal_bytes: 0L,
+          initial_wal_bytes: if init_wal > 0L { init_wal } else { 0L },
+          initial_wal_captured: is_real_file_path(path) && init_wal >= 0L,
+          has_written: false,
           parser_tag: HISTORY_PARSER_TAG,
           format_version,
           immutable_cold: false,
@@ -3804,6 +3961,19 @@ pub fn HistorySidecarWriter::set_synchronous_normal(self : HistorySidecarWriter)
   }
 }
 
+pub fn HistorySidecarWriter::reset_peak_wal_bytes(self : HistorySidecarWriter) -> Unit {
+  self.core.peak_wal_bytes = 0L
+  self.core.has_written = false
+}
+
+pub fn HistorySidecarWriter::peak_wal_bytes(self : HistorySidecarWriter) -> Int64 {
+  self.core.peak_wal_bytes
+}
+
+pub fn HistorySidecarWriter::initial_wal_bytes(self : HistorySidecarWriter) -> Int64 {
+  self.core.initial_wal_bytes
+}
+
 pub fn HistorySidecarWriter::is_sync_off(self : HistorySidecarWriter) -> Bool {
   self.sync_off
 }
@@ -3814,6 +3984,22 @@ pub fn HistorySidecarWriter::used_sync_off(self : HistorySidecarWriter) -> Bool 
 
 pub fn HistorySidecarWriter::has_in_session_staged(self : HistorySidecarWriter) -> Bool {
   self.in_session_staged_fids.length() > 0
+}
+
+pub fn HistorySidecarWriter::has_any_staged_rows(self : HistorySidecarWriter) -> Result[Bool, String] {
+  if self.in_session_staged_fids.length() > 0 {
+    return Ok(true)
+  }
+  self.core.check_usable()?;
+  let mut found = false
+  match self.core.db.each_row_args(
+    "SELECT 1 FROM files WHERE status = 1 LIMIT 1",
+    [],
+    fn(_cur : sql_db::RowCursor) -> Unit { found = true },
+  ) {
+    Ok(_) => Ok(found)
+    Err(e) => Err(if history_is_interrupt_err(e) { "cancelled" } else { e.message })
+  }
 }
 
 pub fn HistorySidecarWriter::committed_wal_bytes(self : HistorySidecarWriter) -> Int64 {
@@ -3883,18 +4069,37 @@ fn HistorySidecarWriter::record_verified_trusted_commit(
   self.core.record_verified_trusted_commit(record_mode3=record_mode3)
 }
 
-pub fn HistorySidecarWriter::wal_checkpoint_truncate_checked(self : HistorySidecarWriter) -> Result[Unit, String] {
+pub fn HistorySidecarWriter::wal_checkpoint_truncate_checked(
+  self : HistorySidecarWriter,
+  is_cancelled~ : Option[() -> Bool] = None,
+  nonblocking~ : Bool = false,
+) -> Result[Unit, String] {
   self.core.check_usable()?;
   if self.core.db.stop_said() {
     self.core.db.release_memory()
     return Err("cancelled")
+  }
+  match is_cancelled {
+    Some(cf) if cf() => {
+      self.core.db.release_memory()
+      return Err("cancelled")
+    }
+    _ => ()
   }
   let fid = if is_real_file_path(self.core.db_path) { self.core.file_id } else { "" }
   let res = history_with_commit_gate(fid, fn() -> Result[Unit, String] {
     if self.core.db.stop_said() {
       return Err("cancelled")
     }
-    let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
+    match is_cancelled {
+      Some(cf) if cf() => return Err("cancelled")
+      _ => ()
+    }
+    let (rc, log, ckpt) = if nonblocking {
+      self.core.db.wal_checkpoint_truncate_nowait()
+    } else {
+      self.core.db.wal_checkpoint_truncate()
+    }
     if rc == 9 || self.core.db.stop_said() {
       return Err("cancelled")
     }
@@ -3920,7 +4125,53 @@ pub fn HistorySidecarWriter::wal_checkpoint_truncate_checked(self : HistorySidec
   res
 }
 
+fn is_resumable_stage_pause(e : String) -> Bool {
+  history_is_interrupt_msg(e) || e == "deadline_exceeded" || e == "seal_checkpoint_busy"
+}
+
+fn HistorySidecarCore::enforce_wal_hard_cap(self : HistorySidecarCore) -> Result[Unit, String] {
+  if self.closed || !is_real_file_path(self.db_path) {
+    return Ok(())
+  }
+  if self.db.stop_said() {
+    return Err("cancelled")
+  }
+  let pre_wal = history_wal_size_status(self.db_path)?
+  self.capture_initial_wal_val(pre_wal)
+  if self.has_written {
+    self.record_wal_val(pre_wal)
+  }
+  if pre_wal < HISTORY_WAL_PASSIVE_CKPT_BYTES {
+    return Ok(())
+  }
+  if pre_wal < HISTORY_WAL_HARD_CAP_PRECHECK_BYTES &&
+  self.wal_ckpt_next_bytes > 0L &&
+  pre_wal < self.wal_ckpt_next_bytes &&
+  self.wal_ckpt_skip_commits > 0 {
+    return Ok(())
+  }
+  self.run_passive_ckpt_and_release()
+  if self.db.stop_said() {
+    return Err("cancelled")
+  }
+  let post_wal = history_wal_size_status(self.db_path)?
+  if self.has_written || post_wal > pre_wal {
+    self.record_wal_val(post_wal)
+  }
+  if post_wal >= HISTORY_WAL_HARD_CAP_PRECHECK_BYTES {
+    return Err("seal_checkpoint_busy")
+  }
+  Ok(())
+}
+
+fn HistorySidecarWriter::enforce_wal_hard_cap_before_batch(self : HistorySidecarWriter) -> Result[Unit, String] {
+  self.core.enforce_wal_hard_cap()
+}
+
 fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, sealed_any : Bool) -> Result[Unit, String] {
+  if self.core.has_written {
+    self.core.record_wal_bytes()
+  }
   if sealed_any && self.sync_off {
     if self.core.db.stop_said() {
       self.core.db.release_memory()
@@ -3931,7 +4182,7 @@ fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, seal
       if self.core.db.stop_said() {
         return Err("cancelled")
       }
-      let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
+      let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate_nowait()
       if rc == 9 || self.core.db.stop_said() {
         return Err("cancelled")
       }
@@ -3950,6 +4201,18 @@ fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, seal
     })
     self.core.db.release_memory()
     return res
+  }
+  if self.sync_off {
+    if !self.core.db.stop_said() && is_real_file_path(self.core.db_path) {
+      let need_ckpt = match history_wal_size_status(self.core.db_path) {
+        Ok(sz) => sz >= HISTORY_WAL_PASSIVE_CKPT_BYTES
+        Err(_) => true
+      }
+      if need_ckpt {
+        self.core.run_passive_ckpt_and_release()
+      }
+    }
+    return Ok(())
   }
   if !self.sync_off {
     if self.core.db.stop_said() {
@@ -4058,6 +4321,14 @@ pub fn HistorySidecarWriter::write_seal(
   }
   if fast_only && (self.core.verified_dv < 0L || self.core.is_suspect()) {
     return Err("seal_verify_required")
+  }
+  if fast_only || skip_wal_ckpt || self.core.db.stop_said() {
+    match self.core.verified_meta {
+      Some(m) if m.sealing_chunk != -1L => return Err("seal_checkpoint_busy")
+      _ => ()
+    }
+  } else {
+    finish_pending_seal_if_any(self.core)?;
   }
   let need_sync_fsync = self.sync_off || self.used_sync_off || force_sync_fsync
   if need_sync_fsync {
@@ -4207,12 +4478,15 @@ fn HistorySidecarWriter::finalize_for_cold_immutable(
   self : HistorySidecarWriter,
   wall_ms~ : Int64 = 0L,
   force_sync_fsync~ : Bool = false,
+  is_cancelled~ : Option[() -> Bool] = None,
+  nonblocking_ckpt~ : Bool = false,
 ) -> Result[Bool, String] {
   let eff_sync = force_sync_fsync || self.sync_off || self.used_sync_off
+  finish_pending_seal_if_any(self.core, is_tx_cancelled=is_cancelled)?;
   if eff_sync {
     self.set_synchronous_normal()?;
   }
-  match self.wal_checkpoint_truncate_checked() {
+  match self.wal_checkpoint_truncate_checked(is_cancelled=is_cancelled, nonblocking=nonblocking_ckpt) {
     Ok(()) => ()
     Err("seal_checkpoint_busy") => return Ok(false)
     Err(e) => return Err(e)
@@ -4322,6 +4596,10 @@ pub fn HistorySidecarReader::open(
     verified_meta: None,
     wal_ckpt_next_bytes: 0L,
     wal_ckpt_skip_commits: 0,
+    peak_wal_bytes: 0L,
+    initial_wal_bytes: 0L,
+    initial_wal_captured: false,
+    has_written: false,
     parser_tag: HISTORY_PARSER_TAG,
     format_version,
     immutable_cold,
@@ -4607,6 +4885,18 @@ fn db_get_latest_staged_file_rec_by_path(db : sql_db::Db, path : String) -> Resu
     },
   ) {
     Ok(_) => if bad { Err("corrupt_file_row") } else { Ok(out) }
+    Err(e) => Err(e.message)
+  }
+}
+
+fn db_has_blocks_past_offset(db : sql_db::Db, fid : Int64, off : Int64) -> Result[Bool, String] {
+  let mut found = false
+  match db.each_row_args(
+    "SELECT 1 FROM blocks WHERE fid = ?1 AND byte_off + byte_len > ?2 LIMIT 1",
+    [sql_db::SqlArg::I64(fid), sql_db::SqlArg::I64(off)],
+    fn(_c : sql_db::RowCursor) -> Unit { found = true },
+  ) {
+    Ok(()) => Ok(found)
     Err(e) => Err(e.message)
   }
 }
@@ -5095,42 +5385,86 @@ fn sort_i64_in_place(a : Array[Int64]) -> Unit {
   }
 }
 
-/// Directly seals a single chunk from already-sorted packed `(gram << 9) | loc` keys into `postings`,
-/// without touching `active_postings` or querying `blocks`.
-fn seal_chunk_from_sorted_keys_tx(
-  tx : sql_db::Db,
+fn sort_i64_in_place_cancel(
+  a : Array[Int64],
+  db : sql_db::Db,
+  is_tx_cancelled : Option[() -> Bool],
+) -> Result[Unit, TxAbort] {
+  let n = a.length()
+  if n <= 1 { return Ok(()) }
+  let poll_cancel = fn(step : Int) -> Bool {
+    if (step & 255) != 0 { return false }
+    if db.stop_said() { return true }
+    match is_tx_cancelled { Some(cf) => cf(); None => false }
+  }
+  let sift_down = fn(start : Int, count : Int) -> Unit {
+    let mut root = start
+    while root * 2 + 1 < count {
+      let child = root * 2 + 1
+      let mut swap = root
+      if a[swap] < a[child] { swap = child }
+      if child + 1 < count && a[swap] < a[child + 1] { swap = child + 1 }
+      if swap == root { return }
+      let tmp = a[root]
+      a[root] = a[swap]
+      a[swap] = tmp
+      root = swap
+    }
+  }
+  let mut steps = 0
+  let mut start = (n - 2) / 2
+  while start >= 0 {
+    if poll_cancel(steps) { return Err(TxAbort::Err("cancelled")) }
+    steps = steps + 1
+    sift_down(start, n)
+    if start == 0 { break }
+    start = start - 1
+  }
+  let mut end = n - 1
+  while end > 0 {
+    if poll_cancel(steps) { return Err(TxAbort::Err("cancelled")) }
+    steps = steps + 1
+    let tmp = a[end]
+    a[end] = a[0]
+    a[0] = tmp
+    sift_down(0, end)
+    end = end - 1
+  }
+  Ok(())
+}
+
+/// Encodes already-sorted packed `(gram << 9) | loc` keys into `(gram, blob, crc)` tuples
+/// strictly ascending by `gram` for Phase 1 multi-sub-tx chunk sealing.
+fn build_sorted_chunk_postings_from_keys(
   chunk : Int64,
   keys : Array[Int64],
-  p_cnt_in : Int64,
-  p_xor_in : Int64,
-) -> Result[(Int64, Int64), TxAbort] {
+  db : sql_db::Db,
+  is_tx_cancelled : Option[() -> Bool],
+) -> Result[Array[(Int, Bytes, Int64)], TxAbort] {
+  let out : Array[(Int, Bytes, Int64)] = []
   if keys.length() == 0 {
-    return Ok((p_cnt_in, p_xor_in))
+    return Ok(out)
   }
-  let mut p_cnt = p_cnt_in
-  let mut p_xor = p_xor_in
   let cur_locs : Array[Int] = []
-  let p_rows : Array[PostingWriteRow] = []
   let mut cur_gram = -1
   let mut prev_loc = -1
-  let emit = fn() -> Result[Unit, TxAbort] {
-    if cur_locs.length() == 0 { return Ok(()) }
+  let emit = fn() -> Unit {
+    if cur_locs.length() == 0 { return }
     let (blob, crc) = history_posting_encode(cur_gram, chunk, cur_locs)
-    p_rows.push(PostingWriteRow::{ gram: cur_gram.to_int64(), chunk, data: blob })
-    p_cnt = p_cnt + 1L
-    p_xor = p_xor ^ posting_row_hash64(cur_gram, chunk, crc)
+    out.push((cur_gram, blob, crc))
     cur_locs.clear()
     prev_loc = -1
-    if p_rows.length() >= 64 {
-      flush_posting_writes(tx, p_rows, false, is_active=false)?;
-    }
-    Ok(())
   }
-  for k in keys {
+  for i in 0..<keys.length() {
+    if (i & 255) == 0 {
+      if db.stop_said() { return Err(TxAbort::Err("cancelled")) }
+      match is_tx_cancelled { Some(cf) if cf() => return Err(TxAbort::Err("cancelled")); _ => () }
+    }
+    let k = keys[i]
     let g = (k >> HISTORY_CHUNK_SHIFT).to_int()
     let loc = (k & HISTORY_CHUNK_MASK).to_int()
     if g != cur_gram {
-      emit()?;
+      emit()
       cur_gram = g
     }
     if loc != prev_loc {
@@ -5138,37 +5472,44 @@ fn seal_chunk_from_sorted_keys_tx(
       prev_loc = loc
     }
   }
-  emit()?;
-  if p_rows.length() > 0 {
-    flush_posting_writes(tx, p_rows, false, is_active=false)?;
-  }
-  Ok((p_cnt, p_xor))
+  emit()
+  Ok(out)
 }
 
-/// Seals a bridge chunk whose older bids `[chunk_min_bid, batch_start_bid - 1]` live in on-disk
-/// `active_postings` and whose newer bids live in already-sorted `mem_keys` (`(gram << 9) | loc`).
-/// Only the older on-disk rows are scanned, filtered by `live_bids`, and deleted from `active_postings`.
-fn seal_bridge_chunk_tx(
-  tx : sql_db::Db,
+/// Pure-read merge of on-disk `active_postings` (`[chunk_min_bid, disk_max_bid]`, filtered by
+/// `live_bids`) with already-sorted `mem_keys` (`(gram << 9) | loc`) into `(gram, blob, crc)` tuples.
+fn build_bridge_chunk_postings_read(
+  db : sql_db::Db,
   chunk : Int64,
   chunk_min_bid : Int64,
   disk_max_bid : Int64,
   mem_keys : Array[Int64],
-  p_cnt_in : Int64,
-  p_xor_in : Int64,
-  ap_cnt_in : Int64,
-  ap_xor_in : Int64,
-) -> Result[(Int64, Int64, Int64, Int64), TxAbort] {
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+) -> Result[Array[(Int, Bytes, Int64)], TxAbort] {
+  let poll_cancel = fn(step : Int) -> Bool {
+    if (step & 63) != 0 { return false }
+    if db.stop_said() { return true }
+    match is_tx_cancelled { Some(cf) => cf(); None => false }
+  }
   let live_bids : Map[Int64, Bool] = Map::new()
   let mut live_err : Option[TxAbort] = None
-  match tx.each_row_args(
+  let mut live_steps = 0
+  match db.each_row_args_while(
     "SELECT bid FROM blocks WHERE bid >= ?1 AND bid <= ?2",
     [sql_db::SqlArg::I64(chunk_min_bid), sql_db::SqlArg::I64(disk_max_bid)],
-    fn(cur : sql_db::RowCursor) -> Unit {
-      if live_err.is_some() { return }
+    fn(cur : sql_db::RowCursor) -> Bool {
+      if live_err.is_some() { return false }
+      if poll_cancel(live_steps) { live_err = Some(TxAbort::Err("cancelled")); return false }
+      live_steps = live_steps + 1
       match cur.strict_i64(0) {
-        Some(bid) if bid >= chunk_min_bid && bid <= disk_max_bid => live_bids.set(bid, true)
-        _ => live_err = Some(TxAbort::Rebuild("corrupt_block_row"))
+        Some(bid) if bid >= chunk_min_bid && bid <= disk_max_bid => {
+          live_bids.set(bid, true)
+          true
+        }
+        _ => {
+          live_err = Some(TxAbort::Rebuild("corrupt_block_row"))
+          false
+        }
       }
     },
   ) {
@@ -5176,13 +5517,9 @@ fn seal_bridge_chunk_tx(
     Err(e) => return Err(TxAbort::Err(e.message))
   }
   match live_err { Some(e) => return Err(e); None => () }
-  let mut p_cnt = p_cnt_in
-  let mut p_xor = p_xor_in
-  let mut moved_cnt = 0L
-  let mut moved_xor = 0L
+  let out : Array[(Int, Bytes, Int64)] = []
   let mut cur_gram = -1
   let cur_locs : Array[Int] = []
-  let p_rows : Array[PostingWriteRow] = []
   let mut mem_i = 0
   let mem_n = mem_keys.length()
   let mut seal_err : Option[TxAbort] = None
@@ -5192,16 +5529,8 @@ fn seal_bridge_chunk_tx(
       return
     }
     let (blob, crc) = history_posting_encode(cur_gram, chunk, cur_locs)
-    p_rows.push(PostingWriteRow::{ gram: cur_gram.to_int64(), chunk, data: blob })
-    p_cnt = p_cnt + 1L
-    p_xor = p_xor ^ posting_row_hash64(cur_gram, chunk, crc)
+    out.push((cur_gram, blob, crc))
     cur_locs.clear()
-    if p_rows.length() >= 64 {
-      match flush_posting_writes(tx, p_rows, false, is_active=false) {
-        Ok(_) => ()
-        Err(e) => seal_err = Some(e)
-      }
-    }
   }
   let flush_mem_before_or_eq = fn(limit_gram : Int, include_eq : Bool) -> Unit {
     while !seal_err.is_some() && mem_i < mem_n {
@@ -5240,25 +5569,26 @@ fn seal_bridge_chunk_tx(
     emit_group()
     disk_gram = -1
   }
-  match tx.each_row_args(
+  let mut bridge_steps = 0
+  match db.each_row_args_while(
     "SELECT gram, bid FROM active_postings WHERE bid <= ?1 ORDER BY gram ASC, bid ASC",
     [sql_db::SqlArg::I64(disk_max_bid)],
-    fn(cur : sql_db::RowCursor) -> Unit {
-      if seal_err.is_some() { return }
+    fn(cur : sql_db::RowCursor) -> Bool {
+      if seal_err.is_some() { return false }
+      if poll_cancel(bridge_steps) { seal_err = Some(TxAbort::Err("cancelled")); return false }
+      bridge_steps = bridge_steps + 1
       let g = match read_strict_trigram_col(cur, 0) {
         Some(v) => v
-        None => { seal_err = Some(TxAbort::Rebuild("corrupt_active_posting")); return }
+        None => { seal_err = Some(TxAbort::Rebuild("corrupt_active_posting")); return false }
       }
       let bid = match cur.strict_i64(1) {
         Some(v) if v >= 1L && v <= disk_max_bid => v
-        _ => { seal_err = Some(TxAbort::Rebuild("corrupt_active_posting")); return }
+        _ => { seal_err = Some(TxAbort::Rebuild("corrupt_active_posting")); return false }
       }
       if (bid >> HISTORY_CHUNK_SHIFT) != chunk {
         seal_err = Some(TxAbort::Rebuild("seal_chunk_out_of_range"))
-        return
+        return false
       }
-      moved_cnt = moved_cnt + 1L
-      moved_xor = moved_xor ^ history_active_posting_hash64(g, bid)
       if g != disk_gram {
         flush_disk_gram()
         flush_mem_before_or_eq(g, false)
@@ -5276,6 +5606,7 @@ fn seal_bridge_chunk_tx(
         }
         cur_locs.push(loc)
       }
+      !seal_err.is_some()
     },
   ) {
     Ok(_) => ()
@@ -5283,6 +5614,7 @@ fn seal_bridge_chunk_tx(
   }
   flush_disk_gram()
   while !seal_err.is_some() && mem_i < mem_n {
+    if poll_cancel(mem_i) { seal_err = Some(TxAbort::Err("cancelled")); break }
     let k = mem_keys[mem_i]
     let mg = (k >> HISTORY_CHUNK_SHIFT).to_int()
     if mg != cur_gram {
@@ -5296,140 +5628,567 @@ fn seal_bridge_chunk_tx(
     mem_i = mem_i + 1
   }
   emit_group()
-  match seal_err { Some(e) => return Err(e); None => () }
-  if p_rows.length() > 0 {
-    flush_posting_writes(tx, p_rows, false, is_active=false)?;
-  }
-  let mut deleted = 0L
-  match tx.run_args("DELETE FROM active_postings WHERE bid <= ?1", [sql_db::SqlArg::I64(disk_max_bid)]) {
-    Ok(n) => deleted = n.to_int64()
-    Err(e) => return Err(TxAbort::Err(e.message))
-  }
-  if deleted != moved_cnt {
-    return Err(TxAbort::Rebuild("seal_delete_mismatch"))
-  }
-  let ap_cnt = ap_cnt_in - moved_cnt
-  let ap_xor = ap_xor_in ^ moved_xor
-  if ap_cnt < 0L {
-    return Err(TxAbort::Rebuild("seal_count_underflow"))
-  }
-  Ok((p_cnt, p_xor, ap_cnt, ap_xor))
+  match seal_err { Some(e) => Err(e); None => Ok(out) }
 }
 
-fn seal_history_chunks_tx(
-  tx : sql_db::Db,
-  old_sealed : Int64,
-  new_sealed : Int64,
-  p_cnt_in : Int64,
-  p_xor_in : Int64,
-  ap_cnt_in : Int64,
-  ap_xor_in : Int64,
-) -> Result[(Int64, Int64, Int64, Int64), TxAbort] {
-  if new_sealed <= old_sealed {
-    return Ok((p_cnt_in, p_xor_in, ap_cnt_in, ap_xor_in))
-  }
-  let raw_min = (old_sealed + 1L) << HISTORY_CHUNK_SHIFT
-  let min_seal_bid = if raw_min < 1L { 1L } else { raw_min }
-  let max_seal_bid = ((new_sealed + 1L) << HISTORY_CHUNK_SHIFT) - 1L
-  // Load surviving block IDs in the sealed range so tombstoned `bid`s from rebuilt/deleted files never enter `postings`.
-  let live_bids : Map[Int64, Bool] = Map::new()
-  let mut live_err : Option[TxAbort] = None
-  match tx.each_row_args(
-    "SELECT bid FROM blocks WHERE bid >= ?1 AND bid <= ?2",
-    [sql_db::SqlArg::I64(min_seal_bid), sql_db::SqlArg::I64(max_seal_bid)],
-    fn(cur : sql_db::RowCursor) -> Unit {
-      if live_err.is_some() { return }
-      match cur.strict_i64(0) {
-        Some(bid) if bid >= min_seal_bid && bid <= max_seal_bid => live_bids.set(bid, true)
-        _ => live_err = Some(TxAbort::Rebuild("corrupt_block_row"))
-      }
-    },
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(TxAbort::Err(e.message))
-  }
-  match live_err { Some(e) => return Err(e); None => () }
-  let mut p_cnt = p_cnt_in
-  let mut p_xor = p_xor_in
-  let mut moved_cnt = 0L
-  let mut moved_xor = 0L
-  let mut cur_gram = -1
-  let mut cur_chunk = -1L
-  let cur_locs : Array[Int] = []
-  let p_rows : Array[PostingWriteRow] = []
-  let mut seal_err : Option[TxAbort] = None
+let HISTORY_DRAIN_AP_MAX_ROWS : Int = 32768
 
-  let emit_group = fn() -> Unit {
-    if seal_err.is_some() || cur_locs.length() == 0 {
-      return
-    }
-    let (blob, crc) = history_posting_encode(cur_gram, cur_chunk, cur_locs)
-    p_rows.push(PostingWriteRow::{ gram: cur_gram.to_int64(), chunk: cur_chunk, data: blob })
-    p_cnt = p_cnt + 1L
-    p_xor = p_xor ^ posting_row_hash64(cur_gram, cur_chunk, crc)
-    cur_locs.clear()
-    if p_rows.length() >= 64 {
-      match flush_posting_writes(tx, p_rows, false, is_active=false) {
-        Ok(_) => ()
-        Err(e) => seal_err = Some(e)
+/// Phase 1: writes sorted `(gram, blob, crc)` rows for `chunk == sealed_max_chunk + 1L` in
+/// sub-transactions of `<= HISTORY_MAX_UNIQUE_GRAMS_PER_TX` (2,048) sorted grams each.
+/// Sets `meta.sealing_chunk = chunk` on slice 0 and maintains exact `postings_count`/`postings_xor`.
+fn seal_chunk_phase1_write_postings(
+  core : HistorySidecarCore,
+  chunk : Int64,
+  rows : Array[(Int, Bytes, Int64)],
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[Unit, String] {
+  let n = rows.length()
+  if n == 0 {
+    return Ok(())
+  }
+  let mut pos = 0
+  while pos < n {
+    let mut end = pos + HISTORY_MAX_UNIQUE_GRAMS_PER_TX
+    if end > n { end = n }
+    let is_slice0 = pos == 0
+    let mut attempt = 0
+    let mut done = false
+    while attempt < 2 && !done {
+      if core.db.stop_said() { return Err("cancelled") }
+      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+      core.check_usable()?;
+      core.enforce_wal_hard_cap()?;
+      let tx_res = core.write_tx_err(
+        fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+            Ok(m) => m
+            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+            Err(r) => return Err(TxAbort::Rebuild(r))
+          }
+          check_tx_verified_state(tx, core, cur_meta)?;
+          let expected_sealing = if is_slice0 { -1L } else { chunk }
+          if cur_meta.sealed_max_chunk != chunk - 1L || cur_meta.sealing_chunk != expected_sealing {
+            return Err(TxAbort::Conflict("seal_phase_changed"))
+          }
+          match core.ensure_seal_unlinked() { Ok(()) => (); Err(e) => return Err(TxAbort::Err(e)) }
+          let p_rows : Array[PostingWriteRow] = []
+          let mut d_cnt = 0L
+          let mut d_xor = 0L
+          for i in pos..<end {
+            if ((i - pos) & 63) == 0 {
+              if core.db.stop_said() { return Err(TxAbort::Err("cancelled")) }
+              match is_tx_cancelled { Some(cf) if cf() => return Err(TxAbort::Err("cancelled")); _ => () }
+            }
+            let (g, blob, crc) = rows[i]
+            p_rows.push(PostingWriteRow::{ gram: g.to_int64(), chunk, data: blob })
+            d_cnt = d_cnt + 1L
+            d_xor = d_xor ^ posting_row_hash64(g, chunk, crc)
+            if p_rows.length() >= 64 {
+              flush_posting_writes(tx, p_rows, false, is_active=false)?;
+            }
+          }
+          if p_rows.length() > 0 {
+            flush_posting_writes(tx, p_rows, false, is_active=false)?;
+          }
+          let next_meta = HistorySidecarMeta::{
+            ..cur_meta,
+            parser_tag: HISTORY_PARSER_TAG,
+            commit_gen: cur_meta.commit_gen + 1L,
+            sealing_chunk: chunk,
+            postings_count: cur_meta.postings_count + d_cnt,
+            postings_xor: cur_meta.postings_xor ^ d_xor,
+          }
+          match write_history_meta_all(tx, next_meta) {
+            Ok(()) => {
+              let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+              let tc = tx.total_changes()
+              let crc = compute_history_meta_crc(next_meta).to_string()
+              enter_commit()
+              Ok((dv, tc, crc, next_meta))
+            }
+            Err(e) => Err(TxAbort::Err(e)),
+          }
+        },
+        history_tx_abort_sql,
+        fn(v : (Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+          let (pdv, ptc, pcrc, pmeta) = v
+          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
+          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+        },
+      )
+      match tx_res {
+        Ok(_) => done = true
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
+          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
+            true => attempt = attempt + 1
+            false => return Err("sidecar_corrupt")
+          }
+        }
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
+        Err(TxAbort::Err(e)) => return Err(e)
       }
     }
+    if !done { return Err("conflict:dv_changed") }
+    pos = end
   }
+  Ok(())
+}
 
-  match tx.each_row_args(
-    "SELECT gram, bid FROM active_postings WHERE bid <= ?1 ORDER BY gram ASC, bid ASC",
-    [sql_db::SqlArg::I64(max_seal_bid)],
-    fn(cur : sql_db::RowCursor) -> Unit {
-      if seal_err.is_some() { return }
-      let g = match read_strict_trigram_col(cur, 0) {
-        Some(v) => v
-        None => { seal_err = Some(TxAbort::Rebuild("corrupt_active_posting")); return }
+/// Phase 3: drains residual `active_postings` for an already-flipped chunk `chunk == sealed_max_chunk`
+/// in sub-transactions bounded by BOTH `<= 32,768` rows AND `<= 2,048` unique grams (breaking at gram
+/// boundaries), clearing `meta.sealing_chunk = -1L` when the last row is deleted.
+fn drain_sealed_active_postings_multi_tx(
+  core : HistorySidecarCore,
+  chunk : Int64,
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[Unit, String] {
+  let max_bid = ((chunk + 1L) << HISTORY_CHUNK_SHIFT) - 1L
+  let mut cleared = false
+  while !cleared {
+    let mut attempt = 0
+    let mut step_ok = false
+    while attempt < 2 && !step_ok {
+      if core.db.stop_said() { return Err("cancelled") }
+      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+      core.check_usable()?;
+      core.enforce_wal_hard_cap()?;
+      let tx_res = core.write_tx_err(
+        fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Bool, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+            Ok(m) => m
+            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+            Err(r) => return Err(TxAbort::Rebuild(r))
+          }
+          check_tx_verified_state(tx, core, cur_meta)?;
+          if cur_meta.sealing_chunk == -1L {
+            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            return Ok((true, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string(), cur_meta))
+          }
+          if cur_meta.sealing_chunk != chunk || cur_meta.sealed_max_chunk != chunk {
+            return Err(TxAbort::Conflict("seal_phase_changed"))
+          }
+          match core.ensure_seal_unlinked() { Ok(()) => (); Err(e) => return Err(TxAbort::Err(e)) }
+          let fetched : Array[(Int, Int64)] = []
+          let mut ferr : Option[TxAbort] = None
+          let mut fsteps = 0
+          match tx.each_row_args_while(
+            "SELECT gram, bid FROM active_postings WHERE bid <= ?1 ORDER BY gram ASC, bid ASC LIMIT ?2",
+            [sql_db::SqlArg::I64(max_bid), sql_db::SqlArg::I64((HISTORY_DRAIN_AP_MAX_ROWS + 1).to_int64())],
+            fn(cur : sql_db::RowCursor) -> Bool {
+              if ferr.is_some() { return false }
+              if (fsteps & 63) == 0 {
+                if core.db.stop_said() { ferr = Some(TxAbort::Err("cancelled")); return false }
+                match is_tx_cancelled { Some(cf) if cf() => { ferr = Some(TxAbort::Err("cancelled")); return false }; _ => () }
+              }
+              fsteps = fsteps + 1
+              let g = match read_strict_trigram_col(cur, 0) {
+                Some(v) => v
+                None => { ferr = Some(TxAbort::Rebuild("corrupt_active_posting")); return false }
+              }
+              let bid = match cur.strict_i64(1) {
+                Some(v) if v >= 1L && v <= max_bid => v
+                _ => { ferr = Some(TxAbort::Rebuild("corrupt_active_posting")); return false }
+              }
+              if (bid >> HISTORY_CHUNK_SHIFT) != chunk {
+                ferr = Some(TxAbort::Rebuild("seal_chunk_out_of_range"))
+                return false
+              }
+              fetched.push((g, bid))
+              true
+            },
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(TxAbort::Err(e.message))
+          }
+          match ferr { Some(e) => return Err(e); None => () }
+          if fetched.length() == 0 {
+            let next_meta = HistorySidecarMeta::{
+              ..cur_meta,
+              commit_gen: cur_meta.commit_gen + 1L,
+              sealing_chunk: -1L,
+            }
+            match write_history_meta_all(tx, next_meta) {
+              Ok(()) => {
+                let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+                let tc = tx.total_changes()
+                let crc = compute_history_meta_crc(next_meta).to_string()
+                enter_commit()
+                return Ok((true, dv, tc, crc, next_meta))
+              }
+              Err(e) => return Err(TxAbort::Err(e)),
+            }
+          }
+          let cap_hit = fetched.length() > HISTORY_DRAIN_AP_MAX_ROWS
+          let mut end_idx = if cap_hit { HISTORY_DRAIN_AP_MAX_ROWS } else { fetched.length() }
+          let mut has_more = cap_hit
+          let mut uniq = 0
+          let mut prev_g = -1
+          for i in 0..<end_idx {
+            let g = fetched[i].0
+            if g != prev_g {
+              if uniq >= HISTORY_MAX_UNIQUE_GRAMS_PER_TX {
+                end_idx = i
+                has_more = true
+                break
+              }
+              prev_g = g
+              uniq = uniq + 1
+            }
+          }
+          if cap_hit && end_idx == HISTORY_DRAIN_AP_MAX_ROWS {
+            let split_g = fetched[HISTORY_DRAIN_AP_MAX_ROWS].0
+            while end_idx > 0 && fetched[end_idx - 1].0 == split_g {
+              end_idx = end_idx - 1
+            }
+          }
+          if end_idx == 0 {
+            return Err(TxAbort::Rebuild("seal_drain_stuck"))
+          }
+          let mut del_cnt = 0L
+          let mut del_xor = 0L
+          for i in 0..<end_idx {
+            let (g, bid) = fetched[i]
+            del_cnt = del_cnt + 1L
+            del_xor = del_xor ^ history_active_posting_hash64(g, bid)
+          }
+          let del_res = if !has_more {
+            tx.run_args("DELETE FROM active_postings WHERE bid <= ?1", [sql_db::SqlArg::I64(max_bid)])
+          } else {
+            tx.run_args(
+              "DELETE FROM active_postings WHERE bid <= ?1 AND gram >= ?2 AND gram <= ?3",
+              [
+                sql_db::SqlArg::I64(max_bid),
+                sql_db::SqlArg::I64(fetched[0].0.to_int64()),
+                sql_db::SqlArg::I64(fetched[end_idx - 1].0.to_int64()),
+              ],
+            )
+          }
+          let deleted = match del_res {
+            Ok(n) => n.to_int64()
+            Err(e) => return Err(TxAbort::Err(e.message))
+          }
+          if deleted != del_cnt {
+            return Err(TxAbort::Rebuild("seal_delete_mismatch"))
+          }
+          let ap_cnt = cur_meta.active_postings_count - del_cnt
+          if ap_cnt < 0L {
+            return Err(TxAbort::Rebuild("seal_count_underflow"))
+          }
+          let next_meta = HistorySidecarMeta::{
+            ..cur_meta,
+            commit_gen: cur_meta.commit_gen + 1L,
+            sealing_chunk: if has_more { chunk } else { -1L },
+            active_postings_count: ap_cnt,
+            active_postings_xor: cur_meta.active_postings_xor ^ del_xor,
+          }
+          match write_history_meta_all(tx, next_meta) {
+            Ok(()) => {
+              let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+              let tc = tx.total_changes()
+              let crc = compute_history_meta_crc(next_meta).to_string()
+              enter_commit()
+              Ok((!has_more, dv, tc, crc, next_meta))
+            }
+            Err(e) => Err(TxAbort::Err(e)),
+          }
+        },
+        history_tx_abort_sql,
+        fn(v : (Bool, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+          let (_, pdv, ptc, pcrc, pmeta) = v
+          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
+          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+        },
+      )
+      match tx_res {
+        Ok((done_now, _, _, _, _)) => {
+          cleared = done_now
+          step_ok = true
+        }
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
+          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
+            true => attempt = attempt + 1
+            false => return Err("sidecar_corrupt")
+          }
+        }
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
+        Err(TxAbort::Err(e)) => return Err(e)
       }
-      let bid = match cur.strict_i64(1) {
-        Some(v) if v >= 1L && v <= max_seal_bid => v
-        _ => { seal_err = Some(TxAbort::Rebuild("corrupt_active_posting")); return }
+    }
+    if !step_ok { return Err("conflict:dv_changed") }
+  }
+  Ok(())
+}
+
+/// Rolls back an interrupted Phase 1 (`sealing_chunk == sealed_max_chunk + 1L`) by deleting partial
+/// `postings WHERE chunk = chunk` rows in bounded `<= 2,048`-row sub-transactions and clearing `sealing_chunk`.
+fn rollback_pending_phase1_multi_tx(
+  core : HistorySidecarCore,
+  chunk : Int64,
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[Unit, String] {
+  let mut cleared = false
+  while !cleared {
+    let mut attempt = 0
+    let mut step_ok = false
+    while attempt < 2 && !step_ok {
+      if core.db.stop_said() { return Err("cancelled") }
+      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+      core.check_usable()?;
+      core.enforce_wal_hard_cap()?;
+      let tx_res = core.write_tx_err(
+        fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Bool, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+            Ok(m) => m
+            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+            Err(r) => return Err(TxAbort::Rebuild(r))
+          }
+          check_tx_verified_state(tx, core, cur_meta)?;
+          if cur_meta.sealing_chunk == -1L {
+            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            return Ok((true, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string(), cur_meta))
+          }
+          if cur_meta.sealing_chunk != chunk || cur_meta.sealed_max_chunk != chunk - 1L {
+            return Err(TxAbort::Conflict("seal_phase_changed"))
+          }
+          match core.ensure_seal_unlinked() { Ok(()) => (); Err(e) => return Err(TxAbort::Err(e)) }
+          let fetched : Array[(Int, Int64)] = []
+          let mut ferr : Option[TxAbort] = None
+          match tx.each_row_args_while(
+            "SELECT gram, data FROM postings WHERE chunk = ?1 LIMIT ?2",
+            [sql_db::SqlArg::I64(chunk), sql_db::SqlArg::I64((HISTORY_MAX_UNIQUE_GRAMS_PER_TX + 1).to_int64())],
+            fn(cur : sql_db::RowCursor) -> Bool {
+              if ferr.is_some() { return false }
+              let g = match read_strict_trigram_col(cur, 0) {
+                Some(v) => v
+                None => { ferr = Some(TxAbort::Rebuild("corrupt_postings")); return false }
+              }
+              match history_posting_verify_full(g, chunk, cur.blob(1)) {
+                Ok(crc) => {
+                  fetched.push((g, crc))
+                  true
+                }
+                Err(_) => {
+                  ferr = Some(TxAbort::Rebuild("corrupt_postings"))
+                  false
+                }
+              }
+            },
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(TxAbort::Err(e.message))
+          }
+          match ferr { Some(e) => return Err(e); None => () }
+          let has_more = fetched.length() > HISTORY_MAX_UNIQUE_GRAMS_PER_TX
+          let end_idx = if has_more { HISTORY_MAX_UNIQUE_GRAMS_PER_TX } else { fetched.length() }
+          let mut d_cnt = 0L
+          let mut d_xor = 0L
+          for i in 0..<end_idx {
+            let (g, crc) = fetched[i]
+            match tx.run_args(
+              "DELETE FROM postings WHERE gram = ?1 AND chunk = ?2",
+              [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(chunk)],
+            ) {
+              Ok(1) => ()
+              Ok(_) => return Err(TxAbort::Rebuild("seal_rollback_mismatch"))
+              Err(e) => return Err(TxAbort::Err(e.message))
+            }
+            d_cnt = d_cnt + 1L
+            d_xor = d_xor ^ posting_row_hash64(g, chunk, crc)
+          }
+          let p_cnt = cur_meta.postings_count - d_cnt
+          if p_cnt < 0L {
+            return Err(TxAbort::Rebuild("seal_count_underflow"))
+          }
+          let next_meta = HistorySidecarMeta::{
+            ..cur_meta,
+            commit_gen: cur_meta.commit_gen + 1L,
+            sealing_chunk: if has_more { chunk } else { -1L },
+            postings_count: p_cnt,
+            postings_xor: cur_meta.postings_xor ^ d_xor,
+          }
+          match write_history_meta_all(tx, next_meta) {
+            Ok(()) => {
+              let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+              let tc = tx.total_changes()
+              let crc = compute_history_meta_crc(next_meta).to_string()
+              enter_commit()
+              Ok((!has_more, dv, tc, crc, next_meta))
+            }
+            Err(e) => Err(TxAbort::Err(e)),
+          }
+        },
+        history_tx_abort_sql,
+        fn(v : (Bool, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+          let (_, pdv, ptc, pcrc, pmeta) = v
+          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
+          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+        },
+      )
+      match tx_res {
+        Ok((done_now, _, _, _, _)) => {
+          cleared = done_now
+          step_ok = true
+        }
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
+          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
+            true => attempt = attempt + 1
+            false => return Err("sidecar_corrupt")
+          }
+        }
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
+        Err(TxAbort::Err(e)) => return Err(e)
       }
-      let ch = bid >> HISTORY_CHUNK_SHIFT
-      let loc = (bid & HISTORY_CHUNK_MASK).to_int()
-      if ch <= old_sealed || ch > new_sealed {
-        seal_err = Some(TxAbort::Rebuild("seal_chunk_out_of_range"))
-        return
+    }
+    if !step_ok { return Err("conflict:dv_changed") }
+  }
+  Ok(())
+}
+
+/// Finishes any interrupted two-phase chunk seal before mutating the DB or sealing `.seal`/cold segments.
+/// O(1) read-only fast path when idle (`sealing_chunk == -1L`).
+fn finish_pending_seal_if_any(
+  core : HistorySidecarCore,
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[Unit, String] {
+  if core.closed || !core.initialized {
+    return Ok(())
+  }
+  let (sc, smc) = core.run_verified_read(now_ms, deadline_ms, is_cancelled, fn(m : HistorySidecarMeta) -> Result[(Int64, Int64), String] {
+    Ok((m.sealing_chunk, m.sealed_max_chunk))
+  })?
+  if sc == -1L {
+    return Ok(())
+  }
+  if sc >= 0L && sc == smc {
+    drain_sealed_active_postings_multi_tx(core, sc, is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)
+  } else if sc == smc + 1L {
+    rollback_pending_phase1_multi_tx(core, sc, is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)
+  } else {
+    core.invalidate()
+    Err("rebuild:corrupt_meta")
+  }
+}
+
+/// Seals full on-disk chunks `(old_sealed + 1 ..= end_sealed)` one chunk at a time via
+/// Phase 1 (<=2,048-gram sub-txs) -> Phase 2 (atomic flip) -> Phase 3 (bounded AP drain).
+fn seal_disk_chunks_multi_tx(
+  core : HistorySidecarCore,
+  start_after : Int64,
+  end_sealed : Int64,
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[Bool, String] {
+  let mut sealed_any = false
+  let mut ch = start_after + 1L
+  while ch <= end_sealed {
+    if core.db.stop_said() { return Err("cancelled") }
+    match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+    let raw_min = ch << HISTORY_CHUNK_SHIFT
+    let min_bid = if raw_min < 1L { 1L } else { raw_min }
+    let max_bid = ((ch + 1L) << HISTORY_CHUNK_SHIFT) - 1L
+    let rows_res = core.run_verified_read(now_ms, deadline_ms, is_cancelled, fn(m : HistorySidecarMeta) -> Result[Array[(Int, Bytes, Int64)], String] {
+      if m.sealed_max_chunk != ch - 1L || m.sealing_chunk != -1L {
+        return Err("conflict:seal_phase_changed")
       }
-      moved_cnt = moved_cnt + 1L
-      moved_xor = moved_xor ^ history_active_posting_hash64(g, bid)
-      if !live_bids.contains(bid) {
-        return
+      match build_bridge_chunk_postings_read(core.db, ch, min_bid, max_bid, [], is_tx_cancelled=is_tx_cancelled) {
+        Ok(r) => Ok(r)
+        Err(TxAbort::Conflict(r)) => Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => { core.invalidate(); Err("rebuild:" + r) }
+        Err(TxAbort::Err(e)) => Err(e)
       }
-      if g != cur_gram || ch != cur_chunk {
-        emit_group()
-        cur_gram = g
-        cur_chunk = ch
+    })?
+    seal_chunk_phase1_write_postings(core, ch, rows_res, is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?;
+    let has_p1 = rows_res.length() > 0
+    // Phase 2: O(1) atomic flip of `sealed_max_chunk = ch` (always keep `sealing_chunk = ch` for
+    // Phase 3 drain so even tombstoned-only `active_postings` rows in chunk `ch` are cleaned up).
+    let mut attempt = 0
+    let mut flipped = false
+    while attempt < 2 && !flipped {
+      if core.db.stop_said() { return Err("cancelled") }
+      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+      core.check_usable()?;
+      core.enforce_wal_hard_cap()?;
+      let tx_res = core.write_tx_err(
+        fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+            Ok(m) => m
+            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+            Err(r) => return Err(TxAbort::Rebuild(r))
+          }
+          check_tx_verified_state(tx, core, cur_meta)?;
+          let exp_sc = if has_p1 { ch } else { -1L }
+          if cur_meta.sealed_max_chunk != ch - 1L || cur_meta.sealing_chunk != exp_sc {
+            return Err(TxAbort::Conflict("seal_phase_changed"))
+          }
+          match core.ensure_seal_unlinked() { Ok(()) => (); Err(e) => return Err(TxAbort::Err(e)) }
+          let next_meta = HistorySidecarMeta::{
+            ..cur_meta,
+            commit_gen: cur_meta.commit_gen + 1L,
+            sealed_max_chunk: ch,
+            sealing_chunk: ch,
+          }
+          match write_history_meta_all(tx, next_meta) {
+            Ok(()) => {
+              let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+              let tc = tx.total_changes()
+              let crc = compute_history_meta_crc(next_meta).to_string()
+              enter_commit()
+              Ok((dv, tc, crc, next_meta))
+            }
+            Err(e) => Err(TxAbort::Err(e)),
+          }
+        },
+        history_tx_abort_sql,
+        fn(v : (Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+          let (pdv, ptc, pcrc, pmeta) = v
+          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
+          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+        },
+      )
+      match tx_res {
+        Ok(_) => flipped = true
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
+          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
+            true => attempt = attempt + 1
+            false => return Err("sidecar_corrupt")
+          }
+        }
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
+        Err(TxAbort::Err(e)) => return Err(e)
       }
-      cur_locs.push(loc)
-    },
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(TxAbort::Err(e.message))
+    }
+    if !flipped { return Err("conflict:dv_changed") }
+    drain_sealed_active_postings_multi_tx(core, ch, is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?;
+    sealed_any = true
+    ch = ch + 1L
   }
-  emit_group()
-  match seal_err { Some(e) => return Err(e); None => () }
-  if p_rows.length() > 0 {
-    flush_posting_writes(tx, p_rows, false, is_active=false)?
-  }
-  let mut deleted = 0L
-  match tx.run_args("DELETE FROM active_postings WHERE bid <= ?1", [sql_db::SqlArg::I64(max_seal_bid)]) {
-    Ok(n) => deleted = n.to_int64()
-    Err(e) => return Err(TxAbort::Err(e.message))
-  }
-  if deleted != moved_cnt {
-    return Err(TxAbort::Rebuild("seal_delete_mismatch"))
-  }
-  let ap_cnt = ap_cnt_in - moved_cnt
-  let ap_xor = ap_xor_in ^ moved_xor
-  if ap_cnt < 0L {
-    return Err(TxAbort::Rebuild("seal_count_underflow"))
-  }
-  Ok((p_cnt, p_xor, ap_cnt, ap_xor))
+  Ok(sealed_any)
 }
 
 fn delete_file_and_blocks_tx(
@@ -6318,6 +7077,791 @@ fn delete_abandoned_staged_for_path_tx(
   Ok((f_cnt, f_xor, b_cnt, b_xor, stale.length()))
 }
 
+fn partition_ap_keys_by_unique_grams(ap_keys : Array[Int64], max_unique : Int) -> Array[(Int, Int)] {
+  let n = ap_keys.length()
+  let out : Array[(Int, Int)] = []
+  if n == 0 { return out }
+  let cap = if max_unique > 0 { max_unique } else { HISTORY_MAX_UNIQUE_GRAMS_PER_TX }
+  let mut start = 0
+  let mut cur_gram = -1
+  let mut uniq = 0
+  for i in 0..<n {
+    let g = (ap_keys[i] >> 32).to_int()
+    if g != cur_gram {
+      if uniq >= cap {
+        out.push((start, i))
+        start = i
+        uniq = 0
+      }
+      cur_gram = g
+      uniq = uniq + 1
+    }
+  }
+  if start < n {
+    out.push((start, n))
+  }
+  out
+}
+
+fn flush_ap_key_range_tx(
+  tx : sql_db::Db,
+  ap_keys : Array[Int64],
+  start : Int,
+  end : Int,
+  db : sql_db::Db,
+  is_tx_cancelled : Option[() -> Bool],
+) -> Result[(Int64, Int64), TxAbort] {
+  let ap_rows : Array[ActivePostingRow] = []
+  let mut ap_cnt = 0L
+  let mut ap_xor = 0L
+  for i in start..<end {
+    if ((i - start) & 63) == 0 {
+      if db.stop_said() {
+        return Err(TxAbort::Err("cancelled"))
+      }
+      match is_tx_cancelled {
+        Some(cf) if cf() => return Err(TxAbort::Err("cancelled"))
+        _ => ()
+      }
+    }
+    let k = ap_keys[i]
+    let g = (k >> 32).to_int()
+    let bid = k & 0xFFFFFFFFL
+    ap_rows.push(ActivePostingRow::{ gram: g.to_int64(), bid })
+    ap_cnt = ap_cnt + 1L
+    ap_xor = ap_xor ^ history_active_posting_hash64(g, bid)
+    if ap_rows.length() >= 256 {
+      flush_active_posting_rows(tx, ap_rows)?;
+    }
+  }
+  if ap_rows.length() > 0 {
+    flush_active_posting_rows(tx, ap_rows)?;
+  }
+  Ok((ap_cnt, ap_xor))
+}
+
+fn check_batch_file_precond_tx(
+  tx : sql_db::Db,
+  allow_tb : Bool,
+  old_rec_opt : Option[HistorySidecarFileRec],
+  expected_prev_commit_gen : Int64,
+  new_rec : HistorySidecarFileRec,
+  is_first_batch : Bool,
+  is_delta_update : Bool,
+) -> Result[Unit, TxAbort] {
+  if is_first_batch {
+    if is_delta_update {
+      let old_rec = match old_rec_opt {
+        Some(r) => r
+        None => return Err(TxAbort::Conflict("missing_delta_base"))
+      }
+      let cur_file_opt = match db_get_live_file_rec_by_path(tx, old_rec.path, allow_tombstone=allow_tb) {
+        Ok(v) => v
+        Err(e) => return Err(TxAbort::Err(e))
+      }
+      match cur_file_opt {
+        Some(cf) if cf.fid == old_rec.fid && cf.commit_gen == old_rec.commit_gen &&
+        cf.indexed_size == old_rec.indexed_size && cf.total_entries == old_rec.total_entries => Ok(())
+        _ => Err(TxAbort::Conflict("delta_file_changed"))
+      }
+    } else {
+      let cur_file_opt = match db_get_live_file_rec_by_path(tx, new_rec.path, allow_tombstone=allow_tb) {
+        Ok(v) => v
+        Err(e) => return Err(TxAbort::Err(e))
+      }
+      match (old_rec_opt, cur_file_opt) {
+        (None, None) => Ok(())
+        (Some(exp), Some(cur)) if cur.fid == exp.fid && cur.commit_gen == exp.commit_gen => Ok(())
+        _ => Err(TxAbort::Conflict("file_changed_concurrently"))
+      }
+    }
+  } else {
+    let cur_staged_opt = match db_get_file_rec_by_fid(tx, new_rec.fid, allow_tombstone=allow_tb) {
+      Ok(v) => v
+      Err(e) => return Err(TxAbort::Err(e))
+    }
+    match cur_staged_opt {
+      Some(cf) if cf.status == 1 && cf.path == new_rec.path && cf.commit_gen == expected_prev_commit_gen => Ok(())
+      _ => Err(TxAbort::Conflict("staged_file_changed"))
+    }
+  }
+}
+
+enum BatchCommitStep {
+  Done(Int64, Int, Int64, Bool, Bool, Int64, Int64, String, HistorySidecarMeta)
+  StagedAp(Int64, Int64, Int64, Int64, Int64, Array[Int64], Array[(Int, Int)], Int64, Int64, String, HistorySidecarMeta)
+}
+
+/// Commits a non-delta batch that crosses one or more full chunk boundaries using two-phase
+/// sub-tx sealing (Phase 1 <=2,048-gram `postings` sub-txs -> Phase 2 atomic flip with `blocks`
+/// and at most `<= 2,048` unique grams of the sentinel `sb_trig` block -> Phase 3 bounded
+/// `active_postings` drain for bridge chunks -> remaining `sb_trig` slices if any), keeping every
+/// single SQLite transaction strictly `<= 32 MiB` WAL while preserving full direct-seal throughput.
+fn commit_batch_with_two_phase_sealing(
+  core : HistorySidecarCore,
+  old_rec_opt : Option[HistorySidecarFileRec],
+  expected_prev_commit_gen : Int64,
+  new_rec : HistorySidecarFileRec,
+  staged : Array[StagedHistoryBlock],
+  is_first_batch : Bool,
+  mark_ready : Bool,
+  init_next_bid : Int64,
+  init_old_sealed : Int64,
+  init_new_sealed : Int64,
+  init_seal_limit : Int64,
+  staged_fids~ : Option[Map[Int64, Bool]] = None,
+  chunk_snaps~ : Option[Map[Int64, (Int64, Int64, Int64, Int64, Int64, Int64, String)]] = None,
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[(Int64, Int, Int64, Bool, Bool), String] {
+  let allow_tb = core.allows_tombstone()
+  let batch_start_bid = init_next_bid
+  let batch_end_bid = batch_start_bid + staged.length().to_int64()
+  let batch_first_chunk = batch_start_bid >> HISTORY_CHUNK_SHIFT
+  let disk_only_cap = if batch_start_bid == (batch_first_chunk << HISTORY_CHUNK_SHIFT) {
+    batch_first_chunk - 2L
+  } else {
+    batch_first_chunk - 1L
+  }
+  let disk_only_end = if disk_only_cap < init_new_sealed {
+    disk_only_cap
+  } else {
+    init_new_sealed
+  }
+  let mut sealed_any = false
+  if disk_only_end > init_old_sealed {
+    if seal_disk_chunks_multi_tx(
+      core,
+      init_old_sealed,
+      disk_only_end,
+      is_cancelled=is_tx_cancelled,
+      is_tx_cancelled=is_tx_cancelled,
+      now_ms=now_ms,
+      deadline_ms=deadline_ms,
+    )? {
+      sealed_any = true
+    }
+  }
+
+  let start_ch = if disk_only_end > init_old_sealed { disk_only_end + 1L } else { init_old_sealed + 1L }
+  let tail_start_bid = (init_new_sealed + 1L) << HISTORY_CHUNK_SHIFT
+  let has_tail = batch_end_bid > tail_start_bid
+  let mut cur_first = is_first_batch
+  let mut cur_fid = new_rec.fid
+  let mut cur_exp_gen = expected_prev_commit_gen
+  let mut total_added = 0
+  let mut st_cursor = 0
+
+  let mut ch = start_ch
+  while ch <= init_new_sealed {
+    if core.db.stop_said() { return Err("cancelled") }
+    match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+    let raw_c_min = ch << HISTORY_CHUNK_SHIFT
+    let c_min = if raw_c_min < 1L { 1L } else { raw_c_min }
+    let c_max = ((ch + 1L) << HISTORY_CHUNK_SHIFT) - 1L
+    let ch_blocks : Array[StagedHistoryBlock] = []
+    let mem_keys : Array[Int64] = []
+    let ch_start_bid = batch_start_bid + st_cursor.to_int64()
+    while st_cursor < staged.length() {
+      let bid = batch_start_bid + st_cursor.to_int64()
+      if bid > c_max { break }
+      let sb = staged[st_cursor]
+      ch_blocks.push(sb)
+      if !sb.unindexed {
+        let loc64 = bid & HISTORY_CHUNK_MASK
+        for g in sb.grams {
+          mem_keys.push((g.to_int64() << HISTORY_CHUNK_SHIFT) | loc64)
+        }
+      }
+      st_cursor = st_cursor + 1
+    }
+    if mem_keys.length() > 1 {
+      match sort_i64_in_place_cancel(mem_keys, core.db, is_tx_cancelled) {
+        Ok(()) => ()
+        Err(TxAbort::Err(e)) => return Err(e)
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => return Err("rebuild:" + r)
+      }
+    }
+    let is_bridge = c_min < ch_start_bid
+    let grouped_rows = if is_bridge {
+      let disk_max = if c_max < ch_start_bid - 1L { c_max } else { ch_start_bid - 1L }
+      core.run_verified_read(now_ms, deadline_ms, is_tx_cancelled, fn(m : HistorySidecarMeta) -> Result[Array[(Int, Bytes, Int64)], String] {
+        if m.sealed_max_chunk != ch - 1L || m.sealing_chunk != -1L {
+          return Err("conflict:seal_phase_changed")
+        }
+        match build_bridge_chunk_postings_read(core.db, ch, c_min, disk_max, mem_keys, is_tx_cancelled=is_tx_cancelled) {
+          Ok(r) => Ok(r)
+          Err(TxAbort::Conflict(r)) => Err("conflict:" + r)
+          Err(TxAbort::Rebuild(r)) => { core.invalidate(); Err("rebuild:" + r) }
+          Err(TxAbort::Err(e)) => Err(e)
+        }
+      })?
+    } else {
+      match build_sorted_chunk_postings_from_keys(ch, mem_keys, core.db, is_tx_cancelled) {
+        Ok(r) => r
+        Err(TxAbort::Err(e)) => return Err(e)
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
+      }
+    }
+    let has_p1 = grouped_rows.length() > 0
+    seal_chunk_phase1_write_postings(
+      core,
+      ch,
+      grouped_rows,
+      is_cancelled=is_cancelled,
+      is_tx_cancelled=is_tx_cancelled,
+      now_ms=now_ms,
+      deadline_ms=deadline_ms,
+    )?
+
+    // Include the single sentinel block `bid == c_max + 1L` (`(ch + 1) << 9`) in Phase 2 so
+    // `next_bid >= c_max + 2L` satisfies `history_sealed_limit_for_next_bid(next_bid) >= ch`.
+    let trig_bid = c_max + 1L
+    let trig_opt : Option[StagedHistoryBlock] = if st_cursor < staged.length() && batch_start_bid + st_cursor.to_int64() == trig_bid {
+      let sb = staged[st_cursor]
+      st_cursor = st_cursor + 1
+      Some(sb)
+    } else {
+      None
+    }
+    let trig_ap_keys : Array[Int64] = []
+    match trig_opt {
+      Some(sb) if !sb.unindexed => {
+        for g in sb.grams {
+          trig_ap_keys.push((g.to_int64() << 32) | trig_bid)
+        }
+      }
+      _ => ()
+    }
+    if trig_ap_keys.length() > 1 {
+      match sort_i64_in_place_cancel(trig_ap_keys, core.db, is_tx_cancelled) {
+        Ok(()) => ()
+        Err(TxAbort::Err(e)) => return Err(e)
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => return Err("rebuild:" + r)
+      }
+    }
+    let trig_slices = partition_ap_keys_by_unique_grams(trig_ap_keys, HISTORY_MAX_UNIQUE_GRAMS_PER_TX)
+    let trig_has_more = trig_slices.length() > 1
+    let t_orig_unindexed = match trig_opt { Some(sb) => sb.unindexed; None => false }
+    let t_defer_unindexed = trig_has_more && !t_orig_unindexed
+    let is_final_chunk = ch == init_new_sealed && st_cursor >= staged.length()
+    let flip_ready = is_final_chunk && mark_ready && !trig_has_more
+    let last_committed_opt : Option[StagedHistoryBlock] = match trig_opt {
+      Some(sb) => Some(sb)
+      None =>
+      if ch_blocks.length() > 0 {
+        Some(ch_blocks[ch_blocks.length() - 1])
+      } else {
+        None
+      }
+    }
+    // `index_plain_file` / `index_zst_file` snapshot `(base_nb, indexed_size, crcs,
+    // total_entries, end_read_state)` whenever a chunk sentinel block `(ch + 1) << 9` closes
+    // (including 256 KiB byte-cap closes via pre-line snapshot, zero extra blocks).
+    // Ignore stale snapshots if `next_bid` drifted. The `^ 1L` fallback below is retained only
+    // for the rare case where the read state at the boundary is not encodable.
+    let snap_opt = match chunk_snaps {
+      Some(snaps) => match snaps.get(trig_bid) {
+        Some((s_base_nb, s_idx, s_hc, s_tc, s_pc, s_ent, s_rs)) if s_base_nb == init_next_bid =>
+        Some((s_idx, s_hc, s_tc, s_pc, s_ent, s_rs))
+        _ => None
+      }
+      None => None
+    }
+    let cur_rec_arg = if is_final_chunk {
+      HistorySidecarFileRec::{ ..new_rec, fid: cur_fid }
+    } else if snap_opt.is_some() {
+      match snap_opt {
+        Some((s_idx, s_hc, s_tc, s_pc, s_ent, s_rs)) =>
+        HistorySidecarFileRec::{
+          ..new_rec,
+          fid: cur_fid,
+          indexed_size: s_idx,
+          head_crc: s_hc,
+          tail_crc: s_tc,
+          prefix_crc: s_pc,
+          total_entries: s_ent,
+          end_read_state: s_rs,
+        }
+        None => HistorySidecarFileRec::{ ..new_rec, fid: cur_fid }
+      }
+    } else if new_rec.is_zst && !runtime_uses_read_state(new_rec.runtime) {
+      match last_committed_opt {
+        Some(lsb) =>
+        HistorySidecarFileRec::{
+          ..new_rec,
+          fid: cur_fid,
+          prefix_crc: lsb.byte_off + lsb.byte_len,
+          total_entries: lsb.start_entry + lsb.entry_count,
+          end_read_state: "",
+        }
+        None =>
+        HistorySidecarFileRec::{
+          ..new_rec,
+          fid: cur_fid,
+          tail_crc: new_rec.tail_crc ^ 1L,
+          prefix_crc: new_rec.prefix_crc ^ 1L,
+        }
+      }
+    } else {
+      HistorySidecarFileRec::{
+        ..new_rec,
+        fid: cur_fid,
+        tail_crc: new_rec.tail_crc ^ 1L,
+        prefix_crc: new_rec.prefix_crc ^ 1L,
+      }
+    }
+    let old_cur_fid = cur_fid
+    let mut post_trig_bid = 0L
+    let mut t_blk_opt : Option[HistoryBlockSpan] = None
+    let mut attempt = 0
+    let mut flipped = false
+    while attempt < 2 && !flipped {
+      if core.db.stop_said() { return Err("cancelled") }
+      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+      core.check_usable()?;
+      core.enforce_wal_hard_cap()?;
+      let tx_res = core.write_tx_err(
+        fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int, Int64, Int64, Int64, String, HistorySidecarMeta, Int, Int64, Option[HistoryBlockSpan]), TxAbort] {
+          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+            Ok(m) => m
+            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+            Err(r) => return Err(TxAbort::Rebuild(r))
+          }
+          check_tx_verified_state(tx, core, cur_meta)?;
+          let exp_sc = if has_p1 { ch } else { -1L }
+          if cur_meta.sealed_max_chunk != ch - 1L || cur_meta.sealing_chunk != exp_sc || cur_meta.next_bid != ch_start_bid {
+            return Err(TxAbort::Conflict("seal_phase_changed"))
+          }
+          match core.ensure_seal_unlinked() { Ok(()) => (); Err(e) => return Err(TxAbort::Err(e)) }
+          check_batch_file_precond_tx(tx, allow_tb, old_rec_opt, cur_exp_gen, cur_rec_arg, cur_first, false)?;
+          let next_commit_gen = cur_meta.commit_gen + 1L
+          let mut next_fid = cur_meta.next_fid
+          let mut f_cnt = cur_meta.files_count
+          let mut f_xor = cur_meta.files_xor
+          let mut b_cnt = cur_meta.blocks_count
+          let mut b_xor = cur_meta.blocks_xor
+          let mut assigned_fid = cur_fid
+
+          if cur_first {
+            if flip_ready {
+              match old_rec_opt {
+                Some(exp) => {
+                  let (nf, nfx, nb, nbx) = delete_file_and_blocks_tx(tx, exp, f_cnt, f_xor, b_cnt, b_xor)?;
+                  f_cnt = nf
+                  f_xor = nfx
+                  b_cnt = nb
+                  b_xor = nbx
+                }
+                None => ()
+              }
+            }
+            assigned_fid = next_fid
+            next_fid = next_fid + 1L
+            // When `trig_slices.length() > 1`, keep `indexed_size`/`total_entries` covering
+            // `ch_blocks` + `t_blk` (strict `verify_integrity()`) while poisoning `tail_crc`/
+            // `prefix_crc` so any mid-slice cancel drops this staged row and clears `t_blk`.
+            // The final `trig_slices` tx overwrites with the unpoisoned `cur_rec_arg`.
+            let p2_rec_arg = if trig_has_more {
+              HistorySidecarFileRec::{
+                ..cur_rec_arg,
+                fid: assigned_fid,
+                tail_crc: if snap_opt.is_some() { cur_rec_arg.tail_crc ^ 1L } else { new_rec.tail_crc ^ 1L },
+                prefix_crc: if cur_rec_arg.is_zst {
+                  0L
+                } else if snap_opt.is_some() {
+                  cur_rec_arg.prefix_crc ^ 1L
+                } else {
+                  new_rec.prefix_crc ^ 1L
+                },
+              }
+            } else {
+              HistorySidecarFileRec::{ ..cur_rec_arg, fid: assigned_fid }
+            }
+            let inserted = HistorySidecarFileRec::{ ..p2_rec_arg, status: if flip_ready { 0 } else { 1 }, commit_gen: next_commit_gen }
+            insert_file_row_tx(tx, inserted)?;
+            f_cnt = f_cnt + 1L
+            f_xor = f_xor ^ history_file_hash64(inserted)
+          } else {
+            let prev_rec = match db_get_file_rec_by_fid(tx, cur_fid, allow_tombstone=allow_tb) {
+              Ok(Some(cf)) if cf.status == 1 && cf.path == cur_rec_arg.path && cf.commit_gen == cur_exp_gen => cf
+              Ok(_) => return Err(TxAbort::Conflict("staged_file_changed"))
+              Err(e) => return Err(TxAbort::Err(e))
+            }
+            if flip_ready {
+              match old_rec_opt {
+                Some(exp) => {
+                  let (nf, nfx, nb, nbx) = delete_file_and_blocks_tx(tx, exp, f_cnt, f_xor, b_cnt, b_xor)?;
+                  f_cnt = nf
+                  f_xor = nfx
+                  b_cnt = nb
+                  b_xor = nbx
+                }
+                None => ()
+              }
+            }
+            let p2_rec_arg = if trig_has_more {
+              HistorySidecarFileRec::{
+                ..cur_rec_arg,
+                fid: cur_fid,
+                tail_crc: if snap_opt.is_some() { cur_rec_arg.tail_crc ^ 1L } else { new_rec.tail_crc ^ 1L },
+                prefix_crc: if cur_rec_arg.is_zst {
+                  0L
+                } else if snap_opt.is_some() {
+                  cur_rec_arg.prefix_crc ^ 1L
+                } else {
+                  new_rec.prefix_crc ^ 1L
+                },
+              }
+            } else {
+              cur_rec_arg
+            }
+            let updated = HistorySidecarFileRec::{ ..p2_rec_arg, status: if flip_ready { 0 } else { 1 }, commit_gen: next_commit_gen }
+            update_file_row_tx(tx, updated)?;
+            f_xor = f_xor ^ history_file_hash64(prev_rec) ^ history_file_hash64(updated)
+          }
+          if flip_ready {
+            let (nf, nfx, nb, nbx, _) = delete_abandoned_staged_for_path_tx(
+              tx, cur_rec_arg.path, assigned_fid, f_cnt, f_xor, b_cnt, b_xor,
+              allow_tombstone=allow_tb,
+              delete_tombstones=allow_tb,
+            )?;
+            f_cnt = nf
+            f_xor = nfx
+            b_cnt = nb
+            b_xor = nbx
+          }
+          let mut blk_bid = ch_start_bid
+          let mut blocks_added = 0
+          for sb in ch_blocks {
+            if (blocks_added & 15) == 0 {
+              if core.db.stop_said() { return Err(TxAbort::Err("cancelled")) }
+              match is_tx_cancelled { Some(cf) if cf() => return Err(TxAbort::Err("cancelled")); _ => () }
+            }
+            let blk = HistoryBlockSpan::{
+              bid: blk_bid,
+              fid: assigned_fid,
+              byte_off: sb.byte_off,
+              byte_len: sb.byte_len,
+              start_entry: sb.start_entry,
+              entry_count: sb.entry_count,
+              read_state: sb.read_state,
+              unindexed: sb.unindexed,
+            }
+            insert_block_row_tx(tx, blk)?;
+            b_cnt = b_cnt + 1L
+            b_xor = b_xor ^ history_block_hash64(blk)
+            blk_bid = blk_bid + 1L
+            blocks_added = blocks_added + 1
+          }
+          let mut ap_cnt = cur_meta.active_postings_count
+          let mut ap_xor = cur_meta.active_postings_xor
+          let mut placed_trig : Option[HistoryBlockSpan] = None
+          match trig_opt {
+            Some(sb_trig) => {
+              let t_blk = HistoryBlockSpan::{
+                bid: blk_bid,
+                fid: assigned_fid,
+                byte_off: sb_trig.byte_off,
+                byte_len: sb_trig.byte_len,
+                start_entry: sb_trig.start_entry,
+                entry_count: sb_trig.entry_count,
+                read_state: sb_trig.read_state,
+                unindexed: if t_defer_unindexed { true } else { sb_trig.unindexed },
+              }
+              insert_block_row_tx(tx, t_blk)?;
+              placed_trig = Some(t_blk)
+              b_cnt = b_cnt + 1L
+              b_xor = b_xor ^ history_block_hash64(t_blk)
+              blk_bid = blk_bid + 1L
+              blocks_added = blocks_added + 1
+              if trig_slices.length() > 0 {
+                let (s0, e0) = trig_slices[0]
+                let (d_cnt, d_xor) = flush_ap_key_range_tx(tx, trig_ap_keys, s0, e0, core.db, is_tx_cancelled)?;
+                ap_cnt = ap_cnt + d_cnt
+                ap_xor = ap_xor ^ d_xor
+              }
+            }
+            None => ()
+          }
+          let is_disk_only_ch = ch_blocks.length() == 0
+          let ds_n = if has_p1 && !is_disk_only_ch && (!is_bridge || (ch > start_ch && c_min == (if c_max < ch_start_bid - 1L { c_max } else { ch_start_bid - 1L }))) { 1 } else { 0 }
+          let next_meta = HistorySidecarMeta::{
+            ..cur_meta,
+            parser_tag: HISTORY_PARSER_TAG,
+            commit_gen: next_commit_gen,
+            ready: cur_meta.ready || flip_ready,
+            next_fid,
+            next_bid: blk_bid,
+            sealed_max_chunk: ch,
+            sealing_chunk: if is_bridge { ch } else { -1L },
+            files_count: f_cnt,
+            files_xor: f_xor,
+            blocks_count: b_cnt,
+            blocks_xor: b_xor,
+            active_postings_count: ap_cnt,
+            active_postings_xor: ap_xor,
+          }
+          match write_history_meta_all(tx, next_meta) {
+            Ok(()) => {
+              let post_dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+              let post_tc = tx.total_changes()
+              let post_crc = compute_history_meta_crc(next_meta).to_string()
+              enter_commit()
+              Ok((assigned_fid, blocks_added, next_commit_gen, post_dv, post_tc, post_crc, next_meta, ds_n, blk_bid, placed_trig))
+            }
+            Err(e) => Err(TxAbort::Err(e)),
+          }
+        },
+        history_tx_abort_sql,
+        fn(v : (Int64, Int, Int64, Int64, Int64, String, HistorySidecarMeta, Int, Int64, Option[HistoryBlockSpan])) -> Unit {
+          let (_, _, cgen, pdv, ptc, pcrc, pmeta, ds_n, _, _) = v
+          if ds_n > 0 {
+            let _ = HISTORY_DIRECT_SEAL_COUNT.fetch_add(ds_n)
+          }
+          core.record_verified_vals(pdv, ptc, cgen, pcrc, meta=Some(pmeta))
+          core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+        },
+      )
+      match tx_res {
+        Ok((afid, added, cgen, _, _, _, _, _, pbid, ptrig)) => {
+          cur_first = false
+          cur_fid = afid
+          cur_exp_gen = cgen
+          post_trig_bid = pbid
+          t_blk_opt = ptrig
+          total_added = total_added + added
+          match staged_fids {
+            Some(sf) => {
+              if flip_ready {
+                let _ = sf.remove(afid)
+                if old_cur_fid > 0L && old_cur_fid != afid {
+                  let _ = sf.remove(old_cur_fid)
+                }
+              } else {
+                sf.set(afid, true)
+              }
+            }
+            None => ()
+          }
+          flipped = true
+        }
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
+          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
+            true => attempt = attempt + 1
+            false => return Err("sidecar_corrupt")
+          }
+        }
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild("bid_ceiling_reached")) => return Err("rebuild:bid_ceiling_reached")
+        Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
+        Err(TxAbort::Err(e)) => return Err(e)
+      }
+    }
+    if !flipped { return Err("conflict:dv_changed") }
+    if trig_has_more {
+      // Commit `trig_slices[1..k]` BEFORE Phase 3 so any Phase 3 cancel resumes past a settled
+      // `t_blk.unindexed = 0` and any mid-slice cancel cleans up the CRC-poisoned staged row.
+      let exp_trig_sc = if is_bridge { ch } else { -1L }
+      let mut ti = 1
+      let last_ti = trig_slices.length() - 1
+      while ti <= last_ti {
+        let (sti, eti) = trig_slices[ti]
+        let is_last_trig = ti == last_ti
+        let do_final_flip = is_last_trig && is_final_chunk && mark_ready
+        let mut t_att = 0
+        let mut t_done = false
+        while t_att < 2 && !t_done {
+          if core.db.stop_said() { return Err("cancelled") }
+          match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+          core.check_usable()?;
+          core.enforce_wal_hard_cap()?;
+          let t_res = core.write_tx_err(
+            fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta, Bool, Bool), TxAbort] {
+              let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+              let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+                Ok(m) => m
+                Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+                Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+                Err(r) => return Err(TxAbort::Rebuild(r))
+              }
+              check_tx_verified_state(tx, core, cur_meta)?;
+              if cur_meta.sealed_max_chunk != ch || cur_meta.sealing_chunk != exp_trig_sc || cur_meta.next_bid != post_trig_bid {
+                return Err(TxAbort::Conflict("seal_phase_changed"))
+              }
+              match core.ensure_seal_unlinked() { Ok(()) => (); Err(e) => return Err(TxAbort::Err(e)) }
+              let (d_cnt, d_xor) = flush_ap_key_range_tx(tx, trig_ap_keys, sti, eti, core.db, is_tx_cancelled)?;
+              let next_commit_gen = cur_meta.commit_gen + 1L
+              let mut f_cnt = cur_meta.files_count
+              let mut f_xor = cur_meta.files_xor
+              let mut b_cnt = cur_meta.blocks_count
+              let mut b_xor = cur_meta.blocks_xor
+              if is_last_trig && t_defer_unindexed {
+                match t_blk_opt {
+                  Some(tb) => {
+                    match tx.run_args(
+                      "UPDATE blocks SET unindexed = 0 WHERE bid = ?1 AND fid = ?2",
+                      [sql_db::SqlArg::I64(tb.bid), sql_db::SqlArg::I64(tb.fid)],
+                    ) {
+                      Ok(n) if n == 1 => ()
+                      Ok(_) => return Err(TxAbort::Conflict("staged_file_changed"))
+                      Err(e) => return Err(TxAbort::Err(e.message))
+                    }
+                    let t_new = HistoryBlockSpan::{ ..tb, unindexed: false }
+                    b_xor = b_xor ^ history_block_hash64(tb) ^ history_block_hash64(t_new)
+                  }
+                  None => ()
+                }
+              }
+              if is_last_trig {
+                let prev_rec = match db_get_file_rec_by_fid(tx, cur_fid, allow_tombstone=allow_tb) {
+                  Ok(Some(cf)) if cf.status == 1 && cf.path == cur_rec_arg.path && cf.commit_gen == cur_exp_gen => cf
+                  Ok(_) => return Err(TxAbort::Conflict("staged_file_changed"))
+                  Err(e) => return Err(TxAbort::Err(e))
+                }
+                if do_final_flip {
+                  let cur_live_opt = match db_get_live_file_rec_by_path(tx, cur_rec_arg.path, allow_tombstone=allow_tb) {
+                    Ok(v) => v
+                    Err(e) => return Err(TxAbort::Err(e))
+                  }
+                  match (old_rec_opt, cur_live_opt) {
+                    (None, None) => ()
+                    (Some(exp), Some(cur)) if cur.fid == exp.fid && cur.commit_gen == exp.commit_gen => {
+                      let (nf, nfx, nb, nbx) = delete_file_and_blocks_tx(tx, cur, f_cnt, f_xor, b_cnt, b_xor)?;
+                      f_cnt = nf
+                      f_xor = nfx
+                      b_cnt = nb
+                      b_xor = nbx
+                    }
+                    _ => return Err(TxAbort::Conflict("file_changed_concurrently"))
+                  }
+                }
+                let updated = HistorySidecarFileRec::{ ..cur_rec_arg, fid: cur_fid, status: if do_final_flip { 0 } else { 1 }, commit_gen: next_commit_gen }
+                update_file_row_tx(tx, updated)?;
+                f_xor = f_xor ^ history_file_hash64(prev_rec) ^ history_file_hash64(updated)
+                if do_final_flip {
+                  let (nf, nfx, nb, nbx, _) = delete_abandoned_staged_for_path_tx(
+                    tx, cur_rec_arg.path, cur_fid, f_cnt, f_xor, b_cnt, b_xor,
+                    allow_tombstone=allow_tb,
+                    delete_tombstones=allow_tb,
+                  )?;
+                  f_cnt = nf
+                  f_xor = nfx
+                  b_cnt = nb
+                  b_xor = nbx
+                }
+              }
+              let next_meta = HistorySidecarMeta::{
+                ..cur_meta,
+                parser_tag: HISTORY_PARSER_TAG,
+                commit_gen: next_commit_gen,
+                ready: cur_meta.ready || do_final_flip,
+                files_count: f_cnt,
+                files_xor: f_xor,
+                blocks_count: b_cnt,
+                blocks_xor: b_xor,
+                active_postings_count: cur_meta.active_postings_count + d_cnt,
+                active_postings_xor: cur_meta.active_postings_xor ^ d_xor,
+              }
+              match write_history_meta_all(tx, next_meta) {
+                Ok(()) => {
+                  let post_dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+                  let post_tc = tx.total_changes()
+                  let post_crc = compute_history_meta_crc(next_meta).to_string()
+                  enter_commit()
+                  Ok((post_dv, post_tc, post_crc, next_meta, is_last_trig, do_final_flip))
+                }
+                Err(e) => Err(TxAbort::Err(e)),
+              }
+            },
+            history_tx_abort_sql,
+            fn(v : (Int64, Int64, String, HistorySidecarMeta, Bool, Bool)) -> Unit {
+              let (pdv, ptc, pcrc, pmeta, _, _) = v
+              core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
+              core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+            },
+          )
+          match t_res {
+            Ok((_, _, _, pmeta, updated_file_now, flipped_now)) => {
+              if updated_file_now {
+                cur_exp_gen = pmeta.commit_gen
+              }
+              if flipped_now {
+                match staged_fids {
+                  Some(sf) => {
+                    let _ = sf.remove(cur_fid)
+                    if old_cur_fid > 0L && old_cur_fid != cur_fid {
+                      let _ = sf.remove(old_cur_fid)
+                    }
+                  }
+                  None => ()
+                }
+              }
+              t_done = true
+            }
+            Err(TxAbort::Conflict("dv_changed")) if t_att == 0 => {
+              match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
+                true => t_att = t_att + 1
+                false => return Err("sidecar_corrupt")
+              }
+            }
+            Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+            Err(TxAbort::Rebuild("bid_ceiling_reached")) => return Err("rebuild:bid_ceiling_reached")
+            Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
+            Err(TxAbort::Err(e)) => return Err(e)
+          }
+        }
+        if !t_done { return Err("conflict:dv_changed") }
+        ti = ti + 1
+      }
+    }
+    if is_bridge {
+      drain_sealed_active_postings_multi_tx(
+        core,
+        ch,
+        is_cancelled=is_cancelled,
+        is_tx_cancelled=is_tx_cancelled,
+        now_ms=now_ms,
+        deadline_ms=deadline_ms,
+      )?
+    }
+    sealed_any = true
+    ch = ch + 1L
+  }
+
+  if st_cursor < staged.length() {
+    let tail_blocks : Array[StagedHistoryBlock] = []
+    while st_cursor < staged.length() {
+      tail_blocks.push(staged[st_cursor])
+      st_cursor = st_cursor + 1
+    }
+    let tail_rec = HistorySidecarFileRec::{ ..new_rec, fid: cur_fid }
+    let (afid, added, cgen, t_sealed, t_more) = commit_history_blocks_batch_tx_unsealed(
+      core,
+      old_rec_opt,
+      cur_exp_gen,
+      tail_rec,
+      tail_blocks,
+      cur_first,
+      false,
+      mark_ready,
+      is_cancelled=is_cancelled,
+      is_tx_cancelled=is_tx_cancelled,
+      now_ms=now_ms,
+      deadline_ms=deadline_ms,
+    )?
+    return Ok((afid, total_added + added, cgen, sealed_any || t_sealed, t_more))
+  }
+  Ok((cur_fid, total_added, cur_exp_gen, sealed_any, init_seal_limit > init_new_sealed))
+}
+
 fn commit_history_blocks_batch_tx(
   core : HistorySidecarCore,
   old_rec_opt : Option[HistorySidecarFileRec],
@@ -6327,15 +7871,190 @@ fn commit_history_blocks_batch_tx(
   is_first_batch : Bool,
   is_delta_update : Bool,
   mark_ready : Bool,
+  staged_fids~ : Option[Map[Int64, Bool]] = None,
+  chunk_snaps~ : Option[Map[Int64, (Int64, Int64, Int64, Int64, Int64, Int64, String)]] = None,
   is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
   now_ms~ : Option[() -> Int64] = None,
   deadline_ms~ : Int64 = 0L,
 ) -> Result[(Int64, Int, Int64, Bool, Bool), String] {
+  // Avoid polling the outer batch-boundary `is_cancelled` callback when `(dv, tc)` is unchanged
+  // so call-count-based cancel closures never abort before batch 1 commits. When `(dv, tc)` moved
+  // (e.g. a peer committed), enforce `is_cancelled` and `deadline_ms` before advancing
+  // `verified_dv` via `HISTORY_TRUSTED_COMMITS` or entering any write transaction.
+  let mut pre_sc = -1L
+  let mut pre_smc = -1L
+  let mut init_next_bid = 0L
+  let mut allow_tb = core.allows_tombstone()
+  if !core.closed && core.initialized {
+    let mut need_verify = true
+    match core.verified_meta {
+      Some(vm) if core.verified_dv >= 0L &&
+      is_real_file_path(core.db_path) &&
+      core.file_id != "" &&
+      !core.is_suspect() &&
+      core.file_identity_matches() => {
+        if core.db.stop_said() {
+          return Err("cancelled")
+        }
+        let same = core.db.read_snapshot_err(
+          fn(e : sql_db::SqlError) -> String {
+            if history_is_interrupt_err(e) {
+              "cancelled"
+            } else if history_is_sqlite_corrupt_msg(e.message) {
+              "corrupt_sqlite:" + e.message
+            } else {
+              "sidecar_error:" + e.message
+            }
+          },
+          fn() -> Result[Bool, String] {
+            let dv = match core.db.data_version() {
+              Ok(v) => v
+              Err(e) => {
+                return Err(if history_is_interrupt_err(e) {
+                  "cancelled"
+                } else if history_is_sqlite_corrupt_msg(e.message) {
+                  "corrupt_sqlite:" + e.message
+                } else {
+                  "sidecar_error:" + e.message
+                })
+              }
+            }
+            let tc = core.db.total_changes()
+            Ok(dv == core.verified_dv && tc == core.verified_tc)
+          },
+        )?
+        if same {
+          pre_sc = vm.sealing_chunk
+          pre_smc = vm.sealed_max_chunk
+          init_next_bid = vm.next_bid
+          need_verify = false
+        }
+      }
+      _ => ()
+    }
+    if need_verify {
+      let (sc, smc, nbid) = core.run_verified_read(
+        now_ms,
+        deadline_ms,
+        is_cancelled,
+        fn(m : HistorySidecarMeta) -> Result[(Int64, Int64, Int64), String] {
+          Ok((m.sealing_chunk, m.sealed_max_chunk, m.next_bid))
+        },
+      )?
+      pre_sc = sc
+      pre_smc = smc
+      init_next_bid = nbid
+    }
+    if pre_sc != -1L {
+      finish_pending_seal_if_any(
+        core,
+        is_cancelled=is_cancelled,
+        is_tx_cancelled=is_tx_cancelled,
+        now_ms=now_ms,
+        deadline_ms=deadline_ms,
+      )?
+      let (smc2, nbid2) = core.run_verified_read(
+        now_ms,
+        deadline_ms,
+        is_tx_cancelled,
+        fn(m : HistorySidecarMeta) -> Result[(Int64, Int64), String] {
+          Ok((m.sealed_max_chunk, m.next_bid))
+        },
+      )?
+      pre_smc = smc2
+      init_next_bid = nbid2
+      allow_tb = core.allows_tombstone()
+    }
+  }
+  if !is_delta_update && staged.length() > 0 {
+    let init_old_sealed = pre_smc
+    if init_next_bid + staged.length().to_int64() > HISTORY_SIDECAR_MAX_BID + 1L {
+      core.invalidate()
+      return Err("rebuild:bid_ceiling_reached")
+    }
+    let init_seal_limit = history_sealed_limit_for_next_bid(init_next_bid + staged.length().to_int64())
+    let init_new_sealed = if allow_tb {
+      init_seal_limit
+    } else if init_seal_limit > init_old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX {
+      init_old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX
+    } else {
+      init_seal_limit
+    }
+    if init_new_sealed > init_old_sealed {
+      return commit_batch_with_two_phase_sealing(
+        core,
+        old_rec_opt,
+        expected_prev_commit_gen,
+        new_rec,
+        staged,
+        is_first_batch,
+        mark_ready,
+        init_next_bid,
+        init_old_sealed,
+        init_new_sealed,
+        init_seal_limit,
+        staged_fids=staged_fids,
+        chunk_snaps=chunk_snaps,
+        is_cancelled=is_cancelled,
+        is_tx_cancelled=is_tx_cancelled,
+        now_ms=now_ms,
+        deadline_ms=deadline_ms,
+      )
+    }
+  }
+  commit_history_blocks_batch_tx_unsealed(
+    core,
+    old_rec_opt,
+    expected_prev_commit_gen,
+    new_rec,
+    staged,
+    is_first_batch,
+    is_delta_update,
+    mark_ready,
+    is_cancelled=is_cancelled,
+    is_tx_cancelled=is_tx_cancelled,
+    now_ms=now_ms,
+    deadline_ms=deadline_ms,
+  )
+}
+
+fn commit_history_blocks_batch_tx_unsealed(
+  core : HistorySidecarCore,
+  old_rec_opt : Option[HistorySidecarFileRec],
+  expected_prev_commit_gen : Int64,
+  new_rec : HistorySidecarFileRec,
+  staged : Array[StagedHistoryBlock],
+  is_first_batch : Bool,
+  is_delta_update : Bool,
+  mark_ready : Bool,
+  is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[(Int64, Int, Int64, Bool, Bool), String] {
+  let mut multi_ready = false
+  let mut st_start_bid = 0L
+  let mut st_end_bid = 0L
+  let mut st_old_sealed = -1L
+  let mut st_new_sealed = -1L
+  let mut st_seal_limit = -1L
+  let mut st_ap_keys : Array[Int64] = []
+  let mut st_ap_ranges : Array[(Int, Int)] = []
+
   let mut attempt = 0
-  while attempt < 2 {
+  while attempt < 2 && !multi_ready {
+    if core.db.stop_said() {
+      return Err("cancelled")
+    }
+    match is_tx_cancelled {
+      Some(cf) if cf() => return Err("cancelled")
+      _ => ()
+    }
     core.check_usable()?;
+    core.enforce_wal_hard_cap()?;
     let tx_res = core.write_tx_err(
-      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int, Int64, Bool, Bool, Int64, Int64, String, HistorySidecarMeta, Int), TxAbort] {
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[BatchCommitStep, TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -6352,6 +8071,73 @@ fn commit_history_blocks_batch_tx(
           Ok(()) => ()
           Err(e) => return Err(TxAbort::Err(e))
         }
+        check_batch_file_precond_tx(tx, allow_tb, old_rec_opt, expected_prev_commit_gen, new_rec, is_first_batch, is_delta_update)?;
+        if cur_meta.next_bid + staged.length().to_int64() > HISTORY_SIDECAR_MAX_BID + 1L {
+          return Err(TxAbort::Rebuild("bid_ceiling_reached"))
+        }
+        let batch_start_bid = cur_meta.next_bid
+        let batch_end_bid = batch_start_bid + staged.length().to_int64()
+        let old_sealed = cur_meta.sealed_max_chunk
+        let seal_limit = history_sealed_limit_for_next_bid(batch_end_bid)
+        // Sealing is always performed in two-phase sub-txs (`commit_batch_with_two_phase_sealing`
+        // or `catch_up_sealed_chunks`), never inside a single-tx batch commit.
+        let new_sealed = old_sealed
+        let ap_keys : Array[Int64] = []
+        let mut scan_bid = batch_start_bid
+        let mut scan_i = 0
+        for sb in staged {
+          if (scan_i & 15) == 0 {
+            if core.db.stop_said() {
+              return Err(TxAbort::Err("cancelled"))
+            }
+            match is_tx_cancelled {
+              Some(cf) if cf() => return Err(TxAbort::Err("cancelled"))
+              _ => ()
+            }
+          }
+          if !sb.unindexed {
+            for g in sb.grams {
+              ap_keys.push((g.to_int64() << 32) | scan_bid)
+            }
+          }
+          scan_bid = scan_bid + 1L
+          scan_i = scan_i + 1
+        }
+        let ap_ranges = if ap_keys.length() > HISTORY_MAX_UNIQUE_GRAMS_PER_TX {
+          sort_i64_in_place_cancel(ap_keys, core.db, is_tx_cancelled)?;
+          partition_ap_keys_by_unique_grams(ap_keys, HISTORY_MAX_UNIQUE_GRAMS_PER_TX)
+        } else if ap_keys.length() > 0 {
+          [(0, ap_keys.length())]
+        } else {
+          []
+        }
+        if ap_ranges.length() > 1 {
+          let (s0, e0) = ap_ranges[0]
+          let (d_cnt, d_xor) = flush_ap_key_range_tx(tx, ap_keys, s0, e0, core.db, is_tx_cancelled)?;
+          let next_commit_gen = cur_meta.commit_gen + 1L
+          let next_meta = HistorySidecarMeta::{
+            ..cur_meta,
+            parser_tag: HISTORY_PARSER_TAG,
+            commit_gen: next_commit_gen,
+            next_bid: batch_end_bid,
+            active_postings_count: cur_meta.active_postings_count + d_cnt,
+            active_postings_xor: cur_meta.active_postings_xor ^ d_xor,
+          }
+          match write_history_meta_all(tx, next_meta) {
+            Ok(()) => {
+              let post_dv = match tx.data_version() {
+                Ok(v) => v
+                Err(e) => return Err(TxAbort::Err(e.message))
+              }
+              let post_tc = tx.total_changes()
+              let post_crc = compute_history_meta_crc(next_meta).to_string()
+              enter_commit()
+              return Ok(BatchCommitStep::StagedAp(batch_start_bid, batch_end_bid, old_sealed, new_sealed, seal_limit, ap_keys, ap_ranges, post_dv, post_tc, post_crc, next_meta))
+            }
+            Err(e) => return Err(TxAbort::Err(e))
+          }
+        }
+
         let next_commit_gen = cur_meta.commit_gen + 1L
         let mut next_fid = cur_meta.next_fid
         let mut next_bid = cur_meta.next_bid
@@ -6359,8 +8145,341 @@ fn commit_history_blocks_batch_tx(
         let mut f_xor = cur_meta.files_xor
         let mut b_cnt = cur_meta.blocks_count
         let mut b_xor = cur_meta.blocks_xor
-        let mut p_cnt = cur_meta.postings_count
-        let mut p_xor = cur_meta.postings_xor
+        let mut ap_cnt = cur_meta.active_postings_count
+        let mut ap_xor = cur_meta.active_postings_xor
+        let mut assigned_fid = new_rec.fid
+
+        if is_first_batch {
+          if is_delta_update {
+            let old_rec = match old_rec_opt {
+              Some(r) => r
+              None => return Err(TxAbort::Conflict("missing_delta_base"))
+            }
+            let updated = HistorySidecarFileRec::{ ..new_rec, fid: old_rec.fid, status: 0, commit_gen: next_commit_gen }
+            update_file_row_tx(tx, updated)?;
+            f_xor = f_xor ^ history_file_hash64(old_rec) ^ history_file_hash64(updated)
+            assigned_fid = old_rec.fid
+          } else {
+            let cur_file_opt = match db_get_live_file_rec_by_path(tx, new_rec.path, allow_tombstone=allow_tb) {
+              Ok(v) => v
+              Err(e) => return Err(TxAbort::Err(e))
+            }
+            match (old_rec_opt, cur_file_opt) {
+              (None, None) => ()
+              (Some(exp), Some(cur)) if cur.fid == exp.fid && cur.commit_gen == exp.commit_gen => {
+                if mark_ready {
+                  let (nf, nfx, nb, nbx) = delete_file_and_blocks_tx(tx, cur, f_cnt, f_xor, b_cnt, b_xor)?;
+                  f_cnt = nf
+                  f_xor = nfx
+                  b_cnt = nb
+                  b_xor = nbx
+                }
+              }
+              _ => return Err(TxAbort::Conflict("file_changed_concurrently"))
+            }
+            assigned_fid = next_fid
+            next_fid = next_fid + 1L
+            let ins_status = if mark_ready { 0 } else { 1 }
+            let inserted = HistorySidecarFileRec::{ ..new_rec, fid: assigned_fid, status: ins_status, commit_gen: next_commit_gen }
+            insert_file_row_tx(tx, inserted)?;
+            f_cnt = f_cnt + 1L
+            f_xor = f_xor ^ history_file_hash64(inserted)
+          }
+        } else {
+          let cur_staged_opt = match db_get_file_rec_by_fid(tx, new_rec.fid, allow_tombstone=allow_tb) {
+            Ok(v) => v
+            Err(e) => return Err(TxAbort::Err(e))
+          }
+          let prev_rec = match cur_staged_opt {
+            Some(cf) if cf.status == 1 && cf.path == new_rec.path && cf.commit_gen == expected_prev_commit_gen => cf
+            _ => return Err(TxAbort::Conflict("staged_file_changed"))
+          }
+          if mark_ready {
+            let cur_live_opt = match db_get_live_file_rec_by_path(tx, new_rec.path, allow_tombstone=allow_tb) {
+              Ok(v) => v
+              Err(e) => return Err(TxAbort::Err(e))
+            }
+            match (old_rec_opt, cur_live_opt) {
+              (None, None) => ()
+              (Some(exp), Some(cur)) if cur.fid == exp.fid && cur.commit_gen == exp.commit_gen => {
+                let (nf, nfx, nb, nbx) = delete_file_and_blocks_tx(tx, cur, f_cnt, f_xor, b_cnt, b_xor)?;
+                f_cnt = nf
+                f_xor = nfx
+                b_cnt = nb
+                b_xor = nbx
+              }
+              _ => return Err(TxAbort::Conflict("file_changed_concurrently"))
+            }
+          }
+          let upd_status = if mark_ready { 0 } else { 1 }
+          let updated = HistorySidecarFileRec::{ ..new_rec, status: upd_status, commit_gen: next_commit_gen }
+          update_file_row_tx(tx, updated)?;
+          f_xor = f_xor ^ history_file_hash64(prev_rec) ^ history_file_hash64(updated)
+          assigned_fid = new_rec.fid
+        }
+
+        if mark_ready {
+          let (nf, nfx, nb, nbx, _) = delete_abandoned_staged_for_path_tx(
+            tx, new_rec.path, assigned_fid, f_cnt, f_xor, b_cnt, b_xor,
+            allow_tombstone=allow_tb,
+            delete_tombstones=allow_tb,
+          )?;
+          f_cnt = nf
+          f_xor = nfx
+          b_cnt = nb
+          b_xor = nbx
+        }
+
+        if mark_ready && staged.length() > 0 {
+          match is_cancelled {
+            Some(cf) if cf() => return Err(TxAbort::Err("cancelled"))
+            _ => ()
+          }
+        }
+        let mut blocks_added = 0
+        for sb in staged {
+          if (blocks_added & 15) == 0 {
+            if core.db.stop_said() {
+              return Err(TxAbort::Err("cancelled"))
+            }
+            match is_tx_cancelled {
+              Some(cf) if cf() => return Err(TxAbort::Err("cancelled"))
+              _ => ()
+            }
+          }
+          let bid = next_bid
+          next_bid = next_bid + 1L
+          let blk = HistoryBlockSpan::{
+            bid,
+            fid: assigned_fid,
+            byte_off: sb.byte_off,
+            byte_len: sb.byte_len,
+            start_entry: sb.start_entry,
+            entry_count: sb.entry_count,
+            read_state: sb.read_state,
+            unindexed: sb.unindexed,
+          }
+          insert_block_row_tx(tx, blk)?;
+          b_cnt = b_cnt + 1L
+          b_xor = b_xor ^ history_block_hash64(blk)
+          blocks_added = blocks_added + 1
+        }
+        if ap_ranges.length() == 1 {
+          let (s0, e0) = ap_ranges[0]
+          let (d_cnt, d_xor) = flush_ap_key_range_tx(tx, ap_keys, s0, e0, core.db, is_tx_cancelled)?;
+          ap_cnt = ap_cnt + d_cnt
+          ap_xor = ap_xor ^ d_xor
+        }
+
+        let next_meta = HistorySidecarMeta::{
+          format_version: cur_meta.format_version,
+          parser_tag: HISTORY_PARSER_TAG,
+          commit_gen: next_commit_gen,
+          ready: cur_meta.ready || mark_ready,
+          next_fid,
+          next_bid,
+          sealed_max_chunk: new_sealed,
+          sealing_chunk: -1L,
+          files_count: f_cnt,
+          files_xor: f_xor,
+          blocks_count: b_cnt,
+          blocks_xor: b_xor,
+          postings_count: cur_meta.postings_count,
+          postings_xor: cur_meta.postings_xor,
+          active_postings_count: ap_cnt,
+          active_postings_xor: ap_xor,
+        }
+        match write_history_meta_all(tx, next_meta) {
+          Ok(()) => {
+            let post_dv = match tx.data_version() {
+              Ok(v) => v
+              Err(e) => return Err(TxAbort::Err(e.message))
+            }
+            let post_tc = tx.total_changes()
+            let post_crc = compute_history_meta_crc(next_meta).to_string()
+            enter_commit()
+            Ok(BatchCommitStep::Done(assigned_fid, blocks_added, next_commit_gen, new_sealed > old_sealed, seal_limit > new_sealed, post_dv, post_tc, post_crc, next_meta))
+          }
+          Err(e) => Err(TxAbort::Err(e)),
+        }
+      },
+      history_tx_abort_sql,
+      fn(v : BatchCommitStep) -> Unit {
+        match v {
+          BatchCommitStep::Done(_, _, cgen, _, _, pdv, ptc, pcrc, pmeta) => {
+            core.record_verified_vals(pdv, ptc, cgen, pcrc, meta=Some(pmeta))
+            core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+          }
+          BatchCommitStep::StagedAp(_, _, _, _, _, _, _, pdv, ptc, pcrc, pmeta) => {
+            core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
+            core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+          }
+        }
+      },
+    )
+    match tx_res {
+      Ok(BatchCommitStep::Done(afid, added, cgen, sealed_any, has_more, _, _, _, _)) => {
+        return Ok((afid, added, cgen, sealed_any, has_more))
+      }
+      Ok(BatchCommitStep::StagedAp(sb, eb, os, ns, sl, aks, ars, _, _, _, _)) => {
+        st_start_bid = sb
+        st_end_bid = eb
+        st_old_sealed = os
+        st_new_sealed = ns
+        st_seal_limit = sl
+        st_ap_keys = aks
+        st_ap_ranges = ars
+        multi_ready = true
+      }
+      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
+        match core.verify_and_record_in_snapshot(
+          is_cancelled=is_cancelled,
+          now_ms=now_ms,
+          deadline_ms=deadline_ms,
+        )? {
+          true => {
+            attempt = attempt + 1
+            continue
+          }
+          false => return Err("sidecar_corrupt")
+        }
+      }
+      Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+      Err(TxAbort::Rebuild("bid_ceiling_reached")) => return Err("rebuild:bid_ceiling_reached")
+      Err(TxAbort::Rebuild(r)) => {
+        core.invalidate()
+        return Err("rebuild:" + r)
+      }
+      Err(TxAbort::Err(e)) => return Err(e)
+    }
+  }
+  if !multi_ready {
+    return Err("conflict:dv_changed")
+  }
+
+  let mut ci = 1
+  let last_ci = st_ap_ranges.length() - 1
+  while ci < last_ci {
+    let (sci, eci) = st_ap_ranges[ci]
+    let mut sub_att = 0
+    let mut sub_done = false
+    while sub_att < 2 && !sub_done {
+      if core.db.stop_said() {
+        return Err("cancelled")
+      }
+      match is_tx_cancelled {
+        Some(cf) if cf() => return Err("cancelled")
+        _ => ()
+      }
+      core.check_usable()?;
+      core.enforce_wal_hard_cap()?;
+      let sub_res = core.write_tx_err(
+        fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+          let raw_cur = match meta_get_all(tx) {
+            Ok(m) => m
+            Err(e) => return Err(TxAbort::Err(e))
+          }
+          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+            Ok(m) => m
+            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+            Err(r) => return Err(TxAbort::Rebuild(r))
+          }
+          check_tx_verified_state(tx, core, cur_meta)?;
+          if cur_meta.next_bid != st_end_bid || cur_meta.sealed_max_chunk != st_old_sealed {
+            return Err(TxAbort::Conflict("batch_meta_changed"))
+          }
+          match core.ensure_seal_unlinked() {
+            Ok(()) => ()
+            Err(e) => return Err(TxAbort::Err(e))
+          }
+          let (d_cnt, d_xor) = flush_ap_key_range_tx(tx, st_ap_keys, sci, eci, core.db, is_tx_cancelled)?;
+          let next_meta = HistorySidecarMeta::{
+            ..cur_meta,
+            parser_tag: HISTORY_PARSER_TAG,
+            commit_gen: cur_meta.commit_gen + 1L,
+            active_postings_count: cur_meta.active_postings_count + d_cnt,
+            active_postings_xor: cur_meta.active_postings_xor ^ d_xor,
+          }
+          match write_history_meta_all(tx, next_meta) {
+            Ok(()) => {
+              let post_dv = match tx.data_version() {
+                Ok(v) => v
+                Err(e) => return Err(TxAbort::Err(e.message))
+              }
+              let post_tc = tx.total_changes()
+              let post_crc = compute_history_meta_crc(next_meta).to_string()
+              enter_commit()
+              Ok((post_dv, post_tc, post_crc, next_meta))
+            }
+            Err(e) => Err(TxAbort::Err(e))
+          }
+        },
+        history_tx_abort_sql,
+        fn(v : (Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+          let (pdv, ptc, pcrc, pmeta) = v
+          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
+          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+        },
+      )
+      match sub_res {
+        Ok(_) => sub_done = true
+        Err(TxAbort::Conflict("dv_changed")) if sub_att == 0 => {
+          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
+            true => sub_att = sub_att + 1
+            false => return Err("sidecar_corrupt")
+          }
+        }
+        Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+        Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
+        Err(TxAbort::Err(e)) => return Err(e)
+      }
+    }
+    if !sub_done {
+      return Err("conflict:dv_changed")
+    }
+    ci = ci + 1
+  }
+
+  let (slast, elast) = st_ap_ranges[last_ci]
+  let mut fin_att = 0
+  while fin_att < 2 {
+    if core.db.stop_said() {
+      return Err("cancelled")
+    }
+    match is_tx_cancelled {
+      Some(cf) if cf() => return Err("cancelled")
+      _ => ()
+    }
+    core.check_usable()?;
+    core.enforce_wal_hard_cap()?;
+    let fin_res = core.write_tx_err(
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int, Int64, Bool, Bool, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+        let raw_cur = match meta_get_all(tx) {
+          Ok(m) => m
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+          Ok(m) => m
+          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+          Err(r) => return Err(TxAbort::Rebuild(r))
+        }
+        let allow_tb = core.allows_tombstone()
+        check_tx_verified_state(tx, core, cur_meta)?;
+        if cur_meta.next_bid != st_end_bid || cur_meta.sealed_max_chunk != st_old_sealed {
+          return Err(TxAbort::Conflict("batch_meta_changed"))
+        }
+        match core.ensure_seal_unlinked() {
+          Ok(()) => ()
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let next_commit_gen = cur_meta.commit_gen + 1L
+        let mut next_fid = cur_meta.next_fid
+        let mut f_cnt = cur_meta.files_count
+        let mut f_xor = cur_meta.files_xor
+        let mut b_cnt = cur_meta.blocks_count
+        let mut b_xor = cur_meta.blocks_xor
         let mut ap_cnt = cur_meta.active_postings_count
         let mut ap_xor = cur_meta.active_postings_xor
         let mut assigned_fid = new_rec.fid
@@ -6392,7 +8511,6 @@ fn commit_history_blocks_batch_tx(
             match (old_rec_opt, cur_file_opt) {
               (None, None) => ()
               (Some(exp), Some(cur)) if cur.fid == exp.fid && cur.commit_gen == exp.commit_gen => {
-                // Keep the old live (`status = 0`) row intact during intermediate staged batches!
                 if mark_ready {
                   let (nf, nfx, nb, nbx) = delete_file_and_blocks_tx(tx, cur, f_cnt, f_xor, b_cnt, b_xor)?;
                   f_cnt = nf
@@ -6421,7 +8539,6 @@ fn commit_history_blocks_batch_tx(
             _ => return Err(TxAbort::Conflict("staged_file_changed"))
           }
           if mark_ready {
-            // Final multi-batch flip: CAS-verify old live row, delete it, and promote staged row to `status = 0` atomically.
             let cur_live_opt = match db_get_live_file_rec_by_path(tx, new_rec.path, allow_tombstone=allow_tb) {
               Ok(v) => v
               Err(e) => return Err(TxAbort::Err(e))
@@ -6446,7 +8563,6 @@ fn commit_history_blocks_batch_tx(
         }
 
         if mark_ready {
-          // Sweep any abandoned `status = 1` staged rows (and v3 tombstones when re-indexing live) for this path.
           let (nf, nfx, nb, nbx, _) = delete_abandoned_staged_for_path_tx(
             tx, new_rec.path, assigned_fid, f_cnt, f_xor, b_cnt, b_xor,
             allow_tombstone=allow_tb,
@@ -6457,44 +8573,26 @@ fn commit_history_blocks_batch_tx(
           b_cnt = nb
           b_xor = nbx
         }
-
-        if next_bid + staged.length().to_int64() > HISTORY_SIDECAR_MAX_BID + 1L {
-          return Err(TxAbort::Rebuild("bid_ceiling_reached"))
-        }
-
         if mark_ready && staged.length() > 0 {
           match is_cancelled {
             Some(cf) if cf() => return Err(TxAbort::Err("cancelled"))
             _ => ()
           }
         }
-        let batch_start_bid = next_bid
-        let batch_end_bid = batch_start_bid + staged.length().to_int64()
-        let old_sealed = cur_meta.sealed_max_chunk
-        let seal_limit = history_sealed_limit_for_next_bid(batch_end_bid)
-        // In v3 segments, seal ALL complete chunks in a single pass directly from memory
-        // so full chunks never round-trip through on-disk `active_postings`.
-        let new_sealed = if allow_tb {
-          seal_limit
-        } else if seal_limit > old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX {
-          old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX
-        } else {
-          seal_limit
-        }
-        let batch_first_chunk = batch_start_bid >> HISTORY_CHUNK_SHIFT
-        let disk_only_end = if batch_first_chunk - 1L < new_sealed {
-          batch_first_chunk - 1L
-        } else {
-          new_sealed
-        }
-        let mem_by_chunk : Map[Int64, Array[Int64]] = Map::new()
-        let ap_rows : Array[ActivePostingRow] = []
+        let mut blk_bid = st_start_bid
         let mut blocks_added = 0
         for sb in staged {
-          let bid = next_bid
-          next_bid = next_bid + 1L
+          if (blocks_added & 15) == 0 {
+            if core.db.stop_said() {
+              return Err(TxAbort::Err("cancelled"))
+            }
+            match is_tx_cancelled {
+              Some(cf) if cf() => return Err(TxAbort::Err("cancelled"))
+              _ => ()
+            }
+          }
           let blk = HistoryBlockSpan::{
-            bid,
+            bid: blk_bid,
             fid: assigned_fid,
             byte_off: sb.byte_off,
             byte_len: sb.byte_len,
@@ -6506,81 +8604,12 @@ fn commit_history_blocks_batch_tx(
           insert_block_row_tx(tx, blk)?;
           b_cnt = b_cnt + 1L
           b_xor = b_xor ^ history_block_hash64(blk)
+          blk_bid = blk_bid + 1L
           blocks_added = blocks_added + 1
-          if !sb.unindexed {
-            let ch = bid >> HISTORY_CHUNK_SHIFT
-            if ch > old_sealed && ch <= new_sealed {
-              let loc64 = bid & HISTORY_CHUNK_MASK
-              let arr = match mem_by_chunk.get(ch) {
-                Some(xs) => xs
-                None => {
-                  let xs : Array[Int64] = []
-                  mem_by_chunk.set(ch, xs)
-                  xs
-                }
-              }
-              for g in sb.grams {
-                arr.push((g.to_int64() << HISTORY_CHUNK_SHIFT) | loc64)
-              }
-            } else {
-              for g in sb.grams {
-                ap_rows.push(ActivePostingRow::{ gram: g.to_int64(), bid })
-                ap_cnt = ap_cnt + 1L
-                ap_xor = ap_xor ^ history_active_posting_hash64(g, bid)
-                if ap_rows.length() >= 256 {
-                  flush_active_posting_rows(tx, ap_rows)?;
-                }
-              }
-            }
-          }
         }
-        if ap_rows.length() > 0 {
-          flush_active_posting_rows(tx, ap_rows)?;
-        }
-
-        // 1) Any fully prior-on-disk chunks (`<= batch_first_chunk - 1`) use the existing on-disk sealer.
-        if disk_only_end > old_sealed {
-          let (np_cnt, np_xor, nap_cnt, nap_xor) = seal_history_chunks_tx(
-            tx, old_sealed, disk_only_end, p_cnt, p_xor, ap_cnt, ap_xor,
-          )?;
-          p_cnt = np_cnt
-          p_xor = np_xor
-          ap_cnt = nap_cnt
-          ap_xor = nap_xor
-        }
-        // 2) Seal bridge chunk (if any) and all full in-memory chunks directly to `postings`.
-        let mut direct_sealed_now = 0
-        let mut ch_to_seal = if disk_only_end > old_sealed { disk_only_end + 1L } else { old_sealed + 1L }
-        while ch_to_seal <= new_sealed {
-          let keys = match mem_by_chunk.get(ch_to_seal) {
-            Some(xs) => {
-              sort_i64_in_place(xs)
-              xs
-            }
-            None => []
-          }
-          let raw_c_min = ch_to_seal << HISTORY_CHUNK_SHIFT
-          let c_min = if raw_c_min < 1L { 1L } else { raw_c_min }
-          if c_min < batch_start_bid {
-            let c_max = ((ch_to_seal + 1L) << HISTORY_CHUNK_SHIFT) - 1L
-            let disk_max = if c_max < batch_start_bid - 1L { c_max } else { batch_start_bid - 1L }
-            let (np_cnt, np_xor, nap_cnt, nap_xor) = seal_bridge_chunk_tx(
-              tx, ch_to_seal, c_min, disk_max, keys, p_cnt, p_xor, ap_cnt, ap_xor,
-            )?;
-            p_cnt = np_cnt
-            p_xor = np_xor
-            ap_cnt = nap_cnt
-            ap_xor = nap_xor
-          } else {
-            let (np_cnt, np_xor) = seal_chunk_from_sorted_keys_tx(tx, ch_to_seal, keys, p_cnt, p_xor)?;
-            p_cnt = np_cnt
-            p_xor = np_xor
-            if keys.length() > 0 {
-              direct_sealed_now = direct_sealed_now + 1
-            }
-          }
-          ch_to_seal = ch_to_seal + 1L
-        }
+        let (d_cnt, d_xor) = flush_ap_key_range_tx(tx, st_ap_keys, slast, elast, core.db, is_tx_cancelled)?;
+        ap_cnt = ap_cnt + d_cnt
+        ap_xor = ap_xor ^ d_xor
 
         let next_meta = HistorySidecarMeta::{
           format_version: cur_meta.format_version,
@@ -6588,14 +8617,15 @@ fn commit_history_blocks_batch_tx(
           commit_gen: next_commit_gen,
           ready: cur_meta.ready || mark_ready,
           next_fid,
-          next_bid,
-          sealed_max_chunk: new_sealed,
+          next_bid: st_end_bid,
+          sealed_max_chunk: st_new_sealed,
+          sealing_chunk: -1L,
           files_count: f_cnt,
           files_xor: f_xor,
           blocks_count: b_cnt,
           blocks_xor: b_xor,
-          postings_count: p_cnt,
-          postings_xor: p_xor,
+          postings_count: cur_meta.postings_count,
+          postings_xor: cur_meta.postings_xor,
           active_postings_count: ap_cnt,
           active_postings_xor: ap_xor,
         }
@@ -6608,44 +8638,31 @@ fn commit_history_blocks_batch_tx(
             let post_tc = tx.total_changes()
             let post_crc = compute_history_meta_crc(next_meta).to_string()
             enter_commit()
-            Ok((assigned_fid, blocks_added, next_commit_gen, new_sealed > old_sealed, seal_limit > new_sealed, post_dv, post_tc, post_crc, next_meta, direct_sealed_now))
+            Ok((assigned_fid, blocks_added, next_commit_gen, st_new_sealed > st_old_sealed, st_seal_limit > st_new_sealed, post_dv, post_tc, post_crc, next_meta))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
       history_tx_abort_sql,
-      fn(v : (Int64, Int, Int64, Bool, Bool, Int64, Int64, String, HistorySidecarMeta, Int)) -> Unit {
-        let (_, _, cgen, _, _, pdv, ptc, pcrc, pmeta, ds_n) = v
-        if ds_n > 0 {
-          let _ = HISTORY_DIRECT_SEAL_COUNT.fetch_add(ds_n)
-        }
+      fn(v : (Int64, Int, Int64, Bool, Bool, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+        let (_, _, cgen, _, _, pdv, ptc, pcrc, pmeta) = v
         core.record_verified_vals(pdv, ptc, cgen, pcrc, meta=Some(pmeta))
         core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
       },
     )
-    match tx_res {
-      Ok((afid, added, cgen, sealed_any, has_more, _, _, _, _, _)) => {
+    match fin_res {
+      Ok((afid, added, cgen, sealed_any, has_more, _, _, _, _)) => {
         return Ok((afid, added, cgen, sealed_any, has_more))
       }
-      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-        match core.verify_and_record_in_snapshot(
-          is_cancelled=is_cancelled,
-          now_ms=now_ms,
-          deadline_ms=deadline_ms,
-        )? {
-          true => {
-            attempt = attempt + 1
-            continue
-          }
+      Err(TxAbort::Conflict("dv_changed")) if fin_att == 0 => {
+        match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
+          true => fin_att = fin_att + 1
           false => return Err("sidecar_corrupt")
         }
       }
       Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
       Err(TxAbort::Rebuild("bid_ceiling_reached")) => return Err("rebuild:bid_ceiling_reached")
-      Err(TxAbort::Rebuild(r)) => {
-        core.invalidate()
-        return Err("rebuild:" + r)
-      }
+      Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
       Err(TxAbort::Err(e)) => return Err(e)
     }
   }
@@ -6733,99 +8750,47 @@ fn HistorySidecarWriter::catch_up_sealed_chunks(
   now_ms~ : Option[() -> Int64] = None,
   deadline_ms~ : Int64 = 0L,
 ) -> Result[Unit, String] {
+  finish_pending_seal_if_any(
+    self.core,
+    is_cancelled=is_cancelled,
+    is_tx_cancelled=is_cancelled,
+    now_ms=now_ms,
+    deadline_ms=deadline_ms,
+  )?
   let mut steps = 0
   while steps < max_tx {
-    self.core.check_usable()?;
-    let tx_res = self.core.write_tx_err(
-      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Bool, Bool, Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-        let raw_cur = match meta_get_all(tx) {
-          Ok(m) => m
-          Err(e) => return Err(TxAbort::Err(e))
-        }
-        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=self.core.format_version) {
-          Ok(m) => m
-          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-          Err(r) => return Err(TxAbort::Rebuild(r))
-        }
-        check_tx_verified_state(tx, self.core, cur_meta)?;
-        let old_sealed = cur_meta.sealed_max_chunk
-        let seal_limit = history_sealed_limit_for_next_bid(cur_meta.next_bid)
-        if seal_limit <= old_sealed {
-          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-          return Ok((false, false, cur_meta.commit_gen, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string(), cur_meta))
-        }
-        match self.core.ensure_seal_unlinked() {
-          Ok(()) => ()
-          Err(e) => return Err(TxAbort::Err(e))
-        }
-        let new_sealed = if seal_limit > old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX {
-          old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX
-        } else {
-          seal_limit
-        }
-        let (np_cnt, np_xor, nap_cnt, nap_xor) = seal_history_chunks_tx(
-          tx,
-          old_sealed,
-          new_sealed,
-          cur_meta.postings_count,
-          cur_meta.postings_xor,
-          cur_meta.active_postings_count,
-          cur_meta.active_postings_xor,
-        )?;
-        let next_commit_gen = cur_meta.commit_gen + 1L
-        let next_meta = HistorySidecarMeta::{
-          ..cur_meta,
-          commit_gen: next_commit_gen,
-          sealed_max_chunk: new_sealed,
-          postings_count: np_cnt,
-          postings_xor: np_xor,
-          active_postings_count: nap_cnt,
-          active_postings_xor: nap_xor,
-        }
-        match write_history_meta_all(tx, next_meta) {
-          Ok(()) => {
-            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-            enter_commit()
-            Ok((true, seal_limit > new_sealed, next_commit_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
-          }
-          Err(e) => Err(TxAbort::Err(e)),
-        }
+    let (old_sealed, seal_limit) = self.core.run_verified_read(
+      now_ms,
+      deadline_ms,
+      is_cancelled,
+      fn(m : HistorySidecarMeta) -> Result[(Int64, Int64), String] {
+        Ok((m.sealed_max_chunk, history_sealed_limit_for_next_bid(m.next_bid)))
       },
-      history_tx_abort_sql,
-      fn(v : (Bool, Bool, Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
-        let (sealed_any, _, cgen, pdv, ptc, pcrc, pmeta) = v
-        if sealed_any {
-          self.core.record_verified_vals(pdv, ptc, cgen, pcrc, meta=Some(pmeta))
-          self.core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
-        }
-      },
-    )
-    match tx_res {
-      Ok((sealed_any, has_more, _, _, _, _, _)) => {
-        if sealed_any {
-          self.maybe_ckpt_after_seal(true)?;
-        }
-        if !has_more { return Ok(()) }
-        steps = steps + 1
-      }
-      Err(TxAbort::Conflict("dv_changed")) => {
-        match self.core.verify_and_record_in_snapshot(
-          is_cancelled=is_cancelled,
-          now_ms=now_ms,
-          deadline_ms=deadline_ms,
-        )? {
-          true => steps = steps + 1
-          false => return Err("sidecar_corrupt")
-        }
-      }
-      Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
-      Err(TxAbort::Rebuild(r)) => {
-        self.core.invalidate()
-        return Err("rebuild:" + r)
-      }
-      Err(TxAbort::Err(e)) => return Err(e)
+    )?
+    if seal_limit <= old_sealed {
+      return Ok(())
     }
+    let new_sealed = if seal_limit > old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX {
+      old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX
+    } else {
+      seal_limit
+    }
+    let sealed_any = seal_disk_chunks_multi_tx(
+      self.core,
+      old_sealed,
+      new_sealed,
+      is_cancelled=is_cancelled,
+      is_tx_cancelled=is_cancelled,
+      now_ms=now_ms,
+      deadline_ms=deadline_ms,
+    )?
+    if sealed_any {
+      self.maybe_ckpt_after_seal(true)?;
+    }
+    if seal_limit <= new_sealed {
+      return Ok(())
+    }
+    steps = steps + 1
   }
   Ok(())
 }
@@ -6915,6 +8880,7 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(
       return Err(r)
     }
     self.core.check_usable()?;
+    self.core.enforce_wal_hard_cap()?;
     let tx_res = self.core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int, Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
@@ -7043,7 +9009,15 @@ fn delete_stale_file_tx(
   }
   let mut attempt = 0
   while attempt < 2 {
+    if core.db.stop_said() {
+      return Err("cancelled")
+    }
+    match is_cancelled {
+      Some(cf) if cf() => return Err("cancelled")
+      _ => ()
+    }
     core.check_usable()?;
+    core.enforce_wal_hard_cap()?;
     let tx_res = core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
@@ -7217,7 +9191,15 @@ fn refresh_file_dev_tx(
 ) -> Result[Int64, String] {
   let mut attempt = 0
   while attempt < 2 {
+    if core.db.stop_said() {
+      return Err("cancelled")
+    }
+    match is_cancelled {
+      Some(cf) if cf() => return Err("cancelled")
+      _ => ()
+    }
     core.check_usable()?;
+    core.enforce_wal_hard_cap()?;
     let tx_res = core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
@@ -7457,11 +9439,12 @@ pub fn HistorySidecarWriter::index_file(
   wall_ms~ : Int64 = 0L,
   force_rebuild~ : Bool = false,
   is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
   clock_now_ms~ : Option[() -> Int64] = None,
   deadline_ms~ : Int64 = 0L,
   tombstone_on_delete~ : Bool = false,
 ) -> Result[HistoryIndexFileOutcome, String] {
-  self.index_file_inner(path, runtime, timeline_of, HISTORY_PARSER_TAG, zstd_unpack, now_ms, world, skip_noise_lines, trust_append_only, wall_ms, force_rebuild, is_cancelled, clock_now_ms, deadline_ms, tombstone_on_delete)
+  self.index_file_inner(path, runtime, timeline_of, HISTORY_PARSER_TAG, zstd_unpack, now_ms, world, skip_noise_lines, trust_append_only, wall_ms, force_rebuild, is_cancelled, is_tx_cancelled, clock_now_ms, deadline_ms, tombstone_on_delete)
 }
 
 /// Custom-parser indexing entrypoint for tests; requires `parser_tag` to match `meta.parser_tag`.
@@ -7479,11 +9462,12 @@ pub fn HistorySidecarWriter::index_file_with_parser(
   wall_ms~ : Int64 = 0L,
   force_rebuild~ : Bool = false,
   is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
   clock_now_ms~ : Option[() -> Int64] = None,
   deadline_ms~ : Int64 = 0L,
   tombstone_on_delete~ : Bool = false,
 ) -> Result[HistoryIndexFileOutcome, String] {
-  self.index_file_inner(path, runtime, parse_line, parser_tag, zstd_unpack, now_ms, world, skip_noise_lines, trust_append_only, wall_ms, force_rebuild, is_cancelled, clock_now_ms, deadline_ms, tombstone_on_delete)
+  self.index_file_inner(path, runtime, parse_line, parser_tag, zstd_unpack, now_ms, world, skip_noise_lines, trust_append_only, wall_ms, force_rebuild, is_cancelled, is_tx_cancelled, clock_now_ms, deadline_ms, tombstone_on_delete)
 }
 
 fn HistorySidecarWriter::index_file_inner(
@@ -7500,6 +9484,7 @@ fn HistorySidecarWriter::index_file_inner(
   wall_ms : Int64,
   force_rebuild : Bool,
   is_cancelled : Option[() -> Bool],
+  is_tx_cancelled : Option[() -> Bool],
   clock_now_ms : Option[() -> Int64],
   deadline_ms : Int64,
   tombstone_on_delete : Bool,
@@ -7561,21 +9546,23 @@ fn HistorySidecarWriter::index_file_inner(
   let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
 
   if is_zst {
-    match staged_opt {
+    let zst_staged = match staged_opt {
+      Some(srec) if self.in_session_staged_fids.contains(srec.fid) && srec.is_zst && srec.status == 1 => Some(srec)
       Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
         self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+        None
       }
-      _ => ()
+      _ => None
     }
     let outcome = self.index_zst_file(
-      w, f, live_meta, path, runtime, existing_opt, parse_line, zstd_unpack, now_ms, skip_noise_lines, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms, tombstone_on_delete,
+      w, f, live_meta, path, runtime, existing_opt, zst_staged, parse_line, zstd_unpack, now_ms, skip_noise_lines, eff_wall, force_rebuild, is_cancelled, is_tx_cancelled, clock_now_ms, deadline_ms, tombstone_on_delete,
     )
     let _ = fs::close(w, f)
     return outcome
   }
 
   let outcome = self.index_plain_file(
-    w, f, live_meta, path, runtime, existing_opt, staged_opt, parse_line, now_ms, skip_noise_lines, trust_append_only, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms, tombstone_on_delete,
+    w, f, live_meta, path, runtime, existing_opt, staged_opt, parse_line, now_ms, skip_noise_lines, trust_append_only, eff_wall, force_rebuild, is_cancelled, is_tx_cancelled, clock_now_ms, deadline_ms, tombstone_on_delete,
   )
   let _ = fs::close(w, f)
   outcome
@@ -7597,6 +9584,7 @@ fn HistorySidecarWriter::index_plain_file(
   eff_wall : Int64,
   force_rebuild : Bool,
   is_cancelled : Option[() -> Bool],
+  is_tx_cancelled : Option[() -> Bool],
   clock_now_ms : Option[() -> Int64],
   deadline_ms : Int64,
   tombstone_on_delete : Bool,
@@ -7817,7 +9805,8 @@ fn HistorySidecarWriter::index_plain_file(
         let mut can_resume = false
         if srec.runtime == runtime && !srec.is_zst &&
         srec.dev == live_meta.dev && srec.ino == live_meta.ino &&
-        live_meta.size >= srec.indexed_size && srec.indexed_size > 0L {
+        live_meta.size >= srec.indexed_size && srec.indexed_size > 0L &&
+        db_has_blocks_past_offset(self.core.db, srec.fid, srec.indexed_size) == Ok(false) {
           match decode_read_state(srec.end_read_state) {
             Ok(decoded_state) => {
               if trust_append_only {
@@ -7883,6 +9872,10 @@ fn HistorySidecarWriter::index_plain_file(
     }
   }
   let mut total_blocks_added = 0
+  let mut delta_base_opt = existing_opt
+  let mut delta_total_postings = 0
+  let mut delta_total_blocks = 0
+  let mut delta_total_rs_bytes = 0
   let mut indexed_size = start_off
   let mut saw_complete_line = resumed_staged
   let mut packer = HistoryBlockPacker::new(runtime, parse_line, start_entries, start_state, skip_noise_lines)
@@ -7897,6 +9890,8 @@ fn HistorySidecarWriter::index_plain_file(
   let mut oversized : Option[OversizedLineCompactor] = None
   let mut oversized_len = 0L
   let mut saved_anchor : Option[RollingAnchor] = None
+  let mut prev_sentinel_snap : Option[(Int64, Int64, Int64, Int64, Int64, Int64, String)] = None
+  let chunk_snaps : Map[Int64, (Int64, Int64, Int64, Int64, Int64, Int64, String)] = Map::new()
 
   while read_pos < scan_end {
     match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
@@ -7923,6 +9918,19 @@ fn HistorySidecarWriter::index_plain_file(
         saw_complete_line = true
         let seg_full = i - line_start + 1
         let mut full_len64 = 0L
+        let snap_base_nb = self.core.cached_next_bid()
+        prev_sentinel_snap = if !is_delta && snap_base_nb > 0L && packer.open && packer.state_encodable() &&
+        ((snap_base_nb + packer.staged_blocks.length().to_int64()) & HISTORY_CHUNK_MASK) == 0L {
+          match encode_read_state_bounded(packer.state) {
+            Ok(pre_rs) => {
+              let (phc, ptc, ppc) = anchor.crcs()
+              Some((snap_base_nb, pending_off, phc, ptc, ppc, packer.cur_idx, pre_rs))
+            }
+            Err(_) => None
+          }
+        } else {
+          None
+        }
         match oversized {
           Some(comp) => {
             anchor.feed(chunk, line_start, seg_full)
@@ -8003,8 +10011,49 @@ fn HistorySidecarWriter::index_plain_file(
         pending_off = pending_off + full_len64
         indexed_size = pending_off
         line_start = i + 1
-        if packer.needs_stage_flush(is_delta, direct_seal=self.core.format_version == HISTORY_SIDECAR_FORMAT_V3) {
-          if is_delta {
+        let delta_pending_blk = if packer.open { 1 } else { 0 }
+        let delta_step_cap_hit = is_delta &&
+        (delta_total_postings + packer.staged_postings >= HISTORY_DELTA_MAX_POSTINGS ||
+          delta_total_blocks + packer.staged_blocks.length() + delta_pending_blk >= HISTORY_DELTA_MAX_BLOCKS ||
+          delta_total_rs_bytes + packer.staged_rs_bytes >= HISTORY_STAGE_FLUSH_RS_BYTES) &&
+        (packer.staged_blocks.length() > 0 || delta_total_blocks > 0 || packer.open)
+        let base_nb = self.core.cached_next_bid()
+        if !is_delta && base_nb > 0L {
+          let sl = packer.staged_blocks.length()
+          if sl > 0 {
+            let last_bid = base_nb + sl.to_int64() - 1L
+            if (last_bid & HISTORY_CHUNK_MASK) == 0L {
+              if !packer.open && packer.state_encodable() {
+                match encode_read_state_bounded(packer.state) {
+                  Ok(snap_rs) => {
+                    let (shc, stc, spc) = anchor.crcs()
+                    chunk_snaps.set(last_bid, (base_nb, indexed_size, shc, stc, spc, packer.cur_idx, snap_rs))
+                  }
+                  Err(_) => ()
+                }
+              } else if packer.open {
+                // 256 KiB byte-cap close: `feed_line` closed sentinel `last_bid` and opened the next block.
+                match prev_sentinel_snap {
+                  Some((s_bn, s_off, s_hc, s_tc, s_pc, s_ent, s_rs)) if s_bn == base_nb => {
+                    chunk_snaps.set(last_bid, (s_bn, s_off, s_hc, s_tc, s_pc, s_ent, s_rs))
+                  }
+                  _ => ()
+                }
+              }
+            } else if sl > 1 && !packer.open && ((last_bid - 1L) & HISTORY_CHUNK_MASK) == 0L {
+              // Sentinel `last_bid - 1` was closed immediately before a self-closing > 256 KiB line.
+              match prev_sentinel_snap {
+                Some((s_bn, s_off, s_hc, s_tc, s_pc, s_ent, s_rs)) if s_bn == base_nb => {
+                  chunk_snaps.set(last_bid - 1L, (s_bn, s_off, s_hc, s_tc, s_pc, s_ent, s_rs))
+                }
+                _ => ()
+              }
+            }
+          }
+        }
+        prev_sentinel_snap = None
+        if (delta_step_cap_hit && packer.state_encodable()) || packer.needs_stage_flush(is_delta, direct_seal=self.core.format_version == HISTORY_SIDECAR_FORMAT_V3) {
+          if delta_step_cap_hit && packer.state_encodable() {
             if indexed_size < scan_end {
               delta_partial_cap = true
             }
@@ -8016,10 +10065,25 @@ fn HistorySidecarWriter::index_plain_file(
           let end_rs = match encode_read_state_bounded(packer.state) {
             Ok(s) => s
             Err(e) => {
-              if !first_batch && cur_fid > 0L {
+              if !is_delta && !first_batch && cur_fid > 0L {
                 self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
               return Err(e)
+            }
+          }
+          if is_delta && was_unstable_entry {
+            match verify_plain_anchors(w, f, indexed_size, hc, tc) {
+              Ok(_) => ()
+              Err(_) => return Err("file_changed_during_index")
+            }
+            match delta_base_opt {
+              Some(brec) => {
+                match verify_plain_anchors(w, f, brec.indexed_size, brec.head_crc, brec.tail_crc) {
+                  Ok(_) => ()
+                  Err(_) => return Err("file_changed_during_index")
+                }
+              }
+              None => ()
             }
           }
           let stage_rec = HistorySidecarFileRec::{
@@ -8030,7 +10094,7 @@ fn HistorySidecarWriter::index_plain_file(
             dev: live_meta.dev,
             ino: live_meta.ino,
             indexed_size,
-            observed_size: live_meta.size,
+            observed_size: if is_delta { indexed_size } else { live_meta.size },
             mtime_ms: live_meta.mtime_ms,
             mtime_nsec: live_meta.mtime_nsec,
             ctime_ms: live_meta.ctime_ms,
@@ -8040,28 +10104,48 @@ fn HistorySidecarWriter::index_plain_file(
             prefix_crc: pc,
             total_entries: packer.cur_idx,
             end_read_state: end_rs,
-            trust_level: 0,
-            status: 1,
+            trust_level: if is_delta && trust_append_only { 1 } else { 0 },
+            status: if is_delta { 0 } else { 1 },
             commit_gen: 0L,
             updated_at: now_ms,
           }
+          let batch_postings = packer.staged_postings
+          let batch_rs_bytes = packer.staged_rs_bytes
+          self.enforce_wal_hard_cap_before_batch()?;
           match commit_history_blocks_batch_tx(
-            self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
-            is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
+            self.core,
+            if is_delta { delta_base_opt } else { existing_opt },
+            prev_commit_gen,
+            stage_rec,
+            packer.staged_blocks,
+            if is_delta { true } else { first_batch },
+            is_delta,
+            is_delta,
+            staged_fids=if is_delta { None } else { Some(self.in_session_staged_fids) },
+            chunk_snaps=if is_delta { None } else { Some(chunk_snaps) },
+            is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
           ) {
             Ok((afid, added, cgen, sealed_any, has_more)) => {
               cur_fid = afid
               prev_commit_gen = cgen
-              first_batch = false
-              self.in_session_staged_fids.set(cur_fid, true)
+              if is_delta {
+                delta_base_opt = Some(HistorySidecarFileRec::{ ..stage_rec, fid: afid, status: 0, commit_gen: cgen })
+                delta_total_blocks = delta_total_blocks + added
+                delta_total_postings = delta_total_postings + batch_postings
+                delta_total_rs_bytes = delta_total_rs_bytes + batch_rs_bytes
+              } else {
+                first_batch = false
+                self.in_session_staged_fids.set(cur_fid, true)
+              }
               total_blocks_added = total_blocks_added + added
               packer.staged_blocks.clear()
               packer.staged_postings = 0
               packer.staged_rs_bytes = 0
+              chunk_snaps.clear()
               match self.maybe_ckpt_after_seal(sealed_any) {
                 Ok(()) => ()
                 Err(e) => {
-                  if !(history_is_interrupt_msg(e) || e == "deadline_exceeded") {
+                  if !is_delta && !is_resumable_stage_pause(e) {
                     self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                   }
                   return Err(e)
@@ -8071,7 +10155,7 @@ fn HistorySidecarWriter::index_plain_file(
                 match self.catch_up_sealed_chunks(is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms) {
                   Ok(()) => ()
                   Err(e) => {
-                    if !(history_is_interrupt_msg(e) || e == "deadline_exceeded") {
+                    if !is_delta && !is_resumable_stage_pause(e) {
                       self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                     }
                     return Err(e)
@@ -8080,7 +10164,7 @@ fn HistorySidecarWriter::index_plain_file(
               }
             }
             Err(e) => {
-              if !(history_is_interrupt_msg(e) || e == "deadline_exceeded") && !first_batch && cur_fid > 0L {
+              if !is_delta && !is_resumable_stage_pause(e) && !first_batch && cur_fid > 0L {
                 self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
               return Err(e)
@@ -8244,9 +10328,10 @@ fn HistorySidecarWriter::index_plain_file(
               trust_level: if trust_append_only { 1 } else { rec.trust_level },
               updated_at: now_ms,
             }
+            self.enforce_wal_hard_cap_before_batch()?;
             let _ = commit_history_blocks_batch_tx(
               self.core, existing_opt, 0L, obs_rec, [], true, true, true,
-              is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
+              is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
             )?
             self.maybe_ckpt_after_seal(false)?
             match staged_opt {
@@ -8286,14 +10371,11 @@ fn HistorySidecarWriter::index_plain_file(
         }
       }
       if is_delta {
-        match existing_opt {
+        match delta_base_opt {
           Some(rec) => {
             match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
               Ok(_) => ()
               Err(_) => {
-                if !first_batch && cur_fid > 0L {
-                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
-                }
                 return Err("file_changed_during_index")
               }
             }
@@ -8344,9 +10426,12 @@ fn HistorySidecarWriter::index_plain_file(
     }
     None => ()
   }
+  self.enforce_wal_hard_cap_before_batch()?;
   match commit_history_blocks_batch_tx(
-    self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, is_delta, true,
-    is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
+    self.core, if is_delta { delta_base_opt } else { existing_opt }, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, is_delta, true,
+    staged_fids=if is_delta { None } else { Some(self.in_session_staged_fids) },
+    chunk_snaps=if is_delta { None } else { Some(chunk_snaps) },
+    is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
   ) {
     Ok((afid, added, _, sealed_any, has_more)) => {
       let _ = self.in_session_staged_fids.remove(afid)
@@ -8375,7 +10460,7 @@ fn HistorySidecarWriter::index_plain_file(
       }
     }
     Err(e) => {
-      if !(history_is_interrupt_msg(e) || e == "deadline_exceeded") && !first_batch && cur_fid > 0L {
+      if !is_resumable_stage_pause(e) && !first_batch && cur_fid > 0L {
         self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       Err(e)
@@ -8391,6 +10476,7 @@ fn HistorySidecarWriter::index_zst_file(
   path : String,
   runtime : String,
   existing_opt : Option[HistorySidecarFileRec],
+  staged_opt : Option[HistorySidecarFileRec],
   parse_line : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String],
   zstd_unpack_opt : Option[(Bytes, Int64) -> Result[Bytes, String]],
   now_ms : Int64,
@@ -8398,6 +10484,7 @@ fn HistorySidecarWriter::index_zst_file(
   eff_wall : Int64,
   force_rebuild : Bool,
   is_cancelled : Option[() -> Bool],
+  is_tx_cancelled : Option[() -> Bool],
   clock_now_ms : Option[() -> Int64],
   deadline_ms : Int64,
   tombstone_on_delete : Bool,
@@ -8470,22 +10557,62 @@ fn HistorySidecarWriter::index_zst_file(
     }
   }
 
-  let packer = HistoryBlockPacker::new(runtime, parse_line, 0L, ReadState::new(), skip_noise_lines)
-  let mut pending : Array[Byte] = []
-  let mut pending_off = 0L
-  let mut oversized : Option[OversizedLineCompactor] = None
-  let mut oversized_len = 0L
   let mut cur_fid = 0L
   let mut prev_commit_gen = 0L
   let mut first_batch = true
+  let mut resume_off = 0L
+  let mut start_entries = 0L
+  let mut start_state = ReadState::new()
+  match staged_opt {
+    Some(srec) => {
+      let same_src = srec.runtime == runtime &&
+      srec.is_zst &&
+      srec.status == 1 &&
+      srec.dev == live_meta.dev &&
+      srec.ino == live_meta.ino &&
+      srec.observed_size == live_meta.size &&
+      srec.mtime_ms == live_meta.mtime_ms &&
+      srec.mtime_nsec == live_meta.mtime_nsec &&
+      srec.ctime_ms == live_meta.ctime_ms &&
+      srec.ctime_nsec == live_meta.ctime_nsec &&
+      srec.indexed_size == uncomp_total &&
+      srec.tail_crc == table_crc &&
+      srec.prefix_crc > 0L &&
+      srec.prefix_crc <= uncomp_total
+      if same_src && db_has_blocks_past_offset(self.core.db, srec.fid, srec.prefix_crc) == Ok(false) {
+        match decode_read_state(srec.end_read_state) {
+          Ok(rs) => {
+            cur_fid = srec.fid
+            prev_commit_gen = srec.commit_gen
+            first_batch = false
+            resume_off = srec.prefix_crc
+            start_entries = srec.total_entries
+            start_state = rs
+          }
+          Err(_) => self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+        }
+      } else {
+        self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+      }
+    }
+    None => ()
+  }
+  let packer = HistoryBlockPacker::new(runtime, parse_line, start_entries, start_state, skip_noise_lines)
+  let mut pending : Array[Byte] = []
+  let mut pending_off = resume_off
+  let mut prev_sentinel_snap : Option[(Int64, Int64, Int64, Int64, Int64, Int64, String)] = None
+  let chunk_snaps : Map[Int64, (Int64, Int64, Int64, Int64, Int64, Int64, String)] = Map::new()
+  let mut oversized : Option[OversizedLineCompactor] = None
+  let mut oversized_len = 0L
   let mut total_blocks_added = 0
 
   for fr in frames {
+    if resume_off > 0L && fr.from + fr.size <= resume_off {
+      continue
+    }
     match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
       Some(stop_err) => {
-        if !first_batch && cur_fid > 0L {
-          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-        }
+        // Preserve already-committed in-session staged batches on preemption/deadline so the next call resumes.
         return Err(stop_err)
       }
       None => ()
@@ -8494,17 +10621,32 @@ fn HistorySidecarWriter::index_zst_file(
       Ok(b) => b
       Err(frame_err) => {
         if !first_batch && cur_fid > 0L {
-          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
         }
         return Err(frame_err)
       }
     }
     let dlen = dec.length()
-    let mut line_start = 0
-    for i in 0..<dlen {
+    let skip_in_frame = if resume_off > fr.from && resume_off < fr.from + fr.size {
+      (resume_off - fr.from).to_int()
+    } else {
+      0
+    }
+    let mut line_start = skip_in_frame
+    for i in skip_in_frame..<dlen {
       if dec[i] == (0x0A as Byte) {
         let seg_full = i - line_start + 1
         let mut full_len64 = 0L
+        let snap_base_nb = self.core.cached_next_bid()
+        prev_sentinel_snap = if snap_base_nb > 0L && packer.open && packer.state_encodable() &&
+        ((snap_base_nb + packer.staged_blocks.length().to_int64()) & HISTORY_CHUNK_MASK) == 0L {
+          match encode_read_state_bounded(packer.state) {
+            Ok(pre_rs) => Some((snap_base_nb, uncomp_total, live_meta.size, table_crc, pending_off, packer.cur_idx, pre_rs))
+            Err(_) => None
+          }
+        } else {
+          None
+        }
         match oversized {
           Some(comp) => {
             if i > line_start {
@@ -8518,7 +10660,7 @@ fn HistorySidecarWriter::index_zst_file(
               Ok(()) => ()
               Err(e) => {
                 if !first_batch && cur_fid > 0L {
-                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                 }
                 return Err(e)
               }
@@ -8540,7 +10682,7 @@ fn HistorySidecarWriter::index_zst_file(
                 Ok(()) => ()
                 Err(e) => {
                   if !first_batch && cur_fid > 0L {
-                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                   }
                   return Err(e)
                 }
@@ -8569,7 +10711,7 @@ fn HistorySidecarWriter::index_zst_file(
                 Ok(()) => ()
                 Err(e) => {
                   if !first_batch && cur_fid > 0L {
-                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                   }
                   return Err(e)
                 }
@@ -8579,12 +10721,48 @@ fn HistorySidecarWriter::index_zst_file(
         }
         pending_off = pending_off + full_len64
         line_start = i + 1
+        let base_nb = self.core.cached_next_bid()
+        if base_nb > 0L {
+          let sl = packer.staged_blocks.length()
+          if sl > 0 {
+            let last_bid = base_nb + sl.to_int64() - 1L
+            if (last_bid & HISTORY_CHUNK_MASK) == 0L {
+              if !packer.open && packer.state_encodable() {
+                match encode_read_state_bounded(packer.state) {
+                  Ok(snap_rs) => {
+                    chunk_snaps.set(last_bid, (base_nb, uncomp_total, live_meta.size, table_crc, pending_off, packer.cur_idx, snap_rs))
+                  }
+                  Err(_) => ()
+                }
+              } else if packer.open {
+                // 256 KiB byte-cap close: `feed_line` closed sentinel `last_bid` and opened the next block.
+                match prev_sentinel_snap {
+                  Some((s_bn, s_uc, s_sz, s_tc, s_off, s_ent, s_rs)) if s_bn == base_nb => {
+                    chunk_snaps.set(last_bid, (s_bn, s_uc, s_sz, s_tc, s_off, s_ent, s_rs))
+                  }
+                  _ => ()
+                }
+              }
+            } else if sl > 1 && !packer.open && ((last_bid - 1L) & HISTORY_CHUNK_MASK) == 0L {
+              // Sentinel `last_bid - 1` was closed immediately before a self-closing > 256 KiB line.
+              match prev_sentinel_snap {
+                Some((s_bn, s_uc, s_sz, s_tc, s_off, s_ent, s_rs)) if s_bn == base_nb => {
+                  chunk_snaps.set(last_bid - 1L, (s_bn, s_uc, s_sz, s_tc, s_off, s_ent, s_rs))
+                }
+                _ => ()
+              }
+            }
+          }
+        }
+        prev_sentinel_snap = None
         if packer.needs_stage_flush(false, direct_seal=self.core.format_version == HISTORY_SIDECAR_FORMAT_V3) {
+          // Close any open block so committed blocks cover [0..pending_off) without gaps on resume.
+          packer.flush_open()
           let end_rs = match encode_read_state_bounded(packer.state) {
             Ok(s) => s
             Err(e) => {
               if !first_batch && cur_fid > 0L {
-                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
               return Err(e)
             }
@@ -8604,7 +10782,7 @@ fn HistorySidecarWriter::index_zst_file(
             ctime_nsec: live_meta.ctime_nsec,
             head_crc: live_meta.size,
             tail_crc: table_crc,
-            prefix_crc: 0L,
+            prefix_crc: pending_off,
             total_entries: packer.cur_idx,
             end_read_state: end_rs,
             trust_level: 0,
@@ -8612,22 +10790,37 @@ fn HistorySidecarWriter::index_zst_file(
             commit_gen: 0L,
             updated_at: now_ms,
           }
+          match self.enforce_wal_hard_cap_before_batch() {
+            Ok(()) => ()
+            Err(e) => {
+              if !is_resumable_stage_pause(e) && !first_batch && cur_fid > 0L {
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+              }
+              return Err(e)
+            }
+          }
           match commit_history_blocks_batch_tx(
             self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
-            is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
+            staged_fids=Some(self.in_session_staged_fids),
+            chunk_snaps=Some(chunk_snaps),
+            is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
           ) {
             Ok((afid, added, cgen, sealed_any, has_more)) => {
               cur_fid = afid
               prev_commit_gen = cgen
               first_batch = false
+              self.in_session_staged_fids.set(cur_fid, true)
               total_blocks_added = total_blocks_added + added
               packer.staged_blocks.clear()
               packer.staged_postings = 0
               packer.staged_rs_bytes = 0
+              chunk_snaps.clear()
               match self.maybe_ckpt_after_seal(sealed_any) {
                 Ok(()) => ()
                 Err(e) => {
-                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  if !is_resumable_stage_pause(e) {
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                  }
                   return Err(e)
                 }
               }
@@ -8635,15 +10828,17 @@ fn HistorySidecarWriter::index_zst_file(
                 match self.catch_up_sealed_chunks(is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms) {
                   Ok(()) => ()
                   Err(e) => {
-                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                    if !is_resumable_stage_pause(e) {
+                      self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                    }
                     return Err(e)
                   }
                 }
               }
             }
             Err(e) => {
-              if !first_batch && cur_fid > 0L {
-                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+              if !is_resumable_stage_pause(e) && !first_batch && cur_fid > 0L {
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
               return Err(e)
             }
@@ -8659,7 +10854,7 @@ fn HistorySidecarWriter::index_zst_file(
           oversized_len = oversized_len + rem_len.to_int64()
           if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
             if !first_batch && cur_fid > 0L {
-              cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+              self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
             }
             return Err("line_exceeds_parse_limit")
           }
@@ -8679,7 +10874,7 @@ fn HistorySidecarWriter::index_zst_file(
             oversized_len = prev_len + rem_len.to_int64()
             if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
               if !first_batch && cur_fid > 0L {
-                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
               return Err("line_exceeds_parse_limit")
             }
@@ -8701,14 +10896,14 @@ fn HistorySidecarWriter::index_zst_file(
     Ok(m) => m
     Err(_) => {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       return Err("file_stat_failed")
     }
   }
   if !meta_same_snapshot(post_meta, live_meta) {
     if !first_batch && cur_fid > 0L {
-      cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+      self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
     }
     return Err("file_changed_during_index")
   }
@@ -8716,7 +10911,7 @@ fn HistorySidecarWriter::index_zst_file(
     Ok(()) => ()
     Err(e) => {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       return Err(e)
     }
@@ -8735,7 +10930,7 @@ fn HistorySidecarWriter::index_zst_file(
     Ok(s) => s
     Err(e) => {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       return Err(e)
     }
@@ -8765,18 +10960,31 @@ fn HistorySidecarWriter::index_zst_file(
   }
   match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
     Some(stop_err) => {
-      if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-      }
+      // Preserve already-committed in-session staged batches on preemption/deadline so the next call resumes.
       return Err(stop_err)
     }
     None => ()
   }
+  match self.enforce_wal_hard_cap_before_batch() {
+    Ok(()) => ()
+    Err(e) => {
+      if !is_resumable_stage_pause(e) && !first_batch && cur_fid > 0L {
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+      }
+      return Err(e)
+    }
+  }
   match commit_history_blocks_batch_tx(
     self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, false, true,
-    is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
+    staged_fids=Some(self.in_session_staged_fids),
+    chunk_snaps=Some(chunk_snaps),
+    is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms,
   ) {
     Ok((afid, added, _, sealed_any, has_more)) => {
+      let _ = self.in_session_staged_fids.remove(afid)
+      if cur_fid > 0L && cur_fid != afid {
+        let _ = self.in_session_staged_fids.remove(cur_fid)
+      }
       self.maybe_ckpt_after_seal(sealed_any)?;
       if has_more { self.catch_up_sealed_chunks(is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms)? }
       total_blocks_added = total_blocks_added + added
@@ -8787,8 +10995,8 @@ fn HistorySidecarWriter::index_zst_file(
       }
     }
     Err(e) => {
-      if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+      if !is_resumable_stage_pause(e) && !first_batch && cur_fid > 0L {
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       Err(e)
     }
@@ -8808,7 +11016,9 @@ fn load_active_chunk_map(
 ) -> Result[Map[Int64, Array[Int]], String] {
   let out : Map[Int64, Array[Int]] = Map::new()
   let mut bad : Option[String] = None
-  let lo = if min_bid_filter > 1L { min_bid_filter } else { 1L }
+  let sealed_floor = (sealed_max_chunk + 1L) << HISTORY_CHUNK_SHIFT
+  let min_floor = if sealed_floor > 1L { sealed_floor } else { 1L }
+  let lo = if min_bid_filter > min_floor { min_bid_filter } else { min_floor }
   let hi = if max_bid_filter >= 0L && max_bid_filter < next_bid - 1L { max_bid_filter } else { next_bid - 1L }
   if lo > hi {
     return Ok(out)
@@ -8851,6 +11061,9 @@ fn load_active_chunk_locs(
   max_bid_filter : Int64,
   sql_q : Array[Int],
 ) -> Result[Array[Int], String] {
+  if chunk <= sealed_max_chunk {
+    return Ok([])
+  }
   let raw_lo = chunk << HISTORY_CHUNK_SHIFT
   let raw_hi = raw_lo | HISTORY_CHUNK_MASK
   let lo = if min_bid_filter > raw_lo { min_bid_filter } else { raw_lo }
@@ -9056,7 +11269,9 @@ fn query_history_sidecar_in_snapshot(
         match sizes_corrupt { Some(r) => return Err(r); None => () }
       }
       if need_active && !need_sealed {
-        let ap_lo = if min_req_bid > 1L { min_req_bid } else { 1L }
+        let sealed_floor = (meta.sealed_max_chunk + 1L) << HISTORY_CHUNK_SHIFT
+        let min_floor = if sealed_floor > 1L { sealed_floor } else { 1L }
+        let ap_lo = if min_req_bid > min_floor { min_req_bid } else { min_floor }
         let ap_hi = if max_req_bid >= 0L && max_req_bid < meta.next_bid - 1L { max_req_bid } else { meta.next_bid - 1L }
         if ap_lo <= ap_hi {
           let a_args = q_args.copy()
@@ -10035,7 +12250,20 @@ fn HistorySidecarCore::collect_session_inner(
       if h.query_grams() <= 0 {
         return HistorySidecarCollectResult::Fallback("no_grams")
       }
-      if self.db.conn_token() != h.db_conn_token || self.file_id != h.db_file_id {
+      // Bounded-LRU cold readers reopen immutable sealed v3 segments between `query()` and
+      // `collect_session_with_fallback()`, so `conn_token()` legitimately changes while
+      // `format_version == "3"`, `file_id`, `commit_gen`, and `meta_crc` all match.
+      // Non-v3, mutable, and in-memory DBs still require matching `conn_token()`.
+      let is_v3_cold_reopen = self.immutable_cold &&
+      self.format_version == HISTORY_SIDECAR_FORMAT_V3 &&
+      h.db_file_id != "" &&
+      self.file_id == h.db_file_id
+      let conn_ok = if is_v3_cold_reopen {
+        true
+      } else {
+        self.db.conn_token() == h.db_conn_token
+      }
+      if !conn_ok || self.file_id != h.db_file_id {
         return HistorySidecarCollectResult::Fallback("lookup_db_mismatch")
       }
       if h.candidate_blocks() > cap {
@@ -10046,6 +12274,9 @@ fn HistorySidecarCore::collect_session_inner(
         fn(cur_meta : HistorySidecarMeta) -> Result[(Map[String, HistorySidecarFileRec], Map[String, Bool]), String] {
           if !cur_meta.ready {
             return Err("not_ready")
+          }
+          if is_v3_cold_reopen && cur_meta.commit_gen != h.snapshot_commit_gen {
+            return Err("sidecar_advanced")
           }
           if cur_meta.commit_gen == h.snapshot_commit_gen {
             let cur_crc = if cur_meta.commit_gen == self.verified_commit_gen && self.verified_meta_crc != "" {
@@ -11153,6 +13384,12 @@ fn db_load_file_statuses_by_paths_in_snapshot(
 
 /// Writes a v3 tombstone (`status = 2`) for `path`, deleting any existing live/staged/tombstone
 /// rows and blocks for `path` in the same transaction. Rejected on v2 databases.
+pub fn HistorySidecarWriter::sealing_chunk(self : HistorySidecarWriter) -> Result[Int64, String] {
+  self.core.run_verified_read(None, 0L, None, fn(m : HistorySidecarMeta) -> Result[Int64, String] {
+    Ok(m.sealing_chunk)
+  })
+}
+
 pub fn HistorySidecarWriter::write_tombstone(
   self : HistorySidecarWriter,
   path : String,
@@ -11166,6 +13403,7 @@ pub fn HistorySidecarWriter::write_tombstone(
     return Err("invalid_tombstone_path")
   }
   let _ = self.ensure_initialized(is_cancelled=is_cancelled)?;
+  finish_pending_seal_if_any(self.core, is_tx_cancelled=is_cancelled)?;
   let mut attempt = 0
   while attempt < 2 {
     match is_cancelled {
@@ -11173,8 +13411,9 @@ pub fn HistorySidecarWriter::write_tombstone(
       _ => ()
     }
     self.core.check_usable()?;
+    self.core.enforce_wal_hard_cap()?;
     let tx_res = self.core.write_tx_err(
-      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Array[Int64], Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -11213,7 +13452,9 @@ pub fn HistorySidecarWriter::write_tombstone(
         let mut f_xor = cur_meta.files_xor
         let mut b_cnt = cur_meta.blocks_count
         let mut b_xor = cur_meta.blocks_xor
+        let removed_fids : Array[Int64] = []
         for r in existing {
+          removed_fids.push(r.fid)
           let (nf, nfx, nb, nbx) = delete_file_and_blocks_tx(tx, r, f_cnt, f_xor, b_cnt, b_xor)?;
           f_cnt = nf
           f_xor = nfx
@@ -11262,20 +13503,23 @@ pub fn HistorySidecarWriter::write_tombstone(
           Ok(()) => {
             let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
             enter_commit()
-            Ok((tomb_fid, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
+            Ok((tomb_fid, removed_fids, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
       history_tx_abort_sql,
-      fn(v : (Int64, Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
-        let (_, gen, dv, tc, crc, pmeta) = v
+      fn(v : (Int64, Array[Int64], Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
+        let (_, _, gen, dv, tc, crc, pmeta) = v
         self.core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
         self.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
       },
     )
     match tx_res {
-      Ok((fid, _, _, _, _, _)) => {
+      Ok((fid, removed_fids, _, _, _, _, _)) => {
+        for rfid in removed_fids {
+          let _ = self.in_session_staged_fids.remove(rfid)
+        }
         self.core.maybe_ckpt_if_wal_large()
         return Ok(fid)
       }
@@ -11307,6 +13551,7 @@ pub fn HistorySidecarWriter::delete_live_file(
   is_cancelled~ : Option[() -> Bool] = None,
 ) -> Result[Bool, String] {
   let _ = self.ensure_initialized(is_cancelled=is_cancelled)?;
+  finish_pending_seal_if_any(self.core, is_tx_cancelled=is_cancelled)?;
   let ex_opt = self.core.run_verified_read(None, 0L, is_cancelled, fn(_m : HistorySidecarMeta) -> Result[Option[HistorySidecarFileRec], String] {
     db_get_live_file_rec_by_path(self.core.db, path, allow_tombstone=self.core.allows_tombstone())
   })?
@@ -11565,14 +13810,13 @@ pub fn HistorySidecarWriter::max_chunk_cached(self : HistorySidecarWriter) -> In
   }
 }
 
-/// Returns the approximate on-disk size of this segment (`db` + `-wal` bytes).
-pub fn HistorySidecarWriter::db_size_bytes(self : HistorySidecarWriter) -> Int64 {
+/// Returns the on-disk size of this segment's main `.db` file alone (excluding `-wal`).
+pub fn HistorySidecarWriter::db_only_size_bytes(self : HistorySidecarWriter) -> Int64 {
   if !is_real_file_path(self.core.db_path) {
     return 0L
   }
-  let db_sz = match sql_db::file_stat_of(self.core.db_path) {
+  match sql_db::file_stat_of(self.core.db_path) {
     Some(s) => s.1
     None => 0L
   }
-  db_sz + history_wal_size_bytes(self.core.db_path)
 }

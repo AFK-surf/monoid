@@ -2126,3 +2126,54 @@ test "skydive capsule pure helpers clamp room, band_mid, intersect_rect, and fre
     panic("new session_gen must mark its initial step fresh")
   }
 }
+
+test "skydive capsule hides past step history and suppresses step bubbles duplicated in the pill" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "working",
+    title: "Checking TestFlight build",
+    steps: [
+      ("Opened GitHub Actions", "past"),
+      ("Scrolled workflow list", "past"),
+      ("Checking TestFlight build", "working"),
+    ],
+    mic_on: true,
+    online: true,
+  })
+  let last_rects : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=true, hit_rects=fn(rects) { last_rects.v = rects })
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  if t.find("Opened GitHub Actions") is Some(_) || t.find("Scrolled workflow list") is Some(_) {
+    panic("past step history should not stack above composer")
+  }
+  if last_rects.v.length() != 2 {
+    panic("expected 2 hit rects (composer + pill) when working title matches pill, got " + last_rects.v.length().to_string())
+  }
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{
+      ..s,
+      steps: [("Opened GitHub Actions", "past"), ("Failed to send follow-up.", "failed")],
+    }
+  })
+  t.draw()
+  if t.find("Failed to send follow-up.") is None {
+    panic("failed step bubble must still be visible")
+  }
+  settings::reset()
+  t.dispose()
+}

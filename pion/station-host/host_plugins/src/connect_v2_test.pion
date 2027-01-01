@@ -386,6 +386,7 @@ test "connect v2 (2): non-blocking long-poll allows concurrent post_v2 and >16 p
         fn(_m) { () },
         on_event=Some(fn(ev) {
           got_events.with_lock(fn(xs) { xs.push(ev.event_type + ":" + proto::jstr_or(ev.payload, "messageId", "")) })
+          Ok(())
         }),
         async_transport=Some(async_ch),
       )
@@ -473,7 +474,7 @@ test "connect v2 (3): binary WS, close code 4004, and stopped_auth halt reconnec
     FakeWire::new().wire(),
     cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()),
     fn(_m) { () },
-    on_event=Some(fn(ev) { if ev.event_type == "status" { statuses.push(proto::jstr_or(ev.payload, "state", "")) } }),
+    on_event=Some(fn(ev) { if ev.event_type == "status" { statuses.push(proto::jstr_or(ev.payload, "state", "")) }; Ok(()) }),
   )
   match d.start() {
     Ok(_) => ()
@@ -715,7 +716,7 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   ck(da.edit("c1", "m1", "new") is Ok(_), "edit allowed")
   ck(da.delete("c1", "m1") is Ok(_), "delete allowed")
   ck(da.typing("c1") is Ok(_), "typing allowed")
-  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "t1", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "done", by_name: "Alice" }) is Ok(_), "card_v2 ended allowed")
+  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "t1", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "done", by_name: "Alice", body_text: "", body_v2: false }) is Ok(_), "card_v2 ended allowed")
   match da.media_download("{\"id\":\"f1\"}", "1024") {
     Ok(r) => ck(r.media_handle == "mh-1" && r.size == 12L && r.content_type == "image/png", "media_download ok")
     Err(e) => panic("media_download failed: " + e)
@@ -727,7 +728,7 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   ck(dm.edit("c1", "m1", "new") is Err(e) && e.contains("capability_missing"), "edit rejected")
   ck(dm.delete("c1", "m1") is Err(e) && e.contains("capability_missing"), "delete rejected")
   ck(dm.typing("c1") is Err(e) && e.contains("capability_missing"), "typing rejected")
-  ck(dm.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "", by_name: "" }) is Err(e) && e.contains("capability_missing"), "card_v2 ended rejected")
+  ck(dm.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "", by_name: "", body_text: "", body_v2: false }) is Err(e) && e.contains("capability_missing"), "card_v2 ended rejected")
   ck(dm.media_download("{\"id\":\"f1\"}", "1024") is Err(e) && e.contains("capability_missing"), "media_download rejected")
   // Multi-instance KV isolation.
   let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
@@ -796,7 +797,7 @@ test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and asy
     FakeWire::new().wire(),
     cv2_env(FakeNet::new().net(), c_d, host_runtime::CancelToken::new()),
     fn(_m) { () },
-    on_event=Some(fn(_ev) { direct_evs = direct_evs + 1 }),
+    on_event=Some(fn(_ev) { direct_evs = direct_evs + 1; Ok(()) }),
     async_transport=Some(Channel::new(1)),
   )
   d_once.async_inbox = Some(ConnectInbox::new())
@@ -980,8 +981,8 @@ test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, sto
   let mut ts_a1 = ""
   let mut ts_a2 = ""
   let mut ts_b1 = ""
-  let da = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-a", config=proto::obj([("bot", proto::js("A"))]), on_event=Some(fn(ev) { if ts_a1 == "" { ts_a1 = ev.ts } else { ts_a2 = ev.ts } }))
-  let db = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-b", config=proto::obj([("bot", proto::js("B"))]), on_event=Some(fn(ev) { ts_b1 = ev.ts }))
+  let da = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-a", config=proto::obj([("bot", proto::js("A"))]), on_event=Some(fn(ev) { if ts_a1 == "" { ts_a1 = ev.ts } else { ts_a2 = ev.ts }; Ok(()) }))
+  let db = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-b", config=proto::obj([("bot", proto::js("B"))]), on_event=Some(fn(ev) { ts_b1 = ev.ts; Ok(()) }))
   ck(da.start() is Ok(_) && db.start() is Ok(_), "both instances started")
   let lock_kv : Mutex[Map[String, Int]] = Mutex::new(Map::new())
   ck(kv_effect(lock_kv, data_kv, WS, kv_m, proto::Effect::KvGet(1L, "who"), store_id=CV2_ID + "\ninstance:inst-a") is proto::AsyncResult::KvValue(1L, Some("inst")), "inst-a wrote its own KV store")
@@ -1021,7 +1022,7 @@ test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, sto
   ck(da.edit("c1", "m1", "x") is Err(e) && e.contains("auth_stopped"), "edit blocked after stopped_auth")
   ck(da.delete("c1", "m1") is Err(e) && e.contains("auth_stopped"), "delete blocked after stopped_auth")
   ck(da.typing("c1") is Err(e) && e.contains("auth_stopped"), "typing blocked after stopped_auth")
-  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "answered", card: "{}", choice: "ok", reason: "", by_name: "" }) is Err(e) && e.contains("auth_stopped"), "card_v2 blocked after stopped_auth")
+  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "answered", card: "{}", choice: "ok", reason: "", by_name: "", body_text: "", body_v2: false }) is Err(e) && e.contains("auth_stopped"), "card_v2 blocked after stopped_auth")
   ck(da.media_download("{\"id\":\"f1\"}", "1024") is Err(e) && e.contains("auth_stopped"), "media_download blocked after stopped_auth")
   let before_timers = da.pending_timers()
   da.fire_due()
@@ -1304,6 +1305,33 @@ test "connect v2 (C3b-2): message.edited requires externalUid, within_rate count
   ck(!d_rate.within_rate("plugin:" + CV2_ID + ":u-after"), "named author also blocked once empty author filled MAX_EMITS_PER_CONNECT")
   ck(!d_rate.recent.contains(""), "empty author does not pollute per-user recent map")
 
+  // (3b) P2-1: can_emit_rate never inserts new keys; recent stays bounded by EMIT_USERS_MOST across 1,500 authors,
+  //      and on_event returning Err does not burn emit quota.
+  let d_bound = ConnectDriver::new(PluginTools::new(temp_data("cv2-p2-1-bound"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () })
+  for i in 0..<1500 {
+    c.now = c.now + 1000L
+    let ev_i = proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-b-" + i.to_string())), ("messageId", proto::js("mb-" + i.to_string())), ("text", proto::js("hi"))])
+    ck(d_bound.perform_connect_event(i.to_int64() + 1L, ev_i) is proto::AsyncResult::Ack(_), "bound ev ack")
+  }
+  ck(d_bound.recent.length() <= EMIT_USERS_MOST, "recent map bounded by EMIT_USERS_MOST, got " + d_bound.recent.length().to_string())
+  let mut fail_phase = true
+  let d_quota = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-p2-1-quota"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () },
+    on_event=Some(fn(_ev) { if fail_phase { Err(("delivery_failed", "boom")) } else { Ok(()) } }),
+  )
+  for i in 0..<MAX_EMITS_PER_USER {
+    let ev_f = proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-q")), ("messageId", proto::js("mf-" + i.to_string())), ("text", proto::js("x"))])
+    ck(d_quota.perform_connect_event(i.to_int64() + 1L, ev_f) is proto::AsyncResult::Failed(_, "delivery_failed", _), "failed on_event")
+  }
+  ck(!d_quota.recent.contains("plugin:" + CV2_ID + ":u-q"), "failed on_event did not insert into recent")
+  fail_phase = false
+  for i in 0..<MAX_EMITS_PER_USER {
+    let ev_ok = proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-q")), ("messageId", proto::js("mo-" + i.to_string())), ("text", proto::js("x"))])
+    ck(d_quota.perform_connect_event(100L + i.to_int64(), ev_ok) is proto::AsyncResult::Ack(_), "full quota still available after failed deliveries")
+  }
+  let ev_rl = proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-q")), ("messageId", proto::js("mo-rl")), ("text", proto::js("x"))])
+  ck(d_quota.perform_connect_event(999L, ev_rl) is proto::AsyncResult::Failed(_, "rate_limited", _), "quota exhausted only after MAX_EMITS_PER_USER successes")
+
   // (4) edit/delete emit threadId iff thread_id != "" (both direct and via ConnectInbox)
   ck(d.edit("ch-parent", "m-1", "hi", thread_id="th-disc-99") is Ok(_), "edit with thread_id")
   ck(d.edit("ch-parent", "m-2", "no-th") is Ok(_), "edit without thread_id")
@@ -1335,4 +1363,46 @@ test "connect v2 (C3b-2): message.edited requires externalUid, within_rate count
     }
   }
   ck(saw_edit_with && saw_edit_without && saw_del_with && saw_del_without, "edit/delete threadId inclusion/omission verified")
+}
+
+test "connect v2: enforce_emit_rate_limit=false allows 30 single-user and 150 multi-user bursts" (w : World) {
+  station_sys::set_world(w)
+  let c = TestClock::{ now: 5000L }
+  let wasm = cv2_wasm([])
+  let sha = crypto::sha256_hex(wasm)
+  let m = cv2_parse_manifest(cv2_manifest_json(sha))
+
+  // Default (third-party): enforces 20 per user and 120 per connect.
+  let d_lim = ConnectDriver::new(PluginTools::new(temp_data("cv2-rl-on"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () }, on_event=Some(fn(_ev) { Ok(()) }))
+  let mut ok_lim = 0
+  for i in 0..<25 {
+    let ev = proto::obj([("type", proto::js("message")), ("channel", proto::js("r")), ("externalUid", proto::js("u1")), ("messageId", proto::js("l-" + i.to_string())), ("text", proto::js("x"))])
+    if d_lim.perform_connect_event(i.to_int64() + 1L, ev) is proto::AsyncResult::Ack(_) { ok_lim = ok_lim + 1 }
+  }
+  ck(ok_lim == MAX_EMITS_PER_USER, "default enforces MAX_EMITS_PER_USER: " + ok_lim.to_string())
+
+  let d_lim_all = ConnectDriver::new(PluginTools::new(temp_data("cv2-rl-all"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () }, on_event=Some(fn(_ev) { Ok(()) }))
+  let mut ok_all = 0
+  for i in 0..<150 {
+    let uid = "cu-" + (i % 15).to_string()
+    let ev = proto::obj([("type", proto::js("message")), ("channel", proto::js("r")), ("externalUid", proto::js(uid)), ("messageId", proto::js("c-" + i.to_string())), ("text", proto::js("x"))])
+    if d_lim_all.perform_connect_event(i.to_int64() + 1L, ev) is proto::AsyncResult::Ack(_) { ok_all = ok_all + 1 }
+  }
+  ck(ok_all == MAX_EMITS_PER_CONNECT, "default enforces MAX_EMITS_PER_CONNECT: " + ok_all.to_string())
+
+  // Built-in (enforce_emit_rate_limit=false): 30/30 single-user and 150/150 multi-user.
+  let d_unlim = ConnectDriver::new(PluginTools::new(temp_data("cv2-rl-off"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () }, on_event=Some(fn(_ev) { Ok(()) }), enforce_emit_rate_limit=false)
+  let mut ok30 = 0
+  for i in 0..<30 {
+    let ev = proto::obj([("type", proto::js("message")), ("channel", proto::js("r")), ("externalUid", proto::js("u1")), ("messageId", proto::js("s-" + i.to_string())), ("text", proto::js("x"))])
+    if d_unlim.perform_connect_event(i.to_int64() + 1L, ev) is proto::AsyncResult::Ack(_) { ok30 = ok30 + 1 }
+  }
+  ck(ok30 == 30, "unlim single-user got " + ok30.to_string())
+  let mut ok150 = 0
+  for i in 0..<150 {
+    let uid = "mu-" + (i % 15).to_string()
+    let ev = proto::obj([("type", proto::js("message")), ("channel", proto::js("r")), ("externalUid", proto::js(uid)), ("messageId", proto::js("m-" + i.to_string())), ("text", proto::js("x"))])
+    if d_unlim.perform_connect_event(100L + i.to_int64(), ev) is proto::AsyncResult::Ack(_) { ok150 = ok150 + 1 }
+  }
+  ck(ok150 == 150, "unlim multi-user got " + ok150.to_string())
 }

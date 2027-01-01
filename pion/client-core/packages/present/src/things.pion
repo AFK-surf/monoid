@@ -654,13 +654,15 @@ pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_code
     }
     let fields = [("attachments", base_codec::json_arr(files)), ("quotes", cj_at(m, "quotes"))]
     if agent {
-      match cj_get(m, "placed") {
+      let use_rest = cp_agent(agents, author.unwrap_or("")).is_none()
+      let cached = if use_rest && cj_get(m, "placedRest").is_some() { cj_get(m, "placedRest") } else { cj_get(m, "placed") }
+      match cached {
         Some(names) => fields.push(("placed", names))
         None => {
           let mut text = cj_text(m, "text").unwrap_or("")
           let card = cj_at(m, "card")
           if text.contains("](") || cj_is_obj(card) {
-            if text.contains("](") && cp_agent(agents, author.unwrap_or("")).is_none() {
+            if text.contains("](") && use_rest {
               if sent_head(text) is Some((_, _, rest, _)) { text = rest }
             }
             if text.contains("<@") { text = mentions(text, [], members) }
@@ -754,13 +756,14 @@ fn image_att_opt_bool(f : base_codec::Json, k : String) -> Option[Option[Bool]] 
   }
 }
 
-fn image_att_of_json(f : base_codec::Json, upload_override : Option[String]) -> Option[core_bus::TypedChatAttachment] {
+pub fn image_att_of_json(f : base_codec::Json, upload_override : Option[String] = None, fallback : Option[(String, Int64)] = None) -> Option[core_bus::TypedChatAttachment] {
   match f { base_codec::Json::Obj(_) => (); _ => return None }
-  let name = match cj_string(f, "name") { Some(s) => s; None => return None }
+  let name = match (cj_string(f, "name"), fallback) { (Some(s), _) => s; (None, Some((n, _))) => n; _ => return None }
   let path = match cj_string(f, "path") { Some(s) => s; None => return None }
-  let size = match base_codec::json_get(f, "size") {
-    Some(v) => match json_i64_of(v) { Some(i) => i; None => return None }
-    None => return None
+  let size = match (base_codec::json_get(f, "size"), fallback) {
+    (Some(v), _) => match json_i64_of(v) { Some(i) => i; None => return None }
+    (None, Some((_, s))) => s
+    _ => return None
   }
   let width = match image_att_opt_i64(f, "width") { Some(v) => v; None => return None }
   let height = match image_att_opt_i64(f, "height") { Some(v) => v; None => return None }

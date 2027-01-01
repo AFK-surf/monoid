@@ -286,37 +286,6 @@ fn pd_profile_places(core : settings::Core, here : settings::Here, address : Str
 }
 
 ///|
-/// Convert a typed `profilePlaces` row to JSON only when opening the legacy `pick_stations` dialog on click.
-fn place_row_json(x : core_bus::TypedProfilePlaceRow) -> codec::Json {
-  let pairs : Array[(String, codec::Json)] = [
-    ("id", settings::str(x.id)),
-    ("name", settings::str(x.name)),
-    ("online", if x.online { codec::Json::True } else { codec::Json::False }),
-    ("allowed", if x.allowed { codec::Json::True } else { codec::Json::False }),
-    ("acceptAutoChats", if x.accept_auto_chats { codec::Json::True } else { codec::Json::False }),
-    ("tasksOnly", if x.tasks_only { codec::Json::True } else { codec::Json::False }),
-  ]
-  let put_bool = fn(k : String, v : Option[Bool]) {
-    match v {
-      Some(b) => pairs.push((k, if b { codec::Json::True } else { codec::Json::False }))
-      None => ()
-    }
-  }
-  put_bool("unprotected", x.unprotected)
-  put_bool("tooOld", x.too_old)
-  put_bool("canProtect", x.can_protect)
-  match x.labels {
-    Some(fs) => pairs.push(("labels", settings::obj(collections::arr_map(fs.items.to_array(), fn(kv) { (kv.key, settings::str(kv.value)) }))))
-    None => ()
-  }
-  match x.egress_group {
-    Some(g) => pairs.push(("egressGroup", settings::str(g)))
-    None => ()
-  }
-  settings::obj(pairs)
-}
-
-///|
 /// The account a profile's page reads of its bounded page: its key, whether several own it, and its members (the first
 /// page and its host's).
 fn pd_entry(d : Option[codec::Json]) -> Option[codec::Json] {
@@ -2414,7 +2383,7 @@ fn machine_chat_of(m : Option[codec::Json]) -> Option[sfbase::ChatRef] {
   if station == "" || session == "" {
     return None
   }
-  Some(sfbase::ChatRef::{ station: station, session: session, title: settings::text(c, "title"), station_name: "" })
+  Some(sfbase::ChatRef::{ station: station, session: session, title: settings::text(c, "title"), station_name: "", chat_id: "" })
 }
 
 ///|
@@ -2666,13 +2635,13 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   // 停止分享 beside 完成.
   g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() {
-      let station_json = collections::arr_map(signals::untracked(stations), place_row_json)
+      let share_rows = collections::arr_map(signals::untracked(stations), share_station_of_place)
       if signals::untracked(shared) {
-        pick_stations(core, address, id, station_json, signals::untracked(sid), signals::untracked(allowed), selector?=signals::untracked(selector), sel_ok=signals::untracked(sel_ok), stop=true, still_here=shared)
+        pick_stations(core, address, id, share_rows, signals::untracked(sid), signals::untracked(allowed), selector?=signals::untracked(selector), sel_ok=signals::untracked(sel_ok), stop=true, still_here=shared)
       } else {
         let sub = signals::untracked(subscription)
         let claude = sub && settings::text(signals::untracked(p), "runtime") == "claude"
-        pick_stations(core, address, id, station_json, signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, sel_ok=signals::untracked(sel_ok))
+        pick_stations(core, address, id, share_rows, signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, sel_ok=signals::untracked(sel_ok))
       }
     }, note=fn() {
       let host_unprotected = settings::flag(s(), "unprotected") || settings::field(s(), "safeModeBlock") is Some(codec::Json::Object(_))

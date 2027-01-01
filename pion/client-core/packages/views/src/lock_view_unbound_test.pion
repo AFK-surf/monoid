@@ -29,15 +29,16 @@ test "an unmoved workspace's device not let in waits, its person's own lock begu
     }
   }
   let v = project_safe_mode(Some(eff), input(true))
-  if !(v.locked && !v.me.confirmed) {
+  let vm = v.me.unwrap_or(core_bus::TypedLockMe::empty())
+  if !(v.locked && !vm.confirmed) {
     panic("a device not let in")
   }
-  if !v.me.waiting || v.me.forget_text.is_some() || v.me.replaced_title_text.is_some() {
+  if !vm.waiting || vm.forget_text.is_some() || vm.replaced_title_text.is_some() {
     panic("it waits; the person's own lock begun anew is not said here")
   }
   // (a workspace binding it says it, as before)
-  let b = project_safe_mode(Some(eff), input(false))
-  if b.me.forget_text.is_none() || !b.me.waiting {
+  let bm = project_safe_mode(Some(eff), input(false)).me.unwrap_or(core_bus::TypedLockMe::empty())
+  if bm.forget_text.is_none() || !bm.waiting {
     panic("bound: the recovery page shows the action for the replaced lock")
   }
 }
@@ -61,7 +62,7 @@ test "an unmoved lock naming another key of a bound member's app asks it to be p
     let st = lock::LockState::{ ..st, devices: devices }
     EffectiveLockState::{ ..eff, state: st, chain: Some(st) }
   }
-  let shown = fn(of : EffectiveLockState, key : String, unbound : Bool) -> SafeModeView {
+  let shown = fn(of : EffectiveLockState, key : String, unbound : Bool) -> core_bus::TypedLockView {
     project_safe_mode(Some(of), SafeModeInput::{
       available: true,
       viewer_sub: "u-member",
@@ -80,20 +81,22 @@ test "an unmoved lock naming another key of a bound member's app asks it to be p
     })
   }
   let other = shown(eff, kept, false)
-  if !other.me.confirmed || other.signs || !other.me.unsigned || other.me.waiting {
+  let om = other.me.unwrap_or(core_bus::TypedLockMe::empty())
+  if !om.confirmed || other.signs || om.unsigned != Some(true) || om.waiting {
     panic("the lock names a key this app no longer has: it is to be paired again")
   }
   let same = shown(eff, named, false)
-  if !same.signs || same.me.unsigned {
+  if !same.signs || same.me.unwrap_or(core_bus::TypedLockMe::empty()).unsigned == Some(true) {
     panic("the key it has: it signs, nothing asked")
   }
   // (its person's own lock fills the key in by itself)
   let none = shown(nameless, kept, false)
-  if !none.me.confirmed || none.signs || none.me.unsigned {
+  let nm = none.me.unwrap_or(core_bus::TypedLockMe::empty())
+  if !nm.confirmed || none.signs || nm.unsigned == Some(true) {
     panic("no key named yet: nothing asked")
   }
   // (nothing fills it in where the lock binds nobody's own)
-  if !shown(nameless, kept, true).me.unsigned {
+  if shown(nameless, kept, true).me.unwrap_or(core_bus::TypedLockMe::empty()).unsigned != Some(true) {
     panic("unbound: paired again, as before")
   }
 }

@@ -189,6 +189,7 @@ fn r3_run_tg(
             })
           }
           evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) })
+          Ok(())
         }),
         media=Some(disk_media_hooks(data)),
         async_transport=Some(async_ch),
@@ -333,9 +334,9 @@ test "connect r3 (telegram P1-2/P1-3/P2): limit=1 drains 63 msgs, 32 presses, an
   ck(!r3_status_states(e_str.events).contains("degraded"), "escaped 4090-char stranger message did not trap or degrade")
 }
 
-// P1-4: Same user burst >20 msgs/min hitting rate_limited stops offset progression at the rejected message,
-// waits on the 5000ms backoff timer, and delivers every remaining message without loss once the window resets.
-test "connect r3 (telegram P1-4): poll_ack holds offset on rate_limited and delivers all 25 messages after backoff" (w : World) {
+// P1-4 (updated for HOL fix): rate_limited skips only the noisy user's rejected update
+// without stalling offset or blocking subsequent users' messages on a 5s timer.
+test "connect r3 (telegram P1-4): poll_ack skips rate_limited update without blocking other users" (w : World) {
   station_sys::set_world(w)
   let wasm = e2e_wasm("connect_telegram")
   let sha = crypto::sha256_hex(wasm)
@@ -349,7 +350,8 @@ test "connect r3 (telegram P1-4): poll_ack holds offset on rate_limited and deli
   let drained : Channel[String] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
   let ups : Array[String] = []
-  for i in 0..<25 { ups.push(r3_msg(500 + i, "42", "m-" + i.to_string())) }
+  for i in 0..<21 { ups.push(r3_msg(500 + i, "42", "m-" + i.to_string())) }
+  ups.push(r3_msg(521, "99", "other-user-msg"))
   let serve = r3_server_paged(ups, 500)
   let wasm_imm = wasm.to_imm()
   scope(w, fn(sc : Scope) -> Unit {
@@ -379,49 +381,43 @@ test "connect r3 (telegram P1-4): poll_ack holds offset on rate_limited and deli
         FakeWire::new().wire(),
         env_t,
         fn(_msg) { () },
-        config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))]),
-        on_event=Some(fn(ev) { evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) }) }),
+        config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42"), proto::js("99")]))]),
+        on_event=Some(fn(ev) { evs.with_lock(fn(xs) { xs.push((ev.event_type, proto::json_text(ev.payload))) }); Ok(()) }),
         media=Some(disk_media_hooks(data)),
         async_transport=Some(async_ch),
       )
       d.run(inbox, stop, drained)
     })
-    // Deliver polls 1..20 (20 msgs accepted, offset=520) + poll 21 (msg 520 hits rate_limited).
+    // Deliver polls 1..20 (user 42 accepted) + poll 21 (msg 520 hits rate_limited and is skipped).
     for _ in 0..<21 {
       let job = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected poll") }
       let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
       let (st, txt) = match serve(1, body) { Some(p) => p; None => panic("unexpected idle") }
       finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, st, [], txt)], [].to_imm())
     }
-    // Must pause polling while backoff timer is active (no immediate retry poll).
-    match async_ch.recv_timeout(150L) {
-      Ok(Some(_)) => panic("poll fired immediately instead of waiting on rate_limited backoff timer")
-      _ => ()
-    }
+    // Next poll fires immediately (no 5s timer stall) at offset=521 for user 99.
+    let job_next = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected immediate poll after rate_limited skip") }
+    let body_next = match job_next.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+    ck(r3_offset_of(body_next) == 521, "offset skipped rate_limited update 520 to 521: " + body_next)
     let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
-    ck(kv_effect(lock, data, WS, m, proto::Effect::KvGet(1L, "tg:offset")) is proto::AsyncResult::KvValue(1L, Some("520")), "offset held at 520 (not advanced past rate_limited)")
-    // Advance clock past both the 5s backoff timer and the 60s rate-limit window, then wake driver.
-    clock_ms.with_lock(fn(c) { c.now = 165000L })
-    inbox.nudge()
-    // Retry polls 22..26 (520..524, one per poll with limit=1) must succeed and advance offset to 525.
-    let mut got_520 = false
-    for _ in 0..<5 {
-      let job = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected retry poll after backoff") }
-      let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
-      if r3_offset_of(body) == 520 { got_520 = true }
-      let (st, txt) = match serve(2, body) { Some(p) => p; None => panic("unexpected idle on retry") }
-      finish_async_http_job(job, [proto::AsyncResult::HttpResponse(job.requests[0].id, st, [], txt)], [].to_imm())
-    }
-    ck(got_520, "retry poll resumed exactly at offset=520")
+    ck(kv_effect(lock, data, WS, m, proto::Effect::KvGet(1L, "tg:offset")) is proto::AsyncResult::KvValue(1L, Some("521")), "kv offset advanced to 521")
+    let (st, txt) = match serve(1, body_next) { Some(p) => p; None => panic("expected user 99 update") }
+    finish_async_http_job(job_next, [proto::AsyncResult::HttpResponse(job_next.requests[0].id, st, [], txt)], [].to_imm())
     let job_done = match async_ch.recv_timeout(2000L) { Ok(Some(j)) => j; _ => panic("expected final poll") }
     let body_done = match job_done.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
-    ck(r3_offset_of(body_done) == 525, "final offset reached 525: " + body_done)
+    ck(r3_offset_of(body_done) == 522, "final offset reached 522 after user 99 message: " + body_done)
     host_runtime::cancel(stop)
     inbox.nudge()
     ck(drained.recv() == Some(E2E_TG_ID), "driver drained")
   })
-  let total = r3_count_events(evs.with_lock(fn(xs) { xs.to_imm().to_array() }), "message")
-  ck(total == 25, "all 25 messages delivered without silent drop: " + total.to_string())
+  let got = evs.with_lock(fn(xs) { xs.to_imm().to_array() })
+  let total = r3_count_events(got, "message")
+  ck(total == 21, "20 messages from user 42 + 1 from user 99 delivered, got " + total.to_string())
+  let mut saw_other = false
+  for ev in got {
+    if ev.0 == "message" && ev.1.contains("other-user-msg") { saw_other = true }
+  }
+  ck(saw_other, "other user's message delivered immediately without HOL blocking")
 }
 
 // P1-5: 409 / webhook conflict emits stopped_conflict, marks auth_stopped, and never restarts.
@@ -450,7 +446,7 @@ test "connect r3 (telegram P1-5): 409 conflict halts permanently with stopped_co
       let env_t = CallEnv::{ secret: e2e_secret("bot_token", E2E_TG_TOK), net: net_t, stop, now_ms: 10000L, clock: fn() { c.now } }
       let d = ConnectDriver::new(
         PluginTools::new(data, SyncBox::new()), WS, E2E_TG_ID, m_t, sha, wasm_imm.to_bytes(), FakeWire::new().wire(), env_t, fn(_m) { () },
-        on_event=Some(fn(ev) { if ev.event_type == "status" { states.with_lock(fn(xs) { xs.push(proto::jstr_or(ev.payload, "state", "")) }) } }),
+        on_event=Some(fn(ev) { if ev.event_type == "status" { states.with_lock(fn(xs) { xs.push(proto::jstr_or(ev.payload, "state", "")) }) }; Ok(()) }),
         async_transport=Some(ch),
       )
       d.run(inbox, stop, drained)
@@ -688,7 +684,7 @@ test "connect r3 (discord P1-6/P1-7/P2): GUILD_CREATE 32M, intents, RESUME, >95B
   let d = ConnectDriver::new(
     PluginTools::new(temp_data("r3-disc-main"), SyncBox::new()), WS, E2E_DISCORD_ID, m, sha, wasm,
     wire.wire(secret=fn(k, h) { sec(E2E_DISCORD_ID, k, h) }), env, fn(_m) { () },
-    on_event=Some(fn(ev) { events.push(ev) }),
+    on_event=Some(fn(ev) { events.push(ev); Ok(()) }),
   )
   ck(d.start() is Ok(_), "discord start")
   let conn = d.conns()[0]

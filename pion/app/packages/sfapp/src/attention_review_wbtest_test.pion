@@ -26,7 +26,7 @@ test "a chat's two cards gone through from 待处理: answering a decision stays
   }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_review_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
-  let ch = fn(s : String, title : String) { sfbase::ChatRef::{ station: if s == "thread:21" { "ws1/st2" } else { "ws1/st1" }, session: s, title, station_name: "" } }
+  let ch = fn(s : String, title : String) { sfbase::ChatRef::{ station: if s == "thread:21" { "ws1/st2" } else { "ws1/st1" }, session: s, title, station_name: "", chat_id: "" } }
   let stops = [
     sfbase::ReviewStop::{ chat: ch("thread:21", "夜里的备份"), seq: Option::None },
     sfbase::ReviewStop::{ chat: ch("s-c1", "整理发布清单"), seq: Some(8.0) },
@@ -73,7 +73,7 @@ test "a chat's two cards gone through from 待处理: answering a decision stays
 ///|
 test "past the last chat gone through, back to 待处理: the chat page going keeps its room under its bar as it goes, nothing shows it from then" {
   fresh_app()
-  let chat = fn(s : String) { sfbase::ChatRef::{ station: "ws1/st1", session: s, title: s, station_name: "" } }
+  let chat = fn(s : String) { sfbase::ChatRef::{ station: "ws1/st1", session: s, title: s, station_name: "", chat_id: "" } }
   let stops = [sfbase::ReviewStop::{ chat: chat("a"), seq: Option::None }, sfbase::ReviewStop::{ chat: chat("b"), seq: Option::None }]
   sfbase::app.nav.replace(sfbase::Page::Place("attention"))
   sfbase::app.nav.push(.Chat(stops[1].chat))
@@ -106,7 +106,7 @@ fn review_app(from : Int, over? : (sfbase::Source) -> sfbase::Source, lang? : St
   let env = match lang { Some(l) => [("STILLFAIL_LOCALE", l)], None => [] }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=env, loc="src/sfapp/attention_review_wbtest.pion:review_app@stillfail")
   t.run_for(ui::move_most_ms)
-  let ch = fn(s : String, title : String) { sfbase::ChatRef::{ station: if s == "thread:21" { "ws1/st2" } else { "ws1/st1" }, session: s, title, station_name: "" } }
+  let ch = fn(s : String, title : String) { sfbase::ChatRef::{ station: if s == "thread:21" { "ws1/st2" } else { "ws1/st1" }, session: s, title, station_name: "", chat_id: "" } }
   let stops = [
     sfbase::ReviewStop::{ chat: ch("thread:21", "夜里的备份"), seq: Option::None },
     sfbase::ReviewStop::{ chat: ch("s-c1", "整理发布清单"), seq: Some(8.0) },

@@ -137,6 +137,8 @@ struct InboxRootHeld {
 
 struct InboxMemo {
   mut defer_marks_push : Bool
+  mut pending_marks_push : Bool
+  mut pending_failure_push : Bool
   records : store::DbKeyedCache[InboxRecordHeld]
   dismissed_keys : store::DbKeyedCache[Option[InboxDismissed]]
   shown : Map[String, InboxShownHeld]
@@ -171,6 +173,8 @@ struct InboxMemo {
 fn InboxMemo::new() -> InboxMemo {
   InboxMemo::{
     defer_marks_push: false,
+    pending_marks_push: false,
+    pending_failure_push: false,
     records: store::DbKeyedCache::new([store::INBOX_ITEM_TABLE], max_entries=128, require_trusted=false),
     dismissed_keys: store::DbKeyedCache::new([store::INBOX_ITEM_TABLE], max_entries=128, require_trusted=false),
     shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),

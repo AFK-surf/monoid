@@ -1,3 +1,4 @@
+import "collections"
 import "core_bus"
 import "hostapi"
 import "sf"
@@ -241,8 +242,8 @@ fn standing_ink_middle(v : view::View, words : String, look : ui::TextStyle) -> 
 ///|
 /// The mark of row `s` in `v`, in its ring (StandingRing) as an agent at work wears its picture (working_said_node), its
 /// middle on that of the first line's ink beside it (the row lines up by baselines: standing_row). `within`: in the
-/// row's own room, else out in the margin.
-fn standing_face_node(v : view::View, s : () -> Standing, within : () -> Bool) -> Unit {
+/// row's own room (`waits`: its ring's in a card that waits), else out in the margin.
+fn standing_face_node(v : view::View, s : () -> Standing, within : () -> Bool, waits : Bool) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
   // (how far under its top that line has its baseline: as far under its middle as the line's ink has its own over it. By
   // the ink, never the middle of the line's box, which Chinese stands over, by as much as each system's font has it)
@@ -258,7 +259,7 @@ fn standing_face_node(v : view::View, s : () -> Standing, within : () -> Bool) -
     // (what the row takes for its first line: nothing drawn, no room taken)
     at.box(fn(k) { k.height(.By(fn() { Some(foot()) }), loc=loc).margin(.By(fn() { (0.0, 0.0, 0.0, -foot()) }), loc=loc) |> ignore }, loc=loc) |> ignore
     at.box(fn(face) {
-      sf::style_node(face, fn() { if within() { activity_face() } else { activity_face_out() } }, loc=loc)
+      sf::style_node(face, fn() { if !within() { activity_face_out() } else if waits { standing_waits_face() } else { activity_face() } }, loc=loc)
       face.pick(fn() { s().face is .Agent(_, _) }, fn(of, agent) {
         if agent {
           let who = fn() { match s().face { .Agent(maker, runtime) => (maker, runtime), .Mark(_) => ("", "") } }
@@ -325,9 +326,11 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 
 ///|
 /// standing_row_node's row, as a `card` or not: its words alone, its mark out in the margin; all of it where the list is
-/// too narrow to have one.
+/// too narrow to have one. A card in Comma's look is laid out as every card that waits for a person: what happened,
+/// when, what else there is to know unfolding right under that, and last what may be done, what puts it away at the end.
 fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice, card~ : Bool) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
+  let waits = card && sf::comma_look_now()
   let n = fn() { match notice { Some(of) => (of.n)(), Option::None => chat_body_none } }
   // (what failed stands under 详情; a report of it beside, where there is nothing to unfold it from; neither while
   // something is under way for it)
@@ -358,11 +361,7 @@ fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNo
   // (how it goes on begins what else there is to know, where there is any: said beside what happened with the rest a line
   // below, the two read as one sentence broken anywhere. How much of it is done is a figure, and stays beside)
   let leads = fn() { goes() != "" && s().note != "" && s().ring != .Turns }
-  // (after what happened: how it goes on, else when it was, and how many times it came to that; of what goes on by itself
-  // never when it began to)
-  let after = fn() -> String {
-    if leads() || (goes() == "" && s().ring == .Waits) { return "" }
-    if goes() != "" { return goes() }
+  let since = fn() -> String {
     let ago = match n().time {
       Some(st) => if sfbase::absolute_times.get() { st.full } else { st.ago }
       Option::None => ""
@@ -372,6 +371,13 @@ fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNo
     } else {
       ago
     }
+  }
+  // (after what happened: how it goes on, else when it was, and how many times it came to that; of what goes on by itself
+  // never when it began to. A card that waits says when under it)
+  let after = fn() -> String {
+    if goes() != "" { return if leads() { "" } else { goes() } }
+    if s().ring == .Waits || waits { return "" }
+    since()
   }
   // (when it was, as the time of any message; how it goes on is said as what else there is to know)
   let goes_on = fn() { goes() != "" }
@@ -383,38 +389,63 @@ fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNo
     if standing_breaks_within(words) { standing_ink_middle(v, words, standing_title_look(s().ring)) - standing_ink_middle(v, words, standing_after) } else { 0.0 }
   })
   let raised = fn() { (0.0, -up()) }
+  let report = fn(line : view::View) { notice_report_node(line, src, here, n, style=fn() { standing_act_quiet }) |> standing_whose(s) }
+  let toggle = fn(line : view::View) {
+    match notice {
+      Some(of) =>
+      notice_detail_toggle_node(line, open, fn() {
+        let k = signals::untracked(n).ts
+        of.opened.put(k, !of.opened.get(k).unwrap_or(false))
+      })
+      |> standing_whose(s)
+      Option::None => ()
+    }
+  }
   let quiet = fn(line : view::View, others : Array[StandingAct], detailed : Bool, reported : Bool) {
     sf::style_node(line, fn() { standing_acts() }, in_row=true, loc=loc)
     line.wraps(.Is(Some(2.0)), loc=loc).min_height(.Is(Some(20.0)), loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
     for a in others {
       sf::link_opens_node(line, fn() { a.words() }, fn(at) { (does.press)(a, Some(at)) }, style=fn() { if (does.off)(a) { standing_act_off } else { standing_act } }, on=fn() { !(does.off)(a) }, busy=fn() { (does.busy)(a) }, loc=loc) |> standing_whose(s)
     }
-    if reported { notice_report_node(line, src, here, n, style=fn() { standing_act_quiet }) |> standing_whose(s) }
-    match notice {
-      Some(of) if detailed =>
-      notice_detail_toggle_node(line, open, fn() {
-        let k = signals::untracked(n).ts
-        of.opened.put(k, !of.opened.get(k).unwrap_or(false))
-      })
-      |> standing_whose(s)
-      _ => ()
-    }
+    if reported { report(line) }
+    if detailed { toggle(line) }
   }
   // (with nothing under what happened to follow, what may be done follows it on its line, where that has the room)
-  let in_line = fn() { s().main is Option::None && s().note == "" && n().notice_said == "" }
-  let beside = fn() { (s().others, detailed(), reported()) }
+  let in_line = fn() { !waits && s().main is Option::None && s().note == "" && n().notice_said == "" }
+  // (a card that waits: what puts it away apart from the rest, at its foot's end)
+  let puts_away = fn(a : StandingAct) { a is .Dismiss(_) || a is .DismissFailure(_) }
+  let away = fn() { if waits { collections::arr_get(collections::arr_filter(s().others, puts_away), 0) } else { Option::None } }
+  let beside = fn() {
+    if waits { (collections::arr_filter(s().others, fn(a) { !puts_away(a) }), false, false) } else { (s().others, detailed(), reported()) }
+  }
   let has_beside = fn(b : (Array[StandingAct], Bool, Bool)) { b.0.length() > 0 || b.1 || b.2 }
+  let has_foot = fn() { s().main is Some(_) || has_beside(beside()) || away() is Some(_) }
+  let behind = fn(col : view::View) {
+    match notice {
+      Some(of) =>
+      col.show(detailed, fn(d) {
+        sf::fold_part_node(d, open, fn(f) {
+          f.box(fn(b) { notice_behind_node(b, src, here, n, of.copied, fact=false) }, loc=loc) |> ignore
+          // (last in a card that waits: as far from its edge as a button would be)
+          if waits { f.padding(.By(fn() { (0.0, 0.0, 0.0, if has_foot() { 0.0 } else { 4.0 }) }), loc=loc) |> ignore }
+        }, loc=loc)
+      }, loc=loc)
+      Option::None => ()
+    }
+  }
   v.box(fn(row) {
     let within = fn() { message_inline(here) }
-    sf::style_node(row, fn() { if !within() { standing_row() } else if card { standing_card() } else { standing_row_narrow() } }, loc=loc)
+    let low = fn(look : ui::Style) { if s().main is Some(_) { look } else { look.then(standing_waits_low()) } }
+    let corner = if waits { sf::look_corner(sf::card_corner) } else { opened_card_radius }
+    sf::style_node(row, fn() { if !within() { standing_row() } else if waits { low(standing_waits()) } else if card { standing_card() } else { standing_row_narrow() } }, loc=loc)
     // (either is a card by turns, never made anew: what of it is pressed, or reached by the keys, as the list changes its
     // width stays so)
-    if card { sf::ask_glass_surface_decorate(row, radius=opened_card_radius, active=within) |> ignore }
+    if card { sf::ask_glass_surface_decorate(row, radius=corner, active=within) |> ignore }
     sfbase::toast_keeps_off(row, chat=Some((here.station, here.session)))
-    standing_face_node(row, s, within)
+    standing_face_node(row, s, within, waits)
     row.box(fn(col) {
-      sf::style_node(col, fn() { if card && !within() { standing_card_words() } else { standing_words() } }, loc=loc)
-      if card { sf::ask_glass_surface_decorate(col, radius=opened_card_radius, active=fn() { !within() }) |> ignore }
+      sf::style_node(col, fn() { if !card || within() { standing_words() } else if waits { low(standing_waits_words()) } else { standing_card_words() } }, loc=loc)
+      if card { sf::ask_glass_surface_decorate(col, radius=corner, active=fn() { !within() }) |> ignore }
       // (whose it is, over what happened: as the messages of that agent are headed, its history a press away, and whole:
       // what is done here is done to that one)
       col.show(fn() { s().who is Some(_) }, fn(k) {
@@ -489,10 +520,22 @@ fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNo
         standing_prose(k, fn() { if leads() { sf::t("web-main.chat.standing.goesNote", args=[("goes", goes()), ("note", s().note)]) } else { s().note } }, fn() { standing_note })
       }, loc=loc)
       col.show(fn() { n().notice_said != "" }, fn(k) { standing_said_node(k, here, n) }, loc=loc)
-      col.show(fn() { !in_line() && (s().main is Some(_) || has_beside(beside())) }, fn(foot) {
-        foot.pick(fn() { (s().main, beside()) }, fn(line, now) {
-          let (main, others) = now
-          sf::style_node(line, fn() { if main is Some(_) { standing_foot() } else { standing_foot_quiet() } }, loc=loc)
+      if waits {
+        col.show(fn() { (goes() == "" && since() != "") || detailed() || reported() }, fn(k) {
+          sf::style_node(k, fn() { standing_since() }, loc=loc)
+          k.show(fn() { goes() == "" && since() != "" }, along_row=true, fn(w) {
+            sf::runs_node(w, fn() { [text::span(since(), tabular=Some(true))] }, fn() { standing_after.then(ui::text_style(color=.Subtle)) }, loc=loc) |> ignore
+          }, loc=loc)
+          k.show(reported, along_row=true, report, loc=loc)
+          k.show(detailed, along_row=true, toggle, loc=loc)
+        }, loc=loc)
+        behind(col)
+      }
+      col.show(fn() { !in_line() && has_foot() }, fn(foot) {
+        if waits { foot.margin(.By(fn() { (if within() { -(ring_side + 12.0) } else { 0.0 }, 0.0, 0.0, 0.0) }), loc=loc) |> ignore }
+        foot.pick(fn() { (s().main, beside(), away()) }, fn(line, now) {
+          let (main, others, put_away) = now
+          sf::style_node(line, fn() { if waits { standing_waits_foot() } else if main is Some(_) { standing_foot() } else { standing_foot_quiet() } }, loc=loc)
           line.wraps(.Is(Some(6.0)), loc=loc) |> ignore
           match main {
             Some(a) => sf::button_node(line, fn() { a.words() }, fn() { (does.press)(a, Option::None) }, tone=.Primary, busy=fn() { (does.busy)(a) }, disabled=fn() { (does.off)(a) }, compact=true, wrap=true, loc=loc) |> standing_whose(s)
@@ -501,15 +544,13 @@ fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNo
           if has_beside(others) {
             line.box(fn(q) { quiet(q, others.0, others.1, others.2) }, loc=loc) |> ignore
           }
+          match put_away {
+            Some(a) => sfbase::away_end_node(line, fn() { a.words() }, fn(at) { (does.press)(a, Some(at)) }, on=fn() { !(does.off)(a) }, busy=fn() { (does.busy)(a) }, loc=loc) |> standing_whose(s)
+            Option::None => ()
+          }
         }, loc=loc)
       }, loc=loc)
-      match notice {
-        Some(of) =>
-        col.show(detailed, fn(d) {
-          sf::fold_part_node(d, open, fn(f) { notice_behind_node(f, src, here, n, of.copied, fact=false) }, loc=loc)
-        }, loc=loc)
-        Option::None => ()
-      }
+      if !waits { behind(col) }
     }, loc=loc)
     |> ignore
   }, loc=loc)

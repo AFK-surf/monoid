@@ -107,20 +107,6 @@ fn vault_reset_sig_ok(raw : form::Json, checks : vault::Crypto = native_vault_cr
   (checks.record_sig_valid)(sig, VAULT_RESET_TAG, canon)
 }
 
-fn vault_reset_fold_lock(ws : String, sub : String, p : lock::Person) -> vault::LockView {
-  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
-  members.set(sub, true)
-  let roles : form::OrderedMap[String] = form::OrderedMap::new()
-  roles.set(sub, "member")
-  let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
-  let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
-  for d in p.devices.values() {
-    devices.set(d.id, vault::Device::{ sub, kind: "app", sign_key: d.sign_key, own: true })
-    sign_keys.set(d.id, d.sign_keys)
-  }
-  vault::LockView::{ ws, members, roles, devices, sign_keys, extra_devices: [] }
-}
-
 fn vault_reset_lock_ok(to_lock : vault::LockView, raw : form::Json, checks : vault::Crypto = native_vault_crypto()) -> Bool {
   if !vault_reset_has_exact_keys(raw, ["v", "kind", "ws", "sub", "gen", "prev", "from", "to", "device", "at", "sig"]) {
     return false
@@ -618,10 +604,6 @@ fn vault_reset_all_parsed(h : VaultHeldEdit, ws : String, sub : String) -> Array
     }
   }
   out
-}
-
-fn vault_reset_latest_for(h : VaultHeldEdit, ws : String, sub : String) -> (Bool, Option[VaultResetParsed]) {
-  vault_reset_select_winner(ws, sub, vault_reset_all_parsed(h, ws, sub))
 }
 
 fn vault_reset_verified_connected(

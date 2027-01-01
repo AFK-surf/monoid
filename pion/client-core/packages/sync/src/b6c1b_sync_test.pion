@@ -132,6 +132,7 @@ test "b6c1b moved: rename hide dismiss archive and pin use the new station and t
     ("chat.rename", ",\"session\":\"chat\",\"thread\":7,\"title\":\"new name\"", "PUT", "/threads/7/title", "/threads/42/title"),
     ("chat.hide", ",\"thread\":7,\"hidden\":true", "PUT", "/threads/7/hidden", "/threads/42/hidden"),
     ("decision.dismiss", ",\"thread\":7,\"seq\":3", "PUT", "/threads/7/dismissed", "/threads/42/dismissed"),
+    ("decision.dismiss", ",\"thread\":7,\"seq\":3,\"undo\":true", "DELETE", "/threads/7/dismissed", "/threads/42/dismissed"),
     ("chat.archive", ",\"session\":\"chat\",\"thread\":7,\"archived\":true", "POST", "/threads/7/archive", "/threads/42/archive"),
     ("chat.pin", ",\"session\":\"chat\",\"pinned\":true", "PUT", "/sessions/chat/pin", "/sessions/chat/pin"),
   ]

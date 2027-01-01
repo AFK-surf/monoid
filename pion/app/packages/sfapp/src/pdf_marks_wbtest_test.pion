@@ -101,8 +101,8 @@ test "a drag off the words frames an area of the page" {
 
 ///|
 /// What the chat's draft quotes of the PDF: its notes' quotes.
-fn pdf_draft_quotes() -> Array[codec::Json] {
-  collections::arr_filter(sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get(), fn(q) { settings::text(Some(q), "role") == "pdf" })
+fn pdf_draft_quotes() -> Array[core_bus::TypedComposerQuote] {
+  collections::arr_filter(sfbase::writing(collections::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get(), fn(q) { q.role.unwrap_or("") == "pdf" })
 }
 
 ///|
@@ -127,9 +127,9 @@ test "a note is a quote in the chat's draft from the moment it is made; closed a
   // (in the draft at once, before anything is said of it: its file and page, its words, where on the page)
   let quotes = pdf_draft_quotes()
   if !(quotes.length() == 1) { panic("assert_eq failed at pdf_marks_wbtest.mbt:114: in the draft as it is made") }
-  if !(settings::text(Some(quotes[0]), "author") == "设计说明.pdf 第 1 页") { panic("assert_eq failed at pdf_marks_wbtest.mbt:115") }
-  if !(settings::text(Some(quotes[0]), "text") == "first page") { panic("assert_eq failed at pdf_marks_wbtest.mbt:116") }
-  if !(settings::text(Some(quotes[0]), "mark").ends_with("w:0,0,0,10")) { panic("assertion failed at pdf_marks_wbtest.mbt:117: where: \{settings::text(Some(quotes[0]), "mark")}") }
+  if !(quotes[0].author == "设计说明.pdf 第 1 页") { panic("assert_eq failed at pdf_marks_wbtest.mbt:115") }
+  if !(quotes[0].text == "first page") { panic("assert_eq failed at pdf_marks_wbtest.mbt:116") }
+  if !(quotes[0].mark.unwrap_or("").ends_with("w:0,0,0,10")) { panic("assertion failed at pdf_marks_wbtest.mbt:117: where: " + quotes[0].mark.unwrap_or("")) }
   if !(v.pdf_notes().length() == 1) { panic("assert_eq failed at pdf_marks_wbtest.mbt:118") }
   t.type_text("这里改一下")
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
@@ -137,7 +137,7 @@ test "a note is a quote in the chat's draft from the moment it is made; closed a
   let (_, wh) = t.size()
   if !(ky > y + 100.0 / 800.0 * h + 40.0 && ky + kh <= wh) { panic("assertion failed at pdf_marks_wbtest.mbt:123: the note's card at the foot: \{dmath::format_double_shortest(ky)} in \{dmath::format_double_shortest(wh)}") }
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
-  if !(settings::text(Some(pdf_draft_quotes()[0]), "comment") == "这里改一下") { panic("assert_eq failed at pdf_marks_wbtest.mbt:125: what is said of it, the quote's comment") }
+  if !(pdf_draft_quotes()[0].comment == "这里改一下") { panic("assert_eq failed at pdf_marks_wbtest.mbt:125: what is said of it, the quote's comment") }
   if !(v.pdf_notes()[0].comment == "这里改一下") { panic("assert_eq failed at pdf_marks_wbtest.mbt:126") }
   // (去发送: back to the chat, the notes in its draft already)
   if !(t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_)) { panic("assertion failed at pdf_marks_wbtest.mbt:128: what lists the notes and goes to send them") }
@@ -146,14 +146,14 @@ test "a note is a quote in the chat's draft from the moment it is made; closed a
   t.run_for(ui::move_most_ms)
   if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at pdf_marks_wbtest.mbt:132: closed back to the chat") }
   if !(pdf_draft_quotes().length() == 1) { panic("assert_eq failed at pdf_marks_wbtest.mbt:133: still in the draft") }
-  if !(settings::text(Some(pdf_draft_quotes()[0]), "role") == "pdf") { panic("assert_eq failed at pdf_marks_wbtest.mbt:134") }
+  if !(pdf_draft_quotes()[0].role.unwrap_or("") == "pdf") { panic("assert_eq failed at pdf_marks_wbtest.mbt:134") }
   // (opened again: its note on the page and in the list, from the draft)
   let v = pdf_reopened(t, file)
   if !(collections::arr_map(v.pdf_notes(), fn(x) { (x.what, x.comment) }) == [(sfbase::PdfPicked::Words(0, 0, 0, 10), "这里改一下")]) { panic("assert_eq failed at pdf_marks_wbtest.mbt:137: back on the page") }
   if !(t.find("1 条标注") is Some(_)) { panic("assertion failed at pdf_marks_wbtest.mbt:138: listed again") }
   // (taken out of the draft in the composer: gone from the page)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  sfbase::writing_unquote(src, w, settings::text(Some(pdf_draft_quotes()[0]), "id"))
+  sfbase::writing_unquote(src, w, pdf_draft_quotes()[0].id)
   t.draw()
   if !(v.pdf_notes().length() == 0) { panic("assert_eq failed at pdf_marks_wbtest.mbt:143: gone with its quote") }
   if !(t.find("1 条标注") is Option::None) { panic("assertion failed at pdf_marks_wbtest.mbt:144: nothing listed") }
@@ -1035,7 +1035,7 @@ test "async PDF open shows loading, retry on failure, and pages after retry succ
   preview_src.v = Some(src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1024.0, h=844.0, platform=4, loc="src/sfapp/pdf_marks_wbtest.mbt:1040:11-1040:103@stillfail")
   t.pdfs_by_hand()
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let mut pdf_file : Option[sfbase::Attachment] = Option::None
   for f in sffixture::preview_files() {
     if f.0.name == "设计说明.pdf" {

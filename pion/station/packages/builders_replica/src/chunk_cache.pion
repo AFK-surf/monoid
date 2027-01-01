@@ -1,5 +1,6 @@
-// `chunks/` is a staging cache of at most `Exporter::chunk_cache_bytes` (`CHUNK_CACHE_MAX_BYTES`): a chunk is written
+// `chunks/` is a staging cache targeting `Exporter::chunk_cache_bytes` (`CHUNK_CACHE_MAX_BYTES`): a chunk is written
 // there as it is made, and the oldest written or asked for (`Exporter::sources`) go once the files there are more.
+// Unsnapshotted hot-mutable chunks (e.g. on non-CoW filesystems) may stay past that soft limit up to `chunk_cache_hard_bytes`.
 // Their `transcript_chunks` and `transcript_files` rows stay: a chunk is a function of its plain bytes (zstd at level 3
 // with a 2^20 window, a `.zst`'s as they are), so a head goes on naming it and `sources` makes it again from its
 // transcript, its hash checked, when a place asks for it. What `chunks/` holds is listed as the exporter first writes a
@@ -18,6 +19,8 @@ struct ChunkCache {
   // Unpinned entries `(turn, name)` in a min-heap by `turn` plus live turn map (deduplicates pin/unpin cycles).
   unpinned_heap : Array[(Int, String)]
   unpinned_turns : Map[String, Int]
+  // Unpinned unsnapshotted hot-mutable entries deferred out of `unpinned_heap` so soft trim stays O(1).
+  protected_turns : Map[String, Int]
   mut turn : Int
   mut bytes : Double
   mut soft_trim_steps : Int
@@ -25,10 +28,10 @@ struct ChunkCache {
 }
 
 fn ChunkCache::new() -> ChunkCache {
-  ChunkCache::{ sizes: Map::new(), order: [], head: 0, unpinned_heap: [], unpinned_turns: Map::new(), turn: 0, bytes: 0.0, soft_trim_steps: 0, compact_unpinned_count: 0 }
+  ChunkCache::{ sizes: Map::new(), order: [], head: 0, unpinned_heap: [], unpinned_turns: Map::new(), protected_turns: Map::new(), turn: 0, bytes: 0.0, soft_trim_steps: 0, compact_unpinned_count: 0 }
 }
 
-fn ChunkCache::put(self : ChunkCache, name : String, size : Double, pinned : Bool = false) -> Unit {
+fn ChunkCache::put(self : ChunkCache, name : String, size : Double, pinned : Bool = false, protected : Bool = false) -> Unit {
   match self.sizes.get(name) {
     Some((was, _)) => self.bytes = self.bytes - was
     None => ()
@@ -36,11 +39,16 @@ fn ChunkCache::put(self : ChunkCache, name : String, size : Double, pinned : Boo
   self.turn = self.turn + 1
   self.sizes.set(name, (size, self.turn))
   self.order.push((name, self.turn))
-  if !pinned {
+  if pinned {
+    let _ = self.unpinned_turns.remove(name)
+    let _ = self.protected_turns.remove(name)
+  } else if protected {
+    let _ = self.unpinned_turns.remove(name)
+    self.protected_turns.set(name, self.turn)
+  } else {
+    let _ = self.protected_turns.remove(name)
     self.unpinned_turns.set(name, self.turn)
     unpinned_heap_push(self.unpinned_heap, (self.turn, name))
-  } else {
-    let _ = self.unpinned_turns.remove(name)
   }
   self.bytes = self.bytes + size
   if self.order.length() > 1024 && self.order.length() > self.sizes.length() * 4 {
@@ -51,10 +59,45 @@ fn ChunkCache::put(self : ChunkCache, name : String, size : Double, pinned : Boo
 }
 
 /// Records that `name` transitioned from pinned to unpinned without altering its global `turn` or duplicating entries.
-fn ChunkCache::note_unpinned(self : ChunkCache, name : String) -> Unit {
+fn ChunkCache::note_unpinned(self : ChunkCache, name : String, protected~ : Bool = false) -> Unit {
   let cur_turn = match self.sizes.get(name) {
     Some((_, t)) => t
     None => return
+  }
+  if protected {
+    let _ = self.unpinned_turns.remove(name)
+    self.protected_turns.set(name, cur_turn)
+    return
+  }
+  let _ = self.protected_turns.remove(name)
+  if self.unpinned_turns.get(name) == Some(cur_turn) { return }
+  self.unpinned_turns.set(name, cur_turn)
+  unpinned_heap_push(self.unpinned_heap, (cur_turn, name))
+  if self.unpinned_heap.length() > 1024 && self.unpinned_heap.length() > self.sizes.length() * 4 {
+    self.compact_unpinned()
+  }
+}
+
+/// Moves an unpinned entry into `protected_turns` so soft-limit passes skip it in O(1).
+fn ChunkCache::note_protected(self : ChunkCache, name : String) -> Unit {
+  let cur_turn = match self.sizes.get(name) {
+    Some((_, t)) => t
+    None => return
+  }
+  let _ = self.unpinned_turns.remove(name)
+  self.protected_turns.set(name, cur_turn)
+}
+
+/// Returns a protected entry to `unpinned_heap` (unless currently pinned) preserving its original global `turn`.
+fn ChunkCache::note_unprotected(self : ChunkCache, name : String, pinned~ : Bool = false) -> Unit {
+  let cur_turn = match self.sizes.get(name) {
+    Some((_, t)) => t
+    None => return
+  }
+  let _ = self.protected_turns.remove(name)
+  if pinned {
+    let _ = self.unpinned_turns.remove(name)
+    return
   }
   if self.unpinned_turns.get(name) == Some(cur_turn) { return }
   self.unpinned_turns.set(name, cur_turn)
@@ -96,6 +139,17 @@ fn ChunkCache::compact_unpinned(self : ChunkCache) -> Unit {
   }
   for i in 0..<stale.length() {
     let _ = self.unpinned_turns.remove(stale[i])
+  }
+  let stale_prot : Array[String] = []
+  for name in self.protected_turns.keys() {
+    let turn = self.protected_turns[name]
+    match self.sizes.get(name) {
+      Some((_, t)) if t == turn => ()
+      _ => stale_prot.push(name)
+    }
+  }
+  for i in 0..<stale_prot.length() {
+    let _ = self.protected_turns.remove(stale_prot[i])
   }
   self.unpinned_heap.clear()
   for i in 0..<live.length() {
@@ -143,8 +197,12 @@ fn ChunkCache::forget(self : ChunkCache, name : String) -> Unit {
       self.bytes = self.bytes - was
       let _ = self.sizes.remove(name)
       let _ = self.unpinned_turns.remove(name)
+      let _ = self.protected_turns.remove(name)
     }
-    None => { let _ = self.unpinned_turns.remove(name) }
+    None => {
+      let _ = self.unpinned_turns.remove(name)
+      let _ = self.protected_turns.remove(name)
+    }
   }
 }
 
@@ -195,9 +253,10 @@ fn Exporter::chunk_cache_list(self : Exporter, names : Array[String]) -> (ChunkC
     cache.forget(gone[i])
   }
   sort_strings_utf16(keys)
+  self.chunk_cache_ensure_mutable()
   for i in 0..<keys.length() {
     match named.get(keys[i]) {
-      Some((name, size)) => cache.put(name, size, pinned=self.pinned_counts.contains(name))
+      Some((name, size)) => cache.put(name, size, pinned=self.pinned_counts.contains(name), protected=self.unsnapshotted_mutable.contains(name))
       None => ()
     }
   }
@@ -224,7 +283,7 @@ fn Exporter::chunk_cache_now(self : Exporter) -> Option[ChunkCache] {
 fn Exporter::chunk_cached(self : Exporter, h : String, size : Double, keep : Array[String]) -> Unit {
   match self.chunk_cache_now() {
     Some(cache) => {
-      cache.put(h, size, pinned=self.pinned_counts.contains(h))
+      cache.put(h, size, pinned=self.pinned_counts.contains(h), protected=self.unsnapshotted_mutable.contains(h))
       self.chunk_cache_trim(keep)
     }
     None => ()
@@ -236,7 +295,7 @@ fn Exporter::chunk_used(self : Exporter, h : String) -> Unit {
   match self.chunk_cache {
     Some(cache) =>
     match cache.sizes.get(h) {
-      Some((size, _)) => cache.put(h, size, pinned=self.pinned_counts.contains(h))
+      Some((size, _)) => cache.put(h, size, pinned=self.pinned_counts.contains(h), protected=self.unsnapshotted_mutable.contains(h))
       None => ()
     }
     None => ()
@@ -246,6 +305,8 @@ fn Exporter::chunk_used(self : Exporter, h : String) -> Unit {
 /// `h`'s file is gone from `chunks/` (removed by the chunk GC, or found not there).
 fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
   let _ = self.mutable_chunks.remove(h)
+  let _ = self.hot_mutable_chunks.remove(h)
+  let _ = self.unsnapshotted_mutable.remove(h)
   match self.chunk_cache {
     Some(cache) => cache.forget(h)
     None => ()
@@ -254,10 +315,11 @@ fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
 
 /// Two-phase trim shared by `Exporter::chunk_cache_trim` and pure unit tests:
 /// 1. Soft pass (`bytes > soft_limit`): pops min-turn entries from `unpinned_heap`, evicting rebuildable/cold chunks
-///    before mutable/hot chunks while preserving oldest-first order within each class.
-/// 2. Hard pass (`bytes > hard_limit`): evicts rebuildable/cold chunks first, then mutable/hot chunks in true global
-///    oldest-first order (preserving `keep`/unremovable items at their original positions and turns).
-/// Returns how many hard evictions occurred.
+///    before snapshotted hot-mutable chunks while moving `is_protected_mutable` chunks to `protected_turns` (O(1) skip).
+/// 2. Hard pass (`bytes > hard_limit`): evicts in strict tier order, oldest-first within each tier:
+///    0=unpinned cold/rebuildable, 1=unpinned snapshotted hot-mutable, 2=unpinned unsnapshotted hot-mutable,
+///    3=pinned cold, 4=pinned hot-mutable.
+/// Returns how many hard evictions occurred (tiers >= 3, i.e. pinned chunks).
 fn chunk_cache_trim_with(
   cache : ChunkCache,
   soft_limit : Double,
@@ -266,6 +328,7 @@ fn chunk_cache_trim_with(
   is_pinned : (String) -> Bool,
   remove_fn : (String) -> Bool,
   is_mutable~ : (String) -> Bool = fn(_) { false },
+  is_protected_mutable~ : (String) -> Bool = fn(_) { false },
 ) -> Int {
   if cache.bytes <= soft_limit {
     return 0
@@ -289,6 +352,9 @@ fn chunk_cache_trim_with(
       Some((_, t)) if t == turn => {
         if is_pinned(name) {
           let _ = cache.unpinned_turns.remove(name)
+        } else if is_protected_mutable(name) {
+          let _ = cache.unpinned_turns.remove(name)
+          cache.protected_turns.set(name, turn)
         } else if is_mutable(name) {
           again_mutable.push((turn, name))
         } else if kept.contains(name) || !remove_fn(name) {
@@ -302,7 +368,7 @@ fn chunk_cache_trim_with(
   }
   for i in 0..<again_mutable.length() {
     let (turn, name) = again_mutable[i]
-    if cache.bytes <= soft_limit || kept.contains(name) || is_pinned(name) || !remove_fn(name) {
+    if cache.bytes <= soft_limit || kept.contains(name) || is_pinned(name) || is_protected_mutable(name) || !remove_fn(name) {
       again_unpinned.push((turn, name))
     } else {
       cache.forget(name)
@@ -313,7 +379,19 @@ fn chunk_cache_trim_with(
   }
   let mut hard_evicts = 0
   if cache.bytes > hard_limit {
-    let hard_pass = fn(allow_mutable : Bool) -> Unit {
+    let hard_tier = fn(name : String) -> Int {
+      if is_pinned(name) {
+        if is_mutable(name) || is_protected_mutable(name) { 4 } else { 3 }
+      } else if is_protected_mutable(name) {
+        2
+      } else if is_mutable(name) {
+        1
+      } else {
+        0
+      }
+    }
+    let hard_pass = fn(tier : Int) -> Int {
+      let mut min_next_tier = 5
       let again_global : Array[(String, Int)] = []
       let global_end = cache.order.length()
       while cache.bytes > hard_limit && cache.head < global_end {
@@ -321,21 +399,34 @@ fn chunk_cache_trim_with(
         cache.head = cache.head + 1
         match cache.sizes.get(name) {
           Some((_, t)) if t == turn => {
-            if kept.contains(name) || (!allow_mutable && is_mutable(name)) || !remove_fn(name) {
+            if kept.contains(name) {
               again_global.push((name, turn))
             } else {
-              cache.forget(name)
-              hard_evicts = hard_evicts + 1
+              let ht = hard_tier(name)
+              if ht != tier {
+                if ht > tier && ht < min_next_tier {
+                  min_next_tier = ht
+                }
+                again_global.push((name, turn))
+              } else if !remove_fn(name) {
+                again_global.push((name, turn))
+              } else {
+                cache.forget(name)
+                if tier >= 3 {
+                  hard_evicts = hard_evicts + 1
+                }
+              }
             }
           }
           _ => ()
         }
       }
       cache.head = prepend_order_entries(cache.order, cache.head, again_global)
+      min_next_tier
     }
-    hard_pass(false)
-    if cache.bytes > hard_limit {
-      hard_pass(true)
+    let mut tier = 0
+    while tier < 5 && cache.bytes > hard_limit {
+      tier = hard_pass(tier)
     }
   }
   if cache.head > 1024 && cache.head * 2 > cache.order.length() {
@@ -360,7 +451,8 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
     keep,
     fn(name : String) -> Bool { self.pinned_counts.contains(name) },
     fn(name : String) -> Bool { self.removed(self.files.join([dir, name])) },
-    is_mutable=fn(name : String) -> Bool { self.mutable_chunks.contains(name) },
+    is_mutable=fn(name : String) -> Bool { self.hot_mutable_chunks.contains(name) },
+    is_protected_mutable=fn(name : String) -> Bool { self.unsnapshotted_mutable.contains(name) },
   )
   self.chunk_cache_hard_evicts = self.chunk_cache_hard_evicts + hard
 }
@@ -368,8 +460,10 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
 /// A chunk `ch` of the transcript at `path`: its plain bytes from `offset`, `length` of them. Each chunk a row put in
 /// `transcript_files` names is told here as it is packed (`pack_chunks`): `chunk_remade` looks through the rows only for
 /// those past the most kept.
-fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int64, length : Int, mtime_ms : Double = -1.0) -> Unit {
-  self.note_chunk_class(ch, path, mtime_ms=mtime_ms)
+fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int64, length : Int, mtime_ms : Double = -1.0, has_snapshot~ : Bool = false, note_class~ : Bool = true) -> Unit {
+  if note_class {
+    self.note_chunk_class(ch, path, mtime_ms=mtime_ms, has_snapshot=has_snapshot)
+  }
   match self.chunk_origins {
     Some(m) => {
       let at = match m.get(ch) {
@@ -418,7 +512,7 @@ fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(Str
     for ci in 0..<chs.length() {
       let offset = ci.to_int64() * step
       let left = total - offset
-      self.chunk_origin(chs[ci], path, offset, (if left < step { left } else { step }).to_int(), mtime_ms=mtime_ms)
+      self.chunk_origin(chs[ci], path, offset, (if left < step { left } else { step }).to_int(), mtime_ms=mtime_ms, note_class=false)
     }
   }) {
     Ok(()) => ()
@@ -718,7 +812,8 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
     Ok(()) => ()
     Err(e) => return Err(("write_err", e.message))
   }
-  self.note_chunk_class(h, path, mtime_ms=file_mtime)
+  self.chunk_cache_ensure_mutable()
+  self.note_chunk_class(h, path, mtime_ms=file_mtime, has_snapshot=false)
   self.chunk_cached(h, stored.length().to_double(), keep)
   Ok((1, ""))
 }

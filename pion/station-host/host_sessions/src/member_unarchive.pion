@@ -244,13 +244,13 @@ fn read_local_connect_config(_w : Option[World], data : String, connect_id : Str
   }
 }
 
-fn refuse_connect_inbound(w : Option[World], ack : Option[Channel[Bool]], connect_id : String, err : String) -> Bool {
+fn refuse_connect_inbound(w : Option[World], ack : Option[Channel[host_connects::InboundAck]], connect_id : String, err : String) -> Bool {
   match w {
     Some(world) => io_eprintln(world, "connect inbound refused (" + connect_id + "): " + err)
     None => ()
   }
   match ack {
-    Some(ch) => { let _ = ch.send(false) }
+    Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }
     None => ()
   }
   false

@@ -430,7 +430,7 @@ fn codex_reset_env(
     station_drivers::clean_env(station_env, agent_env, station_drivers::codex_scrubbed(), case_insensitive=ci),
     station_drivers::expand_route(station_drivers::profile_env(profile, station_drivers::RuntimeKind::Codex, sep), profile.id),
     case_insensitive=ci,
-  ))
+  ), case_insensitive=ci)
   let mut env = station_drivers::with_ca_bundle(station_drivers::env_set(env0, "CODEX_HOME", profile.home), exists)
   let cur_path = spec_env_path(env.to_imm(), "", os)
   let own = if data != "" { host_upkeep::path_with_own_nodes_for(cur_path, data, os, arch) } else { cur_path }

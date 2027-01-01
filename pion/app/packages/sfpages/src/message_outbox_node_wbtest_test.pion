@@ -65,7 +65,7 @@ fn out_cases() -> Array[(String, sfbase::Outgoing, Option[codec::Json])] {
 ///|
 /// The entry as the nodes draw it (outbox_said_node), `o` as it changes, sent at the start of the run.
 fn out_new(w : Double, src : sfbase::Source, o : () -> sfbase::Outgoing, view? : () -> sfbase::ChatView, platform? : Int) -> ui::Tester {
-  let view = match view { Some(v) => v, None => fn() { dec_view() } }
+  let view = match view { Some(v) => v, None => dec_still() }
   let platform = match platform { Some(v) => v, None => 0 }
 
   dec_new(w, view, platform=platform, fn(f, here) {

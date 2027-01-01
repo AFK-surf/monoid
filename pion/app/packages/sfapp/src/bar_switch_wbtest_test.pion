@@ -17,7 +17,7 @@ test "bottom bar: a workspace switched as a chat page comes in on 小屏, the ba
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/bar_switch_wbtest.mbt:10:11-10:100@stillfail")
   t.run_for(ui::move_most_ms)
   if !(bar.vis.at(t.time()).0 == 1.0) { panic("assert_eq failed at bar_switch_wbtest.mbt:12") }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(.Chat(r)) })
   t.frame()
   // (a while into its way down, which is bar_hide_ms long)
@@ -51,7 +51,7 @@ test "bottom bar: menu workspace switch followed by programmatic switch back dur
   t.press_at(tx, ty)
   t.release(tx, ty)
   t.run_for(800.0)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(.Chat(r)) })
   t.frame()
   t.run_for(bar_hide_ms / 2.0)
@@ -109,7 +109,7 @@ test "bottom bar: a chat parks the bar and takes it back on the first back gestu
   if t.find("Profile") is None { panic("bar label missing before opening chat") }
   let before = collections::opt_unwrap(bar_action_anchor.v)
   let start = t.time()
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   tr.event(start, fn() { sfbase::open_page(.Chat(chat)) })
   let mut released = 0
   for i in 1..=40 {

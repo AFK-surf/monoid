@@ -324,7 +324,7 @@ test "分享给其他 workspace before what it is shared with now is read: 完�
   let calls : Array[sfapptest::Made] = []
   // (as a row's menu opens it, before its page's `xshare` has come)
   let held = signals::signal(true)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let t = xshare_up(calls, over=xshare_held(held), opens=fn(src) { sfpages::open_xshare(src, r, Some(7.0), from=.Unanchored) })
   if !(t.find("所选 workspace 中的 agent 可读取此对话") is Some(_)) { panic("assertion failed at xshare_test.mbt:320: expected true") }
   if !(t.find("开源") is Option::None) { panic("assertion failed at xshare_test.mbt:321: its places before they are read") }

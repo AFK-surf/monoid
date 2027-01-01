@@ -6,6 +6,7 @@
 import "base_codec"
 import "core_bus"
 import "i18n"
+import "regex"
 import "views"
 
 enum HfMsgKind {
@@ -57,6 +58,16 @@ fn hf_may_contain_agent_tool(text : String) -> Bool {
   text.contains("swarm")
 }
 
+// Starts with `i`/`I` (2 first bytes) so the regex DFA's `FirstBytes(1..=4)` prefilter accelerates scans
+// (unlike `g_hi_aid`, whose 6 possible first bytes disable the prefilter).
+let g_hf_aid_guard : regex::Regex = ts_re("(?i)id[\"'" + TS_S_IN + ":=]+[\"']?[A-Za-z0-9_-]{6,}")
+
+/// Necessary-condition guard before `g_hi_aid.captures(text)` in `agents_of_entry`.
+/// Every branch of `g_hi_aid` ends with ASCII `id` followed by the same delimiter and capture body.
+fn hf_may_have_agent_id(text : String) -> Bool {
+  text.length() >= 14 && g_hf_aid_guard.is_match(text)
+}
+
 fn hf_push_unique(out : Array[String], seen : Map[String, Bool], v : String) -> Unit {
   if !seen.contains(v) {
     seen.set(v, true)
@@ -78,7 +89,7 @@ fn hf_collect_step_chat_link(call : HistoryCall, known : ActKnown, links : Array
     Some(c) => c
     None => tm_or(tm_str(a, "to"))
   }
-  let s = g_act_angle.replace(g_act_at.replace(js_trim(raw), ""), "$1")
+  let s = act_strip_angle(act_strip_at(js_trim(raw)))
   if s.length() == 0 { return }
   if s.starts_with("http://") || s.starts_with("https://") {
     match act_chat_of_link(s) {
@@ -157,8 +168,8 @@ fn hf_preparse_received(
     match sent {
       Some((title0, _, body)) => {
         let said = mentions_of(body)
-        let t1 = js_trim(g_hi_spaces.replace_all(without_mentions(title0), " "))
-        let title = if t1.length() > 0 { t1 } else { g_hi_at_lead.replace(mentions_of(title0), "") }
+        let t1 = js_trim(hi_collapse_spaces(without_mentions(title0)))
+        let title = if t1.length() > 0 { t1 } else { act_strip_at(mentions_of(title0)) }
         hf_push_unique(md_texts, md_seen, said)
         prepped.push(HfMsgKind::AgentSent(title, said))
         continue

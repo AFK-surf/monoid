@@ -803,7 +803,7 @@ test("workspace lock orders no station past the plan's cap, keeps what a lock he
     await refusedCap(await post([await owner.entry(ws, head, "station", st(keys[5]!))]));
 
     // Standard (10): up to 10, the 11th refused.
-    await aliceAdmin("POST", `/v1/admin/users/${bobTok.subject}/may-create`, { on: true });
+    await (await h.object("DIRECTORY", "primary")).setMayCreate(bobTok.subject, true);
     for (const k of [keys[0], keys[1], keys[5], keys[6], keys[7], keys[8], keys[9]]) {
       head = await owner.entry(ws, head, "station", st(k!));
       assert.equal((await post([head])).status, 200, `station ${k}`);
@@ -812,7 +812,7 @@ test("workspace lock orders no station past the plan's cap, keeps what a lock he
     await refusedCap(await post([await owner.entry(ws, head, "station", st(keys[10]!))]));
 
     // Back to free (3): the 10 it holds stay; members, devices, a station renamed or removed, and `disable` go on.
-    await aliceAdmin("POST", `/v1/admin/users/${bobTok.subject}/may-create`, { on: false });
+    await (await h.object("DIRECTORY", "primary")).setMayCreate(bobTok.subject, false);
     head = await owner.entry(ws, head, "member", { sub: "carol", email: "carol@example.test", role: "member" });
     assert.equal((await post([head])).status, 200, "member past the cap");
     const other = signer(bobTok.subject);
@@ -1231,8 +1231,6 @@ test("a moved lock goes back to a linear chain: only an owner, only from the mov
     const m = await s.entry(ws, g, "moved", { root: "44".repeat(32) });
     const gHash = entryHash(g as unknown as Entry);
     await (await h.object("DIRECTORY", "primary")).plantLock(ws, [g, m].map((e) => ({ seq: e.seq, hash: entryHash(e as unknown as Entry), entry: JSON.stringify(e) })));
-    const inventory = async () => (await (await admin("GET", "/v1/admin/locks")).json()) as { linear: number; moved: number };
-    assert.deepEqual([(await inventory()).linear, (await inventory()).moved], [0, 1]);
     // (a moved lock holds no roster in the cloud: a role changes there freely)
     assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobTok.subject}`, { role: "admin" })).status, 200);
     assert.equal((await alice("PATCH", `/v1/workspaces/${ws}/members/${bobTok.subject}`, { role: "member" })).status, 200);
@@ -1309,8 +1307,7 @@ test("a moved lock goes back to a linear chain: only an owner, only from the mov
     assert.deepEqual([offFrame.entries.length, offFrame.entries[0].kind, offFrame.movedReturn], [1, "moved", undefined]);
     // The same replacement again finds a linear chain: 409, nothing changed.
     assert.deepEqual(await said(await post(alice, [n0, n1], { fromGenesis: gHash, body })), [409, "lock_exists"]);
-    // Counted linear; the linear lock's roster gates hold at once.
-    assert.deepEqual([(await inventory()).linear, (await inventory()).moved], [1, 0]);
+    // The linear lock's roster gates hold at once.
     assert.deepEqual(await said(await alice("PATCH", `/v1/workspaces/${ws}/members/${bobTok.subject}`, { role: "admin" })), [409, "lock_role_required"]);
     assert.deepEqual(await said(await alice("DELETE", `/v1/workspaces/${ws}/members/${bobTok.subject}`)), [409, "lock_member_required"]);
     // Kept across a move of the cloud.

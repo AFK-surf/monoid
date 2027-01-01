@@ -1,0 +1,303 @@
+// Round 10 regression tests for PR #18749 (Codex Astra persistent eighth review):
+// 1. P0 #1: retired source Hub relay query matches `connect_went` (and skips shared rooms); target `coming:<ws>` passes relayed auth.
+// 2. P0 #2: forward-referencing edit (#1 edit->2 before #2 msg) remaps cleanly without polluting target's #2 Y (same-page & cross-page).
+// 3. P0 #3: A->B->C->B via real `handoff_connect_self_activate_settle` promotes `deliveredBy` on reclaim so CB activate never drops B1.
+// 4. P0 #4: `connect_done` persisted in activate tx makes replay after in-*.json write failure strictly idempotent (no duplicate B1/B2).
+// 5. P0 #5: target stuck in state="active" + ws="coming:ws-1" accepts normal non-@ message and slack-edit before sweep/activate.
+// 6. P1 #6: shared native CHAT room with live `conv` sibling is excluded from nativeThreads; new sibling before route_fn calls off handoff.
+// 7. P1 #7: `conversation_chat_in_tx` rejects during `routing` (allows `preparing`), and fenced query detects new native room.
+// 8. P1 #8: `refuse_thread_gone` uses exact `connect_went` (voluntarily left X != B, migrated Y == B even with delayed handed_over).
+// 9. P2: reused shared external thread with `wasHanded=true` defers `tags`/`project`/`title` from prepare until activate.
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+test "cross_station_handoff_connect_history: (r10-p0-1,p1-8) connect_went drives Hub relay, coming relayed auth, and exact refuse_thread_gone" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r10-p01-a")
+  let dir_b = csh_test_dir("chh-r10-p01-b")
+  for d in [dir_a, dir_b] { csh_write_config(d, true) }
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  chh_ensure_extra_tables(db_b)
+  let owner_a = wt_test_owner(dir_a)
+  let owner_b = wt_test_owner(dir_b)
+  let now = 1700000000000L
+  let key = "feishu-1:C_R101:1.1"
+  let tid_y = chh_seed_rich_session(db_a, key, "feishu-1", "feishu:feishu-1", "C_R101", "1.1", 1)
+
+  // Voluntarily leave an earlier external thread X at t-500ms (must NEVER get connect_went or route to B).
+  let tid_x = match station_store::open_thread(db_a, "feishu:feishu-1", "C_R10X", "1.0", Some("lin@example.com"), 900L) { Ok(id) => id; Err(e) => panic(e.message) }
+  chh_must(db_a.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'feishu-1',900,?3)", [sql_db::int64_to_json(tid_x), base_codec::json_str(key), sql_db::int64_to_json(now - 500L)]).is_ok(), "bind voluntarily left X")
+
+  let (_, _) = r9_prep_and_retire(db_a, owner_a, dir_a, "station-a", db_b, owner_b, dir_b, "station-b", key, "ws-1", now)
+  // Simulate delayed handed_over (2s after retire) to verify heuristic-free connect_went.
+  chh_must(db_a.run("UPDATE handed_over SET at=?1 WHERE session=?2", [sql_db::int64_to_json(now + 2000L), base_codec::json_str(key)]).is_ok(), "delay handed_over")
+  chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='connect_went'", [base_codec::json_str(handoff_connect_went_key(tid_y, key))]) == 1L, "P0 #1: connect_went written for Y")
+  chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='connect_went'", [base_codec::json_str(handoff_connect_went_key(tid_x, key))]) == 0L, "P1 #8: NO connect_went for voluntarily left X")
+
+  // P1 #8: after >60s delay, refuse_thread_gone ignores voluntarily left X and still returns THREAD_WENT: station-b for Y.
+  let rx = handoff_step(db_a, fn(t) { ix(refuse_thread_gone(t, THREAD_WENT, dir_a, "ws-1", tid_x, "feishu-1", "feishu-1", now + 120000L, left=0L)) })
+  let ry = handoff_step(db_a, fn(t) { ix(refuse_thread_gone(t, THREAD_WENT, dir_a, "ws-1", tid_y, "feishu-1", "feishu-1", now + 120000L, left=0L)) })
+  chh_must(rx.is_ok(), "P1 #8: X does NOT route to B")
+  chh_must(match ry { Err(e) => e.contains(THREAD_WENT + ": station-b"); _ => false }, "P1 #8: Y routes to station-b")
+
+  // P0 #1: source Hub relay query matches connect_went on Y; target B in coming:ws-1 authorizes relayed peer A.
+  let mc_a = chh_text(db_a, "SELECT connect AS v FROM thread_sessions WHERE thread=?1 AND session=?2 LIMIT 1", [sql_db::int64_to_json(tid_y), base_codec::json_str(key)])
+  let relay_sql = "SELECT h.station AS v FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND (m.left_at IS NULL OR EXISTS (SELECT 1 FROM handed_in w WHERE w.handoff='connect_went:' || m.thread || ':' || m.session AND w.state='connect_went')) AND t.channel='C_R101' AND t.thread_ts='1.1' AND COALESCE(h.ws,'ws-1')='ws-1' AND NOT EXISTS (SELECT 1 FROM thread_sessions o JOIN sessions s ON s.key=o.session WHERE o.thread=m.thread AND o.connect=m.connect AND o.left_at IS NULL AND COALESCE(s.ws,'') NOT LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM handed_over g WHERE g.session=o.session)) ORDER BY h.at DESC LIMIT 1"
+  chh_must(chh_text(db_a, relay_sql, [base_codec::json_str(mc_a)]) == "station-b", "P0 #1: Hub relay query finds station-b")
+  let mc_b = chh_text(db_b, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(key)])
+  chh_must(handoff_ws_of(db_b, key) == Ok(Some("coming:ws-1")), "B still coming:ws-1")
+  let prov_sql = "SELECT m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND m.left_at IS NULL AND t.channel='C_R101' AND t.thread_ts='1.1' AND (COALESCE(s.ws,'ws-1')='ws-1' OR s.ws='coming:' || 'ws-1')"
+  let prov = match db_b.first(prov_sql, [base_codec::json_str(mc_b)]) { Ok(Some(r)) => r; _ => panic("B coming auth query missed") }
+  chh_must(match station_store::hub_handover_peer_authorized(db_b, text_column(prov, "session"), "station-a", text_column(prov, "came_from"), text_column(prov, "began_on")) { Ok(true) => true; _ => false }, "P0 #1: B in coming:ws-1 authorizes relayed A")
+  // Multi-alias remote_hub_alias_for_thread on retired A (relayed=false) and coming:ws-1 B (relayed=true)
+  // plus real handle_connect_event_db (hubRelay: true, changed slack-edit) on coming:ws-1 B.
+  let hub_desc = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))])
+  chh_must(remote_connect_learn(dir_a, "feishu-alt@hub", station_mesh::HUB_PEER, hub_desc, wire_id="feishu-hub").is_ok(), "learn decoy alias A")
+  chh_must(remote_connect_learn(dir_a, mc_a, station_mesh::HUB_PEER, hub_desc, wire_id="feishu-hub").is_ok(), "learn real alias A")
+  chh_must(remote_connect_learn(dir_b, "feishu-alt@hub", station_mesh::HUB_PEER, hub_desc, wire_id="feishu-hub").is_ok(), "learn decoy alias B")
+  chh_must(remote_connect_learn(dir_b, mc_b, station_mesh::HUB_PEER, hub_desc, wire_id="feishu-hub").is_ok(), "learn real alias B")
+  let pick_a = remote_hub_alias_for_thread(db_a, dir_a, "station-a", "ws-1", "ws-1", "feishu-hub", hub_desc, "C_R101", "1.1", relayed=false)
+  let pick_b = remote_hub_alias_for_thread(db_b, dir_b, "station-b", "ws-1", "ws-1", "feishu-hub", hub_desc, "C_R101", "1.1", relayed=true)
+  chh_must(match pick_a { Ok(Some(v)) => v == mc_a; _ => false }, "P0 #1: multi-alias A resolves retired connect_went alias")
+  chh_must(match pick_b { Ok(Some(v)) => v == mc_b; _ => false }, "P0 #1: multi-alias B resolves coming:ws-1 alias")
+  let relay_req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("connect", base_codec::json_str("feishu-hub@hub")),
+    ("described", hub_desc),
+    ("hubRelay", base_codec::json_bool(true)),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("changed")),
+      ("channel", base_codec::json_str("C_R101")),
+      ("threadTs", base_codec::json_str("1.1")),
+      ("ts", base_codec::json_str("m-1")),
+      ("author", base_codec::json_str("lin@example.com")),
+      ("text", base_codec::json_str("hub-relay-coming-edit")),
+    ])),
+  ])
+  let relay_res = handle_connect_event_db(db_b, dir_b, "station-b", Some("ws-1"), now + 100L, station_mesh::HUB_PEER, "ws-1", relay_req, imported=None, resolved_local=None)
+  chh_must(match relay_res { Ok(_) => true; Err(e) => panic("relay err: " + e) }, "P0 #1: handle_connect_event_db accepts relayed edit on coming:ws-1")
+  chh_must(chh_int(db_b, "SELECT COUNT(*) AS c FROM handed_in WHERE session=?1 AND state='connect_edit'", [base_codec::json_str(key)]) == 1L, "P0 #1: relayed edit stashed in connect_edit")
+  // Live sibling on A blocks Hub relay.
+  chh_must(db_a.run("INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, workspace, token, created_at, last_active_at, ws) VALUES('sib-r10','feishu-1','thread','claude','prof-1',0,'/tmp/s','tok-s',1000,1000,'ws-1')", []).is_ok(), "seed sibling")
+  chh_must(db_a.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,'sib-r10',?2,1000,NULL)", [sql_db::int64_to_json(tid_y), base_codec::json_str(mc_a)]).is_ok(), "bind sibling")
+  chh_must(chh_text(db_a, relay_sql, [base_codec::json_str(mc_a)]) == "<none>", "P0 #1: live sibling prevents Hub relay")
+
+  for db in [db_a, db_b] { db.close() }
+  for d in [dir_a, dir_b] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}
+
+test "cross_station_handoff_connect_history: (r10-p0-2) forward-ref edit (#1 edit->2 before #2 msg) never pollutes target #2" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r10-fref")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let key = "feishu-1:C_R102:2.1"
+  let tid = chh_seed_rich_session(db, key, "feishu-1", "feishu:feishu-1", "C_R102", "2.1", 1)
+  chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]).is_ok(), "clear entries")
+  chh_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','x-1','person','lin@example.com','X',100),(?1,2,'message','y-2','person','lin@example.com','Y',200)", [sql_db::int64_to_json(tid)]).is_ok(), "seed X and Y")
+
+  let e1 = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(2)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("M-edited")), ("at", base_codec::json_int(1500))])
+  let m2 = base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-2")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("M-orig")), ("at", base_codec::json_int(1000))])
+  let e3 = base_codec::json_obj([("n", base_codec::json_int(3)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(2)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("M-final")), ("at", base_codec::json_int(2000))])
+  let em : Map[String, Int64] = Map::new()
+  let lm : Map[String, Int64] = Map::new()
+  // Cross-page simulation: page 1 carries only e1 (stashed); page 2 carries m2 then e3 (flushes e1, then appends e3).
+  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid, key, e1, em, lm) }).is_ok(), "insert fref e1")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='edit'", [sql_db::int64_to_json(tid)]) == 0L, "P0 #2: e1 stashed before m2 arrives")
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_insert_row_in_tx(t, "entries", tid, key, m2, em, lm)?;
+    handoff_connect_insert_row_in_tx(t, "entries", tid, key, e3, em, lm)
+  }).is_ok(), "insert m2 and e3")
+  let m2_n = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-2'", [sql_db::int64_to_json(tid)])
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='edit' AND target=2", [sql_db::int64_to_json(tid)]) == 0L, "P0 #2: target #2 Y NOT polluted")
+  chh_must(chh_text(db, "SELECT text AS v FROM entries WHERE thread=?1 AND kind='edit' AND target=?2 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(m2_n)]) == "M-final", "P0 #2: M final text is M-final")
+  chh_must(chh_text(db, "SELECT GROUP_CONCAT(text, ',') AS v FROM (SELECT text FROM entries WHERE thread=?1 AND kind='edit' AND target=?2 ORDER BY n ASC)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(m2_n)]) == "M-edited,M-final", "P0 #2: edit order M-edited,M-final")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cross_station_handoff_connect_history: (r10-p0-3,4,5) reclaim deliveredBy, connect_done idempotency, active+coming inbound" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r10-p03-a")
+  let dir_b = csh_test_dir("chh-r10-p03-b")
+  let dir_c = csh_test_dir("chh-r10-p03-c")
+  for d in [dir_a, dir_b, dir_c] { csh_write_config(d, true) }
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  let db_c = csh_test_db(dir_c)
+  for db in [db_a, db_b, db_c] {
+    chh_ensure_extra_tables(db)
+    let _ = db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  }
+  let owner_a = wt_test_owner(dir_a)
+  let owner_b = wt_test_owner(dir_b)
+  let owner_c = wt_test_owner(dir_c)
+  let now = 1700000000000L
+
+  // P0 #3: A->B->C->B via real `handoff_connect_self_activate_settle` promotes deliveredBy so CB activate never drops B1.
+  let k3 = "feishu-1:C_R103:3.1"
+  let _ = chh_seed_rich_session(db_a, k3, "feishu-1", "feishu:feishu-1", "C_R103", "3.1", 1)
+  let (_, going_ab) = r9_prep_and_retire(db_a, owner_a, dir_a, "station-a", db_b, owner_b, dir_b, "station-b", k3, "ws-1", now)
+  r9_self_activate(db_b, dir_b, k3, "ws-1")
+  let mc_b = chh_text(db_b, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(k3)])
+  let ev_b1 = host_connects::ConnectInboundEvent::{ ..pe_event("m-1", "B1-reclaim-db"), kind: "slack-edit", connect_id: mc_b, workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R103", thread_ts: "3.1", author: "lin@example.com" }
+  chh_must(edit_inbound_in_db(db_b, now + 100L, ev_b1, "ws-1", "ws-1", data=dir_b) == Ok(true), "B stashes B1")
+  let (_, _) = r9_prep_and_retire(db_b, owner_b, dir_b, "station-b", db_c, owner_c, dir_c, "station-c", k3, "ws-1", now + 600000L)
+  r9_self_activate(db_c, dir_c, k3, "ws-1")
+  let (_, going_cb) = r9_prep_and_retire(db_c, owner_c, dir_c, "station-c", db_b, owner_b, dir_b, "station-b", k3, "ws-1", now + 1200000L)
+  // Real self-activation on B via `handoff_connect_self_activate_settle`.
+  chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, k3, "ws-1")?; Ok(()) }).is_ok(), "B self-act ws")
+  let in_b_cb = match handoff_record(handoff_in_path(dir_b, k3)) { Ok(Some(m)) => m; _ => panic("in_b_cb") }
+  chh_must(handoff_connect_self_activate_settle(db_b, owner_b, dir_b, k3, with_key(in_b_cb, "state", base_codec::json_str("active"))).is_ok(), "real self_activate_settle")
+  r9_tell(going_cb, db_b, owner_b, dir_b, "station-c", "station-b", dir_c, "ws-1", now + 1200100L)
+  r9_tell(going_ab, db_b, owner_b, dir_b, "station-a", "station-b", dir_a, "ws-1", now + 1200200L)
+  let tid_b3 = chh_int(db_b, "SELECT id AS c FROM threads WHERE channel='C_R103' AND thread_ts='3.1' LIMIT 1", [])
+  chh_must(chh_int(db_b, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='B1-reclaim-db'", [sql_db::int64_to_json(tid_b3)]) == 1L, "P0 #3: B1 appears exactly once on B")
+
+  // P0 #4: replay of activate after SQLite commit (in-*.json still unconfirmed) hits `connect_done` and never re-inserts B1/B2.
+  let k4 = "feishu-1:C_R104:4.1"
+  let _ = chh_seed_rich_session(db_a, k4, "feishu-1", "feishu:feishu-1", "C_R104", "4.1", 1)
+  let (_, going_ab4) = r9_prep_and_retire(db_a, owner_a, dir_a, "station-a", db_b, owner_b, dir_b, "station-b", k4, "ws-1", now + 2000L)
+  r9_self_activate(db_b, dir_b, k4, "ws-1")
+  let mc_b4 = chh_text(db_b, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(k4)])
+  let ev4 = host_connects::ConnectInboundEvent::{ ..pe_event("m-1", "B1"), kind: "slack-edit", connect_id: mc_b4, workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R104", thread_ts: "4.1", author: "lin@example.com" }
+  chh_must(edit_inbound_in_db(db_b, now + 2100L, ev4, "ws-1", "ws-1", data=dir_b) == Ok(true), "B stashes B1")
+  let rec_bc4 = r9_prep_only(db_b, dir_b, "station-b", db_c, owner_c, dir_c, "station-c", k4, "ws-1", now + 602000L)
+  chh_must(edit_inbound_in_db(db_b, now + 602100L, host_connects::ConnectInboundEvent::{ ..ev4, text: "B2" }, "ws-1", "ws-1", data=dir_b) == Ok(true), "B stashes B2")
+  let going_bc4 = match handoff_threads_go(db_b, owner_b, rec_bc4, now + 602200L, home_ws="ws-1") { Ok(g) => g; Err(e) => panic(e) }
+  r9_self_activate(db_c, dir_c, k4, "ws-1")
+  let mc_c4 = chh_text(db_c, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(k4)])
+  chh_must(edit_inbound_in_db(db_c, now + 602300L, host_connects::ConnectInboundEvent::{ ..ev4, connect_id: mc_c4, text: "C1" }, "ws-1", "ws-1", data=dir_c) == Ok(true), "C stashes C1")
+  r9_tell(going_ab4, db_c, owner_c, dir_c, "station-a", "station-c", dir_a, "ws-1", now + 602400L)
+  let in_c_pre = match handoff_record(handoff_in_path(dir_c, k4)) { Ok(Some(m)) => m; _ => panic("in_c_pre") }
+  r9_tell(going_bc4, db_c, owner_c, dir_c, "station-b", "station-c", dir_b, "ws-1", now + 602500L)
+  // Simulate crash between SQLite commit and in-*.json write, then replay BC activate.
+  chh_must(handoff_write_json(handoff_in_path(dir_c, k4), with_key(in_c_pre, "historyConfirmed", base_codec::json_bool(false))), "revert in_c to unconfirmed")
+  r9_tell(going_bc4, db_c, owner_c, dir_c, "station-b", "station-c", dir_b, "ws-1", now + 602600L)
+  let tid_c4 = chh_int(db_c, "SELECT id AS c FROM threads WHERE channel='C_R104' AND thread_ts='4.1' LIMIT 1", [])
+  chh_must(chh_text(db_c, "SELECT GROUP_CONCAT(text, ',') AS v FROM (SELECT text FROM entries WHERE thread=?1 AND kind='edit' AND target=1 AND text IN ('B1','B2','C1') ORDER BY n ASC)", [sql_db::int64_to_json(tid_c4)]) == "B1,B2,C1", "P0 #4: connect_done prevents duplicate B1/B2 on replay")
+
+  // P0 #4b: BC commits connect_done while AB is unconfirmed -> in-*.json write fails -> AB arrives -> BC retries hitting connect_done -> B1,B2,C1 replay once!
+  let k4b = "feishu-1:C_R104B:4.2"
+  let _ = chh_seed_rich_session(db_a, k4b, "feishu-1", "feishu:feishu-1", "C_R104B", "4.2", 1)
+  let (_, going_ab4b) = r9_prep_and_retire(db_a, owner_a, dir_a, "station-a", db_b, owner_b, dir_b, "station-b", k4b, "ws-1", now + 3000L)
+  r9_self_activate(db_b, dir_b, k4b, "ws-1")
+  let mc_b4b = chh_text(db_b, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(k4b)])
+  let ev4b = host_connects::ConnectInboundEvent::{ ..pe_event("m-1", "B1"), kind: "slack-edit", connect_id: mc_b4b, workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R104B", thread_ts: "4.2", author: "lin@example.com" }
+  chh_must(edit_inbound_in_db(db_b, now + 3100L, ev4b, "ws-1", "ws-1", data=dir_b) == Ok(true), "B stashes B1 4b")
+  let rec_bc4b = r9_prep_only(db_b, dir_b, "station-b", db_c, owner_c, dir_c, "station-c", k4b, "ws-1", now + 603000L)
+  chh_must(edit_inbound_in_db(db_b, now + 603100L, host_connects::ConnectInboundEvent::{ ..ev4b, text: "B2" }, "ws-1", "ws-1", data=dir_b) == Ok(true), "B stashes B2 4b")
+  let going_bc4b = match handoff_threads_go(db_b, owner_b, rec_bc4b, now + 603200L, home_ws="ws-1") { Ok(g) => g; Err(e) => panic(e) }
+  r9_self_activate(db_c, dir_c, k4b, "ws-1")
+  let mc_c4b = chh_text(db_c, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(k4b)])
+  chh_must(edit_inbound_in_db(db_c, now + 603300L, host_connects::ConnectInboundEvent::{ ..ev4b, connect_id: mc_c4b, text: "C1" }, "ws-1", "ws-1", data=dir_c) == Ok(true), "C stashes C1 4b")
+  let in_c4b_pre = match handoff_record(handoff_in_path(dir_c, k4b)) { Ok(Some(m)) => m; _ => panic("in_c4b_pre") }
+  r9_tell(going_bc4b, db_c, owner_c, dir_c, "station-b", "station-c", dir_b, "ws-1", now + 603400L)
+  chh_must(handoff_write_json(handoff_in_path(dir_c, k4b), in_c4b_pre), "revert in_c4b before AB")
+  r9_tell(going_ab4b, db_c, owner_c, dir_c, "station-a", "station-c", dir_a, "ws-1", now + 603500L)
+  r9_tell(going_bc4b, db_c, owner_c, dir_c, "station-b", "station-c", dir_b, "ws-1", now + 603600L)
+  let tid_c4b = chh_int(db_c, "SELECT id AS c FROM threads WHERE channel='C_R104B' AND thread_ts='4.2' LIMIT 1", [])
+  chh_must(chh_text(db_c, "SELECT GROUP_CONCAT(text, ',') AS v FROM (SELECT text FROM entries WHERE thread=?1 AND kind='edit' AND target=1 AND text IN ('B1','B2','C1') ORDER BY n ASC)", [sql_db::int64_to_json(tid_c4b)]) == "B1,B2,C1", "P0 #4b: connect_done retry replays B1,B2,C1 once after AB confirmed")
+
+  // P0 #5: state="active" + ws="coming:ws-1" accepts non-@ inbound message and slack-edit via staged lookups.
+  let k5 = "feishu-1:C_R105:5.1"
+  let _ = chh_seed_rich_session(db_a, k5, "feishu-1", "feishu:feishu-1", "C_R105", "5.1", 1)
+  let (_, going_5) = r9_prep_and_retire(db_a, owner_a, dir_a, "station-a", db_b, owner_b, dir_b, "station-b", k5, "ws-1", now + 4000L)
+  let in_b5 = match handoff_record(handoff_in_path(dir_b, k5)) { Ok(Some(m)) => m; _ => panic("in_b5") }
+  chh_must(handoff_write_json(handoff_in_path(dir_b, k5), with_key(in_b5, "state", base_codec::json_str("active"))), "set active+coming")
+  let mc_b5 = chh_text(db_b, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(k5)])
+  let tid_b5 = chh_int(db_b, "SELECT id AS c FROM threads WHERE channel='C_R105' AND thread_ts='5.1' LIMIT 1", [])
+  chh_must(handoff_step(db_b, fn(t) {
+    let s = ix(find_staged_connect_session_in_tx(t, dir_b, mc_b5, tid_b5, "ws-1", ""))?
+    let th = ix(find_staged_connect_thread_in_tx(t, dir_b, mc_b5, "C_R105", "5.1", "ws-1", ""))?
+    if s != Some(k5) { return Err("session missed") }
+    match th { Some((id, sk)) if id == tid_b5 && sk == k5 => Ok(()); _ => Err("thread missed") }
+  }).is_ok(), "P0 #5: staged lookups accept active+coming")
+  let ev_e5 = host_connects::ConnectInboundEvent::{ ..pe_event("m-1", "edit-during-ac"), kind: "slack-edit", connect_id: mc_b5, workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R105", thread_ts: "5.1", author: "lin@example.com" }
+  chh_must(edit_inbound_in_db(db_b, now + 4100L, ev_e5, "ws-1", "ws-1", data=dir_b) == Ok(true), "P0 #5: edit accepted during active+coming")
+  r9_tell(going_5, db_b, owner_b, dir_b, "station-a", "station-b", dir_a, "ws-1", now + 4200L)
+  chh_must(chh_text(db_b, "SELECT text AS v FROM entries WHERE thread=?1 AND kind='edit' AND target=1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid_b5)]) == "edit-during-ac", "P0 #5: edit visible after activate")
+
+  for db in [db_a, db_b, db_c] { db.close() }
+  for d in [dir_a, dir_b, dir_c] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}
+
+test "cross_station_handoff_connect_history: (r10-p1-6,7,p2) sibling native fence, BEGIN IMMEDIATE POST /threads, deferred srcMeta" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r10-p1-a")
+  let dir_b = csh_test_dir("chh-r10-p1-b")
+  for d in [dir_a, dir_b] { csh_write_config(d, true) }
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  chh_ensure_extra_tables(db_b)
+  let owner_b = wt_test_owner(dir_b)
+  let now = 1700000000000L
+
+  // P1 #6: shared native CHAT room with live conv sibling excluded from nativeThreads and called off when sibling appears before route_fn.
+  let k6 = "feishu-1:C_R106:6.1"
+  let _ = chh_seed_rich_session(db_a, k6, "feishu-1", "feishu:feishu-1", "C_R106", "6.1", 1)
+  let _ = match station_store::open_thread_of(db_a, "chat", "ch-r106", Some("Shared Chat"), Some("lin@example.com"), now, k6) { Ok(id) => id; Err(e) => panic(e.message) }
+  let elig6 = match handoff_check_eligibility(db_a, dir_a, k6, "ws-1") { Ok(e) => e; Err(e) => panic(e) }
+  chh_must(elig6.native_threads.length() == 1, "pre: exclusive native thread eligible")
+  let out6 = execute_cross_station_handoff_with(
+    chh_make_job(dir_a, k6, "station-a", "station-b", "ws-1", elig6.threads, elig6.native_threads, "[]", now),
+    fn(_d, req) {
+      match field(req, "method") {
+        "describe" => Ok(chh_peer_desc(true))
+        "session.handoff" => handoff_handle_prepare(None, db_b, owner_b, dir_b, chh_cloud("ws-1", "station-b"), "station-b", "station-b", "station-a", "ws-1", req, now)
+        "session.handoff.rows" => {
+          let _ = db_a.run("INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, workspace, token, created_at, last_active_at, ws, conv) VALUES('conv-sib-6','feishu-1','thread','claude','prof-1',0,'/tmp/s','tok-cs',1000,1000,'ws-1',?1)", [base_codec::json_str(k6)])
+          handoff_handle_connect_rows(db_b, owner_b, dir_b, "station-a", "ws-1", req, now)
+        }
+        m => Err("unexpected " + m)
+      }
+    },
+    fn(_c, _ch, _tts, _st, _exp) { panic("route_fn must NOT run after sibling race") },
+  )
+  chh_must(!out6.ok && out6.error.contains("native thread ownership changed"), "P1 #6: sibling race calls off handoff")
+  let elig6_after = match handoff_check_eligibility(db_a, dir_a, k6, "ws-1") { Ok(e) => e; Err(e) => panic(e) }
+  chh_must(elig6_after.native_threads.length() == 0, "P1 #6: shared native thread excluded when live sibling exists")
+
+  // P1 #7: `conversation_chat_in_tx` rejects during `routing`, allows `preparing`, and fenced query sees newly committed room.
+  let k7 = "feishu-1:C_R107:7.1"
+  let _ = chh_seed_rich_session(db_a, k7, "feishu-1", "feishu:feishu-1", "C_R107", "7.1", 1)
+  chh_must(handoff_write_json(handoff_out_path(dir_a, k7), base_codec::json_obj([("state", base_codec::json_str("routing"))])), "set routing")
+  let r7_rej = ensure_conversation_chat_in_db(db_a, k7, "lin@example.com", "Blocked", now, data=dir_a)
+  chh_must(match r7_rej { Err(e) => e.message.contains("chat is moving"); _ => false }, "P1 #7: routing rejects conversation_chat_in_tx")
+  chh_must(handoff_write_json(handoff_out_path(dir_a, k7), base_codec::json_obj([("state", base_codec::json_str("preparing"))])), "set preparing")
+  let r7_ok = ensure_conversation_chat_in_db(db_a, k7, "lin@example.com", "Allowed", now, data=dir_a)
+  chh_must(r7_ok.is_ok(), "P1 #7: preparing allows conversation_chat_in_tx")
+  let fenced = match handoff_connect_query_threads_fenced(dir_a, k7) { Ok(v) => v.0; Err(e) => panic(e) }
+  chh_must(fenced.length() == 1, "P1 #7: fenced BEGIN IMMEDIATE query sees new room")
+
+  // P2: reused shared external thread with wasHanded=true defers tags/project/title until activate.
+  let k8 = "feishu-1:C_R108:8.1"
+  let t8 = chh_seed_rich_session(db_b, k8, "feishu-1", "feishu:feishu-1", "C_R108", "8.1", 1)
+  chh_must(db_b.run("UPDATE threads SET title=NULL, auto_title=NULL, project=NULL, tags=NULL WHERE id=?1", [sql_db::int64_to_json(t8)]).is_ok(), "clear metadata")
+  chh_must(db_b.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(k8)]).is_ok(), "stage k8")
+  let src_th = base_codec::json_obj([("title", base_codec::json_str("P2 Title")), ("project", base_codec::json_str("proj-p2")), ("tags", base_codec::json_str("[\"t1\"]"))])
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_sync_ext_thread_meta_in_tx(t, t8, src_th, false, true, has_other=true, defer_title=true) }).is_ok(), "prepare meta deferred")
+  chh_must(chh_text(db_b, "SELECT COALESCE(project,'<null>') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(t8)]) == "<null>", "P2: project NULL in prepare")
+  chh_must(chh_text(db_b, "SELECT COALESCE(tags,'<null>') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(t8)]) == "<null>", "P2: tags NULL in prepare")
+  let rb8 = base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(t8)), ("wasExclusive", base_codec::json_bool(false)),
+    ("srcTitle", base_codec::json_obj([("hasTitle", base_codec::json_bool(true)), ("title", base_codec::json_str("P2 Title"))])),
+    ("srcMeta", base_codec::json_obj([("project", base_codec::json_str("proj-p2")), ("tags", base_codec::json_str("[\"t1\"]"))])),
+  ])
+  chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, k8, "ws-1", handoff_id="ho-r108", was_handed=true, rebound=[rb8])?; Ok(()) }).is_ok(), "activate k8")
+  chh_must(chh_text(db_b, "SELECT title AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(t8)]) == "P2 Title", "P2: title applied on activate")
+  chh_must(chh_text(db_b, "SELECT project AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(t8)]) == "proj-p2", "P2: project applied on activate")
+  chh_must(chh_text(db_b, "SELECT tags AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(t8)]) == "[\"t1\"]", "P2: tags applied on activate")
+
+  for db in [db_a, db_b] { db.close() }
+  for d in [dir_a, dir_b] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}

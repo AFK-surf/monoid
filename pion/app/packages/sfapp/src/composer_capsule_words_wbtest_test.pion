@@ -19,7 +19,7 @@ test "a chat 700 wide on a Mac, its composer let go of (its capsule), the system
   let src = sffixture::fixture("chat")
   // (the chat open from the start, not opened from the new chat the workspace first lands on: that is a switch, the
   // new chat's scene leaving over the chat, switch.mbt; not what this is of)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=700.0, h=844.0, platform=0, window_corner=16.0, loc="src/sfapp/composer_capsule_words_wbtest.mbt:13:11-13:120@stillfail")
   t.set_window_inset(true)
   t.draw()

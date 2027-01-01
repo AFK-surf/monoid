@@ -543,7 +543,8 @@ test "where a new chat runs, on every screen at the default size of words and on
       let (platform, wide) = s
       let calls : Array[String] = []
       let t = ns_open(calls, platform=platform, wide=wide)
-      if !(ns_rows_wrong(t, "platform \{platform} wide \{wide}") == "") { panic("assert_eq failed at newchat_wbtest.mbt:510") }
+      let wrong = ns_rows_wrong(t, "platform \{platform} wide \{wide}")
+      if !(wrong == "") { panic("assert_eq failed at newchat_wbtest.mbt:510: " + wrong) }
     }
     match collections::arr_search_by(corner_windows, fn(w) { w.0 == "phone" }) {
       Some(i) => {
@@ -785,7 +786,7 @@ fn ns_many_rows(t : ui::Tester) -> (Array[String], Array[String]) {
     t.run_for(ui::move_most_ms)
     let named : Array[String] = []
     for n in t.semantics() {
-      if n.role == view::Role::Button && n.check is Some(_) && !n.hidden && n.label != "自动分配 (11)" {
+      if n.role == view::Role::Button && n.check is Some(_) && !n.hidden && n.label != "全部 (11)" && n.label != "多选" {
         if named.contains(n.label) { panic("a row made twice: \{n.label}") }
         named.push(n.label)
       }
@@ -819,7 +820,7 @@ test "many stations on wide screen: centered table auto-focuses search, filters 
     let before = calls.length()
     t.type_text("hyper")
     t.frame()
-    let matched = collections::arr_filter(t.semantics(), fn(n) { n.role == view::Role::Button && n.check is Some(_) && !n.hidden && n.label != "自动分配 (11)" })
+    let matched = collections::arr_filter(t.semantics(), fn(n) { n.role == view::Role::Button && n.check is Some(_) && !n.hidden && n.label != "全部 (11)" && n.label != "多选" })
     if !(collections::arr_map(matched, fn(n) { n.label }) == ["pvg-office-hyper-build-node-01", "sgp-edge-hyper-worker-04"]) { panic("assert_eq failed at newchat_wbtest.mbt:585") }
     t.key(ui::key_code_down)
     t.frame()
@@ -833,7 +834,7 @@ test "many stations on wide screen: centered table auto-focuses search, filters 
     let t2 = ns_many_open([], platform=0, w=1280.0, h=800.0)
     t2.type_text("香港")
     t2.frame()
-    let hk = collections::arr_filter(t2.semantics(), fn(n) { n.role == view::Role::Button && n.check is Some(_) && !n.hidden && n.label != "自动分配 (11)" })
+    let hk = collections::arr_filter(t2.semantics(), fn(n) { n.role == view::Role::Button && n.check is Some(_) && !n.hidden && n.label != "全部 (11)" && n.label != "多选" })
     if !(collections::arr_map(hk, fn(n) { n.label }) == ["pvg-office-hyper-build-node-01", "hkg-relay-build-station-prod"]) { panic("assert_eq failed at newchat_wbtest.mbt:599") }
     t2.key(ui::key_escape)
     t2.frame()
@@ -886,19 +887,19 @@ test "many stations on wide screen: centered table auto-focuses search, filters 
     tap_col("连接")
     let net_asc = row_names()
     if !(net_asc[0] == "Office-Host-2") { panic("assert_eq failed at newchat_wbtest.mbt:647") }
-    // Auto-assign pill button
+    // All-stations pill button
     let before3 = calls3.length()
-    match collections::arr_iter(t3.semantics()).find_first(fn(n) { n.role == view::Role::Button && n.label == "自动分配 (11)" && !n.hidden }) {
+    match collections::arr_iter(t3.semantics()).find_first(fn(n) { n.role == view::Role::Button && n.label == "全部 (11)" && !n.hidden }) {
       Some(ab) => {
 
         t3.tap(ab.rect.0 + ab.rect.2 / 2.0, ab.rect.1 + ab.rect.3 / 2.0)
         presented_rested(t3)
         t3.run_for(ui::move_most_ms)
         if sf::presenter_visible() { panic("assertion failed at newchat_wbtest.mbt:656: expected false") }
-        if !(collections::arr_filter(({ let xs = calls3; collections::array_slice_clamp(xs, before3, xs.length()) }), fn(c) { c.starts_with("newChat.pick") }) == ["newChat.pick {\"autoStation\":true,\"scope\":\"ws1\"}"]) { panic("assert_eq failed at newchat_wbtest.mbt:657") }
+        if !(collections::arr_filter(({ let xs = calls3; collections::array_slice_clamp(xs, before3, xs.length()) }), fn(c) { c.starts_with("newChat.pick") }) == ["newChat.pick {\"allStations\":true,\"scope\":\"ws1\"}"]) { panic("assert_eq failed at newchat_wbtest.mbt:657") }
       }
       _ => {
-        panic("abort: fail at newchat_wbtest.mbt:651: no auto-assign pill")
+        panic("abort: fail at newchat_wbtest.mbt:651: no all-stations pill")
       }
     }
   })

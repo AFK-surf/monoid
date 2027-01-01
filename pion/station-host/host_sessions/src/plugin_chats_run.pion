@@ -94,7 +94,7 @@ fn run_plugin_chat(w : World, tools : host_plugins::PluginTools, x : host_plugin
   host_plugins::with_link_readers(w, host_plugins::LinkInbox::Chat(run.inbox), wake_fd, fn(readers : host_plugins::LinkReaders) -> Unit {
     let (wire, env) = plugin_driver_ways(w, tools, b.ws, b.plugin, vault, run.hard, wake_fd, fn() { !host_runtime::cancelled(run.stop) }, fn(conn : Int64, h : Int64, first : String) -> Unit {
       readers.hand(conn, h, first)
-    })
+    }, secret_ref="")
     let d = host_plugins::ConnectDriver::new(tools, b.ws, b.plugin, m, sha, wasm, wire, env, fn(_m) { () }, chat=Some(side))
     d.said = fn(words) { io_eprintln(w, "plugins: " + words) }
     let taken = match x.ask {

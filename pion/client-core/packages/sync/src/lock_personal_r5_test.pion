@@ -2,6 +2,7 @@
 // of a lock whose kept records could not be read is no page; a page shown while they are read waits on that read;
 // and a genesis kept whose `replace` is no root is no read.
 
+import "core_bus"
 import "base_codec"
 import "effect"
 
@@ -42,12 +43,12 @@ test "personal lock R5: a lock page shown while lock.state's read is on its way 
   lw_must(lw_call(core, 82, "lock.state", "{\"workspace\":\"" + LW_WS + "\"}").is_none(), "waits for the read")
   // the page shown meanwhile, before anything is read
   let first = core.current_safe_mode_view()
-  lw_must(first.pending_rows.length() == 0, "nothing read yet")
+  lw_must(first.pending.items.length() == 0, "nothing read yet")
   let _ = core.take_pair_touched()
   h.release()
   let (_, told) = core.take_pair_touched()
   lw_must(told, "the page told as the read lands")
-  let shown = base_codec::json_stringify(core.current_safe_mode_view().to_json())
+  let shown = core_bus::view_text(core_bus::TypedView::Lock(core.current_safe_mode_view())).1
   lw_must(shown.contains("own:f1"), "the page shows the failed row: " + shown)
   let f = lw_frame(lw_frames(core), 82)
   let text = match f {
@@ -105,7 +106,7 @@ test "personal lock R5: a page whose own read failed is told once a later act re
   lw_must(ans.contains("own:f1"), "the call read it: " + ans)
   let (_, told2) = core.take_pair_touched()
   lw_must(told2, "the page shown told too")
-  let shown = base_codec::json_stringify(core.current_safe_mode_view().to_json())
+  let shown = core_bus::view_text(core_bus::TypedView::Lock(core.current_safe_mode_view())).1
   lw_must(shown.contains("own:f1"), "and shows it: " + shown)
 }
 

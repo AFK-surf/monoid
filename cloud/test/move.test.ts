@@ -121,15 +121,7 @@ test("moveImport resets cached relay, lock and presence state and arms Directory
       wsId,
     );
 
-    // Warm destination caches before enabling MOVING: relay quarantine set, lockSeen set, and Account presence.
-    assert.equal(
-      (await into.fetch("/v1/relays/load", {
-        method: "POST",
-        headers: { "x-stillfail-relay": destRelay, "cf-connecting-ip": "203.0.113.20" },
-        body: "iroh_relay_accepts_total 1\n",
-      })).status,
-      200,
-    );
+    // Warm destination caches before enabling MOVING: lockSeen set and Account presence.
     const intoDir = await into.object("DIRECTORY", "primary");
     const destAliceTokens = await into.login("alice");
     await intoDir.sqlRun("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, 'Pre', ?, ?)", wsId, destAliceTokens.subject, into.now());
@@ -155,19 +147,9 @@ test("moveImport resets cached relay, lock and presence state and arms Directory
     assert.equal(imported.status, 200);
     await into.setMoving(false);
 
-    // 1. Imported quarantined relay clears quarantined_at on its first load report despite pre-warmed cache.
+    // 1. Imported quarantined relay keeps its quarantined_at after moveImport.
     const beforeLoad = (await intoDir.relayList()) as { relays: { url: string; quarantined_at: number | null }[] };
     assert.notEqual(beforeLoad.relays.find((r) => r.url === fromRelay)?.quarantined_at, null);
-    assert.equal(
-      (await into.fetch("/v1/relays/load", {
-        method: "POST",
-        headers: { "x-stillfail-relay": fromRelay, "cf-connecting-ip": "203.0.113.10" },
-        body: "iroh_relay_accepts_total 2\n",
-      })).status,
-      200,
-    );
-    const afterLoad = (await intoDir.relayList()) as { relays: { url: string; quarantined_at: number | null }[] };
-    assert.equal(afterLoad.relays.find((r) => r.url === fromRelay)?.quarantined_at, null, "recovered relay must clear quarantined_at after moveImport");
 
     // 2. Imported lock_entries are re-validated instead of skipped by pre-import lockSeen cache.
     assert.equal((await intoDir.lock(aliceTokens.subject, wsId, -1)).head, null, "lockSeen must reset on moveImport so corrupt imported entries are cut");
@@ -441,5 +423,227 @@ test("move/import rejects a real export whose present account.sub mismatches its
   } finally {
     await from.close();
     await into.close();
+  }
+});
+
+test("move/export uses MOVE_TABLES allowlist and move/import fails closed on non-empty retired tables or non-null unknown columns", async () => {
+  const from = await harness();
+  const into = await harness({ moving: true });
+  try {
+    const aliceTokens = await from.login("alice");
+    const alice = from.as(aliceTokens);
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Legacy" })).json()) as { id: string }).id;
+    const fromDir = await from.object("DIRECTORY", "primary");
+    const intoDir = await into.object("DIRECTORY", "primary");
+
+    // Source DB with a retired table containing digits: moveExport must omit it.
+    await fromDir.sqlRows("CREATE TABLE workspace_l4es (workspace TEXT PRIMARY KEY, org_id INTEGER)");
+    await fromDir.sqlRows("INSERT INTO workspace_l4es (workspace, org_id) VALUES (?, 7)", ws);
+    await from.setMoving(true);
+    const exported = (await (await from.fetch("/v1/admin/move/export", {
+      method: "POST",
+      headers: { authorization: `Bearer ${from.adminToken}` },
+    })).json()) as { directory: Record<string, Record<string, unknown>[]>; accounts: Record<string, Record<string, unknown>> };
+    assert.equal("workspace_l4es" in exported.directory, false, "moveExport must exclude retired tables");
+
+    // Target DB with a pre-existing retired table: an empty retired table in the import payload must not clear it.
+    await intoDir.sqlRows("CREATE TABLE workspace_l4es (workspace TEXT PRIMARY KEY, org_id INTEGER)");
+    await intoDir.sqlRows("INSERT INTO workspace_l4es (workspace, org_id) VALUES ('keep', 99)");
+
+    // 1. Empty retired tables (including digit names) and null unknown columns succeed and match move-cloud.ts counts.
+    const emptyLegacy = {
+      ...exported,
+      directory: {
+        ...exported.directory,
+        workspace_l4es: [],
+        feedback: [],
+        billing_customers: [],
+        workspaces: exported.directory.workspaces!.map((row) => ({ ...row, l4es_enabled: null })),
+      },
+    };
+    const okRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(emptyLegacy),
+    });
+    assert.equal(okRes.status, 200);
+    const okBody = (await okRes.json()) as { tables: Record<string, number> };
+    for (const [table, rows] of Object.entries(emptyLegacy.directory)) {
+      assert.equal(okBody.tables[table], rows.length, `count mismatch for ${table}`);
+    }
+    assert.deepEqual(await intoDir.sqlRows("SELECT workspace, org_id FROM workspace_l4es"), [{ workspace: "keep", org_id: 99 }]);
+    assert.deepEqual(await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws), [{ name: "Legacy" }]);
+
+    // 2. Non-empty retired table fails closed without touching target data.
+    const nonEmptyTable = {
+      ...exported,
+      directory: {
+        ...exported.directory,
+        feedback: [{ id: "fb1", body: "legacy report" }],
+      },
+    };
+    const badTableRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(nonEmptyTable),
+    });
+    assert.equal(badTableRes.status >= 400, true, "non-empty retired table must be rejected");
+    assert.deepEqual(await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws), [{ name: "Legacy" }]);
+
+    // 3. Non-null unknown column fails closed without touching target data.
+    const nonNullCol = {
+      ...exported,
+      directory: {
+        ...exported.directory,
+        workspaces: exported.directory.workspaces!.map((row) => ({ ...row, l4es_enabled: 1 })),
+      },
+    };
+    const badColRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(nonNullCol),
+    });
+    assert.equal(badColRes.status >= 400, true, "non-null unknown column must be rejected");
+    assert.deepEqual(await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws), [{ name: "Legacy" }]);
+  } finally {
+    await from.close();
+    await into.close();
+  }
+});
+
+test("move/export and move/import enforce MOVE_COLUMNS strictly, drop legacy historical fields, and reject empty row projections", async () => {
+  const { MOVE_COLUMNS, MOVE_SKIPPED } = await import("../src/directory/types.ts");
+  const from = await harness();
+  const into = await harness({ moving: true });
+  try {
+    const aliceTokens = await from.login("alice");
+    const alice = from.as(aliceTokens);
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "StrictCols" })).json()) as { id: string }).id;
+    const fromDir = await from.object("DIRECTORY", "primary");
+    const intoDir = await into.object("DIRECTORY", "primary");
+
+    // 1. MOVE_COLUMNS must match every non-skipped table and column in a fresh schema (minus derived columns).
+    const derived = new Map([["users", new Set(["email_lower"])], ["workspaces", new Set(["latest_seen"])]]);
+    const freshTables = ((await fromDir.sqlRows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%' ORDER BY name")) as { name: string }[])
+      .map((r) => r.name)
+      .filter((t) => !MOVE_SKIPPED.has(t));
+    assert.deepEqual([...freshTables].sort(), Object.keys(MOVE_COLUMNS).sort(), "MOVE_COLUMNS tables must match fresh schema");
+    for (const table of freshTables) {
+      const skip = derived.get(table);
+      const cols = ((await fromDir.sqlRows(`PRAGMA table_info("${table}")`)) as { name: string }[])
+        .map((r) => r.name)
+        .filter((c) => !skip?.has(c));
+      assert.deepEqual([...cols].sort(), [...MOVE_COLUMNS[table]!].sort(), `MOVE_COLUMNS.${table} must match fresh schema`);
+    }
+
+    // 2. Source DB with legacy users.first_station_at exports cleanly without leaking it, in fixed MOVE_COLUMNS key order.
+    await fromDir.sqlRows("ALTER TABLE users ADD COLUMN first_station_at INTEGER");
+    await fromDir.sqlRows("UPDATE users SET first_station_at = 1700000000 WHERE sub = ?", aliceTokens.subject);
+    await from.setMoving(true);
+    const exported = (await (await from.fetch("/v1/admin/move/export", {
+      method: "POST",
+      headers: { authorization: `Bearer ${from.adminToken}` },
+    })).json()) as { directory: Record<string, Record<string, unknown>[]>; accounts: Record<string, Record<string, unknown>> };
+    assert.deepEqual(Object.keys(exported.directory), Object.keys(MOVE_COLUMNS), "moveExport must emit fixed MOVE_COLUMNS order");
+    assert.equal("first_station_at" in exported.directory.users![0]!, false, "moveExport must not leak users.first_station_at");
+
+    // 3. Target DB upgraded in-place with an extra legacy column still enforces MOVE_COLUMNS strictly.
+    await intoDir.sqlRows("ALTER TABLE workspaces ADD COLUMN l4es_enabled INTEGER");
+    const withDroppable = {
+      ...exported,
+      directory: {
+        ...exported.directory,
+        users: exported.directory.users!.map((u) => ({ ...u, first_station_at: 1700000000 })),
+      },
+    };
+    const okRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(withDroppable),
+    });
+    assert.equal(okRes.status, 200);
+    assert.deepEqual(await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws), [{ name: "StrictCols" }]);
+
+    const badTargetCol = {
+      ...exported,
+      directory: {
+        ...exported.directory,
+        workspaces: exported.directory.workspaces!.map((w) => ({ ...w, l4es_enabled: 1 })),
+      },
+    };
+    const badTargetRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(badTargetCol),
+    });
+    assert.equal(badTargetRes.status >= 400, true, "target legacy column must not weaken MOVE_COLUMNS allowlist");
+    assert.deepEqual(await intoDir.sqlRows("SELECT l4es_enabled FROM workspaces WHERE id = ?", ws), [{ l4es_enabled: null }]);
+
+    // 4. Empty row projection (users: [{}]) fails closed before any DELETE and preserves existing target users.
+    const emptyRowRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ directory: { users: [{}] }, accounts: {} }),
+    });
+    assert.equal(emptyRowRes.status >= 400, true, "users: [{}] must fail closed");
+    assert.equal((await intoDir.sqlRows("SELECT sub FROM users")).length, 1, "existing target user must survive empty row rejection");
+
+    // 5. Target DB with non-null legacy column data must refuse an import that omits that column without clearing target rows.
+    await intoDir.sqlRows("UPDATE workspaces SET l4es_enabled = 1 WHERE id = ?", ws);
+    const wipeLegacyRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(exported),
+    });
+    assert.equal(wipeLegacyRes.status >= 400, true, "target non-null legacy column must prevent clearing target table");
+    assert.deepEqual(await intoDir.sqlRows("SELECT l4es_enabled FROM workspaces WHERE id = ?", ws), [{ l4es_enabled: 1 }]);
+    await intoDir.sqlRows("UPDATE workspaces SET l4es_enabled = NULL WHERE id = ?", ws);
+
+    // 6. Non-empty skipped tables (outbox, lock_aside) must fail closed before any DELETE.
+    for (const skipped of ["outbox", "lock_aside"] as const) {
+      const badSkipRes = await into.fetch("/v1/admin/move/import", {
+        method: "POST",
+        headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ directory: { [skipped]: [{ id: 1 }] }, accounts: {} }),
+      });
+      assert.equal(badSkipRes.status >= 400, true, `non-empty ${skipped} must fail closed`);
+      assert.equal((await intoDir.sqlRows("SELECT sub FROM users")).length, 1, `existing target user must survive non-empty ${skipped} rejection`);
+    }
+  } finally {
+    await from.close();
+    await into.close();
+  }
+});
+
+test("move/import clears all tables before inserting so station_caps ordered before stations is not wiped by ON DELETE trigger", async () => {
+  const h = await harness({ moving: true });
+  try {
+    const dir = await h.object("DIRECTORY", "primary");
+    const stationId = "st-trigger-order";
+    const capsJson = JSON.stringify({ max_sessions: 4 });
+    await dir.sqlRows("INSERT INTO stations (id, last_seen, version) VALUES (?, 100, '1.0.0')", stationId);
+    await dir.sqlRows("INSERT INTO station_caps (station, caps, updated_at) VALUES (?, ?, 100)", stationId, capsJson);
+
+    // Intentionally place station_caps BEFORE stations in the import payload.
+    const payload = {
+      directory: {
+        station_caps: [{ station: stationId, caps: capsJson, updated_at: 200 }],
+        stations: [{ id: stationId, last_seen: 200, version: "2.0.0" }],
+      },
+      accounts: {},
+    };
+    const res = await h.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { tables: Record<string, number> };
+    assert.equal(body.tables.station_caps, 1);
+    assert.equal(body.tables.stations, 1);
+    assert.deepEqual(await dir.sqlRows("SELECT station, caps, updated_at FROM station_caps"), [{ station: stationId, caps: capsJson, updated_at: 200 }]);
+    assert.deepEqual(await dir.sqlRows("SELECT id, last_seen, version FROM stations"), [{ id: stationId, last_seen: 200, version: "2.0.0" }]);
+  } finally {
+    await h.close();
   }
 });

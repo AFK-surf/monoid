@@ -26,14 +26,14 @@ import "view"
 /// card flies whole, its picture in it, from where the composer's stood (`flies_of` by sent_quote_part: sent_file_fly).
 /// `side_of`: what is said beside one of them (Comma's look, mine_said_node's), given each card and whether it is the
 /// last.
-fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, quotes : () -> Array[core_bus::TypedQuote], files : () -> Array[sfbase::Attachment], mine : Bool, at : () -> String, said? : () -> Bool, shared_ids? : Array[String], flies_of? : (String) -> Option[(Double, Double, Double, Double)], fly? : SentFly, side_of? : (view::View, () -> Bool) -> Unit, commented? : () -> Bool) -> Unit {
+fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, quotes : () -> Array[core_bus::TypedQuote], files : () -> Array[sfbase::Attachment], mine : Bool, at : () -> String, said? : () -> Bool, shared_ids? : Array[String], flies_of? : (String) -> Option[(Double, Double, Double, Double)], fly? : SentFly, side_of? : (view::View, () -> Bool) -> Unit, commented? : () -> Bool, action_src? : sfbase::Source) -> Unit {
   let commented = match commented { Some(x) => x, None => fn() { false } }
   let said = match said { Some(x) => x, None => fn() { false } }
   let shared_ids = match shared_ids { Some(x) => x, None => [] }
   let flies_of = match flies_of { Some(x) => x, None => fn(_) { Option::None } }
   let fly = match fly { Some(x) => x, None => sent_fly_alone }
 
-  let place = message_files_at(here, said)
+  let place = message_files_at(here, said, action_src?=action_src)
   v.show(fn() { quotes().length() > 0 }, fn(cards) {
     sf::style_node(cards, fn() {
       if mine {

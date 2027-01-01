@@ -53,7 +53,7 @@ test "pool account station readiness keeps local and remote availability checks"
   ]
   for scenario in scenarios {
     let (p, st, expected) = scenario
-    if profile_row_of_station("ws1/st1", typed_profile_from(p), None, Some(st), "ws1", fn(id) { collections::ordered_map_get_mapkey(by_id, id).unwrap_or(false) }).usable != expected {
+    if profile_row_of_station("ws1/st1", typed_profile_from(p), None, settings::flag(Some(st), "online"), settings::flag(Some(st), "joined"), "ws1", fn(id) { collections::ordered_map_get_mapkey(by_id, id).unwrap_or(false) }).usable != expected {
       panic("unexpected station readiness: " + p.stringify())
     }
   }
@@ -273,7 +273,8 @@ test "batch management labels pool accounts as Monoid-provided and keeps ordinar
       ("profiles", codec::Json::Array([pool_profile, borrow_profile])),
     ])),
   ])
-  let station_row = pm_station_rows("ws1/st1", Some(typed_station_fill(station_full)), Some(station_full), [station_full])[0]
+  let ss = row_test_share(station_full)
+  let station_row = pm_station_rows("ws1/st1", Some(typed_station_fill(station_full)), Some(ss), [ss])[0]
   if profiles_batch_why(station_row) != "Monoid 下发" {
     panic("station pool batch row must show Monoid 下发, got: " + profiles_batch_why(station_row))
   }
@@ -422,7 +423,8 @@ test "batch management sharing filter includes Monoid-provided category and excl
       ("profiles", codec::Json::Array([manual_profile, pool_profile, borrow_profile])),
     ])),
   ])
-  let station_pool_row = pm_station_rows("ws1/st1", Some(typed_station_fill(station_full)), Some(station_full), [station_full])[1]
+  let ss = row_test_share(station_full)
+  let station_pool_row = pm_station_rows("ws1/st1", Some(typed_station_fill(station_full)), Some(ss), [ss])[1]
   if pm_matches_share(station_pool_row, 3) || !pm_matches_share(station_pool_row, 4) {
     panic("station pool row must match Monoid-provided filter and not Manual")
   }
@@ -602,13 +604,15 @@ test "console_only station hides manual profile management, shows banner, filter
     panic("console_only detail must hide share and move rows")
   }
   // 5) share_pick_of and a station's rows filter out peer console_only stations.
-  let pick = share_pick_of([std_station2, co_station], "st2", None, false, None, false, true)
-  if pick.stations.length() != 1 || settings::text(Some(pick.stations[0]), "id") != "st2" {
+  let share_std2 = ShareStation::{ id: "st2", station: "ws1/st2", name: "Maple", online: true, joined: true, accept_auto_chats: false, console_only: false, unprotected: false, too_old: false, can_protect: false, labels: [], egress_group: "" }
+  let share_co = ShareStation::{ ..share_std2, id: "st1", station: "ws1/st1", name: "Pool", console_only: true }
+  let pick = share_pick_of([share_std2, share_co], "st2", None, false, None, false, true)
+  if pick.stations.length() != 1 || pick.stations[0].id != "st2" {
     panic("share_pick_of must exclude peer console_only station st1")
   }
   let shared_prof = pool_test_json("{\"id\":\"own-sh\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"enabled\":true,\"serves\":true,\"share\":{\"id\":\"sh2\",\"role\":\"host\",\"host\":\"st2\",\"allow\":[\"st1\"]}}")
   let shared_station = pool_test_with(std_station2, [("overview", pool_test_with(settings::field(Some(std_station2), "overview").unwrap_or(settings::obj([])), [("profiles", codec::Json::Array([shared_prof]))]))])
-  let shared_row = pm_station_rows("ws1/st2", Some(typed_station_fill(shared_station)), Some(std_station2), [std_station2, co_station])[0]
+  let shared_row = pm_station_rows("ws1/st2", Some(typed_station_fill(shared_station)), Some(share_std2), [share_std2, share_co])[0]
   if shared_row.share_stations != Some(1) { panic("a row's count of stations must exclude console_only station st1") }
   // 5b) Standard station account detail move targets exclude peer console_only station (move row is non-clickable when only peer is console_only).
   let std_own_station = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"overview\":{\"sharing\":true}}")
@@ -647,15 +651,15 @@ test "console_only station hides manual profile management, shows banner, filter
   if t_std_move2.find("迁移到其他 station") is Option::None {
     panic("standard station account detail must offer moving when page 2 has an online peer station")
   }
-  let row_flags = place_row_json(core_bus::TypedProfilePlaceRow::{
+  let row_flags = share_station_of_place(core_bus::TypedProfilePlaceRow::{
     id: "st3", name: "Cedar", online: true, allowed: false,
     accept_auto_chats: false, tasks_only: false,
     unprotected: Some(false), too_old: Some(true), can_protect: None,
     labels: Some(core_bus::Fields::of([core_bus::TypedStrEntry::{ key: "env", value: "old" }, core_bus::TypedStrEntry::{ key: "env", value: "prod" }])),
     egress_group: None,
   })
-  if settings::field(Some(row_flags), "unprotected") != Some(codec::Json::False) || settings::field(Some(row_flags), "tooOld") != Some(codec::Json::True) || settings::field(Some(row_flags), "canProtect") is Some(_) {
-    panic("place_row_json must preserve Some(false) and omit None: " + row_flags.stringify())
+  if row_flags.unprotected || !row_flags.too_old || row_flags.can_protect {
+    panic("share_station_of_place must preserve Some(false), Some(true), and None")
   }
   if place_label(core_bus::TypedProfilePlaceRow::{
     id: "st3", name: "Cedar", online: true, allowed: false,

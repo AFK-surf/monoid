@@ -96,7 +96,7 @@ test "T-Converge: frequent non-retire mod_seq bumps finish round 1 and converge 
         }
       }
     }
-    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       let resp = base_send(m, u, hs, b)
       let ok = match resp { Ok(r) => r.status >= 200 && r.status < 300; Err(_) => false }
       if ok {
@@ -199,7 +199,7 @@ test "T-RetireStillAborts: real sweep_retire_seq bump still aborts prewrite imme
   let retries : Array[String] = []
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
-    if retries.length() == 0 && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if retries.length() == 0 && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       let resp = base_send(m, u, hs, b)
       if lpr4_is_p1(cat_key, b) {
         r1_p1_puts += 1
@@ -229,13 +229,13 @@ test "T-RetireStillAborts: real sweep_retire_seq bump still aborts prewrite imme
   let init_plan = lpr_r2_plan(c0, v0, sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN))
   let carry = LiveCarry::new()
   catalog_note_sweep_retire_key(fence_key)
-  let ab = live_ok(live_rebase_abort(Retry(true), live_empty_prewrite(), [], init_plan, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
+  let ab = live_ok(live_rebase_abort(Retry(true), live_empty_prewrite(), [], init_plan.sweep_retire_seq, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
   debug_assert(carry.swept && match ab { AbortToRetry(_, _, r) => r == "pre_swept"; _ => false },
     "T-RetireStillAborts carry.swept=true and reason=pre_swept")
   brd_rm_rf(rig.root)
 }
 
-test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports pre_mod not pre_swept" (w : World) {
+test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports rebase_exhausted not pre_swept" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("lpr4-mark-only")
   let (_, _) = w8b_seed_split_live_16(rig)
@@ -249,7 +249,7 @@ test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports
   let mut bumped_for_open = 0
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
-    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       let resp = base_send(m, u, hs, b)
       if (lpr4_is_p1(cat_key, b) || lpr4_is_c1(cat_key, b)) && bumped_for_open < open_n && round_bumps < 7 {
         bumped_for_open = open_n
@@ -276,11 +276,11 @@ test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports
   )
   debug_assert(got == Ok(0) && marked, "T-MarkOnlySweepNoMislabel eventually converged")
   debug_assert(retries.length() >= 1, "T-MarkOnlySweepNoMislabel expected exhausted rebase retry, got 0 (round_bumps=" + round_bumps.to_string() + " marked=" + marked.to_string() + ")")
-  debug_assert(retries[0] == "pre_mod", "T-MarkOnlySweepNoMislabel must report pre_mod not pre_swept, got " + retries.join(","))
+  debug_assert(retries[0] == "rebase_exhausted", "T-MarkOnlySweepNoMislabel must report rebase_exhausted not pre_swept, got " + retries.join(","))
   brd_rm_rf(rig.root)
 }
 
-test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_releases frees temp check_cat" (w : World) {
+test "T-MemDrop: live_prewrite_pass clears snap_edits keeping read-only base and live_precheck_releases frees temp check_cat" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("lpr4-mem-drop")
   let (_, _) = w8b_seed_split_live_16(rig)
@@ -293,6 +293,14 @@ test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_re
   let heads0 = live_ok(view.all_heads())
   let plan = LivePlan::{ ..lpr_r2_plan(cat, view, mod_seq=mod0), heads: heads0, retire_planned: true }
   let files = lpr4_seed_16_dirty_files(rig, "lpr4-md")
+  let warm_cat_leaf = fn(c : Catalog) -> Unit {
+    for h in files.keys() {
+      let _ = live_ok(c.get("c:" + h))
+      if c.loaded.length() > 0 { return }
+    }
+  }
+  warm_cat_leaf(cat)
+  debug_assert(cat.loaded.length() > 0, "T-MemDrop plan.cat must be warmed before live_prewrite_pass")
   let next_head = w8b_make_head(2L, files, [S3_BATCH])
   let stager = live_ok(LiveStagedPass::new(view))
   for h in files.keys() {
@@ -307,10 +315,16 @@ test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_re
   match pw.snap {
     Some(sp) => {
       debug_assert(sp.dirty.length() > 0, "T-MemDrop expected dirty leaves on snapshot")
+      debug_assert(sp.snap_edits.length() == 0, "T-MemDrop snap_edits must be cleared after live_prewrite_pass")
+      let mut checked_loaded = 0
       for p in sp.dirty.keys() {
-        debug_assert(!sp.loaded.contains(p), "T-MemDrop dirty leaf must be dropped from snap.loaded: " + p)
-        debug_assert(!sp.shared_leaves.contains(p), "T-MemDrop dirty leaf must be dropped from snap.shared_leaves: " + p)
+        if cat.loaded.contains(p) {
+          debug_assert(sp.loaded.contains(p) && physical_equal(sp.loaded[p], cat.loaded[p]),
+            "T-MemDrop dirty leaf base must stay read-only shared with plan.cat: " + p)
+          checked_loaded += 1
+        }
       }
+      debug_assert(checked_loaded > 0, "T-MemDrop must verify at least one dirty leaf stayed shared with plan.cat")
       sp.release_caches()
     }
     None => panic("T-MemDrop expected pw.snap")
@@ -319,12 +333,6 @@ test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_re
 
   // live_precheck_releases refreshes a temporary check_cat when mod_seq moves and releases its caches (both Ok and Err paths),
   // leaving plan.cat.loaded intact.
-  let warm_cat_leaf = fn(c : Catalog) -> Unit {
-    for h in files.keys() {
-      let _ = live_ok(c.get("c:" + h))
-      if c.loaded.length() > 0 { return }
-    }
-  }
   warm_cat_leaf(cat)
   debug_assert(cat.loaded.length() > 0, "T-MemDrop plan.cat must be warmed before live_precheck_releases")
   let released_cats : Array[Catalog] = []
@@ -458,7 +466,7 @@ test "T-CompactBundleRepackRebase: unlocked rebase reverifies repacked bundle on
   let mut last_cat : Option[Catalog] = None
   let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, u)
-    if new_bp != "" && key == new_bp && m == "GET" && catalog_write_locks_held() == 0 {
+    if new_bp != "" && key == new_bp && m == "GET" && !catalog_is_write_locked(rig.target, "w1", ORIGIN) {
       new_bp_gets_unlocked += 1
     }
     if w10j6b_in_commit_lock(fence_key) && !u.contains("list-type=2") {
@@ -470,7 +478,7 @@ test "T-CompactBundleRepackRebase: unlocked rebase reverifies repacked bundle on
         locked_non_fence += 1
       }
     }
-    if !injected && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+    if !injected && !catalog_is_write_locked(rig.target, "w1", ORIGIN) && m == "PUT" && w8b_is_idx_enc(key) {
       let resp = base_send(m, u, hs, b)
       if lpr4_is_p1(cat_key, b) {
         injected = true
@@ -966,9 +974,9 @@ test "T-MarkOnlySweepDepAbort: mark-only sweep_seq plus unrelated dep failure se
   match res {
     AbortToRetry(Retry(true), _, reason) => {
       debug_assert(carry.swept, "mark-only dep abort must set carry.swept=true")
-      debug_assert(reason == "pre_mod", "mark-only dep abort must report pre_mod not " + reason)
+      debug_assert(reason == "deps_stale", "mark-only dep abort must report deps_stale not " + reason)
     }
-    _ => panic("expected AbortToRetry(Retry(true), _, pre_mod)")
+    _ => panic("expected AbortToRetry(Retry(true), _, deps_stale)")
   }
   brd_rm_rf(rig.root)
 }

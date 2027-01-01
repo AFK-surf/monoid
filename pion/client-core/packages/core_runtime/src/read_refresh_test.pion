@@ -78,6 +78,9 @@ test "read refresh: repeated reads preserve replies, kept chats and rows after r
     rlh_must(events.put_thread_one(rh_json("{\"id\":42,\"surface\":\"ember\",\"home\":\"chat:c-42\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-42\"}]}")), "thread")
     if mode == "move" {
       let _ = store::put_moved(db, src, "chat:c-42", Some(store::MovedTo::{ station: st, thread: Some(88), there: Some(42), at: Some(1L), came: false }))
+      let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 88, 1, '{\"n\":1,\"thread\":88,\"ts\":\"1700.rr42\",\"kind\":\"message\",\"author\":\"a\",\"text\":\"m1\"}')", params=[base_codec::json_str(src)])
+      let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 42, 1, '{\"n\":1,\"thread\":42,\"ts\":\"1700.rr42\",\"kind\":\"message\",\"author\":\"a\",\"text\":\"m1\"}')", params=[base_codec::json_str(st)])
+      let _ = db.flush_soon()
     }
     if mode == "sql" {
       if db.exec("CREATE TRIGGER fail_read BEFORE UPDATE OF read ON thread BEGIN SELECT RAISE(ABORT, 'forced'); END") is sql::SqlResult::Err(e) { panic(e.message) }
@@ -109,9 +112,11 @@ test "read refresh: repeated reads preserve replies, kept chats and rows after r
     if mode == "pending" { let _ = core.membership.install_pending_auth_confirm(IT_WS1, core.auth.workspace_auth_gen(IT_WS1).to_int64(), 2L) }
     if mode == "revoked" { let _ = core.membership.latch_purge(IT_WS2, []) }
     if mode == "attend" {
+      unsafe { pion_rt_test_emitted_clear() }
       let _ = core.read_thread_reconciled(st, 42, 1, from_attend=true)
       let _ = drain_and_emit(sess)
       fsl_wakes(sess)
+      rlh_must(fus_lines(20L).length() > 0, mode + " row")
       call(31, 1)
       h.rt.advance(1)
       let _ = h.rt.run_ready()
@@ -121,16 +126,18 @@ test "read refresh: repeated reads preserve replies, kept chats and rows after r
     let error = match mode {
       "bad" => "bad_params"
       "invalid" => "invalid_params"
-      "offline" => "offline"
       "pending" => "auth_confirm_pending"
       "revoked" => "access_revoked"
       _ => ""
     }
-    if error != "" {
+    if mode == "offline" {
+      rlh_must(mock.count(path) == 0 && emitted_text().contains("\"waiting\":true") && !emitted_text().contains("\"error\""), mode + emitted_text())
+      rlh_must(fus_lines(20L).length() > 0, "parked read clears chatRow")
+      rlh_must(core.read_recovery.parked.length() == 1, "offline read parked")
+    } else if error != "" {
       rlh_must(mock.count(path) == 0 && emitted_text().contains(error), mode + emitted_text())
-      if mode == "offline" { rlh_must(fus_lines(20L).length() > 0, "parked read") }
     } else {
-      if mode != "zero" { rlh_must(fus_lines(20L).length() > 0, mode + " row") }
+      if mode != "zero" && mode != "attend" { rlh_must(fus_lines(20L).length() > 0, mode + " row") }
       if mode == "keep" || mode == "drop" {
         rlh_must(core.inbox_state_shown(IT_WS1).kept.contains("chat:" + st + "/c-42") == (mode == "keep"), mode)
       }
@@ -144,8 +151,12 @@ test "read refresh: repeated reads preserve replies, kept chats and rows after r
       rlh_must(fus_lines(31L).length() == 1 && (mode == "attend" || fus_lines(30L).length() == 1), mode + " waiters " + emitted_text())
       if mode == "refused" || mode == "sql" {
         rlh_must(emitted_text().contains(if mode == "sql" { "sql_error" } else { "http_403" }), mode)
+        if mode == "refused" {
+          rlh_must(fus_lines(20L).length() > 0 && (emitted_text().contains("\"unread\":true") || emitted_text().contains("\"set\":true")), "rollback row")
+        } else {
+          rlh_must(core.read_recovery.parked.get(st + "\u{01}42").is_some(), "2xx sql error keeps optimistic read parked for retry")
+        }
         call(33, 0)
-        rlh_must(fus_lines(20L).length() > 0 && emitted_text().contains("\"set\":true"), "rollback row")
       } else if mode == "advance" {
         rlh_must(mock.count(path) == 2 && fus_lines(32L).length() == 0, "higher target waits")
         mock.answer(path, 200, "{}")

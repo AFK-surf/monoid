@@ -35,31 +35,6 @@ fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : proto
   self.answer_chats_topic(id, topic, self.own_topic_host(), for_sub=true)
 }
 
-/// A link changed. Read the header through the same topic gates and keep the subscriber's keyed delta.
-pub fn ClientCore::refresh_chats_headers(self : ClientCore) -> Array[(protocol::Topic, protocol::CoreEvent)] {
-  self.refresh_chats_subs(None, [], true)
-}
-
-/// A kept overview may also come from a reader without precise column revisions.
-pub fn overview_changes_chats(cols : Array[String]) -> Bool {
-  if cols.contains("chatsPartKnown") { cols.contains("chatsPart") } else { cols.contains("row") || cols.contains("part") || cols.contains("fit") }
-}
-
-/// Refresh a standalone core's active list headers after an overview commit.
-fn ClientCore::refresh_chats_after_overview(self : ClientCore, ws : String) -> Unit {
-  for pair in self.refresh_chats_subs(Some(ws), [], true) {
-    self.emit_sub_out(pair.0, pair.1)
-  }
-}
-
-/// Refresh a standalone core's active lists after the station committed its changed rows.
-fn ClientCore::refresh_chats_after_station_rows(self : ClientCore, station : String, changed : Array[(String, String)]) -> Unit {
-  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  for pair in self.refresh_chats_subs(Some(ws), changed, false) {
-    self.emit_sub_out(pair.0, pair.1)
-  }
-}
-
 fn ClientCore::refresh_chats_subs(self : ClientCore, ws : Option[String], changed : Array[(String, String)], header_only : Bool) -> Array[(protocol::Topic, protocol::CoreEvent)] {
   let work = self.start_chat_list_work(why=if header_only { "header" } else { "changed" })
   let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
@@ -301,6 +276,12 @@ fn ClientCore::answer_chat_topic_made(
   self.attention_asked = Map::new()
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
+  if for_sub && !page_read && self.chat_page_reads.deps.reading.is_none() {
+    if let Some(ev) = self.try_chat_older_incremental(id, topic, host) {
+      self.spent_end("chat.make", make_from)
+      return Some(ev)
+    }
+  }
   let projection = ChatProjection::{ for_sub, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
   let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent, page_read=page_read)
   self.spent_end("chat.make", make_from)
@@ -328,6 +309,7 @@ fn ClientCore::answer_chat_topic_made(
         thread_times=projection.thread_times,
       )
       self.spent_end("chat.shape", shape_from)
+      if let Some((pg, _, _)) = projection.page { self.save_older_prepend_frame(pg, topic, host, shaped) }
       Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(shaped)))
     }
     other => other
@@ -363,41 +345,71 @@ fn ClientCore::answer_chat_view(
 ) -> Option[protocol::CoreEvent] {
   // (what it asks before its page is read: its station, thread and session, its gates, a move, its window)
   let gate_from = self.spent_begin()
-  let st = topic.param_nonempty_str("station").unwrap_or(self.station)
+  let orig_st = topic.param_nonempty_str("station").unwrap_or(self.station)
+  let st = orig_st
   match retired_station_error(self.lang, st) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  let th_opt : Option[Int] = match topic.param_num("thread") { Some(n) => Some(n.to_int()); None => None }
-  let sess_opt : Option[String] = match topic.param_str("session") {
-    Some(s) => if s.length() > 0 { Some(s) } else { None }
-    None => topic.param_nonempty_str("key")
+  let th_i64_opt = topic.param_int64("thread")
+  let sess_opt = match topic.param_str("session") { Some(s) if s.length() > 0 => Some(s); _ => topic.param_nonempty_str("key") }
+  let chat_id_opt = topic.param_nonempty_str("chatId")
+  if th_i64_opt.is_none() && sess_opt.is_none() && chat_id_opt.is_none() { return self.chat_wait_event(id, "no_selector") }
+  // R23b P1-2 + R24 P1-3: verify explicit chatId against chat(station, id) before session fallback; rebind moved chats.
+  let (th_i64_opt, explicit_id_verified, st, chat_id_opt) = match self.resolve_explicit_chat_id_thread(st, chat_id_opt, th_i64_opt, sess_opt) {
+    ExplicitChatIdCheck::Verified(rth) => (Some(rth), true, st, chat_id_opt)
+    ExplicitChatIdCheck::Moved(dst, dth, next_cid) => (dth, false, dst, next_cid)
+    ExplicitChatIdCheck::Mismatch(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
+    ExplicitChatIdCheck::Missing if th_i64_opt.is_none() => return self.chat_wait_event(id, if !self.can_read_station(st) { "station_unreadable" } else { "chat_id_missing" })
+    _ => (th_i64_opt, false, st, chat_id_opt)
   }
-  if th_opt.is_none() && sess_opt.is_none() { return self.chat_wait_event(id, "no_selector") }
-  // (a chat asked for here, `new:…`: what is known of it here till its station makes it, `#pendingChat`)
+  if let Some(th64) = th_i64_opt {
+    if th64 > 2147483647L || th64 < -2147483648L {
+      if !explicit_id_verified { if let Some(sk) = sess_opt { if self.lookup_thread_for_session_i64(st, sk) is Some(bth) && bth != th64 { return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: "session belongs to a different thread" })) } } }
+      if !self.can_read_station(st) { return self.chat_wait_event(id, "station_unreadable") }
+      let (dst, dth) = self.resolve_wide_moved_target_i64(st, th64, sess_opt)
+      if dth <= 0L { return self.chat_wait_event(id, "dest_thread_missing") }
+      if !self.page_station_open(dst, None) { return self.chat_wait_event(id, "dest_station_unreadable") }
+      self.page_read_target_i64(dst, Some(dth), sess_opt)
+      self.note_chat_sub_target_i64(id, dst, Some(dth))
+      if !self.page_chat_confirmed_i64(dst, Some(dth)) { return self.chat_wait_event(id, "chat_unconfirmed") }
+      let wrows = { let w = self.requested_chat_rows(dst, None, sess_opt); if w > 0 { w } else { CHAT_PAGE } }
+      return self.project_i64_chat_in_view(id, orig_st, dst, dth, sess_opt, host, projection, wrows, None, true, chat_id=chat_id_opt)
+    }
+  }
+  let th_opt = match th_i64_opt { Some(n) => Some(n.to_int()); None => None }
   match (th_opt, sess_opt) {
     (None, Some(key)) if key.starts_with("new:") => return self.answer_pending_chat_topic(id, topic, st, key, host, projection)
     _ => ()
   }
-  // Validate selector consistency (`thread` vs `session`) and resolve moved destination ONCE,
-  // using that single target across gate checks and view projection!
   let (moved_db, moved_guard, moved_ok) = self.moved_read_guard()
   let misses : Array[Bool] = []
-  let (final_st, final_th, final_sess) = match self.resolve_consistent_chat_target_with_miss(st, th_opt, sess_opt, Some(misses)) {
-    Ok(t) => t
-    Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
+  let (final_st, final_th, final_sess) = if explicit_id_verified {
+    let (dst, dth, ds) = self.resolve_moved_chat_target_with_miss(st, th_opt, None, Some(misses))
+    (dst, dth, if dst == st { sess_opt } else { ds })
+  } else {
+    match self.resolve_consistent_chat_target_with_miss(st, th_opt, sess_opt, Some(misses)) {
+      Ok(t) => t
+      Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
+    }
   }
   self.page_read_target(final_st, final_th, final_sess)
-  if !self.can_read_station(st) {
-    return self.chat_wait_event(id, "station_unreadable")
-  }
-  if !self.page_station_open(final_st, final_th) {
-    return self.chat_wait_event(id, "dest_station_unreadable")
-  }
+  if !self.can_read_station(st) { return self.chat_wait_event(id, "station_unreadable") }
+  if !self.page_station_open(final_st, final_th) { return self.chat_wait_event(id, "dest_station_unreadable") }
   let eff_th = match final_th {
     Some(t) => Some(t)
     None => match final_sess {
-      Some(sk) => self.lookup_thread_for_session(final_st, sk)
+      Some(sk) => match self.lookup_thread_for_session_i64(final_st, sk) {
+        Some(th64) if th64 > 2147483647L || th64 < -2147483648L => {
+          self.page_read_target_i64(final_st, Some(th64), final_sess)
+          self.note_chat_sub_target_i64(id, final_st, Some(th64))
+          if !self.page_chat_confirmed_i64(final_st, Some(th64)) { return self.chat_wait_event(id, "chat_unconfirmed") }
+          let wrows = { let w = self.requested_chat_rows(final_st, None, final_sess); if w > 0 { w } else { CHAT_PAGE } }
+          return self.project_i64_chat_in_view(id, orig_st, final_st, th64, final_sess, host, projection, wrows, None, true, chat_id=chat_id_opt)
+        }
+        Some(th64) => Some(th64.to_int())
+        None => None
+      }
       None => None
     }
   }
@@ -446,6 +458,20 @@ fn ClientCore::answer_chat_view(
     None => None
   }
   self.spent_end("chat.entries", entries_from)
+  // If reading a normal thread encountered an entry sequence outside `Int32` (clamped to 0), re-read losslessly via `project_chat_i64`.
+  if let (Some(th), Some(sql::SqlResult::Ok(raw_i32))) = (eff_th, read) {
+    let mut saw_zero_n = page.has_wide_tail && page.last.is_none()
+    if !saw_zero_n && page.last.is_none() { for p in raw_i32 { if p.0 == 0 { saw_zero_n = true; break } } }
+    if saw_zero_n {
+      if let sql::SqlResult::Ok(raw64) = store::read_chat_entries_seq64(self.md_store_for(final_st), th.to_int64(), host.now_ms, rows=window.rows, weighted=window.weighted, opened=true) {
+        let mut has_wide_n = false
+        for q in raw64 { if q.0 > 2147483647L || q.0 < -2147483648L { has_wide_n = true; break } }
+        if has_wide_n {
+          return self.project_i64_chat_in_view(id, orig_st, final_st, th.to_int64(), final_sess, host, projection, window.rows, Some(raw64), false, chat_id=chat_id_opt)
+        }
+      }
+    }
+  }
   // (a gap its window now shows, at its end: asked for, `cc_chat_gap.pion`)
   match (eff_th, read) {
     (Some(th), Some(sql::SqlResult::Ok(_))) if projection.for_sub => self.chat_gap_mend(final_st, th, page, usable, held=Some(held))
@@ -469,6 +495,7 @@ fn ClientCore::answer_chat_view(
   let listed_rows : Array[views::ListedChatRead] = []
   let thread_read_cell : Array[Option[Int]] = []
   let handoff_cell : Array[base_codec::Json] = []
+  let quota_superseded_cell : Array[String] = []
   let project_from = self.spent_begin()
   let nested_from = self.md_in_parts_us
   // (what it is projected with: its notices' and its agents' reads, each timed as it is read, `chat.project.*`)
@@ -537,6 +564,8 @@ fn ClientCore::answer_chat_view(
     active_chat=Some(held.active),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
     out_handoff=Some(handoff_cell),
+    out_quota_superseded=Some(quota_superseded_cell),
+    chat_id=chat_id_opt,
   )
   self.spent_end("chat.project", project_from)
   // (the Markdown it read itself, apart from what its parts read: each told once, `ms.chat.project_rest` without both)
@@ -616,10 +645,14 @@ fn ClientCore::answer_chat_view(
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess, listed~, held=held.last_chat())
       self.spent_end("chat.agents", agents_from)
       let station_from = self.spent_begin()
-      let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part, live_handoff=handoff_cell)
+      let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part, live_handoff=handoff_cell, quota_superseded=quota_superseded_cell)
       if projection.for_sub { self.transcripts.chat_accounts.made(ident) }
       self.spent_end("chat.station", station_from)
-      let known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
+      let raw_known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
+      let known_read = match eff_th {
+        Some(th) => match self.trusted_read_cursor(final_st, th.to_int64(), Some(raw_known_read.to_int64())) { Some(v) => v.to_int(); None => raw_known_read }
+        None => raw_known_read
+      }
       let attend_from = self.spent_begin()
       let final_view = match eff_th {
         Some(th) if projection.for_sub => self.attend_chat_view(final_st, th, attend_sess, station_styled, known_read, host.now_ms)
@@ -637,8 +670,14 @@ fn ClientCore::answer_chat_view(
         ChatOlder::Ready(_) => final_view
       })
       // The page still names the original station. Its thread is local to the destination.
-      let shown = if final_st != st { core_bus::TypedChatView::{ ..shown, thread_moved: Some(true), thread_station: Some(final_st) } } else { shown }
-      if projection.for_sub && eff_th is Some(th) { self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact); projection.page = Some((page, final_st, th)) }
+      let shown = if final_st != orig_st { core_bus::TypedChatView::{ ..shown, thread_moved: Some(true), thread_station: Some(final_st) } } else { shown }
+      if projection.for_sub && eff_th is Some(th) {
+        self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact)
+        projection.page = Some((page, final_st, th))
+        if !page_read && self.chat_page_reads.deps.reading.is_none() && entries is Some(raw) && orig_st == final_st && th_opt == Some(th) && sess_opt.is_none() {
+          page.pending_frame_meta = Some(self.make_chat_frame_meta(page, final_st, th, online, compact, raw, edits_past, held.last_thread(), row, part, known_read, j0.elsewhere.items.length() > 0, first_items.length() > 0))
+        }
+      }
       return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(shown)))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -655,22 +694,6 @@ fn ClientCore::notice_context(self : ClientCore, station : String, overview : ba
     self.spent_end("chat.project.notices", from)
     out
   }), run_change=Some(present::run_change_fields), offset_at=self.utc_offset_at)
-}
-
-/// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names as the
-/// model controls say them (`model.ts` `shortIfShorter`), and what the station's `overview` says of each
-/// (`chat_agent_overview_parts`: its connect, profile, account, attention and speed mark); no message's words read of
-/// a file.
-pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) -> views::ChatReads {
-  let lang = c.lang
-  views::ChatReads::{
-    ..views::ChatReads::none(),
-    model_display: fn(raw) { present::agent_model_display(raw, fn(id) { present::overview_profile(overview, id) }, lang) },
-    model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
-    overview_parts: fn(raw : session_state::RawSession, connect : Option[String]) -> views::ChatAgentParts {
-      present::chat_agent_overview_parts(overview, raw.as_json(), connect, c)
-    },
-  }
 }
 
 /// What a chat's page of `station` is said with beyond its own records: its agents' (`chat_agent_reads`, of the
@@ -1093,14 +1116,15 @@ fn ClientCore::evaluate_composer_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   match self.composers.try_value(key) {
-    Some(v) => Some(protocol::CoreEvent::Value(id, v, None))
+    Some(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Composer(v)))
     None => Some(protocol::CoreEvent::Waiting(id))
   }
 }
 
 /// The `draft` topic.
 fn ClientCore::evaluate_draft_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let st = topic.param_nonempty_str("station").unwrap_or(self.station)
+  let orig_st = topic.param_nonempty_str("station").unwrap_or(self.station)
+  let st = orig_st
   let ch = topic.param_str("chat").unwrap_or("")
   if !self.can_read_draft_target(None, st, ch) {
     return Some(protocol::CoreEvent::Waiting(id))

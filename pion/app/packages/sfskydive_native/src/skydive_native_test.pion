@@ -15,9 +15,14 @@ test "sfskydive_native excludes all Monoid variant bundle IDs and titles" {
     }
   }
   let wins = skydive_exclude_windows()
-  for w in ["still.fail preview", "still.fail", "youdid.wtf", "monoid", "monoid.zone", "Skydive", "Quick control computer", "QCC"] {
+  for w in ["Skydive", "Quick control computer", "QCC"] {
     if !wins.contains(w) {
       panic("missing excluded window title: " + w)
+    }
+  }
+  for main_w in ["still.fail preview", "still.fail", "youdid.wtf", "monoid", "monoid.zone"] {
+    if wins.contains(main_w) {
+      panic("main app window title must not be excluded from capture: " + main_w)
     }
   }
 }
@@ -1203,6 +1208,25 @@ test "a press of the microphone before the subscription's token is here waits fo
   ] {
     if mic_press_waits_for_lease(c.0, c.1, c.2, c.3, c.4) {
       panic("waits where nothing is to be waited for: on " + c.0.to_string() + ", " + c.1 + ", open " + c.2.to_string() + ", running " + c.3.to_string() + ", token " + c.4.to_string())
+    }
+  }
+}
+
+test "skydive_working_title promotes active task labels into the single-line pill" {
+  if skydive_working_title("working", "Checking TestFlight build") != "Checking TestFlight build" {
+    panic("expected active working title")
+  }
+  if skydive_working_title("confirming", "Click Continue") != "Click Continue" {
+    panic("expected confirming title")
+  }
+  for generic in ["", "Working", "Listening", "Connecting", "Connected", "Paused", "Paused (user took over)", "Done"] {
+    if skydive_working_title("working", generic) != "" {
+      panic("generic activity should not override pill: " + generic)
+    }
+  }
+  for phase in ["idle", "listening", "done", "error"] {
+    if skydive_working_title(phase, "Checking TestFlight build") != "" {
+      panic("inactive phase should clear pill title: " + phase)
     }
   }
 }

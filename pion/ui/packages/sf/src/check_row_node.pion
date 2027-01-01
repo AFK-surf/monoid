@@ -12,7 +12,9 @@ import "view"
 /// hand. Its room, its words and its box the theme's rows' (Rows: a finger's with touch, a list row's with keyboard and
 /// mouse), as each changes. `on`, `turn`: what it is now, told what it is to be as it is pressed (its box or the row
 /// past it); none of it pressed while `disabled`. Its box read out a checkbox named `label`, on or off. `card_words`:
-/// in a card's foot tray (ask_tray_node), its box's left edge aligned with the card's text column (`card_pad`).
+/// in a card's foot tray (ask_tray_node), its box's left edge aligned with the card's text column (`card_pad`). In a
+/// sheet or a dialog in Comma's look its box is on the panel's words' line, its ground out past it as every row's there
+/// (panel_row_at), on a card of one a card's room in, its ground across the card.
 /// `note_warn`: render `note` in warning ink (`lacking`).
 
 pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool, turn : (Bool) -> Unit, note? : () -> String, disabled? : () -> Bool, lead? : (view::View) -> Unit, card_words? : Bool, note_warn? : Bool, loc~ : String = "") -> Unit {
@@ -25,12 +27,16 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
     style_node(r, fn() {
       let base = check_row_box().then(ui::style(min_h=.Fixed(theme().items.least)))
       if card_words {
-        let x = if comma_look_set.untracked() { 8.0 } else { card_foot_words_in(button_height()) }
+        let x = if comma_look_set.untracked() { 0.0 } else { card_foot_words_in(button_height()) }
         base.then(ui::style(pl=room(x), pr=room(x), radius=look_radius(small_radius)))
       } else if parent.lent(panel_in_lent) is Some(p) && !p.small {
         if comma_look_set.untracked() {
-          let r = dmax(look_concentric(dialog_card_corner, corner_inset), corner_fit.least)
-          base.then(ui::style(radius=.Exact(r)))
+          let (out, side) = match panel_row_at(p, card=on_card_node(parent)) {
+            Some(at) => (at.out, at.side)
+            Option::None => (0.0, card_pad_now())
+          }
+          let r = if list_row_flush(parent) { 0.0 } else { dmax(look_concentric(dialog_card_corner, corner_inset), corner_fit.least) }
+          base.then(ui::style(mx=room(-out), pl=room(side), pr=room(side), radius=.Exact(r)))
         } else {
           base.then(ui::style(radius=rounded(look_corner(look_concentric(dialog_card_corner, corner_inset)))))
         }
@@ -97,6 +103,8 @@ pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool
   let narrow = look_node(parent) is .Narrow
   let at = panel_in_of(parent)
   let card = on_card_node(parent)
+  // (in a sheet or a dialog in Comma's look the corner its row is drawn with: on the line of the panel's words)
+  let corner_in = if in_even_panel_node(parent) { look_corner(row_corner) } else { row_corner }
   // (a narrow row in a panel is round where it stands in from the panel's sides (panel_row_corner): its mark stands
   // out of its corner there, as on a card)
   let panel_round = narrow && !card && !at.small && (match panel_row_at(at, own=card_pad_now() - corner_inset, card=card) {
@@ -112,7 +120,7 @@ pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool
       Some(p) => p.side
       Option::None => if narrow && !card { pg_room_in } else { text_in }
     }
-    dmax(0.0, row_corner - pad + 0.001)
+    dmax(0.0, corner_in - pad + 0.001)
   }
   let active = fn() { on() || mixed() }
   parent.box(made_for=loc, fn(b) {

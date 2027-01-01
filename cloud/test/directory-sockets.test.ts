@@ -8,10 +8,8 @@ import { initSchema } from "../src/directory/schema.ts";
 import { DirectorySockets } from "../src/directory/sockets.ts";
 import { CLOSE, type Row } from "../src/directory/types.ts";
 import { DirectoryWorkspaces } from "../src/directory/workspaces.ts";
-import { NO_ENTERPRISE } from "../src/enterprise.ts";
 import type { Env } from "../src/env.ts";
 import { MeshRelayEvents } from "../src/mesh-relay-events.ts";
-import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL } from "../src/station-caps.ts";
 
 const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
 
@@ -155,76 +153,6 @@ test("sendState catches throwing ws.send(), keeps multi-station broadcasts going
     assert.deepEqual(healthy2.sent.map((f) => JSON.parse(f).type), ["state", "membership"]);
     assert.deepEqual((healthy2.att().member as { ws: string[] }).ws, ["w1"]);
     assert.equal(told.length, 1, "post-broadcast member notification still ran");
-  } finally {
-    sqlite.close();
-  }
-});
-
-test("sendState drops sockets lacking CAP_ORG_ONEWAY or CAP_ORG_ONEWAY_CTRL without running #member on them", async () => {
-  const sqlite = new DatabaseSync(":memory:");
-  try {
-    const env = await makeEnv();
-    const stOneway = "c".repeat(64);
-    const stCtrl = "d".repeat(64);
-    const oldOneway = fakeSocket({ station: stOneway, caps: "" });
-    const newOneway = fakeSocket({ station: stOneway, caps: CAP_ORG_ONEWAY });
-    const oldCtrl = fakeSocket({ station: stCtrl, caps: CAP_ORG_ONEWAY });
-    const newCtrl = fakeSocket({ station: stCtrl, caps: `${CAP_ORG_ONEWAY},${CAP_ORG_ONEWAY_CTRL}` });
-    const byTag = new Map<string, WebSocket[]>([
-      [`station:${stOneway}`, [oldOneway.ws, newOneway.ws]],
-      [`station:${stCtrl}`, [oldCtrl.ws, newCtrl.ws]],
-    ]);
-    const { db, sockets } = setupDirectory(sqlite, env, byTag);
-    sqlite.exec(`
-      INSERT INTO users (sub, email, name, created_at) VALUES ('u1', 'u1@example.test', 'U1', 1);
-      INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w_whole', 'Whole', 'u1', 1), ('w_oneway', 'Oneway', 'u1', 2);
-      INSERT INTO stations (id, last_seen, version) VALUES ('${stOneway}', 1, '1.0.0'), ('${stCtrl}', 1, '1.0.0');
-    `);
-
-    db.enterprise = {
-      ...NO_ENTERPRISE,
-      stationFrameData(station) {
-        if (station === stOneway) {
-          const found: Row[] = [
-            { workspace: "w_whole", workspace_name: "Whole", name: "st-ow", relays: null, ways_off: null, hub_enabled: 0, rig: null, enrolled_by: "u1" },
-            { workspace: "w_oneway", workspace_name: "Oneway", name: "st-ow", relays: null, ways_off: null, hub_enabled: 0, rig: null, enrolled_by: "u1", access: "oneway", vault: 0 },
-          ];
-          return { found };
-        }
-        const found: Row[] = [
-          { workspace: "w_whole", workspace_name: "Whole", name: "st-ctrl", relays: null, ways_off: null, hub_enabled: 0, rig: null, enrolled_by: "u1" },
-        ];
-        return {
-          found,
-          controlledWorkspaces: [{ workspace: "w_target", workspace_name: "Target", peers: [] }],
-        };
-      },
-    };
-
-    sockets.sendState(stOneway);
-    sockets.sendState(stCtrl);
-
-    const [mOneway, mCtrl] = await Promise.all([newOneway.membership, newCtrl.membership]);
-    assert.equal(mOneway.type, "membership");
-    assert.equal(mCtrl.type, "membership");
-
-    // Socket lacking CAP_ORG_ONEWAY: dropped cleanly, no state frame, no #member / memberWant mutation.
-    assert.deepEqual(oldOneway.closed, [{ code: CLOSE.replaced, reason: "station capabilities changed" }]);
-    assert.equal(oldOneway.att().dropped, true);
-    assert.deepEqual(oldOneway.sent, []);
-    assert.equal(oldOneway.att().memberWant, undefined, "dropped oneway socket must not invoke giveMembership");
-    assert.equal(oldOneway.serializeCalls(), 1, "only drop() may serialize attachment");
-    assert.deepEqual(newOneway.sent.map((f) => JSON.parse(f).type), ["state", "membership"]);
-    assert.deepEqual((newOneway.att().member as { ws: string[] }).ws, ["w_whole"]);
-
-    // Socket lacking CAP_ORG_ONEWAY_CTRL: dropped cleanly, no state frame, no #member / memberWant mutation.
-    assert.deepEqual(oldCtrl.closed, [{ code: CLOSE.replaced, reason: "station capabilities changed" }]);
-    assert.equal(oldCtrl.att().dropped, true);
-    assert.deepEqual(oldCtrl.sent, []);
-    assert.equal(oldCtrl.att().memberWant, undefined, "dropped oneway-ctrl socket must not invoke giveMembership");
-    assert.equal(oldCtrl.serializeCalls(), 1, "only drop() may serialize attachment");
-    assert.deepEqual(newCtrl.sent.map((f) => JSON.parse(f).type), ["state", "membership"]);
-    assert.deepEqual((newCtrl.att().member as { ws: string[] }).ws, ["w_whole"]);
   } finally {
     sqlite.close();
   }

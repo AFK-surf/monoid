@@ -3,7 +3,6 @@ import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { ScopedFrame } from "./directory/types";
 import type { Env } from "./env";
-import { noted, type SpanNotes } from "./tracing";
 import { normalizeClassicPrefs } from "./classic";
 import { isExperimentalKey, MAX_EXPERIMENTAL_KEYS, normalizeExperimentalPrefs } from "./experimental";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
@@ -767,16 +766,13 @@ export class Account extends DurableObject<Env> {
     const claims = await verifyToken(this.env, token, "refresh");
     if (!claims || !validId(requestId)) return denied();
     const hash = await digest(token);
-    // Its span says whose session it was and what became of the refresh (signing out).
-    const notes: SpanNotes = { "stillfail.account": claims.sub, "stillfail.session": claims.sid, "stillfail.auth.presented_generation": claims.gen ?? -1 };
-    const outcome = (response: Response, what: string, more: SpanNotes = {}) => noted(response, { ...notes, "stillfail.auth.outcome": what, ...more });
+    const outcome = (response: Response) => response;
     return this.ctx.blockConcurrencyWhile(async () => {
       const data = this.data();
       const session = this.session(data, claims);
-      if (!session || !data) return outcome(denied(), "no_session", this.gone(data, claims));
-      if (!this.charge()) return outcome(limited(minuteLeft()), "limited");
+      if (!session || !data) return outcome(denied());
+      if (!this.charge()) return outcome(limited(minuteLeft()));
       const now = nowSeconds();
-      const rotated: SpanNotes = session.rotated === undefined ? {} : { "stillfail.auth.rotated_ago": now - session.rotated };
       // The credential that just rotated, while what it rotated to has not been used (that would have rotated again and
       // replaced this retry): an interrupted rotation, or another client of the same device (a second tab's core, say)
       // racing this one. Both get the same new credentials; not reuse. Later than the retry window too: a phone that
@@ -787,17 +783,17 @@ export class Account extends DurableObject<Env> {
         try {
           answer = await unseal(this.env, session.retry.response);
         } catch {
-          return outcome(reply({ error: "retry_unreadable" }, 503), "retry_unreadable", rotated);
+          return outcome(reply({ error: "retry_unreadable" }, 503));
         }
-        if (session.retry.until > now) return outcome(reply(answer), "retried", rotated);
-        return outcome(reply({ ...answer, ...(await this.access(data, session)) }), "retried_late", rotated);
+        if (session.retry.until > now) return outcome(reply(answer));
+        return outcome(reply({ ...answer, ...(await this.access(data, session)) }));
       }
       if (session.refreshHash !== hash || session.generation !== claims.gen) {
         // A validly signed older refresh credential outside the exact retry is
         // evidence of reuse. Revoke the family, including its access credentials.
         await this.revoke(data, session.id, "reused");
         await this.schedule();
-        return outcome(reply({ error: "refresh_reused" }, 401), "reused", { "stillfail.auth.generation": session.generation, ...rotated });
+        return outcome(reply({ error: "refresh_reused" }, 401));
       }
       session.generation++;
       session.rotated = now;
@@ -815,21 +811,8 @@ export class Account extends DurableObject<Env> {
       session.refreshHash = await digest(tokens.refresh_token);
       this.save(data);
       await this.schedule();
-      return outcome(reply(tokens), "rotated", { "stillfail.auth.generation": session.generation, ...rotated });
+      return outcome(reply(tokens));
     });
-  }
-
-  /** Why a refresh found no live session, for its span. */
-  private gone(data: AccountData | undefined, claims: Claims): SpanNotes {
-    if (!data) return { "stillfail.auth.gone": "no_account" };
-    if (data.blocked) return { "stillfail.auth.gone": "blocked" };
-    const now = nowSeconds();
-    const ended = [...(data.ended ?? [])].reverse().find((e) => e.id === claims.sid);
-    if (ended) return { "stillfail.auth.gone": ended.why, "stillfail.auth.ended_ago": now - ended.at };
-    const session = data.sessions.find((s) => s.id === claims.sid);
-    if (session) return { "stillfail.auth.gone": session.expires <= now ? "expired" : "idle" };
-    // Pruned once it expired or idled out, or ended before endings were kept.
-    return { "stillfail.auth.gone": "unknown" };
   }
 
   /** Ends one session, or all of them; the stations of the account's workspaces stop taking their credentials too. */

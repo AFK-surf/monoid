@@ -343,7 +343,7 @@ fn login_steps(core : settings::Core, station : String, l : Option[codec::Json],
 /// then 打开登录页 (solid until pressed here or a code is in: `typed`), and whether what is typed is sent or checked
 /// (`busy`: 完成 turning, nothing more sent).
 struct LoginPaste {
-  lead : sfbase::LoginSaid
+  said : Array[sfbase::LoginSaid]
   step : sfbase::LoginStep
   busy : Bool
 }
@@ -363,10 +363,11 @@ fn login_paste_shows(core : settings::Core, station : String, l : Option[codec::
       d => sf::t("web-main.logins.pasteLead", args=[("domain", d)])
     }
   }
-  // (how long is left of it, after what to do, while there is something to do)
-  let (lead, red) = match login_left(l, now) {
-    Some(left) if !busy => (lead + " · " + left.words, left.red)
-    _ => (lead, false)
+  // (how long is left of it, while there is something to do: a line of its own before what to do, as a login's other
+  // steps say it; after it on its line in still.fail's look)
+  let said = match login_left(l, now) {
+    Some(left) if !busy => if sf::comma_look_now() { [left, said_line(lead)] } else { [said_line(lead + " · " + left.words, red=left.red)] }
+    _ => [said_line(lead)]
   }
   let elsewhere = match login_station_way(core, station, l) {
     Some(way) => [way]
@@ -378,7 +379,7 @@ fn login_paste_shows(core : settings::Core, station : String, l : Option[codec::
       login_open(core, settings::text(l, "url"), track=Option::None)
     })
   })
-  LoginPaste::{ lead: said_line(lead, red=red), step: step, busy: busy }
+  LoginPaste::{ said: said, step: step, busy: busy }
 }
 
 ///|
@@ -639,7 +640,7 @@ fn login_paste_node(x : view::View, core : settings::Core, station : String, l :
   // (by the one it made: its step's press is a function made with it, no value to compare)
   let shows = signals::computed_ref(fn(_) { login_paste_shows(core, station, l(), words() != "", now()) }, loc="src/sfpages/login_card.pion@stillfail")
   let shows = fn() { shows.get() }
-  sfbase::login_paste_node(x, fn() { shows().lead }, fn() { shows().step }, field, fn() { shows().busy }, fn(code) {
+  sfbase::login_paste_node(x, fn() { shows().said }, fn() { shows().step }, field, fn() { shows().busy }, fn(code) {
     login_answer(core, station, id, code)
   }, loc="src/sfpages/login_card.pion@stillfail")
 }

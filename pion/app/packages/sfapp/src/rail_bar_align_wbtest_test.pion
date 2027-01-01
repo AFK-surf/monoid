@@ -53,7 +53,7 @@ fn rail_align_run(look : String, platform : Int, inset : Bool, corner : Double, 
     if kept.length() == 0 {
       if zoom == 1.0 {
         kept.push(sffixture::fixture(if comma { "chat" } else { "home" }))
-        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       } else {
         // (the home page at a zoom: a chat's rows and a composer's lines move as it changes, a fault of every Tester)
         kept.push(sffixture::fixture("home"))

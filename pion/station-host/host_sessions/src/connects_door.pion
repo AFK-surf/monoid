@@ -304,17 +304,24 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     let mut del_plugin_ws = ""
     let mut del_plugin_id = ""
+    let mut del_tg_ws = ""
     for c in connects_of(cfg) {
       if field(c,"id") == cid && field(c,"kind") == "plugin" {
         del_plugin_ws = if field(c,"workspace") != "" { field(c,"workspace") } else { asker_words.home }
         del_plugin_id = field(prop(c,"plugin"),"pluginId")
         break
       }
+      if field(c,"id") == cid && field(c,"kind") == "telegram" {
+        del_tg_ws = if field(c,"workspace") != "" { field(c,"workspace") } else { asker_words.home }
+        break
+      }
     }
     let del_plan = if del_plugin_ws != "" && del_plugin_id != "" { Some(begin_plugin_delete_cleanup(w, self.data, del_plugin_ws, del_plugin_id, cid)) } else { None }
     match remove_connect(w,self.data,asker_words,cid) {
       Err(r) => { match del_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }; return Some(refused_reply(r)) }
-      Ok(_) => { match del_plan { Some(plan) => finish_plugin_delete_cleanup(w, s, plan); None => () }
+      Ok(_) => {
+        match del_plan { Some(plan) => finish_plugin_delete_cleanup(w, s, plan); None => () }
+        if del_tg_ws != "" { finish_builtin_telegram_delete_cleanup(s, self.data, del_tg_ws, cid) }
         owner.comma_bridge.clear_auth_failed(cid)
         owner.group_bridge.clear_auth_failed(cid)
         owner.group_bridge.mark_pending_delete(cid)
@@ -432,20 +439,20 @@ fn ConnectsDoor::later(self : ConnectsDoor, db : sql_db::Db, pending : PendingOv
 
 // The connect whose run a write ends at once: one deleted or disabled by `/connects/:id`, or given a token by
 // `/telegram/connects/:id/token` ("" for any other write, whose connect the reload tells apart).
-fn telegram_run_ended_by(call : ConnectsCall) -> String {
+fn telegram_run_ended_by(call : ConnectsCall) -> (String, Bool) {
   let parts : Array[String] = []
   for p in call.path.split("/") { if p != "" { parts.push(p) } }
   if parts.length() == 2 && parts[0] == "connects" {
-    if call.method == "DELETE" { return seg(parts[1]) }
+    if call.method == "DELETE" { return (seg(parts[1]), false) }
     if call.method == "PUT" {
       match base_codec::json_parse(call.body) {
-        Ok(b) => match base_codec::json_get(b,"enabled") { Some(Bool(false)) => return seg(parts[1]); _ => () }
+        Ok(b) => match base_codec::json_get(b,"enabled") { Some(Bool(false)) => return (seg(parts[1]), false); _ => () }
         Err(_) => ()
       }
     }
   }
-  if call.method == "PUT" && parts.length() == 4 && parts[0] == "telegram" && parts[1] == "connects" && parts[3] == "token" { return seg(parts[2]) }
-  ""
+  if call.method == "PUT" && parts.length() == 4 && parts[0] == "telegram" && parts[1] == "connects" && parts[3] == "token" { return (seg(parts[2]), true) }
+  ("", false)
 }
 
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
@@ -470,14 +477,21 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
   // (a Telegram connect turned off or given a new token stops its calls now, not once the reload is taken)
   match kept {
     Some((_,call,_)) if done.status == 200 => {
-      let id = telegram_run_ended_by(call)
-      if id != "" { host_connects::connect_run_cancel(self.data,id) }
+      let (id, is_token) = telegram_run_ended_by(call)
+      if id != "" {
+        host_connects::connect_run_cancel(self.data,id)
+        if is_token { request_builtin_telegram_reconnect(id) }
+      }
+      let wx_id = weixin_resave_id(call)
+      if wx_id != "" { request_builtin_weixin_reconnect(wx_id) }
+      let sl_id = slack_resave_id(call)
+      if sl_id != "" { request_builtin_slack_reconnect(sl_id) }
     }
     _ => ()
   }
   if done.changed || done.reconnect != "" {
     let _ = connects_reload.send(if done.reconnect != "" { host_connects::ConnectsCtl::Reconnect(done.reconnect) } else { host_connects::ConnectsCtl::Reload })
-    if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect) }
+    if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect); request_builtin_telegram_reconnect(done.reconnect); request_builtin_weixin_reconnect(done.reconnect); request_builtin_slack_reconnect(done.reconnect) }
     owner.comma_bridge.reconcile_connects()
     owner.group_bridge.reconcile_connects()
     host_plugins::connects_changed()
@@ -768,11 +782,9 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
   rr_pool.start(w,s,self.stop)
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "weixin_polls", fn(s : Scope) -> Unit {
     while !host_runtime::cancelled(wx_stop) { sleep_watch_ms(w,wx_stop,60000) }
-    wx_regs.cancel_all_polls()
-    rr_pool.close()
+    wx_regs.cancel_all_polls(); rr_pool.close()
   }) })
 }
-
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
 fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Reply]]) -> Bool {
   match taken {

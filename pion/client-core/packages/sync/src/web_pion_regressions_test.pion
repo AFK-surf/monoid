@@ -36,8 +36,12 @@ test "web pion: kept_stations_for_profiles batches multi-station profile_row wri
     if q == "COMMIT" { commits += 1 }
     if q.starts_with("INSERT INTO profile_row") { inserts += 1 }
   }
-  wpr_must(inserts == 3, "wrote 3 profile_row entries, got " + inserts.to_string())
+  wpr_must(inserts == 1, "batched 3 profile_row entries into 1 INSERT, got " + inserts.to_string())
   wpr_must(begins == 1 && commits == 1, "all 3 profile_row writes share 1 transaction (begins=" + begins.to_string() + ", commits=" + commits.to_string() + ")")
+  match core.db.all("SELECT count(*) FROM profile_row", params=[]) {
+    sql::SqlResult::Ok(rs) => wpr_must(rs.length() == 1 && sql::col_int(rs[0], 0) == 3, "persisted all 3 profile_row entries")
+    sql::SqlResult::Err(e) => wpr_must(false, "count profile_row: " + e.message)
+  }
 }
 
 test "web pion: schedule_chat_open_range recovers after on_drop without sticking on Waiting" {

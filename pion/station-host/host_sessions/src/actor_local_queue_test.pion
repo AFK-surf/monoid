@@ -45,7 +45,7 @@ test "actor_local_queues: publish_overview coalesces, thread_commands stay FIFO,
     Err(r) => panic("telegram_pairing_keep failed: " + r.words)
   }
   let code = field(paired_json, "code")
-  let ack : Channel[Bool] = Channel::new(1)
+  let ack : Channel[host_connects::InboundAck] = Channel::new(1)
   let ev = host_connects::ConnectInboundEvent::{
     kind: "telegram-pair", surface: "", workspace: "wsA", connect_id: "mybot", channel: "dm", thread_ts: "1",
     message_ts: "2", author: "10001", text: code, attachments: None, is_mention: true,
@@ -56,7 +56,7 @@ test "actor_local_queues: publish_overview coalesces, thread_commands stay FIFO,
     card_choices: [],
   }
   debug_assert(handle_telegram_pair(w, tg_owner, ev), "telegram-pair redeemed without blocking full box")
-  debug_assert(ack.try_recv() == Ok(Some(true)), "telegram-pair acked true")
+  debug_assert(ack.try_recv() == Ok(Some(host_connects::InboundAck::Taken)), "telegram-pair acked true")
   debug_assert(tg_owner.rooms.take_pending_publish_overview(), "telegram-pair scheduled local PublishOverview")
 
   // 4. deliver_pending on_command path never blocks when owner.box is 100% full.

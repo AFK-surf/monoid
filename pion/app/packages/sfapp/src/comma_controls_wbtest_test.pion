@@ -13,7 +13,7 @@ test "Comma toolbars, cards and controls keep their corners in the app" {
     ("reader-bars", 360, 336, 143, "ui/src/controls/reader_node.pion"),
     ("settings-local-fonts", 1280, 760, 202, ""),
     ("chat-publish", 360, 336, 40, "ui/src/controls/viewer_frame.pion"),
-    ("landing-invited", 360, 300, 108, "stillfail/src/sfpages/landing_node.pion"),
+    ("landing-invited", 360, 300, 116, "stillfail/src/sfpages/landing_node.pion"),
     ("newchat-preset-theirs", 1280, 101, 28, "ui/src/controls/page_node.pion"),
     ("files-split", 1280, 356, 32, "ui/src/controls/tab_bar_node.pion"),
     ("screen-full", 360, 40, 40, "ui/src/controls/text_action_node.pion"),
@@ -325,6 +325,23 @@ test "Comma's settings cards: a card's words, a group's and its foot's buttons s
       panic("dark=\{dark}: the card's words at \{title.0}, not 16 in from a card 12 in")
     }
     t.frame()
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "Comma's station picker, several picked: 完成 as far from its panel's side as from its foot, beside what opened it on its rows' words' line, 16 in from a sheet's and a dialog's" {
+  for sample in [("newchat-station", 1280.0, 800.0, 0, 14.0), ("newchat-station", 390.0, 844.0, 2, 16.0), ("newchat-station-many", 1280.0, 800.0, 0, 16.0), ("newchat-station-many", 390.0, 844.0, 2, 16.0)] {
+    let (mode, w, h, platform, edge) = sample
+    let at = "\{mode} \{w}"
+    let t = screen_in(mode, ("", w, h, platform, ""), "zh", comma=true, moves_held=false)
+    t.drive("tap 多选\nwait 900\n") |> ignore
+    let (x, y, bw, bh) = t.get(.Button, label="完成").rect
+    let (px, py, pw, ph) = t.get(.Dialog, label=sf::t("android-chat.new.station.pick")).rect
+    let side = px + pw - x - bw
+    let foot = py + ph - y - bh
+    if (side - edge).abs() > 0.6 || (foot - edge).abs() > 0.6 { panic("\{at}: 完成 \{side} from its panel's side and \{foot} from its foot, not \{edge}") }
+    if t.corner_faults() != [] { panic("\{at}: " + t.corner_faults().join("; ")) }
     sf::set_comma_look(false)
   }
 }

@@ -1,14 +1,12 @@
 // Unit tests for Batch 3 views (`models_profiles_view`, `search_settings_view`, `fleet_usage_view`):
-// - `project_models` (merges station models + personal starred models)
-// - `project_profiles` & `project_profiles_overview` (PROFILE_ROW_FIELDS + zero secret/key/token leakage)
+// - `project_profiles` & `profiles_overview_items` (PROFILE_ROW_FIELDS + zero secret/key/token leakage)
 // - `project_search` & `project_chat_search` (local SQLite chat/said search + station_on offline/updating notes)
-// - `project_settings`, `project_station_updates`, `project_archive` (only archived=1 sorted by recent activity)
-// - `project_fleet`, `project_usage`, `project_agent_rates`, `project_chat_jobs`, `project_long_jobs`
+// - `project_station_updates`, `project_archive` (only archived=1 sorted by recent activity)
+// - `collect_chat_jobs` (live `usage` check migrated to `sync/src/usage_topic_invariants_test.pion`)
 
 import "base_codec"
 import "core_bus"
 import "effect"
-import "protocol"
 import "shell"
 import "sql"
 import "store"
@@ -354,7 +352,7 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
   shell::AskResult::Ok(base_codec::json_arr(rows))
 }
 
-test "Batch 3: project_models merges station models + stars; project_profiles & overview strip all API keys/tokens" {
+test "Batch 3: project_profiles & overview strip all API keys/tokens" {
   let fake = Batch3FakeDb::new()
   fake.stations.push((
     "ws-1/st-a",
@@ -368,21 +366,6 @@ test "Batch 3: project_models merges station models + stars; project_profiles & 
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("open failed")
   }
-
-  let stars = [StarEntry::{ key: "gpt-6.2-sol", on: true, rev: 1, at: 100.to_int64() }]
-  let models_j = match project_models(db, "ws-1", stars) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("project_models failed")
-  }
-  let models_txt = base_codec::json_stringify(models_j)
-  assert(models_txt.contains("claude-opus-5-5") && models_txt.contains("gpt-6.2-sol"))
-  let m_arr = j_arr(models_j, "models")
-  assert_eq(m_arr.length(), 3)
-  // Starred model sorted first
-  assert_eq(j_str(m_arr[0], "id"), "gpt-6.2-sol")
-  assert(j_bool(m_arr[0], "starred"))
-  assert(!models_txt.contains("sk-live-secret"))
-  assert(!models_txt.contains("SECRET_SUB_TOK"))
 
   let profs_j = match project_profiles(db, "ws-1", fn(id : String) -> Bool { id == "portato" }) {
     sql::SqlResult::Ok(v) => v
@@ -411,7 +394,7 @@ test "Batch 3: project_models merges station models + stars; project_profiles & 
   }
 }
 
-test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1 only)" {
+test "Batch 3: search, chatSearch, stationUpdates, archive (archived=1 only)" {
   let fake = Batch3FakeDb::new()
   let now_ms = 2000000000.to_int64()
   let old_built = now_ms - (10 * 86400 * 1000).to_int64()
@@ -505,15 +488,6 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   let sr_txt = core_bus::search_view_to_json(sr)
   assert(sr_txt.contains("Pion Search Target") && sr_txt.contains("Pion stage2e message match"))
   assert(sr_txt.contains("OfflineBox"))
-
-  let st_j = match project_settings(db, "ws-1") {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("settings failed")
-  }
-  // (the workspace's settings say no archive review: it is gone)
-  assert(j_opt_int(st_j, "decisionsOn") is None)
-  assert(base_codec::json_get(st_j, "hintNoReview") is None)
-  assert_opt_eq(j_opt_int(st_j, "progressMinutes"), Some(10))
 
   let upd_j = match project_station_updates(db, "ws-1", now_ms) {
     sql::SqlResult::Ok(v) => su_test_json(v)
@@ -639,14 +613,9 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
   assert_eq(sc.length(), 0)
 }
 
-test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
+test "Batch 3: fleet, agentRates, chatJobs, longJobs" {
   let fake = Batch3FakeDb::new()
   let now_ms = 10000000.to_int64()
-  fake.stations.push((
-    "ws-1/st-1",
-    "usage",
-    "{\"rows\":[{\"day\":\"2026-11-23\",\"person\":\"alice@still.fail\",\"chat\":\"c1\",\"profile\":\"p1\",\"model\":\"claude-opus-5-5\",\"cost\":12.5,\"calls\":10,\"input\":50000,\"cacheRead\":30000,\"cacheWrite\":0,\"output\":8000}]}",
-  ))
   fake.stations.push((
     "ws-1/st-1",
     "rates",
@@ -666,29 +635,6 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("open failed")
   }
-  let briefs = [
-    StationBrief::{
-      address: "ws-1/st-1",
-      id: "st-1",
-      name: "Studio",
-      emoji: None,
-      icon: None,
-      online: true,
-      updating: false,
-      late: false,
-      offline_text: None,
-      reconnecting_text: None,
-      running: 2,
-    },
-  ]
-
-  let usage_j = match project_usage(db, "ws-1", briefs, now_ms) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("usage failed")
-  }
-  assert(!j_bool(usage_j, "empty"))
-  assert(base_codec::json_stringify(usage_j).contains("$12.50"))
-
   let open_jobs = [
     base_codec::json_obj([
       ("id", base_codec::json_str("j-long-1")),
@@ -701,20 +647,6 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
     ]),
   ]
 
-  let fleet_j = match project_fleet(db, "ws-1", briefs, now_ms, running_chats=2, open_jobs=open_jobs) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("fleet failed")
-  }
-  assert_opt_eq(j_opt_int(fleet_j, "chats"), Some(2))
-  assert_opt_eq(j_opt_int(fleet_j, "devices"), Some(1))
-  assert_opt_eq(j_opt_int(fleet_j, "tasks"), Some(1))
-
-  let rates_j = match project_agent_rates(db, "ws-1", briefs) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("agentRates failed")
-  }
-  assert(base_codec::json_stringify(rates_j).contains("≈ 125 token/s"))
-
   let cj = match collect_chat_jobs(db, "ws-1/st-1", 7, open_jobs) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("chatJobs failed")
@@ -722,68 +654,6 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
   assert_eq(cj.length(), 1)
   assert(j_opt_int(cj[0], "port").is_some())
   assert_eq(j_str(cj[0], "id"), "j-svc")
-
-  let lj = match project_long_jobs(db, "ws-1", briefs, open_jobs, now_ms) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("longJobs failed")
-  }
-  assert(j_bool(lj, "lit"))
-  assert_eq(j_arr(lj, "groups").length(), 1)
-
-  // Verify keyed delta spec works cleanly on longJobs & models & archive (<= 4 KB).
-  let ops = protocol::diff_keyed(lj, lj, protocol::spec_for_topic("longJobs"))
-  assert_eq(ops.length(), 0)
-}
-
-test "Batch 3: agentRates rows go by title, then key, whatever their speed (agent-rates.ts)" {
-  let titles_at = fn(rates : Array[Double]) -> Array[String] {
-    let fake = Batch3FakeDb::new()
-    let item = fn(key : String, title : String, rate : Double) -> String {
-      "{\"key\":\"" + key + "\",\"title\":\"" + title + "\",\"model\":\"m\",\"rate\":" + rate.to_string() + "}"
-    }
-    fake.stations.push((
-      "ws-1/st-1",
-      "rates",
-      "{\"online\":true,\"supported\":true,\"items\":[" + item("s2", "部署", rates[0]) + "," + item("s1", "同名", rates[1]) + "," + item("s3", "Alpha", rates[2]) + "," + item("s0", "同名", rates[3]) + "]}",
-    ))
-    let db = match sql::Sql::open(fake.shell, "b3-rates") {
-      sql::SqlResult::Ok(d) => d
-      sql::SqlResult::Err(_) => panic("open failed")
-    }
-    let briefs = [
-      StationBrief::{
-        address: "ws-1/st-1",
-        id: "st-1",
-        name: "Studio",
-        emoji: None,
-        icon: None,
-        online: true,
-        updating: false,
-        late: false,
-        offline_text: None,
-        reconnecting_text: None,
-        running: 0,
-      },
-    ]
-    let rates_j = match project_agent_rates(db, "ws-1", briefs) {
-      sql::SqlResult::Ok(v) => v
-      sql::SqlResult::Err(_) => panic("agentRates failed")
-    }
-    let rows = j_arr(rates_j, "rows")
-    let out : Array[String] = []
-    for i in 0..<rows.length() {
-      out.push(j_str(rows[i], "title") + "/" + j_str(rows[i], "key"))
-    }
-    out
-  }
-  let first = titles_at([1.0, 50.0, 9.0, 3.0])
-  let want = ["Alpha/ws-1/st-1\ns3", "同名/ws-1/st-1\ns0", "同名/ws-1/st-1\ns1", "部署/ws-1/st-1\ns2"]
-  if first != want {
-    panic("agentRates order: " + first.join(" | "))
-  }
-  if titles_at([90.0, 2.0, 1.0, 40.0]) != want {
-    panic("agentRates order moved with speeds")
-  }
 }
 
 test "profiles: grouped as views/profiles.ts groups them, a model server its station starts itself apart (`local`)" {

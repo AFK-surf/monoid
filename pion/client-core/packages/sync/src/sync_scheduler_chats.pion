@@ -478,15 +478,62 @@ pub fn SyncScheduler::thread_entries_path(self : SyncScheduler, thread : Int) ->
   self.thread_entries_path_i64(thread.to_int64())
 }
 
-pub fn SyncScheduler::thread_entries_path_i64(self : SyncScheduler, thread : Int64) -> String {
-  let held = match self.events.db.all(
-    "SELECT max(n) FROM entry WHERE station = ? AND thread = ?",
-    params=[base_codec::json_str(self.events.station), base_codec::json_int64(thread)],
+/// Choose the next entries page request for `thread` by scanning the top `ENTRIES_PAGE + 1` held numbers.
+/// An internal hole `[row_n + 1 .. expected]` is healed with `Range(lo, hi)` (up to `ENTRIES_PAGE`) before
+/// resuming `After(held)`. A single held entry or contiguous top preserves `After(held)`.
+/// Returns `(path, held_max, req_range, remaining_hole)`.
+fn SyncScheduler::thread_entries_next_i64(
+  self : SyncScheduler,
+  thread : Int64,
+) -> (String, Int, Option[(Int, Int)], Option[(Int, Int)]) {
+  let rows = match self.events.db.all(
+    "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?",
+    params=[
+      base_codec::json_str(self.events.station),
+      base_codec::json_int64(thread),
+      base_codec::json_int(ENTRIES_PAGE + 1),
+    ],
   ) {
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { 0 }
-    sql::SqlResult::Err(_) => 0
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => []
   }
-  entries_path_i64(thread, if held > 0 { TRead::After(held) } else { TRead::Latest })
+  if rows.length() == 0 {
+    return (entries_path_i64(thread, TRead::Latest), 0, None, None)
+  }
+  let held64 = sql::col_int64(rows[0], 0)
+  if held64 <= 0L {
+    return (entries_path_i64(thread, TRead::Latest), 0, None, None)
+  }
+  if held64 > 2147483647L {
+    return (entries_path_i64(thread, TRead::AfterI64(held64)), 0, None, None)
+  }
+  let held = held64.to_int()
+  let summary_last = match store::get_thread_read_i64(self.events.db, self.events.station, thread) {
+    sql::SqlResult::Ok(Some((Some(last), _, _))) => last
+    _ => 0
+  }
+  if summary_last > held {
+    return (entries_path_i64(thread, TRead::After(held)), held, None, None)
+  }
+  let mut expected = held - 1
+  let mut i = 1
+  while i < rows.length() {
+    let row_n = sql::col_int(rows[i], 0)
+    if row_n < expected {
+      let hi = expected
+      let lo_cap = hi - ENTRIES_PAGE + 1
+      let lo = if row_n + 1 > lo_cap { row_n + 1 } else { lo_cap }
+      let rem = if row_n + 1 < lo { Some((row_n + 1, lo - 1)) } else { None }
+      return (entries_path_i64(thread, TRead::Range(lo, hi, false)), held, Some((lo, hi)), rem)
+    }
+    expected = row_n - 1
+    i += 1
+  }
+  (entries_path_i64(thread, TRead::After(held)), held, None, None)
+}
+
+pub fn SyncScheduler::thread_entries_path_i64(self : SyncScheduler, thread : Int64) -> String {
+  self.thread_entries_next_i64(thread).0
 }
 
 fn SyncScheduler::apply_thread_entries_reply_i64(
@@ -521,12 +568,12 @@ pub fn thread_entries_more(payload : base_codec::Json) -> Bool {
     _ => return false
   }
   if entries.length() < ENTRIES_PAGE { return false }
-  let mut top = 0
+  let mut top : Int64 = 0L
   for e in entries {
-    let n = j_int(e, "n")
+    let n = j_opt_int64(e, "n").unwrap_or(0L)
     if n > top { top = n }
   }
-  let last = match j_opt_u64(payload, "last") { Some(v) => v.to_int(); None => 0 }
+  let last = j_opt_int64(payload, "last").unwrap_or(0L)
   top < last
 }
 
@@ -555,8 +602,22 @@ pub fn SyncScheduler::fetch_thread_k_i64(
   allow_cred_retry : Bool = true,
   pages : Int = THREAD_FETCH_PAGES,
 ) -> Unit {
-  // (a whole page short of the last: one more read after it, if any page is left)
+  self.fetch_thread_step_i64(thread, priority, is_foreground, k, allow_cred_retry=allow_cred_retry, pages=pages, hole=None)
+}
+
+fn SyncScheduler::fetch_thread_step_i64(
+  self : SyncScheduler,
+  thread : Int64,
+  priority : Int,
+  is_foreground : Bool,
+  k : (effect::Exit[Int]) -> Unit,
+  allow_cred_retry : Bool = true,
+  pages : Int = THREAD_FETCH_PAGES,
+  hole : Option[(Int, Int)] = None,
+) -> Unit {
+  // (a whole page short of the last, or a healed hole with more gap or newer tail: read on within `pages`)
   let more_box : Array[Bool] = [false]
+  let next_hole_box : Array[Option[(Int, Int)]] = [None]
   let key = self.task_key("thread:" + thread.to_string())
   let end_fg = if is_foreground {
     Some(self.lane.foreground_begin())
@@ -580,13 +641,30 @@ pub fn SyncScheduler::fetch_thread_k_i64(
         }
         let cut = self.events.revisions.cut
         let mark = ReadLinkMark::new()
+        let req_meta : Array[(Int, Option[(Int, Int)], Option[(Int, Int)])] = [(0, None, None)]
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
           if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
             fk(ex)
             return
           }
-          // (what is held read as the request goes: a read before it lands asks only what is after)
-          let path = self.thread_entries_path_i64(thread)
+          // (what is held read as the request goes: a read before it lands asks only what is missing or after)
+          let (path, held_max, req_range, rem_hole) = match hole {
+            Some((hf, ht)) => {
+              let lo_cap = ht - ENTRIES_PAGE + 1
+              let lo = if hf > lo_cap { hf } else { lo_cap }
+              let rem = if hf < lo { Some((hf, lo - 1)) } else { None }
+              let top = match self.events.db.all(
+                "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1",
+                params=[base_codec::json_str(self.events.station), base_codec::json_int64(thread)],
+              ) {
+                sql::SqlResult::Ok(rs) => if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
+                sql::SqlResult::Err(_) => 0
+              }
+              (entries_path_i64(thread, TRead::Range(lo, ht, false)), top, Some((lo, ht)), rem)
+            }
+            None => self.thread_entries_next_i64(thread)
+          }
+          req_meta[0] = (held_max, req_range, rem_hole)
           mark.capture(self)
           let req_fn = self.transport.request_k
           req_fn("GET", path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
@@ -623,7 +701,37 @@ pub fn SyncScheduler::fetch_thread_k_i64(
             j,
           )
           match res {
-            Ok(_) => { more_box[0] = thread_entries_more(j) }
+            Ok(applied) => {
+              let (held_max, req_range, rem_hole) = req_meta[0]
+              match req_range {
+                Some((lo, hi)) => {
+                  let got_len = match base_codec::json_get(j, "entries") {
+                    Some(base_codec::Json::Arr(xs)) => xs.length()
+                    _ => 0
+                  }
+                  let last = match j_opt_u64(j, "last") { Some(v) => v.to_int(); None => 0 }
+                  if applied > 0 && rem_hole.is_some() && got_len >= hi - lo + 1 {
+                    next_hole_box[0] = rem_hole
+                    more_box[0] = true
+                  } else if applied > 0 && last > held_max {
+                    next_hole_box[0] = None
+                    more_box[0] = true
+                  }
+                }
+                None => {
+                  more_box[0] = thread_entries_more(j)
+                  if !more_box[0] && applied > 0 {
+                    match self.thread_entries_next_i64(thread) {
+                      (_, _, Some(_), _) => {
+                        next_hole_box[0] = None
+                        more_box[0] = true
+                      }
+                      _ => ()
+                    }
+                  }
+                }
+              }
+            }
             Err(_) => ()
           }
           res
@@ -646,12 +754,12 @@ pub fn SyncScheduler::fetch_thread_k_i64(
         None => ()
       }
       if self.take_auth_stale_retry(key, enqueue_epoch, ex) {
-        self.fetch_thread_k_i64(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages)
+        self.fetch_thread_step_i64(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages, hole=hole)
         return
       }
       match ex {
         effect::Exit::Succeeded(_) if more_box[0] && pages > 1 && self.transport_epoch == enqueue_epoch =>
-        self.fetch_thread_k_i64(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages - 1)
+        self.fetch_thread_step_i64(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages - 1, hole=next_hole_box[0])
         other => k(other)
       }
     },

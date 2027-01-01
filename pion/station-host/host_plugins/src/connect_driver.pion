@@ -99,6 +99,14 @@ pub struct ConnectDriver {
   // (when each external user's recent messages were posted, by author, and all of them together)
   recent : Map[String, Array[Int64]]
   all_recent : Array[Int64]
+  /// Whether `MAX_EMITS_PER_USER` / `MAX_EMITS_PER_CONNECT` apply (`true` for third-party plugins; `false` only for host-managed built-in connects).
+  enforce_emit_rate_limit : Bool
+  /// Optional KV override for host-managed built-in connects (e.g. syncing `tg:offset` directly with `telegram-state.json`).
+  kv_hook : Option[(proto::Effect) -> proto::AsyncResult]
+  /// Optional zero-copy media override for host-managed built-in connects (inbound decrypt / outbound encrypt upload outside Wasm).
+  media_hook : Option[(Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult]]
+  /// Optional live config refresher invoked before op/continuation requests (e.g. picking up newly paired Telegram users without restart).
+  refresh_config : Option[() -> proto::Json]
   // (a signal provider, providers.pion: it holds no socket, so it lives by its timers)
   signals : Bool
   // (the member's chat it runs for, chat_driver.pion; None for a workspace's own connect or signals)
@@ -108,7 +116,7 @@ pub struct ConnectDriver {
   /// Instance config passed as `config` to op and continuation requests.
   config : proto::Json
   /// Optional structured event callback (`v1alpha2`). When `None`, `message` events bridge to `emit`.
-  on_event : Option[(ConnectEvent) -> Unit]
+  on_event : Option[(ConnectEvent) -> Result[Unit, (String, String)]]
   /// Optional zero-copy host media hooks (`v1alpha2`).
   media : Option[ConnectMediaHooks]
   // (resident Wasm instance for `v1alpha2` connects, owned strictly by the driver thread)
@@ -126,6 +134,7 @@ pub struct ConnectDriver {
   async_wake : Int
   ca_pem : String
   media_dir : String
+  media_op_ms : Int64
   // (status / auth stop liveness tracking for `v1alpha2`)
   pub mut last_status : String
   pub mut auth_stopped : Bool
@@ -147,12 +156,17 @@ pub fn ConnectDriver::new(
   chat~ : Option[ChatSide] = None,
   instance_id~ : String = "",
   config~ : proto::Json = proto::obj([]),
-  on_event~ : Option[(ConnectEvent) -> Unit] = None,
+  on_event~ : Option[(ConnectEvent) -> Result[Unit, (String, String)]] = None,
   media~ : Option[ConnectMediaHooks] = None,
   async_transport~ : Option[Channel[AsyncHttpJob]] = None,
   async_wake~ : Int = -1,
   ca_pem~ : String = "",
   media_dir~ : String = "",
+  enforce_emit_rate_limit~ : Bool = true,
+  kv_hook~ : Option[(proto::Effect) -> proto::AsyncResult] = None,
+  media_hook~ : Option[(Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult]] = None,
+  refresh_config~ : Option[() -> proto::Json] = None,
+  media_op_ms~ : Int64 = CONNECT_OP_MS,
 ) -> ConnectDriver {
   let signals = chat.is_none() && signals_alone(m)
   ConnectDriver::{
@@ -175,6 +189,7 @@ pub fn ConnectDriver::new(
     async_wake,
     ca_pem,
     media_dir,
+    media_op_ms,
     last_status: "",
     auth_stopped: false,
     tools,
@@ -201,6 +216,10 @@ pub fn ConnectDriver::new(
     emitted: 0,
     recent: Map::new(),
     all_recent: [],
+    enforce_emit_rate_limit,
+    kv_hook,
+    media_hook,
+    refresh_config,
     said: fn(_s) { () },
   }
 }
@@ -481,10 +500,11 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
   }
 }
 
-// Whether `author` may post one more now (`MAX_EMITS_PER_USER` within `EMIT_WINDOW_MS` by the driver's clock), kept
-// as taken where so.
-fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
-  let now = self.now()
+// Checks whether `author` is within the per-user/per-connect emit rate window without consuming quota.
+fn ConnectDriver::can_emit_rate(self : ConnectDriver, author : String, now : Int64) -> Bool {
+  if !self.enforce_emit_rate_limit {
+    return true
+  }
   let all : Array[Int64] = []
   for at in self.all_recent {
     if at > now - EMIT_WINDOW_MS {
@@ -495,11 +515,10 @@ fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
   for at in all {
     self.all_recent.push(at)
   }
-  if author == "" {
-    if all.length() >= MAX_EMITS_PER_CONNECT {
-      return false
-    }
-    self.all_recent.push(now)
+  if all.length() >= MAX_EMITS_PER_CONNECT {
+    return false
+  }
+  if author == "" || !self.recent.contains(author) {
     return true
   }
   let kept : Array[Int64] = []
@@ -508,11 +527,29 @@ fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
       kept.push(at)
     }
   }
-  if kept.length() >= MAX_EMITS_PER_USER || all.length() >= MAX_EMITS_PER_CONNECT {
+  if kept.length() == 0 {
+    let _ = self.recent.remove(author)
+  } else {
     self.recent.set(author, kept)
-    return false
+  }
+  kept.length() < MAX_EMITS_PER_USER
+}
+
+// Consumes one emit rate slot for `author` after delivery succeeds.
+fn ConnectDriver::note_emit_rate(self : ConnectDriver, author : String, now : Int64) -> Unit {
+  if !self.enforce_emit_rate_limit {
+    return
   }
   self.all_recent.push(now)
+  if author == "" {
+    return
+  }
+  let kept : Array[Int64] = []
+  for at in self.recent.get(author).unwrap_or([]) {
+    if at > now - EMIT_WINDOW_MS {
+      kept.push(at)
+    }
+  }
   if !self.recent.contains(author) && self.recent.length() >= EMIT_USERS_MOST {
     // (those quiet longest let go first: any whose messages are all past the window, else the first kept)
     let mut gone = ""
@@ -529,6 +566,16 @@ fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
   }
   kept.push(now)
   self.recent.set(author, kept)
+}
+
+// Whether `author` may post one more now (`MAX_EMITS_PER_USER` within `EMIT_WINDOW_MS` by the driver's clock), kept
+// as taken where so.
+fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
+  let now = self.now()
+  if !self.can_emit_rate(author, now) {
+    return false
+  }
+  self.note_emit_rate(author, now)
   true
 }
 

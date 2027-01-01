@@ -1,0 +1,349 @@
+// Binary decoder and renderer for the deferred colour icon table (`color_icons.gz`).
+// Mirrors `invar_icons_color/src/draw.pion` verbatim so Web renders all 89 colour icons
+// identically to Native without statically embedding ~388 KB of rail strings in `stillfail_web.wasm`.
+//
+// Format ("CICO" v1, generated deterministically by `pion/ui/scripts/gen-color-icons.mjs`):
+//   [0..4]   ASCII magic "CICO" (0x43, 0x49, 0x43, 0x4F)
+//   [4..8]   u32 LE version == 1
+//   [8..12]  u32 LE paint_count (> 0)
+//   [...]    paint_count * 5 u32 LE rows: (angle, light_top, light_foot, dark_top, dark_foot)
+//   [...]    u32 LE icon_count (> 0)
+//   [...]    icon_count records: (u16 LE key_len, u32 LE rail_len, key ASCII bytes, rail ASCII bytes)
+
+import "dmath"
+import "paint"
+
+let color_table_side : Double = 16.0
+let color_table_fine_from : Double = 24.0
+let color_table_tol : Double = 0.03
+
+pub struct ColorIconTable {
+  paints : Array[Int64]
+  rails : Map[String, (Int, Int)]
+  raw : Bytes
+}
+
+fn cico_u16(b : Bytes, at : Int) -> Int {
+  (b[at].to_int() & 0xFF) | ((b[at + 1].to_int() & 0xFF) << 8)
+}
+
+fn cico_u32_i64(b : Bytes, at : Int) -> Int64 {
+  let b0 = (b[at].to_int() & 0xFF).to_int64()
+  let b1 = (b[at + 1].to_int() & 0xFF).to_int64()
+  let b2 = (b[at + 2].to_int() & 0xFF).to_int64()
+  let b3 = (b[at + 3].to_int() & 0xFF).to_int64()
+  b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn cico_word(b : Bytes, at : Int) -> Int {
+  ((b[at].to_int() & 0xFF) - 35) * 89 + ((b[at + 1].to_int() & 0xFF) - 35)
+}
+
+fn cico_at(b : Bytes, at : Int) -> Double {
+  cico_word(b, at).to_double() / 256.0 - 6.0
+}
+
+fn cico_ascii(b : Bytes, start : Int, len : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<len {
+    sb.write_byte(b[start + i])
+  }
+  sb.to_string()
+}
+
+/// Bounds-check one loop list inside `b[at .. end)` and return its end offset, or `-1` on invalid data.
+fn valid_color_loops(b : Bytes, at : Int, end : Int) -> Int {
+  if at >= end {
+    return -1
+  }
+  let loop_count = (b[at].to_int() & 0xFF) - 35
+  if loop_count < 0 {
+    return -1
+  }
+  let mut i = at + 1
+  for _ in 0..<loop_count {
+    if i + 6 > end {
+      return -1
+    }
+    let n = cico_word(b, i)
+    if n < 0 {
+      return -1
+    }
+    i = i + 6
+    for _ in 0..<n {
+      if i + 5 > end {
+        return -1
+      }
+      let round = (b[i].to_int() & 0xFF) != 35
+      i = i + 5
+      if round {
+        if i + 2 > end {
+          return -1
+        }
+        i = i + 2
+      }
+    }
+  }
+  i
+}
+
+/// Validate every byte and layer/loop/arc boundary in `b[start .. start + len)`.
+fn valid_color_rail(b : Bytes, start : Int, len : Int, paint_count : Int) -> Bool {
+  if len < 2 {
+    return false
+  }
+  let end = start + len
+  for i in start..<end {
+    let c = b[i].to_int() & 0xFF
+    if c < 35 || c > 123 {
+      return false
+    }
+  }
+  let layer_count = cico_word(b, start)
+  if layer_count < 0 {
+    return false
+  }
+  let mut at = start + 2
+  for _ in 0..<layer_count {
+    if at + 3 > end {
+      return false
+    }
+    let kind = (b[at].to_int() & 0xFF) - 35
+    let paint_idx = cico_word(b, at + 1)
+    if kind < 0 || kind > 5 || paint_idx < 0 || paint_idx >= paint_count {
+      return false
+    }
+    let next = valid_color_loops(b, at + 3, end)
+    if next < 0 {
+      return false
+    }
+    at = next
+    if kind >= 3 {
+      if at >= end {
+        return false
+      }
+      let bands = (b[at].to_int() & 0xFF) - 35
+      if bands < 0 {
+        return false
+      }
+      at = at + 1
+      for _ in 0..<bands {
+        let bnext = valid_color_loops(b, at, end)
+        if bnext < 0 {
+          return false
+        }
+        at = bnext
+      }
+    }
+  }
+  at == end
+}
+
+/// Decode and strictly validate a gunzipped `"CICO"` v1 colour icon table.
+pub fn decode_color_icon_table(t : Bytes) -> Option[ColorIconTable] {
+  let len = t.length()
+  if len < 16 {
+    return None
+  }
+  if (t[0].to_int() & 0xFF) != 0x43 || (t[1].to_int() & 0xFF) != 0x49 || (t[2].to_int() & 0xFF) != 0x43 || (t[3].to_int() & 0xFF) != 0x4F {
+    return None
+  }
+  let version = cico_u32_i64(t, 4)
+  if version != 1L {
+    return None
+  }
+  let paint_count_64 = cico_u32_i64(t, 8)
+  if paint_count_64 <= 0L || paint_count_64 > ((len - 16) / 20).to_int64() {
+    return None
+  }
+  let paint_count = paint_count_64.to_int()
+  let paints : Array[Int64] = []
+  let mut pos = 12
+  for _ in 0..<(paint_count * 5) {
+    paints.push(cico_u32_i64(t, pos))
+    pos = pos + 4
+  }
+  if pos + 4 > len {
+    return None
+  }
+  let icon_count_64 = cico_u32_i64(t, pos)
+  pos = pos + 4
+  if icon_count_64 <= 0L || icon_count_64 > ((len - pos) / 9).to_int64() {
+    return None
+  }
+  let icon_count = icon_count_64.to_int()
+  let rails : Map[String, (Int, Int)] = Map::new()
+  for _ in 0..<icon_count {
+    if pos + 6 > len {
+      return None
+    }
+    let key_len = cico_u16(t, pos)
+    let rail_len_64 = cico_u32_i64(t, pos + 2)
+    pos = pos + 6
+    if key_len <= 0 || rail_len_64 < 2L || rail_len_64 > (len - pos - key_len).to_int64() {
+      return None
+    }
+    let rail_len = rail_len_64.to_int()
+    for i in pos..<(pos + key_len) {
+      let c = t[i].to_int() & 0xFF
+      if c < 0x20 || c > 0x7E {
+        return None
+      }
+    }
+    let key = cico_ascii(t, pos, key_len)
+    pos = pos + key_len
+    if !valid_color_rail(t, pos, rail_len, paint_count) {
+      return None
+    }
+    match rails.get(key) {
+      Some(_) => return None
+      None => rails.set(key, (pos, rail_len))
+    }
+    pos = pos + rail_len
+  }
+  if pos != len {
+    return None
+  }
+  Some(ColorIconTable::{ paints, rails, raw: t })
+}
+
+struct ColorTableLoop {
+  from : (Double, Double)
+  pieces : Array[(Double, Double, Double)]
+}
+
+struct ColorTableLayer {
+  paint : Int
+  loops : Array[ColorTableLoop]
+}
+
+fn color_table_arc(out : Array[Double], x : Double, y : Double, u : Double, v : Double, t : Double) -> Unit {
+  let sweep = 4.0 * dmath::atan2(t, 1.0)
+  let chord = ((u - x) * (u - x) + (v - y) * (v - y)).sqrt()
+  let sine = dmath::sin(sweep / 2.0)
+  if chord < 1.0e-6 || sine.abs() < 1.0e-6 {
+    out.push(u)
+    out.push(v)
+    return
+  }
+  let r = chord / 2.0 / sine
+  let h = r * dmath::cos(sweep / 2.0)
+  let (nx, ny) = (-(v - y) / chord, (u - x) / chord)
+  let (cx, cy) = ((x + u) / 2.0 + nx * h, (y + v) / 2.0 + ny * h)
+  let n = paint::curve_pieces(r.abs(), sweep.abs(), color_table_tol)
+  let a = dmath::atan2(y - cy, x - cx)
+  for k in 1..<n {
+    let q = a + sweep * k.to_double() / n.to_double()
+    out.push(cx + r.abs() * dmath::cos(q))
+    out.push(cy + r.abs() * dmath::sin(q))
+  }
+  out.push(u)
+  out.push(v)
+}
+
+fn color_table_loops(b : Bytes, at : Int) -> (Array[ColorTableLoop], Int) {
+  let loops : Array[ColorTableLoop] = []
+  let mut i = at + 1
+  for _ in 0..<((b[at].to_int() & 0xFF) - 35) {
+    let n = cico_word(b, i)
+    let from = (cico_at(b, i + 2), cico_at(b, i + 4))
+    i = i + 6
+    let pieces : Array[(Double, Double, Double)] = []
+    for _ in 0..<n {
+      let round = (b[i].to_int() & 0xFF) != 35
+      let (u, v) = (cico_at(b, i + 1), cico_at(b, i + 3))
+      i = i + 5
+      pieces.push((u, v, if round { cico_word(b, i).to_double() / 3960.0 - 1.0 } else { 0.0 }))
+      if round {
+        i = i + 2
+      }
+    }
+    loops.push(ColorTableLoop::{ from, pieces })
+  }
+  (loops, i)
+}
+
+fn color_table_layers(b : Bytes, start : Int, size : Double) -> Array[ColorTableLayer] {
+  let out : Array[ColorTableLayer] = []
+  let mut at = start + 2
+  for _ in 0..<cico_word(b, start) {
+    let kind = (b[at].to_int() & 0xFF) - 35
+    let paint = 5 * cico_word(b, at + 1)
+    let (body, next) = color_table_loops(b, at + 3)
+    at = next
+    let when = kind % 3
+    let shown = when == 0 || (when == 1) == (size >= color_table_fine_from)
+    if kind >= 3 {
+      let bands = (b[at].to_int() & 0xFF) - 35
+      at = at + 1
+      for _ in 0..<bands {
+        let (inner, bnext) = color_table_loops(b, at)
+        at = bnext
+        if shown {
+          let loops = body.copy()
+          for one in inner {
+            loops.push(one)
+          }
+          out.push(ColorTableLayer::{ paint, loops })
+        }
+      }
+    } else if shown {
+      out.push(ColorTableLayer::{ paint, loops: body })
+    }
+  }
+  out
+}
+
+fn color_table_points(one : ColorTableLoop, k : Double) -> Array[Double] {
+  let mut x = one.from.0 * k
+  let mut y = one.from.1 * k
+  let pts = [x, y]
+  for piece in one.pieces {
+    let (u, v) = (piece.0 * k, piece.1 * k)
+    if piece.2 != 0.0 {
+      color_table_arc(pts, x, y, u, v, piece.2)
+    } else {
+      pts.push(u)
+      pts.push(v)
+    }
+    x = u
+    y = v
+  }
+  pts
+}
+
+/// Render icon `name` from a validated `ColorIconTable` at `size` points square.
+pub fn color_shapes_from_table(
+  table : ColorIconTable,
+  name : String,
+  size : Double,
+  dark~ : Bool = false,
+) -> Array[paint::Shape] {
+  let (start, _) = match table.rails.get(name) {
+    Some(r) => r
+    None => return []
+  }
+  let k = size / color_table_side
+  let out : Array[paint::Shape] = []
+  for layer in color_table_layers(table.raw, start, size) {
+    let side = if dark { 3 } else { 1 }
+    let angle = table.paints[layer.paint].to_double()
+    let from = table.paints[layer.paint + side]
+    let to = table.paints[layer.paint + side + 1]
+    let outlines : Array[(Array[Double], Bool)] = []
+    for one in layer.loops {
+      outlines.push((color_table_points(one, k), true))
+    }
+    out.push(if from == to {
+      paint::shape_of(outlines, fill=from)
+    } else {
+      paint::shape_of(outlines, fill_gradient=Some(paint::linear_gradient(from~, to~, angle~)))
+    })
+  }
+  out
+}
+
+/// Number of colour icons decoded in `table`.
+pub fn color_icon_table_count(table : ColorIconTable) -> Int {
+  table.rails.length()
+}

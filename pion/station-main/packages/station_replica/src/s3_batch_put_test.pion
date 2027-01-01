@@ -1,0 +1,472 @@
+// Deterministic zero-sleep tests for `S3Client::put_tracked_batch` and `BrokerClient::put_immutable_batch`.
+
+fn sbp_target() -> NormalizedS3Target {
+  NormalizedS3Target::{
+    ws: "ws",
+    legacy: true,
+    include_attachments: true,
+    id: "batch-test",
+    name: "batch-test",
+    kind: "s3",
+    endpoint: "http://127.0.0.1:9000",
+    region: "auto",
+    bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
+    prefix: "p",
+    force_path_style: true,
+    access_key_id: "ak",
+    secret_access_key: "sk",
+    encryption_key: "0000000000000000000000000000000000000000000000000000000000000000",
+    include_transcripts: true,
+  }
+}
+
+test "S3Client::put_tracked_batch preserves order, retries transient 503/offline serially, and paces once" {
+  let target = sbp_target()
+  let mut batch_calls = 0
+  let mut batch_len = 0
+  let mut serial_calls : Array[String] = []
+  let mut pace_bytes = 0
+  let sleeps : Array[Int] = []
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, url : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      serial_calls.push(url)
+      let hdrs : Map[String, String] = Map::new()
+      hdrs.set("etag", "\"retry-ok\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: Bytes::new(0) })
+    },
+    pace=Some(S3Pace::{
+      wait_prior: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      reserve: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+        pace_bytes = pace_bytes + n
+        Ok(PaceTicket::none())
+      },
+      wait_ticket: fn(_t : PaceTicket, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      rate: fn() -> Double { 1000000.0 },
+      now_ms: fn() -> Double { 0.0 },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { true },
+    }),
+    retry_sleep=Some(fn(ms : Int) -> Bool { sleeps.push(ms); true }),
+    send_batch=Some(fn(reqs) {
+      batch_calls += 1
+      batch_len = reqs.length()
+      // Return 200 for idx 0 & 2, 503 for idx 1, Offline for idx 3.
+      let ok0 : Map[String, String] = Map::new()
+      ok0.set("etag", "\"e0\"")
+      let ok2 : Map[String, String] = Map::new()
+      ok2.set("etag", "\"e2\"")
+      [
+        Ok(S3HttpResponse::{ status: 200, headers: ok0, body: Bytes::new(0) }),
+        Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) }),
+        Ok(S3HttpResponse::{ status: 200, headers: ok2, body: Bytes::new(0) }),
+        Err("connection reset"),
+      ]
+    }),
+  )
+  let items : Array[(String, Bytes)] = [
+    ("p/a", "aaa".to_bytes()),
+    ("p/b", "bbbb".to_bytes()),
+    ("p/c", "cc".to_bytes()),
+    ("p/d", "ddddd".to_bytes()),
+  ]
+  let res = client.put_tracked_batch(items)
+  debug_assert(batch_calls == 1 && batch_len == 4, "all 4 sent in one batch")
+  debug_assert(res.length() == 4, "4 ordered results")
+  debug_assert(match res[0] { Ok(w) => w.etag == Some("\"e0\"") && w.size == 3L; _ => false }, "idx 0 ok")
+  debug_assert(match res[1] { Ok(w) => w.etag == Some("\"retry-ok\"") && w.size == 4L; _ => false }, "idx 1 retried")
+  debug_assert(match res[2] { Ok(w) => w.etag == Some("\"e2\"") && w.size == 2L; _ => false }, "idx 2 ok")
+  debug_assert(match res[3] { Ok(w) => w.etag == Some("\"retry-ok\"") && w.size == 5L; _ => false }, "idx 3 retried")
+  debug_assert(serial_calls.length() == 2 && serial_calls[0].ends_with("/p/b") && serial_calls[1].ends_with("/p/d"),
+    "only failed items retried serially in order")
+  debug_assert(sleeps.length() == 2 && sleeps[0] == 100 && sleeps[1] == 100, "retry backoff applied")
+  debug_assert(pace_bytes == 14, "pace charged once for 3+4+2+5=14 bytes, got " + pace_bytes.to_string())
+}
+
+test "S3Client::put_tracked_batch falls back to serial for single item and stops on cancellation" {
+  let target = sbp_target()
+  let mut batch_calls = 0
+  let mut serial_calls = 0
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      serial_calls += 1
+      let hdrs : Map[String, String] = Map::new()
+      hdrs.set("etag", "\"s\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: Bytes::new(0) })
+    },
+    send_batch=Some(fn(reqs) {
+      batch_calls += 1
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for _ in 0..<reqs.length() {
+        out.push(Err("S3 request cancelled"))
+      }
+      out
+    }),
+  )
+  let one = client.put_tracked_batch([("p/one", "x".to_bytes())])
+  debug_assert(one.length() == 1 && one[0].is_ok() && batch_calls == 0 && serial_calls == 1,
+    "single item uses serial fallback")
+
+  let cancelled = client.put_tracked_batch([("p/a", "x".to_bytes()), ("p/b", "y".to_bytes())])
+  debug_assert(batch_calls == 1 && serial_calls == 1, "cancelled batch must not retry serially")
+  debug_assert(cancelled.length() == 2, "two results")
+  debug_assert(cancelled[0] is Err(S3ErrorKind::Cancelled) && cancelled[1] is Err(S3ErrorKind::Cancelled),
+    "both returned Cancelled")
+}
+
+test "BrokerClient::put_immutable_batch presigns serially, dispatches batch PUTs, and reserves pace" {
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let cfg = match BrokerConfig::new("http://127.0.0.1:9000", "dom.example", "pfx", "tok", key_hex) {
+    Ok(c) => c
+    Err(e) => panic("bad broker cfg: " + e)
+  }
+  let mut presign_calls = 0
+  let mut batch_calls = 0
+  let mut batch_len = 0
+  let mut pace_bytes = 0
+  let body_a = "alpha".to_bytes()
+  let body_b = "beta-payload".to_bytes()
+  let sha_a = host_shim::sha256_hex(body_a)
+  let sha_b = host_shim::sha256_hex(body_b)
+  let client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1000L },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      debug_assert(m == "POST" && u.ends_with("/v1/replica/presign-put"), "serial presign only")
+      presign_calls += 1
+      let key = if presign_calls == 1 { "pfx/ws/objects/a.enc" } else { "pfx/ws/objects/b.enc" }
+      let sha = if presign_calls == 1 { sha_a } else { sha_b }
+      let resp = "{\"url\":\"http://127.0.0.1:9000/" + key + "?sig=1\",\"method\":\"PUT\",\"key\":\"" + key + "\",\"sha256\":\"" + sha + "\",\"maxBytes\":1024,\"issuedAtMs\":1000,\"expiresAtMs\":181000,\"headers\":{\"if-none-match\":\"*\",\"x-sf-sha256\":\"" + sha + "\"}}"
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: resp.to_bytes() })
+    },
+    pace=Some(S3Pace::{
+      wait_prior: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      reserve: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+        pace_bytes = pace_bytes + n
+        Ok(PaceTicket::none())
+      },
+      wait_ticket: fn(_t : PaceTicket, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      rate: fn() -> Double { 1000000.0 },
+      now_ms: fn() -> Double { 0.0 },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { true },
+    }),
+    send_batch=Some(fn(reqs) {
+      batch_calls += 1
+      batch_len = reqs.length()
+      let ok0 : Map[String, String] = Map::new()
+      ok0.set("etag", "\"ba\"")
+      [
+        Ok(S3HttpResponse::{ status: 200, headers: ok0, body: Bytes::new(0) }),
+        Err("reset"),
+      ]
+    }),
+  )
+  let res = client.put_immutable_batch([
+    ("pfx/ws/objects/a.enc", body_a),
+    ("pfx/ws/objects/b.enc", body_b),
+  ])
+  debug_assert(presign_calls == 2 && batch_calls == 1 && batch_len == 2, "presigned serially then batched")
+  debug_assert(pace_bytes == body_a.length() + body_b.length(), "pace reserved once per object")
+  debug_assert(match res[0] { Ok(w) => w.etag == Some("\"ba\"") && w.sha256 == sha_a; _ => false }, "idx 0 ok")
+  debug_assert(res[1] is Err(S3ErrorKind::Offline), "idx 1 offline without blind retry")
+}
+
+test "S3Client::put_tracked_batch overlaps send with real Pace ticket wait and stops retries/fallback on partial cancel" {
+  let target = sbp_target()
+  let real_pace = Pace::new()
+  let clock : Array[Double] = [1000.0]
+  let events : Array[String] = []
+  let wait_ms_seen : Array[Double] = []
+  let mut reserved_bytes = 0
+  let mut total_slept_ms = 0.0
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { clock[0].to_int64() },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      events.push("serial_send")
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(S3Pace::{
+      wait_prior: fn(ceiling : Double, at : Double, rtts : Array[RttSample]) -> Double {
+        events.push("wait_prior")
+        real_pace.wait_prior_ms(ceiling, at, rtts)
+      },
+      reserve: fn(n : Int, ceiling : Double, at : Double, rtts : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+        events.push("reserve")
+        reserved_bytes = reserved_bytes + n
+        Ok(real_pace.reserve(n, ceiling, at, rtts))
+      },
+      wait_ticket: fn(t : PaceTicket, ceiling : Double, at : Double, rtts : Array[RttSample]) -> Double {
+        events.push("wait_ticket")
+        let ms = real_pace.wait_ticket_ms(t, ceiling, at, rtts)
+        wait_ms_seen.push(ms)
+        ms
+      },
+      rate: fn() -> Double { 100.0 },
+      now_ms: fn() -> Double { clock[0] },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(ms : Double) -> Bool {
+        total_slept_ms = total_slept_ms + ms
+        clock[0] = clock[0] + ms
+        true
+      },
+    }),
+    send_batch=Some(fn(_reqs) {
+      events.push("batch_send")
+      // Simulate 1000ms network transfer so post-send wait_ticket only sleeps remaining delta.
+      clock[0] = clock[0] + 1000.0
+      let ok0 : Map[String, String] = Map::new()
+      ok0.set("etag", "\"e0\"")
+      let ok1 : Map[String, String] = Map::new()
+      ok1.set("etag", "\"e1\"")
+      [
+        Ok(S3HttpResponse::{ status: 200, headers: ok0, body: Bytes::new(0) }),
+        Ok(S3HttpResponse::{ status: 200, headers: ok1, body: Bytes::new(0) }),
+      ]
+    }),
+  )
+  let big_a = Bytes::new(200)
+  let big_b = Bytes::new(200)
+  let res = client.put_tracked_batch([("p/a", big_a), ("p/b", big_b)])
+  debug_assert(res[0].is_ok() && res[1].is_ok(), "both succeeded")
+  // Verify exact atomic order: wait_prior -> single reserve -> batch_send -> wait_ticket... (overlap!)
+  debug_assert(reserved_bytes == 400, "atomic single reserve for 400 bytes, got " + reserved_bytes.to_string())
+  debug_assert(events.length() >= 4, "expected >= 4 pace/send events, got " + events.join(","))
+  debug_assert(events[0] == "wait_prior" && events[1] == "reserve" &&
+    events[2] == "batch_send" && events[3] == "wait_ticket",
+    "batch_send must happen after single reserve and before wait_ticket: " + events.join(","))
+  for i in 3..<events.length() {
+    debug_assert(events[i] == "wait_ticket", "only wait_ticket after batch_send, got " + events.join(","))
+  }
+  // At 100 B/s with 250ms burst (25 B), 400 B full wait is 3750ms; after 1000ms in-flight send, remaining is 2750ms.
+  debug_assert(wait_ms_seen.length() >= 1 && wait_ms_seen[0] > 2749.0 && wait_ms_seen[0] < 2751.0,
+    "expected post-send wait ~2750ms (3750-1000), got " + wait_ms_seen[0].to_string())
+  debug_assert(total_slept_ms > 2749.0 && total_slept_ms < 2751.0,
+    "total slept ms must match remaining delta ~2750ms, got " + total_slept_ms.to_string())
+
+  // Partial cancel in batch must keep Ok(200), block retry on 503, and block fallback PUTs.
+  let mut serial_calls = 0
+  let cancel_client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      serial_calls += 1
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    send_batch=Some(fn(_reqs) {
+      let ok0 : Map[String, String] = Map::new()
+      ok0.set("etag", "\"kept\"")
+      [
+        Ok(S3HttpResponse::{ status: 200, headers: ok0, body: Bytes::new(0) }),
+        Err("S3 request cancelled"),
+        Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) }),
+      ]
+    }),
+  )
+  let part = cancel_client.put_tracked_batch([
+    ("p/ok", "1".to_bytes()),
+    ("p/cancel", "2".to_bytes()),
+    ("p/retryable", "3".to_bytes()),
+    ("p/empty-fallback", Bytes::new(0)),
+  ])
+  debug_assert(serial_calls == 0, "no serial retry or fallback PUT after batch cancellation, got " + serial_calls.to_string())
+  debug_assert(match part[0] { Ok(w) => w.etag == Some("\"kept\""); _ => false }, "already-200 item kept")
+  debug_assert(part[1] is Err(S3ErrorKind::Cancelled), "cancelled item stays Cancelled")
+  debug_assert(part[2] is Err(S3ErrorKind::Cancelled), "retryable item becomes Cancelled instead of retrying")
+  debug_assert(part[3] is Err(S3ErrorKind::Cancelled), "fallback item cancelled instead of dispatching")
+}
+
+test "BrokerClient::put_immutable_batch rechecks expiry before send, overlaps Pace, and maps 403 with ambiguous etag to Auth" {
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let cfg = match BrokerConfig::new("http://127.0.0.1:9000", "dom.example", "pfx", "tok", key_hex) {
+    Ok(c) => c
+    Err(e) => panic("bad broker cfg: " + e)
+  }
+  let clock : Array[Int64] = [1000L]
+  let mut presign_n = 0
+  let sent_urls : Array[String] = []
+  let body_a = "alpha-exp".to_bytes()
+  let body_b = "beta-live".to_bytes()
+  let sha_a = host_shim::sha256_hex(body_a)
+  let sha_b = host_shim::sha256_hex(body_b)
+  let events : Array[String] = []
+  let real_pace = Pace::new()
+  let client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { clock[0] },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      debug_assert(m == "POST" && u.ends_with("/v1/replica/presign-put"), "serial presign only")
+      presign_n += 1
+      if presign_n == 1 {
+        let key = "pfx/ws/objects/a.enc"
+        let resp = "{\"url\":\"http://127.0.0.1:9000/" + key + "?sig=1\",\"method\":\"PUT\",\"key\":\"" + key + "\",\"sha256\":\"" + sha_a + "\",\"maxBytes\":1024,\"issuedAtMs\":1000,\"expiresAtMs\":61000,\"headers\":{\"if-none-match\":\"*\",\"x-sf-sha256\":\"" + sha_a + "\"}}"
+        Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: resp.to_bytes() })
+      } else {
+        // Advance clock past grant 1's valid 60s expiry before batch dispatch.
+        clock[0] = 61500L
+        let key = "pfx/ws/objects/b.enc"
+        let resp = "{\"url\":\"http://127.0.0.1:9000/" + key + "?sig=2\",\"method\":\"PUT\",\"key\":\"" + key + "\",\"sha256\":\"" + sha_b + "\",\"maxBytes\":1024,\"issuedAtMs\":61500,\"expiresAtMs\":241500,\"headers\":{\"if-none-match\":\"*\",\"x-sf-sha256\":\"" + sha_b + "\"}}"
+        Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: resp.to_bytes() })
+      }
+    },
+    pace=Some(S3Pace::{
+      wait_prior: fn(ceiling : Double, at : Double, rtts : Array[RttSample]) -> Double {
+        events.push("wait_prior")
+        real_pace.wait_prior_ms(ceiling, at, rtts)
+      },
+      reserve: fn(n : Int, ceiling : Double, at : Double, rtts : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+        events.push("reserve")
+        Ok(real_pace.reserve(n, ceiling, at, rtts))
+      },
+      wait_ticket: fn(t : PaceTicket, ceiling : Double, at : Double, rtts : Array[RttSample]) -> Double {
+        events.push("wait_ticket")
+        real_pace.wait_ticket_ms(t, ceiling, at, rtts)
+      },
+      rate: fn() -> Double { 100.0 },
+      now_ms: fn() -> Double { clock[0].to_double() },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(ms : Double) -> Bool {
+        clock[0] = clock[0] + ms.to_int64()
+        true
+      },
+    }),
+    send_batch=Some(fn(reqs) {
+      events.push("batch_send")
+      for r in reqs { sent_urls.push(r.1) }
+      // Return 403 carrying an ambiguous ETag that would fail `check_version_headers` on 2xx.
+      let err_hdrs : Map[String, String] = Map::new()
+      err_hdrs.set("etag", "\"a\", \"b\"")
+      [Ok(S3HttpResponse::{ status: 403, headers: err_hdrs, body: Bytes::new(0) })]
+    }),
+  )
+  let res = client.put_immutable_batch([
+    ("pfx/ws/objects/a.enc", body_a),
+    ("pfx/ws/objects/b.enc", body_b),
+  ])
+  debug_assert(sent_urls.length() == 1 && sent_urls[0].contains("/b.enc"), "expired grant a.enc must not be sent")
+  debug_assert(res[0] is Err(S3ErrorKind::Auth), "expired grant returns Auth")
+  debug_assert(res[1] is Err(S3ErrorKind::Auth), "403 with ambiguous etag returns Auth, not ProtocolError")
+  debug_assert(events.length() >= 4 && events[0] == "wait_prior" && events[1] == "reserve" &&
+    events[2] == "batch_send" && events[3] == "wait_ticket",
+    "broker batch order must overlap send with wait_ticket: " + events.join(","))
+  for i in 3..<events.length() {
+    debug_assert(events[i] == "wait_ticket", "only wait_ticket after broker batch_send, got " + events.join(","))
+  }
+}
+
+test "put_tracked_batch and put_immutable_batch charge zero pace when cancelled during reserve" {
+  let target = sbp_target()
+  let s3_pace = Pace::new()
+  let mut s3_sent = 0
+  let s3_client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      s3_sent += 1
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(S3Pace::{
+      wait_prior: fn(c : Double, at : Double, r : Array[RttSample]) -> Double { s3_pace.wait_prior_ms(c, at, r) },
+      reserve: fn(_n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+        Err(S3ErrorKind::Cancelled)
+      },
+      wait_ticket: fn(t : PaceTicket, c : Double, at : Double, r : Array[RttSample]) -> Double { s3_pace.wait_ticket_ms(t, c, at, r) },
+      rate: fn() -> Double { 100.0 },
+      now_ms: fn() -> Double { 1000.0 },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { true },
+    }),
+    send_batch=Some(fn(_reqs) {
+      s3_sent += 1
+      []
+    }),
+  )
+  let s3_res = s3_client.put_tracked_batch([("p/a", Bytes::new(200)), ("p/b", Bytes::new(200))])
+  debug_assert(s3_sent == 0, "cancelled reserve must send 0 S3 PUTs")
+  debug_assert(s3_res[0] is Err(S3ErrorKind::Cancelled) && s3_res[1] is Err(S3ErrorKind::Cancelled), "both S3 cancelled")
+  debug_assert(s3_pace.wait_prior_ms(100.0, 1000.0, []) == 0.0, "S3 cancelled reserve must leak 0 pace debt")
+
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let cfg = match BrokerConfig::new("http://127.0.0.1:9000", "dom.example", "pfx", "tok", key_hex) {
+    Ok(c) => c
+    Err(e) => panic("bad broker cfg: " + e)
+  }
+  let br_pace = Pace::new()
+  let mut br_sent = 0
+  let mut br_presign = 0
+  let ba = "broker-a".to_bytes()
+  let bb = "broker-b".to_bytes()
+  let sa = host_shim::sha256_hex(ba)
+  let sb = host_shim::sha256_hex(bb)
+  let br_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      br_presign += 1
+      let key = if br_presign == 1 { "pfx/ws/objects/a.enc" } else { "pfx/ws/objects/b.enc" }
+      let sha = if br_presign == 1 { sa } else { sb }
+      let resp = "{\"url\":\"http://127.0.0.1:9000/" + key + "?sig=1\",\"method\":\"PUT\",\"key\":\"" + key + "\",\"sha256\":\"" + sha + "\",\"maxBytes\":1024,\"issuedAtMs\":1000,\"expiresAtMs\":181000,\"headers\":{\"if-none-match\":\"*\",\"x-sf-sha256\":\"" + sha + "\"}}"
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: resp.to_bytes() })
+    },
+    pace=Some(S3Pace::{
+      wait_prior: fn(c : Double, at : Double, r : Array[RttSample]) -> Double { br_pace.wait_prior_ms(c, at, r) },
+      reserve: fn(_n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+        Err(S3ErrorKind::Cancelled)
+      },
+      wait_ticket: fn(t : PaceTicket, c : Double, at : Double, r : Array[RttSample]) -> Double { br_pace.wait_ticket_ms(t, c, at, r) },
+      rate: fn() -> Double { 100.0 },
+      now_ms: fn() -> Double { 1000.0 },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { true },
+    }),
+    send_batch=Some(fn(_reqs) {
+      br_sent += 1
+      []
+    }),
+  )
+  let br_res = br_client.put_immutable_batch([("pfx/ws/objects/a.enc", ba), ("pfx/ws/objects/b.enc", bb)])
+  debug_assert(br_sent == 0, "cancelled reserve must send 0 Broker PUTs")
+  debug_assert(br_res[0] is Err(S3ErrorKind::Cancelled) && br_res[1] is Err(S3ErrorKind::Cancelled), "both Broker cancelled")
+  debug_assert(br_pace.wait_prior_ms(100.0, 1000.0, []) == 0.0, "Broker cancelled reserve must leak 0 pace debt")
+}
+
+test "S3Client::put_tracked_batch propagates Cancelled from retry_put_after_first to sibling retries and fallback" {
+  let target = sbp_target()
+  let serial_urls : Array[String] = []
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      serial_urls.push(u)
+      Err("S3 request cancelled")
+    },
+    retry_sleep=Some(fn(_ms : Int) -> Bool { true }),
+    send_batch=Some(fn(_reqs) {
+      let ok0 : Map[String, String] = Map::new()
+      ok0.set("etag", "\"kept\"")
+      [
+        Ok(S3HttpResponse::{ status: 200, headers: ok0, body: Bytes::new(0) }),
+        Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) }),
+        Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) }),
+      ]
+    }),
+  )
+  let res = client.put_tracked_batch([
+    ("p/ok", "1".to_bytes()),
+    ("p/retry-cancel", "2".to_bytes()),
+    ("p/retry-skip", "3".to_bytes()),
+    ("p/empty-fallback", Bytes::new(0)),
+  ])
+  debug_assert(serial_urls.length() == 1 && serial_urls[0].ends_with("/p/retry-cancel"),
+    "only first retryable item should call serial retry before cancel propagated, got " + serial_urls.length().to_string())
+  debug_assert(match res[0] { Ok(w) => w.etag == Some("\"kept\""); _ => false }, "already-200 item kept")
+  debug_assert(res[1] is Err(S3ErrorKind::Cancelled), "cancelled retry returns Cancelled")
+  debug_assert(res[2] is Err(S3ErrorKind::Cancelled), "subsequent 503 sibling returns Cancelled without retrying")
+  debug_assert(res[3] is Err(S3ErrorKind::Cancelled), "fallback item returns Cancelled without sending")
+}

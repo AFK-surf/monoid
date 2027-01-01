@@ -277,5 +277,6 @@ fn station_transport_for(
   said=ctrl.said,
   lang=fn() -> String { sess.core.lang },
   // (the Hub serving it again: its stream waiting to be tried again tries now)
-  serves_again=Some(fn() -> Unit { sess.core.hub_serves_again(address) }))
+  serves_again=Some(fn() -> Unit { sess.core.hub_serves_again(address) }),
+  station_focused=fn() -> Bool { sess.core.focus_shows_station(address) })
 }

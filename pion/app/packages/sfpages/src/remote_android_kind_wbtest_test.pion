@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "sfbase"
 
@@ -51,7 +52,7 @@ test "remote sidebar labels android: screens as Android device, not iOS Simulato
   if a.under != android_word || a.under == sim_word {
     panic("titled android under mismatch: \{a.under}")
   }
-  if a.icon != "phone" {
+  if a.icon != "color:smartphone-android" {
     panic("titled android icon mismatch: \{a.icon}")
   }
   let b = rows[1]
@@ -68,7 +69,107 @@ test "remote sidebar labels android: screens as Android device, not iOS Simulato
   if c.under != sim_word {
     panic("ios simulator under mismatch: \{c.under}")
   }
-  if c.icon != "phone" {
+  if c.icon != "color:smartphone-island" {
     panic("ios simulator icon mismatch: \{c.icon}")
+  }
+}
+
+///|
+test "ritem_icon maps terminal, browser:, android:, simulator:, sim:, phone:, adb:, and desktop" {
+  let item = fn(kind : String, screen : String) -> core_bus::TypedRemoteItem {
+    core_bus::TypedRemoteItem::{
+      realm: "team",
+      id: "i",
+      rank: "a",
+      folder: "f",
+      title: "",
+      station_name: "",
+      kind: kind,
+      station: "ws1/st1",
+      screen: screen,
+      cwd: "",
+    }
+  }
+  let cases : Array[(String, core_bus::TypedRemoteItem, String)] = [
+    ("terminal", item("terminal", ""), "terminal"),
+    ("browser", item("screen", "browser:T1"), "color:chrome"),
+    ("android", item("screen", "android:emulator-5554"), "color:smartphone-android"),
+    ("simulator", item("screen", "simulator:UDID-1"), "color:smartphone-island"),
+    ("sim fixture", item("screen", "sim:A1"), "color:smartphone-island"),
+    ("phone prefix", item("screen", "phone:1"), "color:smartphone-island"),
+    ("adb prefix", item("screen", "adb:1"), "color:smartphone-android"),
+    ("duo", item("screen", "duo:1"), "color:foldable-phone"),
+    ("desktop", item("screen", "desktop"), "color:monitor"),
+  ]
+  for c in cases {
+    let got = ritem_icon(c.1)
+    if got != c.2 {
+      panic("ritem_icon(\{c.0}): got \{got}, want \{c.2}")
+    }
+  }
+}
+
+///|
+test "remote_screen_title prioritizes explicit and live titles, then localized kind fallback" {
+  sf::presenters_reset()
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let browser_word = sf::t("core-views.screen.kind.browser")
+  let android_word = sf::t("core-views.screen.kind.android")
+  let sim_word = sf::t("core-views.screen.kind.simulator")
+  if browser_word == "core-views.screen.kind.browser" ||
+  android_word == "core-views.screen.kind.android" ||
+  sim_word == "core-views.screen.kind.simulator" {
+    panic("screen kind words missing from app word table")
+  }
+  let screen = fn(id : String, title : String) -> sfbase::Page {
+    sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: id, title: title, until_gone: false })
+  }
+  if remote_screen_title(screen("android:emulator-5554", "Pixel 8"), "Live Pixel") != "Pixel 8" {
+    panic("explicit title must win over live_title")
+  }
+  if remote_screen_title(screen("android:emulator-5554", ""), "Live Pixel") != "Live Pixel" {
+    panic("live_title must win over fallback")
+  }
+  let untitled_cases : Array[(String, String)] = [
+    ("browser:BC401234", browser_word),
+    ("android:emulator-5554", android_word),
+    ("simulator:UDID-1", sim_word),
+    ("sim:A1", sim_word),
+    ("desktop", "desktop"),
+  ]
+  for c in untitled_cases {
+    let got = remote_screen_title(screen(c.0, ""), "")
+    if got != c.1 {
+      panic("remote_screen_title(\{c.0}): got \{got}, want \{c.1}")
+    }
+  }
+}
+
+///|
+test "reopened raw-ID bookmark lets live_title win over fallback" {
+  sf::presenters_reset()
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let item = core_bus::TypedRemoteItem::{
+    realm: "team",
+    id: "i",
+    rank: "a",
+    folder: "f",
+    title: "android:emulator-5554",
+    station_name: "Willow",
+    kind: "screen",
+    station: "st1",
+    screen: "android:emulator-5554",
+    cwd: "",
+  }
+  let page = sfbase::remote_item_page("ws1", item)
+  let live = remote_screen_title(page, "Pixel 9")
+  if live != "Pixel 9" {
+    panic("expected live_title Pixel 9, got \{live}")
+  }
+  let fallback = remote_screen_title(page, "")
+  if fallback != sf::t("core-views.screen.kind.android") {
+    panic("expected android fallback, got \{fallback}")
   }
 }

@@ -442,7 +442,7 @@ test "profile item covering: metadata preserves slots and only changed profiles 
     pic_must(pic_ran(sh, start, "JOIN station_profile sp ON sp.address=j.value->>0") == batches, "source reads")
     pic_must(pic_ran(sh, start, "INSERT INTO profile_item") == batches, "item writes")
     pic_must(pic_ran(sh, start, "INSERT INTO profile_row") == 1, "one station row")
-    let query = if rev == 3 { ITEMS_MADE_COLD_SQL } else { ITEMS_MADE_HELD_SQL }
+    let query = items_made_sql(rev != 3, !db.indexes_later.contains(store::STATION_MADE_NAME))
     pic_must(pic_ran(sh, start, query) == 1, "slot lookup")
     pic_must(pic_int(db, "SELECT count(*) FROM profile_item") == 40, "all slots kept")
     pic_must(read.get("ws/a") == pic_read_all(db, None, false).get("ws/a"), "same rows as uncached")

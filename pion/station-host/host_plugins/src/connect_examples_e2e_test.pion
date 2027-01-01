@@ -97,7 +97,7 @@ test "connect e2e (discord): resident WS, zero KV heartbeat, MESSAGE_CREATE, POS
     wire.wire(secret=fn(k, h) { sec(E2E_DISCORD_ID, k, h) }),
     env,
     fn(_msg) { () },
-    on_event=Some(fn(ev) { events.push(ev) }),
+    on_event=Some(fn(ev) { events.push(ev); Ok(()) }),
   )
 
   match d.start() {
@@ -169,8 +169,7 @@ test "connect e2e (discord): resident WS, zero KV heartbeat, MESSAGE_CREATE, POS
   match vtools.connect_verify(WS, reg::SafeModePolicy::Open, E2E_DISCORD_ID, proto::obj([]), "en", env) {
     Ok(j) => {
       ck(proto::jbool(j, "ok") == Some(true), "discord verify ok: " + proto::json_text(j))
-      let acct = proto::jget(j, "account").unwrap_or(proto::Json::Null)
-      ck(proto::jstr_or(acct, "id", "") == "111000111" && proto::jstr_or(acct, "name", "") == "monoid-bot", "discord verify account exact")
+      ck(proto::jstr_or(j, "botId", "") == "111000111" && proto::jstr_or(j, "botName", "") == "monoid-bot" && proto::jstr_or(j, "fingerprint", "") == "discord:111000111", "discord verify canonical fields exact")
       ck(!proto::json_echoes_secret([E2E_DISCORD_TOK], j), "secret leaked into verify output")
     }
     Err(e) => panic("discord connect_verify failed: " + e)
@@ -247,8 +246,7 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
   match vtools.connect_verify(WS, reg::SafeModePolicy::Open, E2E_TG_ID, proto::obj([]), "en", env) {
     Ok(j) => {
       ck(proto::jbool(j, "ok") == Some(true), "telegram verify ok: " + proto::json_text(j))
-      let acct = proto::jget(j, "account").unwrap_or(proto::Json::Null)
-      ck(proto::jstr_or(acct, "id", "") == "4200" && proto::jstr_or(acct, "name", "") == "@monoid_tg_bot", "telegram verify account exact")
+      ck(proto::jstr_or(j, "botId", "") == "4200" && proto::jstr_or(j, "botName", "") == "@monoid_tg_bot" && proto::jstr_or(j, "fingerprint", "") == "telegram:4200", "telegram verify canonical fields exact")
       ck(!proto::json_echoes_secret([E2E_TG_TOK], j), "secret leaked into telegram verify output")
     }
     Err(e) => panic("telegram connect_verify failed: " + e)
@@ -323,6 +321,7 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
           got_events.with_lock(fn(xs) {
             xs.push((ev.event_type, ev.author, proto::json_text(ev.payload)))
           })
+          Ok(())
         }),
         media=Some(disk_media_hooks(data_s)),
         async_transport=Some(async_ch),
@@ -337,7 +336,7 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
     ck(poll_req.url == "https://api.telegram.org/bot" + E2E_TG_TOK + "/getUpdates" && poll_req.is_url_path_secret && poll_req.timeout_ms == 60000L, "non-blocking getUpdates request shape")
 
     // Deliver update 100 (message with inbound photo attachment) + update 101 (callback_query).
-    let updates = "{\"ok\":true,\"result\":[{\"update_id\":100,\"message\":{\"message_id\":10,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"hello tg\",\"photo\":[{\"file_id\":\"F1\",\"file_unique_id\":\"U1\",\"width\":10,\"height\":10,\"file_size\":21}]}},{\"update_id\":101,\"callback_query\":{\"id\":\"cb-1\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"message\":{\"message_id\":55,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"}},\"data\":\"sf:0\"}}]}"
+    let updates = "{\"ok\":true,\"result\":[{\"update_id\":100,\"message\":{\"message_id\":10,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"hello tg\",\"photo\":[{\"file_id\":\"F1\",\"file_unique_id\":\"U1\",\"width\":10,\"height\":10,\"file_size\":21}]}},{\"update_id\":101,\"callback_query\":{\"id\":\"cb-1\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"message\":{\"message_id\":55,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}},\"data\":\"sf:0\"}}]}"
     finish_async_http_job(job0, [proto::AsyncResult::HttpResponse(poll_req.id, 200, [], updates)], [].to_imm())
 
     // Next long-poll carries persisted offset = 102!

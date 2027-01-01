@@ -45,13 +45,40 @@ fn handoff_outgoing(owner : TurnOwner) -> (Array[base_codec::Json], Bool) {
 /// owed back, `handoff_owed_back`). That is told on the sessions actor alone, where a move commits: what another thread read of it may
 /// be from before. (A platform's is asked about however far it came: its threads may have gone without a word of this station, to a
 /// new keeper of theirs that heard from the other one what is staged there. One that was called off, but for its record, is off.)
-fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json) -> Result[Option[base_codec::Json], String] {
+/// True when `key` truly returned to this station via a newer inbound handoff from `rec`'s target
+/// (or a chain passing through it), including when SQLite already promoted `coming:<ws> -> <ws>` before
+/// `in-*.json` was rewritten to `active`.
+fn handoff_returned_here_after(db : sql_db::Db, data : String, key : String, rec : base_codec::Json) -> Result[Bool, String] {
+  let in_rec = match handoff_record(handoff_in_path(data, key))? { Some(m) => m; None => return Ok(false) }
+  let st = field(in_rec, "state")
+  let committed_here = st == "active" || (st == "prepared" && handoff_is_preserved_connect(in_rec) && handoff_ws_of(db, key)? == Some(field(in_rec, "workspace")))
+  if !committed_here { return Ok(false) }
+  let in_id = field(in_rec, "handoffId")
+  if in_id == "" || in_id == field(rec, "handoffId") { return Ok(false) }
+  let rec_at = { let a = handoff_json_i64(rec, "startedAt", 0L); if a > 0L { a } else { handoff_json_i64(rec, "at", 0L) } }
+  if handoff_json_i64(in_rec, "receivedAt", 0L) < rec_at { return Ok(false) }
+  let to = field(rec, "to")
+  if to == "" { return Ok(false) }
+  if field(prop(in_rec, "origin"), "station") == to { return Ok(true) }
+  for hop in values(prop(in_rec, "chain")) {
+    if field(hop, "station") == to { return Ok(true) }
+  }
+  Ok(false)
+}
+
+fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json, remoting~ : Option[Remoting] = None, home_ws~ : String = "") -> Result[Option[base_codec::Json], String] {
   let (key, to, handoff_id) = (field(rec, "session"), field(rec, "to"), field(rec, "handoffId"))
   if field(rec, "kind") != "chat" {
     if handoff_is_abandoned(owner.data, handoff_id)? { return Ok(None) }
-    // (it only goes forward, and its session was not let go of here yet)
-    let here = field(rec, "state") == "activating" && match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false }
-    return Ok(Some(if here { handoff_threads_go(db, owner, rec, owner.wall_ms_opt(None))? } else { rec }))
+    // (it only goes forward, and its session was not let go of here yet; a preserved session that already bounced back here is over)
+    if field(rec, "state") == "activating" && prop(rec, "preserveSession") is Bool(true) && handoff_returned_here_after(db, owner.data, key, rec)? {
+      handoff_connect_restore_returned_owed(db, owner, key, rec, owner.wall_ms_opt(None))?
+      return Ok(None)
+    }
+    let missing_wms = prop(rec, "preserveSession") is Bool(true) && !(base_codec::json_get(rec, "deltaWatermarks") is Some(Arr(_)))
+    let missing_ho = prop(rec, "preserveSession") is Bool(true) && to != "" && !handoff_connect_has_handed_over(db, key, to, handoff_id)?
+    let here = field(rec, "state") == "activating" && (missing_wms || missing_ho || match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false })
+    return Ok(Some(if here { handoff_threads_go(db, owner, rec, owner.wall_ms_opt(None), remoting~, home_ws~)? } else { rec }))
   }
   if !handoff_went(db, key, to, handoff_id)? {
     if handoff_owed_back(owner, rec) { return Ok(Some(with_key(rec, "state", base_codec::json_str("over")))) }
@@ -71,7 +98,7 @@ fn handoff_release(owner : TurnOwner, key : String, kept~ : Bool = false) -> Uni
 
 /// Takes up the moves on their way from here that no job is at: the session of each is held till it is settled, and one that
 /// did not go is called off at once. False: not all of them could be told, they are looked at again.
-fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner) -> (Array[String], Bool) {
+fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner, remoting~ : Option[Remoting] = None, home_ws~ : String = "") -> (Array[String], Bool) {
   let (records, read) = handoff_outgoing(owner)
   let moves : Array[String] = []
   let mut whole = read
@@ -79,7 +106,7 @@ fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner) -> (Array[String
     let key = field(rec, "session")
     if key == "" { moves.push(base_codec::json_stringify(rec)); continue }
     if owner.failover.handoff_active_jobs.contains(key) { continue }
-    match handoff_move_of(db, owner, rec) {
+    match handoff_move_of(db, owner, rec, remoting~, home_ws~) {
       Ok(None) => { handoff_release(owner, key); continue }
       Ok(Some(one)) => {
         moves.push(base_codec::json_stringify(one))
@@ -106,9 +133,9 @@ fn handoff_schedule_recover_backoff(owner : TurnOwner, now_mono : Int64) -> Unit
 
 /// Has the moves on their way from here settled (`handoff_take_up_outgoing`), by one job at a time. `here`: this station, ""
 /// while it does not know its own name yet.
-fn maybe_submit_handoff_recover(db : sql_db::Db, owner : TurnOwner, here : String, now_mono : Int64) -> Unit {
+fn maybe_submit_handoff_recover(db : sql_db::Db, owner : TurnOwner, here : String, now_mono : Int64, remoting~ : Option[Remoting] = None, home_ws~ : String = "") -> Unit {
   if owner.failover.handoff_recover_running { return }
-  let (moves, whole) = handoff_take_up_outgoing(db, owner)
+  let (moves, whole) = handoff_take_up_outgoing(db, owner, remoting~, home_ws~)
   owner.failover.handoff_recover_next_mono = 0L
   let asked = here != "" && moves.length() > 0 && match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
     (Some(pool), Some(plane)) => pool.submit(Job::HandoffWork(HandoffPoolJob::Recover(HandoffRecoverJob::{
@@ -158,6 +185,7 @@ fn handoff_recover_threads(
   rec : base_codec::Json,
   routes : HandoffRoutes,
   ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
+  data~ : String = "",
 ) -> HandoffFound {
   let to = field(rec, "to")
   let threads = values(prop(rec, "threads"))
@@ -175,7 +203,9 @@ fn handoff_recover_threads(
       }
     }
   }
-  let tell = fn(station : String) -> Result[Unit, String] { handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }) }
+  let tell = fn(station : String) -> Result[Unit, String] {
+    handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }, data~, to_station=station)
+  }
   let nobody = "unknown handoff session"
   // (the target is asked first: it may have taken it, though its answer did not come)
   let not_there = match tell(to) {
@@ -183,6 +213,7 @@ fn handoff_recover_threads(
     // (the latter from a station from before)
     Err(e) => e.contains(nobody) || e.contains("handoff metadata mismatch")
   }
+  let preserve = prop(rec, "preserveSession") is Bool(true)
   let told : Array[String] = []
   for th in threads {
     let whose = fn() -> Result[String, String] { (routes.read)(field(th, "channel"), field(th, "threadTs")) }
@@ -190,8 +221,9 @@ fn handoff_recover_threads(
     if told.contains(at) { continue }
     match (if at == here { Ok(()) } else if at == "" || at == to && !not_there { Err(nobody) } else { tell(at) }) {
       Ok(_) => ()
-      // (said while the thread was that station's, so it did not just go on from there)
-      Err(e) if not_there && e.contains(nobody) && whose() == Ok(at) => ()
+      // (said while the thread was that station's, so it did not just go on from there;
+      // preserved-history moves must receive explicit confirmation from their live owner before completing)
+      Err(e) if !preserve && not_there && e.contains(nobody) && whose() == Ok(at) => ()
       Err(_) => return HandoffFound::Left
     }
     told.push(at)
@@ -205,6 +237,7 @@ fn handoff_recover_outgoing_core(
   moves : ImmArray[String],
   routes_of : (base_codec::Json) -> Result[HandoffRoutes, String],
   ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
+  data~ : String = "",
 ) -> HandoffsRecovered {
   let found = HandoffsRecovered::{ completed: [], aborted: [], went: [], back: [], remaining: 0 }
   for one in moves {
@@ -221,7 +254,7 @@ fn handoff_recover_outgoing_core(
       // (only what says that it has the chat ends this: what it may have lost stays here till then)
       if ask_fn(ws, to, handoff_chat_activate_request(ws, name.1, name.0, rec)).is_ok() { HandoffFound::Completed } else { HandoffFound::Left }
     } else {
-      match routes_of(rec) { Ok(routes) => handoff_recover_threads(here, rec, routes, ask_fn); Err(_) => HandoffFound::Left }
+      match routes_of(rec) { Ok(routes) => handoff_recover_threads(here, rec, routes, ask_fn, data~); Err(_) => HandoffFound::Left }
     }
     match stands {
       Completed => found.completed.push(name)
@@ -249,6 +282,7 @@ fn run_handoff_recover_job(job : HandoffRecoverJob) -> Unit {
       let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), to_id, req, None)
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
+    data=job.data,
   )
   if job.box.send(Request::CrossStationHandoffRecovered(ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), ImmArray::from_array(found.went), ImmArray::from_array(found.back), found.remaining)) { wake() }
 }
@@ -300,19 +334,31 @@ fn handle_cross_station_handoff_recovered(
     let hops = values(prop(rec, "chain"))
     if hops.length() > 0 { field(hops[hops.length() - 1], "station") } else { "" }
   }
+  let wake_keys : Array[String] = []
   settle(completed, fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
+    let returned = field(rec, "kind") != "chat" && prop(rec, "preserveSession") is Bool(true) && handoff_returned_here_after(db, owner.data, sk, rec)?
+    if returned { handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?; wake_keys.push(sk) }
+    if !returned && field(rec, "kind") != "chat" && prop(rec, "preserveSession") is Bool(true) && !handoff_connect_has_handed_over(db, sk, field(rec, "to"), field(rec, "handoffId"))? {
+      let _ = handoff_threads_go(db, owner, rec, now_ms, w_opt=Some(w), remoting~, home_ws~)?
+    }
     let gone = field(rec, "kind") != "chat" || handoff_finalize_recovered_chat_in_actor(db, owner, remoting, field(rec, "workspace"), home_ws, sk, now_ms)?
     // (a chat here again keeps what it was lent here)
-    if gone { revoke(sk) }
+    if gone && !returned { revoke(sk) }
     handoff_release(owner, sk)
     Ok(())
   })
   for one in back {
     settle(ImmArray::from_array([(one.0, one.1)]), fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
+      if prop(rec, "preserveSession") is Bool(true) && handoff_returned_here_after(db, owner.data, sk, rec)? {
+        handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?
+        wake_keys.push(sk)
+        handoff_release(owner, sk)
+        return Ok(())
+      }
       match handoff_handle_activate(db, owner, owner.data, from(rec), field(rec, "workspace"), handoff_threads_request(rec), now_ms) {
         Ok(_) => ()
-        // (nobody has it here either)
-        Err("unknown handoff session") if one.2 => ()
+        // (nobody has it here either; preserved-history moves retry until explicitly confirmed or bounced back)
+        Err("unknown handoff session") if one.2 && !(prop(rec, "preserveSession") is Bool(true)) => ()
         Err(e) => return Err(e)
       }
       revoke(sk)
@@ -321,20 +367,29 @@ fn handle_cross_station_handoff_recovered(
     })
   }
   let goes = fn(rec : base_codec::Json) -> Result[Unit, String] {
-    let _ = handoff_threads_go(db, owner, rec, now_ms, w_opt=Some(w))?
+    let _ = handoff_threads_go(db, owner, rec, now_ms, w_opt=Some(w), remoting~, home_ws~)?
     // (its target is told at the next look)
     left = left + 1
     Ok(())
   }
   settle(went, fn(_ : String, rec : base_codec::Json) -> Result[Unit, String] { goes(rec) })
   for pair in aborted { if pair.0 == "" && !handoff_told(owner.data, pair.1) { left = left + 1 } }
-  let wake_keys : Array[String] = []
   settle(aborted, fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
     // (what its target had of a chat it let go of already)
     if field(rec, "kind") != "chat" {
       let (ws, there) = (field(rec, "workspace"), field(rec, "targetSession"))
-      // (its threads are here again from there, with the session that it is there or one after that)
-      if handoff_taker_of(db, owner.data, from(rec), ws, there, values(prop(rec, "threads")))?.is_some() { return goes(rec) }
+      // (its threads are here again from there, with the session that it is there or one after that; for a preserved-key
+      // session `there == sk`, never mistake our own live session for a target to retire — if it bounced back here, just release)
+      if there == sk {
+        if handoff_returned_here_after(db, owner.data, sk, rec)? {
+          handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?
+          wake_keys.push(sk)
+          handoff_release(owner, sk)
+          return Ok(())
+        }
+      } else if handoff_taker_of(db, owner.data, from(rec), ws, there, values(prop(rec, "threads")))?.is_some() {
+        return goes(rec)
+      }
       handoff_threads_call_off(owner, sk, ws, field(rec, "to"), field(rec, "handoffId"), now_ms)?
     }
     handoff_release(owner, sk)

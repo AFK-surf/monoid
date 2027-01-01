@@ -203,3 +203,188 @@ test "ensure_chat_marks_row caches on top-level commit without sql.inTransaction
   let _ = db.exec("ROLLBACK")
   db.close()
 }
+
+test "sql_has_without_rowid detects legacy DDL variants without false positives" {
+  let yes = [
+    "CREATE TABLE chat_marks_row (station TEXT, id TEXT, PRIMARY KEY (station, id)) WITHOUT ROWID",
+    "CREATE TABLE chat_marks_row (station TEXT, id TEXT, PRIMARY KEY (station, id)) without\n  rowid",
+    "CREATE TABLE chat_marks_row (a TEXT, PRIMARY KEY(a)) Without\tRowId;",
+  ]
+  for ddl in yes {
+    if !sql_has_without_rowid(ddl) { panic("expected true: " + ddl) }
+  }
+  let no = [
+    "CREATE TABLE chat_marks_row (station TEXT, id TEXT, last_active INTEGER, unread INTEGER, json TEXT, PRIMARY KEY (station, id))",
+    "CREATE TABLE t (without_rowid INT PRIMARY KEY)",
+    "CREATE TABLE t (xwithout rowid INT PRIMARY KEY)",
+    "",
+  ]
+  for ddl in no {
+    if sql_has_without_rowid(ddl) { panic("expected false: " + ddl) }
+  }
+  if sql_has_without_rowid(sql_create_chat_marks_row()) {
+    panic("new chat_marks_row DDL must not use WITHOUT ROWID")
+  }
+  if sql_has_without_rowid(sql_ensure_chat_marks_row()) {
+    panic("sql_ensure_chat_marks_row must not use WITHOUT ROWID")
+  }
+  if !sql_rebuild_chat_marks_row().contains("chat_marks_row") || sql_has_without_rowid(sql_rebuild_chat_marks_row()) {
+    panic("sql_rebuild_chat_marks_row must recreate rowid chat_marks_row")
+  }
+}
+
+test "chat_marks_slim_json strips unread nested payloads while preserving all marks semantics" {
+  let long_d = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789tail"
+  let raw = "{\"id\":\"c1\",\"opened\":[1,2,3],\"last\":{\"seq\":9,\"authorKind\":\"agent\",\"text\":\"huge last body\"}," +
+  "\"agents\":[{\"key\":\"a1\",\"process\":\"cold\",\"extra\":\"drop\",\"watch\":{\"names\":[\"CI\"],\"since\":1}," +
+  "\"lastTurn\":{\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_human\",\"need\":\"ok\",\"detail\":\"drop completed detail\"}}," +
+  "{\"key\":\"a2\",\"process\":\"cold\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth: 401\"}}]," +
+  "\"decision\":{\"seq\":5,\"card\":{\"type\":\"options\",\"title\":\"Approve\",\"context\":\"drop ctx\"," +
+  "\"options\":[{\"label\":\"Go\",\"detail\":\"" + long_d + "\",\"recommended\":true,\"extra\":\"drop\"},{\"label\":\"   \",\"detail\":\"blank\"}]}," +
+  "\"message\":{\"seq\":5,\"authorKind\":\"agent\",\"text\":\"drop because title exists\",\"createdAt\":12}}}"
+  let slim = chat_marks_slim_json(raw)
+  if slim.contains("huge last body") || slim.contains("drop ctx") || slim.contains("drop completed detail") || slim.contains("drop because title exists") || slim.contains("\"extra\"") || slim.contains("\"since\"") || slim.contains("\"blank\"") {
+    panic("slim leaked dropped nested field: " + slim)
+  }
+  if !slim.contains("auth: 401") || !slim.contains("\"title\":\"Approve\"") || !slim.contains("\"authorKind\":\"agent\"") {
+    panic("slim dropped required field: " + slim)
+  }
+  if slim.contains("6789tail") {
+    panic("slim did not trim long option detail: " + slim)
+  }
+  // When card has no title and holder has no text, keep first nonblank line (including trailing \r) and drop lines after \n.
+  let no_title = "{\"id\":\"c2\",\"decision\":{\"seq\":6,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"1\"},{\"label\":\"2\"},{\"label\":\"3\"},{\"label\":\"4\"},{\"label\":\"5\"}]}," +
+  "\"message\":{\"seq\":6,\"text\":\"\\n  first line\\r\\nsecond line drop me\"}}}"
+  let s2 = chat_marks_slim_json(no_title)
+  if !s2.contains("first line\\r") || s2.contains("second line drop me") || s2.contains("\"options\":") {
+    panic("no-title / >4 options slimming wrong: " + s2)
+  }
+  // 5 options with 1 blank label keeps the 4 valid options (matching quick_options).
+  let five_one_blank = "{\"id\":\"c2b\",\"decision\":{\"seq\":6,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"1\"},{\"label\":\" \"},{\"label\":\"2\"},{\"label\":\"3\"},{\"label\":\"4\"}]}}}"
+  let s2b = chat_marks_slim_json(five_one_blank)
+  if !s2b.contains("\"options\":") || !s2b.contains("\"label\":\"4\"") {
+    panic("5 options with 1 blank label should keep 4 valid options: " + s2b)
+  }
+  // Unicode whitespace line before content must stay uncut so decision_first_line skips it identically.
+  let uws = "{\"id\":\"c3\",\"decision\":{\"seq\":7,\"card\":{\"type\":\"options\"},\"message\":{\"seq\":7,\"text\":\"\\u00a0\\nreal question\\nmore\"}}}"
+  let s3 = chat_marks_slim_json(uws)
+  if !s3.contains("real question") {
+    panic("unicode whitespace line wrongly truncated: " + s3)
+  }
+  // Multiple-choice cards drop options array.
+  let mult = "{\"id\":\"c4\",\"decision\":{\"seq\":8,\"card\":{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"A\"}]}}}"
+  if chat_marks_slim_json(mult).contains("\"options\":") {
+    panic("multiple card kept options")
+  }
+  // System card markers used by `system_card_kind` remain intact.
+  let sys = "{\"id\":\"c5\",\"decision\":{\"seq\":9,\"card\":{\"type\":\"options\",\"mcpServer\":{\"name\":\"m\"},\"retire\":{\"kind\":\"start\"},\"move\":{\"to\":\"s2\"}}}}"
+  let s5 = chat_marks_slim_json(sys)
+  if !s5.contains("\"mcpServer\"") || !s5.contains("\"retire\"") || !s5.contains("\"move\"") {
+    panic("system card marker dropped: " + s5)
+  }
+  // Byte parity between chat_marks_slim_from_json and chat_marks_slim_json.
+  for tc in [raw, no_title, five_one_blank, uws, mult, sys] {
+    match base_codec::json_parse(tc) {
+      base_codec::JsonParseResult::Ok(j) => if chat_marks_slim_from_json(j) != chat_marks_slim_json(tc) {
+        panic("from_json mismatch for " + tc)
+      }
+      _ => panic("invalid fixture json")
+    }
+  }
+}
+
+/// Mirror of `views::quick_detail(detail.trim())` so `store` tests verify exact ellipsis parity without importing `views`.
+fn cms_quick_detail(raw : String) -> String {
+  let detail = raw.trim()
+  let bs = detail.to_bytes()
+  let mut total = 0
+  let mut k = 0
+  while k < bs.length() {
+    let b = bs[k].to_int()
+    let (step, u) = if b < 0x80 { (1, 1) } else if b < 0xE0 { (2, 1) } else if b < 0xF0 { (3, 1) } else { (4, 2) }
+    total += u
+    k += step
+  }
+  if total <= 60 { return detail }
+  let mut units = 0
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i].to_int()
+    let (step, u) = if b < 0x80 { (1, 1) } else if b < 0xE0 { (2, 1) } else if b < 0xF0 { (3, 1) } else { (4, 2) }
+    if units + u > 59 { break }
+    units += u
+    i += step
+  }
+  detail.slice(0, if i > bs.length() { bs.length() } else { i }) + "…"
+}
+
+fn cms_repeat(ch : String, n : Int) -> String {
+  let mut out = ""
+  for _ in 0..<n { out = out + ch }
+  out
+}
+
+test "chat_marks_slim preserves need.decider, legacy decision.options, and quick_detail ellipsis parity" {
+  // P0-1: need.decider must survive slimming (used by views `asked_of_row` for card.assignee).
+  let need_raw = "{\"id\":\"n1\",\"need\":{\"seq\":11,\"decider\":\"kai@example.com\",\"extra\":\"drop\",\"options\":[{\"label\":\"No\"}],\"message\":{\"seq\":11,\"text\":\"Please check\\nmore\"}}}"
+  let need_slim = chat_marks_slim_json(need_raw)
+  if !need_slim.contains("\"decider\":\"kai@example.com\"") || need_slim.contains("\"extra\"") || need_slim.contains("\"options\"") {
+    panic("need.decider slimming wrong: " + need_slim)
+  }
+
+  // P0-2: Legacy decision without nested card object (absent or null) keeps and slims top-level options.
+  let long_d = cms_repeat("a", 55) + "       x"
+  let legacy_raw = "{\"id\":\"d1\",\"decision\":{\"seq\":12,\"options\":[{\"label\":\"Go\",\"detail\":\"" + long_d + "\",\"extra\":\"drop\"},{\"label\":\"   \",\"detail\":\"skip\"}],\"message\":{\"seq\":12,\"text\":\"Pick one\\nsecond\"}}}"
+  let legacy_slim = chat_marks_slim_json(legacy_raw)
+  if !legacy_slim.contains("\"options\":[") || !legacy_slim.contains("\"label\":\"Go\"") || legacy_slim.contains("\"extra\"") || legacy_slim.contains("\"skip\"") || legacy_slim.contains("second") {
+    panic("legacy decision.options slimming wrong: " + legacy_slim)
+  }
+  let legacy_null_card = "{\"id\":\"d1b\",\"decision\":{\"seq\":12,\"card\":null,\"options\":[{\"label\":\"Ok\"},{\"label\":\"No\"}]}}"
+  let legacy_null_slim = chat_marks_slim_json(legacy_null_card)
+  if !legacy_null_slim.contains("\"options\":[") || !legacy_null_slim.contains("\"label\":\"No\"") {
+    panic("legacy decision with card:null dropped options: " + legacy_null_slim)
+  }
+  // Legacy decision with >4 valid options drops options.
+  let legacy_five = "{\"id\":\"d2\",\"decision\":{\"seq\":13,\"options\":[{\"label\":\"1\"},{\"label\":\"2\"},{\"label\":\"3\"},{\"label\":\"4\"},{\"label\":\"5\"}]}}"
+  if chat_marks_slim_json(legacy_five).contains("\"options\"") {
+    panic("legacy decision with >4 valid options kept options")
+  }
+  // Decision with nested card object still drops redundant holder-level options.
+  let nested_raw = "{\"id\":\"d3\",\"decision\":{\"seq\":14,\"card\":{\"type\":\"options\",\"title\":\"T\",\"options\":[{\"label\":\"Keep\"}]},\"options\":[{\"label\":\"DropTop\"}]}}"
+  let nested_slim = chat_marks_slim_json(nested_raw)
+  if nested_slim.contains("DropTop") || !nested_slim.contains("Keep") {
+    panic("nested decision leaked redundant top-level options: " + nested_slim)
+  }
+
+  // P0-3: marks_trim_detail must match quick_detail(detail.trim()) byte-for-byte including whitespace runs across 60.
+  let cases = [
+    cms_repeat("a", 55) + "       x",
+    cms_repeat("a", 60) + " x",
+    cms_repeat("a", 59) + " 😀",
+    cms_repeat("a", 59) + "😀",
+    cms_repeat("a", 59) + " 中   ",
+    cms_repeat("a", 59) + " \u{2003}",
+    cms_repeat("a", 60) + "   ",
+    cms_repeat("a", 60) + "\u{00a0}",
+    cms_repeat("a", 59) + "x",
+    cms_repeat("a", 55) + " \u{00a0}     x",
+    "\u{000b}" + cms_repeat("a", 60) + " x",
+  ]
+  for d in cases {
+    let trimmed = marks_trim_detail(d)
+    let want = cms_quick_detail(d)
+    let got = cms_quick_detail(trimmed)
+    if got != want {
+      panic("marks_trim_detail mismatch: want=" + want + " got=" + got + " trimmed=" + trimmed)
+    }
+  }
+  // Byte parity between chat_marks_slim_from_json and chat_marks_slim_json for the new cases.
+  for tc in [need_raw, legacy_raw, legacy_null_card, legacy_five, nested_raw] {
+    match base_codec::json_parse(tc) {
+      base_codec::JsonParseResult::Ok(j) => if chat_marks_slim_from_json(j) != chat_marks_slim_json(tc) {
+        panic("from_json mismatch for " + tc)
+      }
+      _ => panic("invalid fixture json")
+    }
+  }
+}

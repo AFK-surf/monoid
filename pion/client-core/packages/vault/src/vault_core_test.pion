@@ -932,7 +932,8 @@ test "a passkey's WebAuthn assertion over a lock entry: its origin, its relying 
 
 test "the settings' row and a file's content in words" {
   vc_must(vault_status_words("en", [], 0) == ("Off", false), "off")
-  vc_must(vault_status_words("en", [Some(3), None], 0) == ("3 items", false), "by the vaults listed")
+  vc_must(vault_status_words("zh", [], 0).0 == "未开启" && vault_status_words("zh-TW", [], 0).0 == "未開啟" && vault_status_words("ja", [], 0).0 == "オフ" && vault_status_words("ko", [], 0).0 == "꺼짐", "off five locales")
+  vc_must(vault_status_words("en", [Some(3), None], 0) == ("3 items", false) && vault_status_words("zh", [Some(3)], 0).0 == "3 条", "by the vaults listed")
   vc_must(vault_status_words("en", [Some(3)], 2).1, "waiting is bad")
   vc_must(vault_file_text("aGk=") == Some(Ok("hi")), "text")
   vc_must(vault_file_text("AAEC") == Some(Err(3)), "binary")

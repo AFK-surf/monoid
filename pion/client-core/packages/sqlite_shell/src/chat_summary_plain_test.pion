@@ -328,10 +328,11 @@ test "chat_summary_plain: 512B/24KB mix, cold reopen, wrong key, read-only, and 
     let found = cor_ok(store::chat_opened_summary_active(cold, targets))
     let misses = file.cache_misses() - m0
     let (summary_calls, steps) = csp_meter_summary_steps(sh)
-    csp_must(summary_calls == 1L && steps > 0L, "metered target SQL: calls=" + summary_calls.to_string() + " steps=" + steps.to_string())
-    let mut main_sql = ""
-    for i in at..<sh.ran.length() { main_sql = sh.ran[i] }
-    csp_must(main_sql.contains("INDEXED BY " + CSP_INDEX) && !main_sql.contains("c.made"), "skips c.made when index ready: " + main_sql)
+    csp_must(summary_calls == 2L && steps > 0L, "metered target SQL: calls=" + summary_calls.to_string() + " steps=" + steps.to_string())
+    for i in at..<sh.ran.length() {
+      let q = sh.ran[i]
+      csp_must(q.contains("INDEXED BY " + CSP_INDEX) && !q.contains("c.made"), "skips c.made when index ready: " + q)
+    }
     csp_must(!found.contains(store::listed_target_key("ws/a", "missing-key")), "wrong key absent")
     for t in targets {
       if t.1 == "missing-key" { continue }

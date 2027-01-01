@@ -93,26 +93,15 @@ fn ProfilesBatch::matches(self : ProfilesBatch, r : ProfileRow) -> Bool {
 ///|
 /// Whether a row can be ticked on the batch management page: any online, single-host, non-borrowed own account
 /// (including `unshareable`, `unsupported`, and `machine` logins, which can still be refreshed or deleted).
-pub fn can_select_row(r : ProfileRow, stations? : Array[codec::Json]) -> Bool {
+pub fn can_select_row(r : ProfileRow, stations? : Array[ShareStation]) -> Bool {
   let stations = match stations { Some(v) => v, None => [] }
 
   if r.key == "" || r.several || r.why == "borrowed" || r.why == "offline" {
     return false
   }
-  if !stations.is_empty() {
-    let addr = r.station
-    if addr != "" {
-      let mut online = false
-      for let mut i = 0; i < stations.length(); i = i + 1 {
-        let st = Some(stations[i])
-        if settings::text(st, "station") == addr && settings::flag(st, "online") {
-          online = true
-          break
-        }
-      }
-      if !online {
-        return false
-      }
+  if !stations.is_empty() && r.station != "" {
+    if !collections::arr_iter(stations).any(fn(st) { st.station == r.station && st.online }) {
+      return false
     }
   }
   true
@@ -121,7 +110,7 @@ pub fn can_select_row(r : ProfileRow, stations? : Array[codec::Json]) -> Bool {
 ///|
 /// Whether a row can be moved to another station (`profile.move`): selectable, station supports sharing/move
 /// (not `unsupported`), and not a machine login (`machine != true`).
-pub fn can_move_row(r : ProfileRow, stations? : Array[codec::Json]) -> Bool {
+pub fn can_move_row(r : ProfileRow, stations? : Array[ShareStation]) -> Bool {
   let stations = match stations { Some(v) => v, None => [] }
 
   can_select_row(r, stations=stations) && r.why != "unsupported" && !r.machine
@@ -129,7 +118,7 @@ pub fn can_move_row(r : ProfileRow, stations? : Array[codec::Json]) -> Bool {
 
 ///|
 /// Of the list's rows (`rows`), those picked that are selectable.
-pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[ProfileRow], stations? : Array[codec::Json]) -> Array[ProfileRow] {
+pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[ProfileRow], stations? : Array[ShareStation]) -> Array[ProfileRow] {
   let stations = match stations { Some(v) => v, None => [] }
 
   collections::arr_filter(rows, fn(r) { can_select_row(r, stations=stations) && self.matches(r) })
@@ -137,7 +126,7 @@ pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[ProfileRow], stati
 
 ///|
 /// Keep the same actions when resizing. Compact screens put refresh in More.
-pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[ShareStation], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let all = signals::computed(fn(_) { collections::arr_filter(rows(), fn(r) { batch.matches(r) }) })
@@ -189,16 +178,8 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       return false
     }
     let sts = stations()
-    for let mut i = 0; i < sts.length(); i = i + 1 {
-      let sv = Some(sts[i])
-      if settings::flag(sv, "online") {
-        let st_addr = settings::text(sv, "station")
-        for let mut j = 0; j < mv.length(); j = j + 1 {
-          if mv[j].station != st_addr {
-            return true
-          }
-        }
-      }
+    for st in sts {
+      if st.online && collections::arr_iter(mv).any(fn(m) { m.station != st.station }) { return true }
     }
     false
   }
@@ -367,12 +348,18 @@ pub fn profiles_batch_room(narrow? : Bool) -> Double {
 
   let bh = sf::button_height()
   let rows = if narrow { 2.0 } else { 1.0 }
-  pb_gap + sf::card_foot_in(bh) * 2.0 + bh * rows + pb_gap * (rows - 1.0) + pb_gap
+  pb_gap + pb_pad(bh) * 2.0 + bh * rows + pb_gap * (rows - 1.0) + pb_gap
+}
+
+///|
+/// The dock's room on every side of its keys, `bh` tall: a corner's inset in Comma's look, else as a card's foot has them.
+fn pb_pad(bh : Double) -> Double {
+  if sf::comma_look_now() { sf::corner_inset } else { sf::card_foot_in(bh) }
 }
 
 ///|
 /// Centered compact liquid-glass batch action dock capsule inside `parent`.
-fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[ShareStation], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   // Equal margins share the space the dock gives up when the selection wraps.
@@ -381,7 +368,7 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
   margin()
   parent.box(fn(dock) {
     let bh = sf::button_height()
-    let pad = sf::card_foot_in(bh)
+    let pad = pb_pad(bh)
     dock
     .grow(.Is(0.0), loc="src/sfpages/profiles_batch.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.pion@stillfail")
@@ -400,7 +387,7 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
 ///|
 /// Centered compact floating liquid-glass batch action dock over the foot of `v` (all screen sizes), shown whenever
 /// at least one selectable row in `rows()` is selected without changing the table's height.
-pub fn profiles_batch_foot_node(v : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, foot? : () -> Double, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+pub fn profiles_batch_foot_node(v : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[ShareStation], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, foot? : () -> Double, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let foot = match foot { Some(x) => x, None => fn() { 0.0 } }
   let still_here = match still_here { Some(x) => x, None => fn() { true } }
 

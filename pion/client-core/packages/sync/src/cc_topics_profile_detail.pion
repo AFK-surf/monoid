@@ -880,7 +880,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   // (the quick way to the Google AI Ultra plan: only of an account that could have it, and then of its station's
   // runtimes alone, never its whole overview, which grows with the workspace)
   let ultra = if present::fm_ultra_could(p, self.lang) && self.can_read_station_key(address, "chats:" + address) {
-    present::fm_ultra_entries(p, store::station_ultra_overview(self.db, address), self.lang)
+    present::fm_ultra_entries(p, store::station_ultra_overview(self.db, address, fills=Some(self.overview_cache.model_row_fills)), self.lang)
   } else {
     []
   }
@@ -980,7 +980,9 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
     fs.push(("cut", base_codec::json_arr(cut_share)))
   }
   let made = pd_value(state, fs)
-  let c = self.made_clock_json("profileDetail", protocol::topic_key(topic), made)
+  let exp_epoch = present::quota_pool_expiry_epoch(present::cj_at(p, "quota"), self.station_clock().now)
+  let detail_key = if exp_epoch > 0 { protocol::topic_key(topic) + "\u{1}pe=" + exp_epoch.to_string() } else { protocol::topic_key(topic) }
+  let c = self.made_clock_json("profileDetail", detail_key, made)
   Some(protocol::CoreEvent::Value(id, pd_bounded(present::as_shaped("ProfileDetail", present::present_times(made, c)), member_places), None))
 }
 

@@ -193,7 +193,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
   }
   Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L, dscp_env=dscp_env),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None,
     net: net,
     front: Some(fl),
     forwards: Forwards::new(),

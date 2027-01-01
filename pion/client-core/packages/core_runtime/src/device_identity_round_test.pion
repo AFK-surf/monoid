@@ -3,6 +3,7 @@
 // damaged; and the next key put in a lock only once its slot is known to keep it (`ensure_next_signer_k`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "form"
 import "lock"
@@ -576,9 +577,10 @@ test "next key: lost with one lock on it and another on a shared K1: a third tak
       rd_must(id.signer_id() == Some(pub_id(k1)), "K1 as it was")
     }
     let view = sess.core.safe_mode_view_for(IT_WS1)
-    let me = base_codec::json_stringify(view.to_json())
+    let me = core_bus::view_text(core_bus::TypedView::Lock(view)).1
     rd_must(!view.signs && h.fetches_of(rd_lock_url(IT_WS1)) == 0, "the first signs nothing with it")
-    rd_must(view.me.unsigned && !view.me.waiting, "the first says this device is to be approved again: " + me)
+    let vm = view.me.unwrap_or(core_bus::TypedLockMe::empty())
+    rd_must(vm.unsigned.unwrap_or(false) && !vm.waiting, "the first says this device is to be approved again: " + me)
   }
   was.restore()
 }

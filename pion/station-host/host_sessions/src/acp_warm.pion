@@ -102,6 +102,13 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
   if self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp" {
     match prop(res, "configOptions") { Arr(_) => self.warm.config_options = prop(res, "configOptions"); _ => () }
   }
+  if self.kept.runtime == "kiro" && self.warm.current_model == "" {
+    let cur = match station_drivers::kiro_option(prop(res, "configOptions"), "model") {
+      Some(opt) => field(opt, "currentValue").trim()
+      None => self.default_model.trim()
+    }
+    if cur != "" { self.warm.current_model = cur }
+  }
   if self.kept.runtime == "fx" || self.kept.runtime == "vibe" {
     match station_drivers::kiro_option(prop(res, "configOptions"), "model") {
       Some(opt) => { let cur = field(opt, "currentValue"); if cur != "" && self.warm.current_model == "" { self.warm.current_model = cur } }
@@ -123,15 +130,22 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
 
 // A request of its opening answered: the model or effort set is the one it runs now.
 fn AcpProcess::answered(self : AcpProcess, ask : AcpAsk) -> Unit {
-  if ask.method == "session/set_model" && !(self.models is Null) { self.models = agy_models_with(self.models,field(ask.params,"modelId")) }
+  if ask.method == "session/set_model" {
+    let mid = field(ask.params,"modelId")
+    if !(self.models is Null) { self.models = agy_models_with(self.models,mid) }
+    if self.kept.runtime == "kiro" && mid != "" { self.warm.current_model = mid }
+  }
   if ask.method == "session/set_config_option" {
     let cid = field(ask.params, "configId")
     let value = field(ask.params, "value")
-    if cid == "model" && value != "" {
+    if (cid == "model" || ask.sets_model) && value != "" {
       if self.kept.runtime == "devin" {
         self.warm.current_model = devin_logical_model(value)
       } else {
         self.warm.current_model = value
+        if self.kept.runtime == "kiro" && !(self.models is Null) {
+          self.models = agy_models_with(self.models, value)
+        }
       }
     } else if (cid == "thought_level" || cid == "reasoning_effort") && value != "" {
       self.warm.current_effort = value
@@ -375,7 +389,8 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
   } else if rt == "kiro" {
     // (kiro.ts `kept`: what it offers and runs, its config options as last said)
     fields.push(("availableModels",base_codec::json_arr(offered)))
-    fields.push(("currentModelId",opt(field(self.models,"currentModelId"))))
+    let kiro_cur = if self.warm.current_model != "" { self.warm.current_model } else { field(self.models,"currentModelId") }
+    fields.push(("currentModelId",opt(kiro_cur)))
     fields.push(("configOptions",match self.warm.config_options { Arr(_) => self.warm.config_options; _ => base_codec::json_null() }))
     // (each model's own level and the one it runs on's levels, as its config options say them: kiro.ts `absorb`)
     let levels : Array[(String,base_codec::Json)] = []
@@ -497,7 +512,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     _ => ()
   }
   match prop(snap, "configOptions") { Arr(_) => self.warm.config_options = prop(snap, "configOptions"); _ => () }
-  if (self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp") && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
+  if (self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp") && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
   if self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp" {
     let ctx = prop(snap, "context")
     match prop(ctx, "used") { Num(n, _) if n > 0.0 => self.warm.fx_context[0] = n.to_int(); _ => () }

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 
 // A profile's page past its check, allowance and models: its "…" (renaming, checking,
@@ -74,24 +75,23 @@ pub fn runtime_short(rt : String) -> String {
 
 ///|
 /// The online stations of the workspace, as `stations` has them.
-fn online_stations(core : Core, here : Here, only? : String) -> Array[codec::Json] {
+fn online_stations(core : Core, here : Here, only? : String) -> Array[core_bus::TypedStationRow] {
   let only = match only { Some(v) => v, None => "" }
 
-  match stations_of(core, here).value {
-    Some(codec::Json::Array(a)) =>
-    collections::arr_filter(a, fn(s) { flag(Some(s), "online") && (only == "" || text(Some(s), "station") == only) })
-    _ => []
+  match stations_rows_of(core, here) {
+    Some(a) =>
+    collections::arr_filter(a.to_array(), fn(s) { s.online && (only == "" || s.station == only) })
+    None => []
   }
 }
 
 ///|
 /// Where something is added: one of the stations online picked (openPickStation), the library's pick opened `from`
 /// what was pressed (a sheet on Small, else beside it), what it is for its title.
-fn open_pick_station(stations : Array[codec::Json], go : (String) -> Unit, from~ : sf::Beside) -> Unit {
+fn open_pick_station(stations : Array[core_bus::TypedStationRow], go : (String) -> Unit, from~ : sf::Beside) -> Unit {
   // (each by its mark, as the sidebar and a chat's bar have it)
   let choices = collections::arr_map(stations, fn(s) {
-    let sv = Some(s)
-    sf::choice(text(sv, "station"), text(sv, "name"), mark=.OfStation(text(sv, "emoji"), text(sv, "icon"), false, fn() { sf::theme().p.text }))
+    sf::choice(s.station, s.name, mark=.OfStation(s.emoji.unwrap_or(""), s.icon.unwrap_or(""), false, fn() { sf::theme().p.text }))
   })
   sf::pick(tr("android-settings.pickStation"), choices, "", go, from=from)
 }

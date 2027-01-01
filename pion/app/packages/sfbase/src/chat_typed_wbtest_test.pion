@@ -417,7 +417,7 @@ test "what a running chat's tick, its card and its last read of messages handed 
   chat_tick_lingering(rk, rd, v, ms=ms)
   ct_must(chat_typed_decoded.v == d0 && chat_messages_read.v == r0, "tick read into JSON")
   // (words on their way from here: the card they answer looked for from the newest back, none there, none read)
-  let r = ChatRef::{ station: "ws1/st1", session: "typed-tick", title: "", station_name: "" }
+  let r = ChatRef::{ station: "ws1/st1", session: "typed-tick", title: "", station_name: "", chat_id: "" }
   let out = Outgoing::{ id: "l1", text: "hi", words: None, attachments: [], quotes: [], state: "sending", error: "", joined: false, followed: false, seq: -1.0, time: None, waits: "", progress: None, uploads: [], created_at: 0.0, refused: false, held: false, unsure: false }
   local_sending.set(r.station + "\u{1}" + r.session, [LocalSent::{ row: out, before: collections::ordered_map_new(), newest: 0.0 }])
   ct_must(chat_sent_card(r, ms) is None && chat_messages_read.v == r0, "no card: none read")
@@ -724,10 +724,10 @@ test "message_of tolerates non-object by.maker like legacy by_of without droppin
 
 ///|
 test "message_of_typed maps #17052 notice fields and reuses notice_said_md prefix pointers" {
-  let m0 = ct_msg("{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"failed\":true,\"words\":\"w\",\"note\":\"note1\",\"said\":\"s1\",\"saidMd\":[[\"p\",[\"a\"]],[\"p\",[\"b0\"]]],\"compactSession\":\"cs1\",\"software\":{\"runtime\":\"claude\",\"kind\":\"update\",\"action\":\"install\",\"title\":\"Updating\",\"percent\":42},\"standing\":{\"session\":\"s1\",\"state\":\"retry\",\"at\":123,\"then\":\"later\"}}}")
-  let m1 = ct_msg("{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"failed\":true,\"words\":\"w\",\"note\":\"note1\",\"said\":\"s12\",\"saidMd\":[[\"p\",[\"a\"]],[\"p\",[\"b1\"]],[\"p\",[\"c\"]]],\"compactSession\":\"cs1\",\"software\":{\"runtime\":\"claude\",\"kind\":\"update\",\"action\":\"install\",\"title\":\"Updating\",\"percent\":80},\"standing\":{\"session\":\"s1\",\"state\":\"stopped\",\"then\":\"manual\"}}}")
+  let m0 = ct_msg("{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"failed\":true,\"words\":\"w\",\"note\":\"note1\",\"said\":\"s1\",\"saidMd\":[[\"p\",[\"a\"]],[\"p\",[\"b0\"]]],\"compactSession\":\"cs1\",\"afreshSession\":\"as1\",\"software\":{\"runtime\":\"claude\",\"kind\":\"update\",\"action\":\"install\",\"title\":\"Updating\",\"percent\":42},\"standing\":{\"session\":\"s1\",\"state\":\"retry\",\"at\":123,\"then\":\"later\"}}}")
+  let m1 = ct_msg("{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"failed\":true,\"words\":\"w\",\"note\":\"note1\",\"said\":\"s12\",\"saidMd\":[[\"p\",[\"a\"]],[\"p\",[\"b1\"]],[\"p\",[\"c\"]]],\"compactSession\":\"cs1\",\"afreshSession\":\"as1\",\"software\":{\"runtime\":\"claude\",\"kind\":\"update\",\"action\":\"install\",\"title\":\"Updating\",\"percent\":80},\"standing\":{\"session\":\"s1\",\"state\":\"stopped\",\"then\":\"manual\"}}}")
   let g0 = message_of_typed(m0, Option::None)
-  ct_must(g0.notice_note == "note1" && g0.notice_said == "s1" && g0.notice_compact_session == "cs1", "notice text fields")
+  ct_must(g0.notice_note == "note1" && g0.notice_said == "s1" && g0.notice_compact_session == "cs1" && g0.notice_afresh_session == "as1", "notice text fields")
   ct_must(g0.notice_software is Some(sw0) && sw0.title == Some("Updating") && sw0.percent == Some(42L), "notice_software title/percent")
   ct_must(g0.notice_standing is Some(st0) && st0.session == "s1" && st0.state == "retry" && st0.at == Some(123L) && st0.then == Some("later"), "notice_standing retry")
   guard g0.notice_said_md is Some(codec::Json::Array(md0)) && md0.length() == 2 else { panic("said_md0") }
@@ -736,8 +736,8 @@ test "message_of_typed maps #17052 notice fields and reuses notice_said_md prefi
   ct_must(g1.notice_standing is Some(st1) && st1.state == "stopped" && st1.at is Option::None && st1.then == Some("manual"), "notice_standing stopped")
   guard g1.notice_said_md is Some(codec::Json::Array(md1)) && md1.length() == 3 else { panic("said_md1") }
   ct_must(physical_equal(md1[0], md0[0]) && !physical_equal(md1[1], md0[1]), "notice_said_md prefix pointer reused")
-  let j0 = message_of(ctw_parse_codec("{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"standing\":{\"session\":\"s2\",\"state\":\"retry\",\"then\":\"soon\"},\"software\":{\"runtime\":\"claude\",\"kind\":\"k\",\"action\":\"a\",\"title\":\"T\",\"percent\":5},\"compactSession\":\"cs2\",\"note\":\"n2\",\"said\":\"sd2\",\"saidMd\":[[\"p\",[\"x\"]]]}}"))
-  ct_must(j0.notice_standing is Some(st) && st.session == "s2" && st.then == Some("soon") && j0.notice_compact_session == "cs2" && j0.notice_note == "n2" && j0.notice_said == "sd2", "message_of #17052 fields")
+  let j0 = message_of(ctw_parse_codec("{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"standing\":{\"session\":\"s2\",\"state\":\"retry\",\"then\":\"soon\"},\"software\":{\"runtime\":\"claude\",\"kind\":\"k\",\"action\":\"a\",\"title\":\"T\",\"percent\":5},\"compactSession\":\"cs2\",\"afreshSession\":\"as2\",\"note\":\"n2\",\"said\":\"sd2\",\"saidMd\":[[\"p\",[\"x\"]]]}}"))
+  ct_must(j0.notice_standing is Some(st) && st.session == "s2" && st.then == Some("soon") && j0.notice_compact_session == "cs2" && j0.notice_afresh_session == "as2" && j0.notice_note == "n2" && j0.notice_said == "sd2", "message_of #17052 fields")
   ct_must(j0.notice_software is Some(sw) && sw.title == Some("T") && sw.percent == Some(5L) && j0.notice_said_md is Some(codec::Json::Array(_)), "message_of software and said_md")
 }
 

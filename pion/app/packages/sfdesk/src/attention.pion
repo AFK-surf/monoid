@@ -15,7 +15,7 @@ import "view"
 // on the viewer is never pushed down by a service left up all week;
 // each leading to its chat: a card until read (then its row still says it), a failure until the chat runs again,
 // an unread chat the app's number counts until read (全部已读 reads them at once, leaving cards and failures);
-// one let go here neither (忽略: a card's `decision.dismiss`, a failure's `prefs.failsGone` until it fails again). A
+// one let go neither (忽略: a card's `decision.dismiss`, a failure's `inbox.dismiss` until it fails again). A
 // station's trouble is the same: listed until the panel has shown it, then the Station's place
 // says it, until the trouble changes (kept on this device).
 //
@@ -494,7 +494,10 @@ fn attention_key(i : core_bus::TypedMarkItem) -> String {
   // (read here: what is said in it after is listed anew; a card answered or let go here: the chat's next card is
   // another, listed at once)
   match i.kind {
-    "done" => chat + "@" + i.seq.unwrap_or(0L).to_string()
+    "done" => match i.seq {
+      Some(n) if n > 0L => chat + "@" + n.to_string()
+      _ => chat + "@0:" + i.at.to_string() + ":" + i.what
+    }
     "wait" => match i.seq { Some(n) => chat + "#" + n.to_string(); Option::None => chat }
     _ => chat
   }
@@ -525,7 +528,7 @@ fn attention_keep(src : sfbase::Source, i : core_bus::TypedMarkItem, remove : Bo
     pairs.push(("remove", codec::Json::True))
   } else {
     match attention_read_seq(i) {
-      Some(seq) => pairs.push(("seq", codec::Json::Number(seq.to_double(), Option::None)))
+      Some(seq) => pairs.push(("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))))
       Option::None => ()
     }
   }
@@ -559,12 +562,8 @@ fn attention_read_all(src : sfbase::Source, list : Array[core_bus::TypedMarkItem
     }
     let key = attention_key(i)
     attention_hide_in_flight(key)
-    let body = codec::Json::Object(collections::ordered_map_from_array([
-      ("station", codec::Json::String(i.station)),
-      ("thread", codec::Json::Number(i.thread.unwrap_or(0L).to_double(), Option::None)),
-      ("seq", codec::Json::Number(i.seq.unwrap_or(0L).to_double(), Option::None)),
-    ]))
-    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", body,
+    let ps = attention_read_params(i, false)
+    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(ps),
       ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
   }
 }
@@ -664,9 +663,8 @@ fn attention_any(src : sfbase::Source) -> Bool {
 }
 
 ///|
-/// What 忽略 does to a row of 待处理 (`i`, the core's item), where it can be let go: a failure, until the chat fails again
-/// (kept on this device: prefs' failsGone); a decision waiting on the viewer (the core says where it is in the chat).
-/// Gone at once, listed again if that could not be done.
+/// What 忽略 does to a row of 待处理 (`i`, the core's item), where it can be let go: a failure, until the chat fails again;
+/// a station's trouble; a decision waiting on the viewer (the core says where it is in the chat).
 fn attention_dismiss(src : sfbase::Source, i : core_bus::TypedMarkItem) -> Option[() -> Unit] {
   let key = attention_key(i)
   let thread = i.thread.unwrap_or(0L)
@@ -678,29 +676,41 @@ fn attention_dismiss(src : sfbase::Source, i : core_bus::TypedMarkItem) -> Optio
     if source == "lock_pair" || source == "lock_pending" || source == "vault_ask" {
       return Option::None
     }
-    return Some(fn() {
-      attention_hide_in_flight(key)
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "inbox.dismiss", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("key", codec::Json::String(dk))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
-    })
+    return Some(attention_let_go(key, fn(undo, ok, failed) { sfbase::dismiss_inbox(src, ws, dk, ok=ok, failed=failed, undo=undo) }))
   }
   if i.kind == "alert" && failure != "" {
-    Some(fn() {
-      attention_hide_in_flight(key)
-      sfbase::dismiss_failure(src, ws, failure, ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
-    })
+    Some(attention_let_go(key, fn(undo, ok, failed) { sfbase::dismiss_failure(src, ws, failure, ok=ok, failed=failed, undo=undo) }))
   } else if i.kind == "wait" && thread > 0L && i.seq is Some(seq) {
-    Some(fn() {
-      attention_hide_in_flight(key)
-      let body = codec::Json::Object(collections::ordered_map_from_array([
-        ("station", codec::Json::String(i.station)),
-        ("thread", codec::Json::Number(thread.to_double(), Option::None)),
-        ("seq", codec::Json::Number(seq.to_double(), Option::None)),
-      ]))
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", body,
-        ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
-    })
+    Some(attention_let_go(key, answer_says=true, fn(undo, ok, failed) {
+      let body = [
+        ("station", settings::str(i.station)),
+        ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string()))),
+        ("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))),
+      ]
+      if undo { body.push(("undo", codec::Json::True)) }
+      sfbase::act(src, sf::t(if undo { "android-chat.archived.undo" } else { "web-main.decisions.dismissWhat" }), "", "decision.dismiss", settings::obj(body), ok=ok, failed=failed)
+    }))
   } else {
     Option::None
+  }
+}
+
+///|
+/// 忽略 of the row `key` by `call` (whether it takes 忽略 back; what its answer, or its failing, is told to): the row gone at
+/// once, listed again if that could not be done; done, the toast says so with 撤销 on it, which lists the row again.
+/// `answer_says`: only where the answer says it can be (a card's: its station may not know how).
+fn attention_let_go(key : String, call : (Bool, (codec::Json) -> Unit, () -> Unit) -> Unit, answer_says~ : Bool = false) -> () -> Unit {
+  fn() {
+    attention_hide_in_flight(key)
+    call(false, fn(answer) {
+      attention_hide_ok(key)
+      if !answer_says || settings::flag(Some(answer), "undo") {
+        sfbase::toast_later(sf::t("web-main.decisions.dismissed"), action=sf::t("android-chat.archived.undo"), run=fn() {
+          attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail")
+          call(true, fn(_) { }, fn() { })
+        })
+      }
+    }, fn() { attention_hide_failed(key) })
   }
 }
 
@@ -740,8 +750,8 @@ fn attention_answer(src : sfbase::Source, i : core_bus::TypedMarkItem, label : S
   ui::haptic(.Confirm)
   let body = codec::Json::Object(collections::ordered_map_from_array([
     ("station", codec::Json::String(i.station)),
-    ("thread", codec::Json::Number(i.thread.unwrap_or(0L).to_double(), Option::None)),
-    ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+    ("thread", codec::Json::Number(i.thread.unwrap_or(0L).to_double(), Some(i.thread.unwrap_or(0L).to_string()))),
+    ("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))),
     ("option", codec::Json::String(label)),
   ]))
   sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", label)]), "", "decision.answer", body,
@@ -839,7 +849,7 @@ fn attention_chat(i : core_bus::TypedMarkItem) -> sfbase::ChatRef {
     station: i.station,
     session: if session != "" { session } else { "thread:" + i.thread.unwrap_or(0L).to_string() },
     title: i.title,
-    station_name: i.station_name,
+    station_name: i.station_name, chat_id: "",
   }
 }
 
@@ -865,7 +875,7 @@ fn attention_unread(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> 
   let out : Array[core_bus::TypedMarkItem] = []
   for g in attention_view(src, w, marks?=marks) {
     for i in g.2 {
-      if i.kind == "done" && !attention_read_kept(i) && i.thread.unwrap_or(0L) > 0L && i.seq is Some(_) {
+      if i.kind == "done" && !attention_read_kept(i) && attention_can_read(i) {
         out.push(i)
       }
     }

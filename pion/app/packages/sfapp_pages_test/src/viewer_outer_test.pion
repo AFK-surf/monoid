@@ -80,7 +80,7 @@ fn outer_viewer(what : String, held : signals::Ref[Option[((codec::Json) -> Unit
   if native {
     t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   match made {
     Some(a) => sfbase::open_preview("ws1/st1", "s-c1", a, beside=false)
     Option::None => ()
@@ -239,8 +239,9 @@ fn outer_closed(how : String) -> Unit {
   if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:230: \{how}: going") }
   if how == "esc" {
     // (while it goes, the page's: its composer tapped and typed into, the viewer going still)
-    match ({ let xs = t.locate("按空格输入"); if xs.length() >= 1 { let el = xs[0]; { let (x, y) = el; Option::Some({
-
+    let xs = t.locate("按空格输入")
+    if xs.length() >= 1 {
+      let (x, y) = xs[0]
       t.tap(x, y)
       t.draw()
       t.type_text("ab")
@@ -248,7 +249,8 @@ fn outer_closed(how : String) -> Unit {
       let (focused, words, _, _) = t.ime()
       if !(focused && words == "ab" && sfbase::pv_leaving.get() is Some(_)) { panic("assertion failed at viewer_outer_test.mbt:239: esc: the composer's as it goes: \{{ let tup = t.ime(); repr_tuple([(tup.0).to_string(), utf16::debug_quote(tup.1), (tup.2).to_string(), (tup.3).to_string()]) }}") }
       return
-    }) } } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at viewer_outer_test.mbt:233: esc: no composer on the screen as it goes") } } }
+    }
+    panic("abort: fail at viewer_outer_test.mbt:233: esc: no composer on the screen as it goes")
   }
   t.run_for(ui::move_most_ms)
   if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) { panic("assertion failed at viewer_outer_test.mbt:243: \{how}: gone") }

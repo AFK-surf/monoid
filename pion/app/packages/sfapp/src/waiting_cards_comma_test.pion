@@ -1,0 +1,197 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "ui"
+
+// The cards that wait for a person, in Comma's look: one act on the card's start line, what lets it be on its end line,
+// both as far from its foot; and what was let go of asked again, by the chat's card and from 待处理's list.
+
+///|
+/// `src` with Comma's look on in its prefs, or as it is.
+fn wcc_looked(src : sfbase::Source, comma : Bool) -> sfbase::Source {
+  if !comma { return src }
+  sfbase::Source::{ ..src, topic_read: fn(name, params) { comma_prefs(name, (src.topic_read)(name, params)) } }
+}
+
+///|
+/// The app over `base` in Comma's look, `size` wide and tall with the input `platform`, at rest.
+fn wcc_app(base : sfbase::Source, size : (Double, Double, Int)) -> ui::Tester {
+  let src = wcc_looked(base, true)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=size.0, h=size.1, platform=size.2, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/waiting_cards_comma_test.pion:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !sf::comma_look_now() { panic("not in Comma's look") }
+  t
+}
+
+///|
+/// The ground nearest round (`x`, `y`) whose corners are a card's or a panel's.
+fn wcc_card(t : ui::Tester, x : Double, y : Double, at : String) -> (Double, Double, Double, Double) {
+  let mut best : Option[(Double, Double, Double, Double)] = Option::None
+  for r in t.drawn_rect_corners() {
+    if (r.5).0 > 11.9 && r.0 <= x && r.1 <= y && r.0 + r.2 >= x && r.1 + r.3 >= y {
+      match best {
+        Some(b) if b.2 * b.3 <= r.2 * r.3 => ()
+        _ => best = Some((r.0, r.1, r.2, r.3))
+      }
+    }
+  }
+  match best {
+    Some(b) => b
+    Option::None => panic(at + ": in no card")
+  }
+}
+
+///|
+/// `act` and `leave` stand in one card: `act` `edge` from its start and its foot, `leave` as far from its end, on the
+/// button's middle line.
+fn wcc_foot(t : ui::Tester, act : String, leave : String, at : String, edge~ : Double = 16.0) -> Unit {
+  let (x, y, w, h) = t.get(.Button, label=act).rect
+  let (cx, cy, cw, ch) = wcc_card(t, x + w / 2.0, y + h / 2.0, at)
+  let word = match collections::arr_iter(t.words()).find_first(fn(i) { i.0 == leave && i.1 > x && (i.2 + i.4 / 2.0 - y - h / 2.0).abs() < 1.0 }) {
+    Some(i) => i
+    Option::None => panic("\{at}: no \{leave} on the line of \{act}")
+  }
+  let said = [x - cx, cy + ch - y - h, cx + cw - word.1 - word.3]
+  if !collections::arr_iter(said).all(fn(d) { (d - edge).abs() < 0.6 }) {
+    panic("\{at}: start, foot, end " + collections::arr_map(said, fn(d) { dmath::format_double_shortest(d) }).join(", "))
+  }
+}
+
+///|
+test "Comma's look: chats stopped by a restart: 全部继续 at the card's start and 都不继续 at its end; unfolded, each chat's 继续 on that end line; one alone, 继续 and 不继续" {
+  for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let phone = size.2 == 2
+    let at = if phone { "phone" } else { "desk" }
+    new_run()
+    let t = wcc_app(fixture_app("home-restart-interrupted-few"), size)
+    if phone {
+      wcc_foot(t, "全部继续", "都不继续", at + ", folded")
+      let (x, y) = collections::opt_unwrap(t.find("停在半路"))
+      t.tap(x, y)
+    } else {
+      let (x, y) = collections::opt_unwrap(t.find("意外重启"))
+      t.tap(x, y)
+    }
+    t.run_for(ui::move_most_ms)
+    wcc_foot(t, "全部继续", "都不继续", at)
+    let (ax, ay, aw, ah) = t.get(.Button, label="全部继续").rect
+    let (cx, _, cw, _) = wcc_card(t, ax + aw / 2.0, ay + ah / 2.0, at)
+    let each = collections::arr_filter(t.words(), fn(i) { i.0 == "继续" && i.5 > 0.5 })
+    if each.length() < 2 || !collections::arr_iter(each).all(fn(i) { (cx + cw - i.1 - i.3 - 16.0).abs() < 0.6 }) { panic(at + ": a chat's 继续 off the end line") }
+    let faults = t.corner_faults()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma's look: an invitation among the workspaces: its name, who asks, then 加入 at the names' line and 拒绝 at the end" {
+  for size in [(390.0, 844.0, 2), (1200.0, 800.0, 0)] {
+    let at = "\{dmath::format_double_shortest(size.0)} wide"
+    new_run()
+    let calls : Array[Made] = []
+    let src = ws_told(calls, signals::signal(true), signals::signal([]))
+    let t = wcc_app(src, size)
+    sfpages::open_workspaces(src, sf::Anchor::At(32.0, 16.0, 150.0, 38.0), compact=size.2 == 0)
+    t.run_for(ui::move_most_ms)
+    let (nx, ny) = ws_at(t, "开源", at)
+    let (wx, wy) = ws_at(t, "安娜邀请你加入", at)
+    let (ox, _) = ws_at(t, "个人", at)
+    let b = t.get(.Button, label="加入").rect
+    let (lx, ly) = ws_at(t, "拒绝", at)
+    if (nx - wx).abs() > 0.6 || (nx - ox).abs() > 0.6 || (nx - b.0).abs() > 0.6 { panic(at + ": its name, its words and 加入 not on the names' line") }
+    if !(ny < wy && wy < b.1 && lx > b.0 + b.2 && ly > b.1 && ly < b.1 + b.3) { panic(at + ": not one under another, 拒绝 not at the end of 加入's line") }
+    if ws_in_panel(t, "邀请") is Some(_) { panic(at + ": a heading over it") }
+    t.click(.Button, label="拒绝")
+    t.frame()
+    if calls.length() != 1 || calls[0].name != "invitation.decline" { panic(at + ": not turned down") }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma's look: one who asks for the workspace's vault: 通过 at the card's start, 拒绝 at its end" {
+  for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let at = "\{dmath::format_double_shortest(size.0)} wide"
+    new_run()
+    let t = wcc_app(fixture_app("settings-vault-workspace-members"), size)
+    wcc_foot(t, "通过", "拒绝", at)
+    let faults = t.corner_faults()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "a chat's card let go of and asked again, the core's own way there and back: 已忽略 and 撤销 where it stood, then the card" {
+  for comma in [true, false] {
+    for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+      let at = "\{if comma { "Comma's look" } else { "the old look" }}, \{dmath::format_double_shortest(size.0)} wide"
+      new_run()
+      let src = wcc_looked(fixture_app("chat-ask-end"), comma)
+      let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=size.0, h=size.1, platform=size.2, env=env, loc="src/sfapp/waiting_cards_comma_test.pion:2@stillfail")
+      t.run_for(ui::move_most_ms)
+      if sf::comma_look_now() != comma { panic(at + ": the other look") }
+      let last = fn(words : String) { collections::arr_last(collections::arr_filter(t.words(), fn(i) { i.0 == words && i.5 > 0.5 && i.2 > 0.0 && i.2 < size.1 })) }
+      let press = fn(words : String) {
+        match last(words) {
+          Some(i) => t.tap(i.1 + i.3 / 2.0, i.2 + i.4 / 2.0)
+          Option::None => panic("\{at}: no \{words}")
+        }
+        t.run_for(2.0 * ui::move_most_ms)
+      }
+      let stood = collections::opt_unwrap(last("忽略"))
+      press("忽略")
+      let (gone, back) = (last("已忽略"), last("撤销"))
+      if gone is Option::None || back is Option::None { panic(at + ": 已忽略 and 撤销 not there") }
+      if (collections::opt_unwrap(gone).2 + 0.5 - collections::opt_unwrap(back).2).abs() > 1.6 { panic(at + ": 撤销 not on the line of 已忽略") }
+      press("撤销")
+      if last("已忽略") is Some(_) { panic(at + ": still let go of") }
+      match last("忽略") {
+        Some(i) if (i.1 - stood.1).abs() < 0.6 && (i.2 - stood.2).abs() < 0.6 => ()
+        _ => panic(at + ": its card not back where it stood")
+      }
+      let faults = t.corner_faults()
+      if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "待处理: a card let go of from its list: 已忽略 told with 撤销 on it where its station takes that back, pressed the card asked and listed again; told nothing where it does not" {
+  for way in [(true, true), (true, false), (false, true), (false, false)] {
+    let (comma, takes) = way
+    let at = (if comma { "Comma's look, " } else { "the old look, " }) + if takes { "a station that takes it back" } else { "one that does not" }
+    let calls : Array[Made] = []
+    let t = decide_core(calls, "home-attention", wide=true, comma=comma)
+    if sf::comma_look_now() != comma { panic(at + ": the other look") }
+    let (x, y) = collections::opt_unwrap(t.find("选一个发布的时间"))
+    t.move_to(x, y)
+    t.frame()
+    t.click(.Button, label="忽略")
+    t.run_for(ui::move_most_ms)
+    let made = named(calls, "decision.dismiss")
+    if made.length() != 1 || settings::flag(Some(made[0].params), "undo") { panic(at + ": not let go of") }
+    if t.find("选一个发布的时间") is Some(_) { panic(at + ": listed still") }
+    (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array(if takes { [("undo", codec::Json::True)] } else { [] }))))
+    t.run_for(ui::move_most_ms)
+    if !takes {
+      if t.query(.Button, label="撤销") is Some(_) { panic(at + ": 撤销 that it cannot do") }
+      continue
+    }
+    if !sfbase::toast_words().contains("已忽略") { panic(at + ": not told, but " + sfbase::toast_words()) }
+    t.click(.Button, label="撤销")
+    t.run_for(ui::move_most_ms)
+    let again = named(calls, "decision.dismiss")
+    if again.length() != 2 || !settings::flag(Some(again[1].params), "undo") || settings::number(Some(again[1].params), "seq") != 12.0 { panic(at + ": not asked again") }
+    if t.find("选一个发布的时间") is Option::None { panic(at + ": not listed again at once") }
+  }
+  sf::set_comma_look(false)
+}

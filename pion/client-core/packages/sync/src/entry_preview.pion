@@ -18,7 +18,7 @@ fn preview_path(path : String) -> Bool {
 
 // Only validated strings get a marker. Its number follows an edit through merge; its digest
 // distinguishes two different versions even when the path, entry number and byte count agree.
-fn split_entry(e : base_codec::Json, n : Int) -> (base_codec::Json, Option[String]) {
+fn split_entry_i64(e : base_codec::Json, n : Int64) -> (base_codec::Json, Option[String]) {
   guard base_codec::json_get(e, "attachments") is Some(base_codec::Json::Arr(files)) else { return (e, None) }
   let mut marked = files
   let mut changed = false
@@ -40,7 +40,7 @@ fn split_entry(e : base_codec::Json, n : Int) -> (base_codec::Json, Option[Strin
     if !pa_utf8(bytes) { continue }
     left -= text.length()
     sources.push((i.to_string(), value))
-    let marker = base_codec::json_arr([base_codec::json_int(n), base_codec::json_str(crypto::sha256_hex(bytes))])
+    let marker = base_codec::json_arr([base_codec::json_int64(n), base_codec::json_str(crypto::sha256_hex(bytes))])
     marked[i] = present::cj_with(file, "inlinePreview", marker)
   }
   if !changed { return (e, None) }
@@ -48,8 +48,12 @@ fn split_entry(e : base_codec::Json, n : Int) -> (base_codec::Json, Option[Strin
   (present::cj_with(e, "attachments", base_codec::json_arr(marked)), raw)
 }
 
-fn put_entry(b : sql::Burst, station : String, thread : Int64, n : Int, raw : String, sources : Option[String]) -> sql::SqlResult[Unit] {
-  match b.run_typed(sql_entry_put(), params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]) {
+fn split_entry(e : base_codec::Json, n : Int) -> (base_codec::Json, Option[String]) {
+  split_entry_i64(e, n.to_int64())
+}
+
+fn put_entry(b : sql::Burst, station : String, thread : Int64, n : Int64, raw : String, sources : Option[String]) -> sql::SqlResult[Unit] {
+  match b.run_typed(sql_entry_put(), params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int64(n), sql::SqlParam::Text(raw)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(changed) => if changed > 0 && b.db.write_stats { store::note_entry_write(b.db, raw.to_bytes().length(), 1) }
   }
@@ -62,10 +66,10 @@ pub fn sql_entry_insert_if_absent() -> String {
 
 /// Insert an entry only if `(station, thread, n)` is absent, avoiding a speculative `SELECT` on live appends
 /// while still distinguishing lagging-summary replacements (`Ok(false)`).
-fn try_insert_entry(b : sql::Burst, station : String, thread : Int64, n : Int, raw : String, sources : Option[String]) -> sql::SqlResult[Bool] {
+fn try_insert_entry(b : sql::Burst, station : String, thread : Int64, n : Int64, raw : String, sources : Option[String]) -> sql::SqlResult[Bool] {
   match b.run_typed(
     sql_entry_insert_if_absent(),
-    params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)],
+    params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int64(n), sql::SqlParam::Text(raw)],
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(0) => sql::SqlResult::Ok(false)
@@ -79,9 +83,9 @@ fn try_insert_entry(b : sql::Burst, station : String, thread : Int64, n : Int, r
   }
 }
 
-fn put_preview(b : sql::Burst, station : String, thread : Int64, n : Int, sources : Option[String]) -> sql::SqlResult[Unit] {
+fn put_preview(b : sql::Burst, station : String, thread : Int64, n : Int64, sources : Option[String]) -> sql::SqlResult[Unit] {
   if sources is Some(text) {
-    if b.run_typed("INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(text)]) is sql::SqlResult::Err(e) {
+    if b.run_typed("INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(thread), sql::SqlParam::Int64(n), sql::SqlParam::Text(text)]) is sql::SqlResult::Err(e) {
       return sql::SqlResult::Err(e)
     }
   }
@@ -89,9 +93,9 @@ fn put_preview(b : sql::Burst, station : String, thread : Int64, n : Int, source
 }
 
 /// Each entry insert drops the previous original. Restore originals only after all entries have been written.
-fn put_entries_in_burst(b : sql::Burst, rows : Array[(String, Int64, Int, String, Option[String])]) -> sql::SqlResult[Int] {
+fn put_entries_in_burst(b : sql::Burst, rows : Array[(String, Int64, Int64, String, Option[String])]) -> sql::SqlResult[Int] {
   if rows.length() == 0 { return sql::SqlResult::Ok(0) }
-  let entries : Array[(String, Int64, Int, String)] = []
+  let entries : Array[(String, Int64, Int64, String)] = []
   for r in rows { entries.push((r.0, r.1, r.2, r.3)) }
   let writes = match store::log_put_rows_in_burst_i64(b, "entry", entries) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -104,15 +108,15 @@ fn put_entries_in_burst(b : sql::Burst, rows : Array[(String, Int64, Int, String
 }
 
 /// A page or snapshot can repeat a key. Compare only its final value and keep the order of those final occurrences.
-fn put_page_rows(b : sql::Burst, rows : Array[(String, Int64, Int, String, Option[String])]) -> sql::SqlResult[Int] {
+fn put_page_rows(b : sql::Burst, rows : Array[(String, Int64, Int64, String, Option[String])]) -> sql::SqlResult[Int] {
   if rows.length() == 0 { return sql::SqlResult::Ok(0) }
-  let by_thread : Map[Int64, Map[Int, Int]] = Map::new()
+  let by_thread : Map[Int64, Map[Int64, Int]] = Map::new()
   for i in 0..<rows.length() {
     let r = rows[i]
     match by_thread.get(r.1) {
       Some(last) => last.set(r.2, i)
       None => {
-        let last : Map[Int, Int] = Map::new()
+        let last : Map[Int64, Int] = Map::new()
         last.set(r.2, i)
         by_thread.set(r.1, last)
       }
@@ -132,7 +136,7 @@ fn put_page_rows(b : sql::Burst, rows : Array[(String, Int64, Int, String, Optio
       }
     }
   }
-  let pending : Array[(String, Int64, Int, String, Option[String])] = []
+  let pending : Array[(String, Int64, Int64, String, Option[String])] = []
   for i in 0..<rows.length() { if changed.contains(i) { pending.push(rows[i]) } }
   put_entries_in_burst(b, pending)
 }

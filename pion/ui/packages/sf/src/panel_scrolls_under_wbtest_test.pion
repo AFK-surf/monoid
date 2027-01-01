@@ -67,3 +67,64 @@ test "a panel as ever keeps the wheel from the page under its modal layer" {
   t.run_for(ui::move_most_ms)
   presenters_reset()
 }
+
+///|
+test "non-hugging scrolling desktop panel keeps comma concentric top control unclipped" {
+  presenters_reset()
+  set_comma_look(true)
+  let t = ui::Tester::new(fn(_c) { }, w=800.0, h=240.0, platform=0, loc="src/controls/panel_scrolls_under_wbtest_test.pion@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    set_comma_look(true)
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(l) { l.height(.Is(Some(240.0))) |> ignore }) |> ignore
+    presented_nodes(root, loc="src/controls/panel_scrolls_under_wbtest_test.pion@ui")
+  })
+  t.draw()
+  let top_box : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  panel_nodes("", fn(v, _) {
+    v.box(fn(row) {
+      style_node(row, fn() { ui::style(w=.Fixed(120.0), h=.Fixed(34.0), bg=.Accent, radius=.Exact(comma_control_corner)) })
+      comma_concentric_at_node(row, comma_control_corner)
+      top_box.v = Some(row)
+      row.words(.Is("Top control")) |> ignore
+    })
+    |> ignore
+    for i in 0..<18 {
+      v.box(fn(item) {
+        item.height(.Is(Some(32.0))) |> ignore
+        item.words(.Is("Row " + i.to_string())) |> ignore
+      })
+      |> ignore
+    }
+  }, from=Anchor::At(80.0, 20.0, 60.0, 24.0), w=240.0, heads_itself=true, hugs=false)
+  t.run_for(ui::move_most_ms)
+  let top = collections::opt_unwrap(top_box.v)
+  let (tx, ty, tw, th) = top.placed_window_now()
+  let mut drawn : Option[((Double, Double, Double, Double), (Double, Double, Double, Double))] = Option::None
+  for item in t.drawn_cut() {
+    let (kind, x, y, w, h, clip) = item
+    if kind == 0 && (x - tx).abs() < 1.0 && (y - ty).abs() < 1.0 && (w - tw).abs() < 1.0 && (h - th).abs() < 1.0 {
+      drawn = Some(((x, y, w, h), clip))
+    }
+  }
+  match drawn {
+    Some((r, clip)) => {
+      if r.1 < clip.1 - 0.01 {
+        panic("top concentric control clipped by outer scroller: ctrl.y=\{r.1} clip.y=\{clip.1}")
+      }
+      // Prove outer scrolling actually activates on wheel down.
+      t.wheel(tx + tw / 2.0, ty + 80.0, 60.0)
+      t.run_for(ui::move_most_ms)
+      let after_y = top.placed_window_now().1
+      if !(after_y < ty - 1.0) {
+        panic("expected non-hugging panel outer scroller to move: before_y=\{ty} after_y=\{after_y}")
+      }
+    }
+    Option::None => panic("missing drawn rect for top concentric control at (\{tx}, \{ty}, \{tw}, \{th})")
+  }
+  close_all_presented()
+  t.run_for(ui::move_most_ms)
+  set_comma_look(false)
+  presenters_reset()
+}

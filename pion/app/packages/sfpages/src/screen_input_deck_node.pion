@@ -347,7 +347,7 @@ fn deck_toggled(u : ScreenUi) -> Unit {
   if was {
     return
   }
-  match u.catcher {
+  match screen_catcher_for_window(u, ui::reactive_window_id()) {
     Some(k) => ui::key_catcher_focus_set(k, false)
     Option::None => ()
   }

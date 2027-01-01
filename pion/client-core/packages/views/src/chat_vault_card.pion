@@ -37,13 +37,6 @@ fn vc_str(j : Option[base_codec::Json]) -> Option[String] {
   }
 }
 
-fn vc_bool(j : Option[base_codec::Json]) -> Option[Bool] {
-  match j {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
 fn vc_num_i64(j : Option[base_codec::Json]) -> Option[Int64] {
   match j {
     Some(v) => tv_i64_of(v)

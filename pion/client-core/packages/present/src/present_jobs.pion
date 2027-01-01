@@ -694,11 +694,6 @@ fn long_row_jobs(rows : Array[LongRow]) -> Array[core_bus::TypedJob] {
   out
 }
 
-/// `jobs.ts` `longTerminals`.
-pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Array[core_bus::TypedJob] {
-  long_row_jobs(terminal_rows(stations, c))
-}
-
 fn terminal_rows(stations : Array[HeldTerminals], c : PresentClock) -> Array[LongRow] {
   let now = c.now.to_double()
   let lang = c.lang

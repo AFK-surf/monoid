@@ -416,13 +416,38 @@ fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Do
   }
 }
 
+fn popover_close_recoil_drop(pill_id : Int, owner : Int) -> Unit {
+  let m = popover_close_recoils.untracked()
+  match collections::ordered_map_get_mapkey(m, pill_id) {
+    Some((cur_owner, _, _)) if cur_owner == owner => m.remove(pill_id)
+    _ => ()
+  }
+}
+
+///|
+/// Active non-Comma LiquidMorph close recoils currently in flight: `(pill_id, start_at_ms, trigger_rect_now)`.
+pub fn popover_close_recoil_active() -> Array[(Int, Double, (Double, Double, Double, Double))] {
+  let out : Array[(Int, Double, (Double, Double, Double, Double))] = []
+  let it = collections::ordered_map_iter_lazy(popover_close_recoils.untracked())
+  while true {
+    match (it.next)() {
+      Some((pill_id, (_, at_ms, pill))) => {
+        if pill.alive() {
+          out.push((pill_id, at_ms, pill.placed_window_now()))
+        }
+      }
+      Option::None => break
+    }
+  }
+  out
+}
+
 ///|
 /// Configures anchored popover liquid morphing on `layer` immediately before the popover shell (`menu_node`):
 /// - Branch A (liquid glass `bar_pill_group_node` trigger): lends `pill_morph_lent` driving 1:1 iOS 27.0
 ///   `LiquidMorphPhysics` (trigger pill recoil, impact compression, horizontal splash, Blob A/B SDF fusion, and
 ///   `holds_leaving=true` sentinel through `610ms` close settle; 0 new cold-start bindings).
 /// - Non-pill buttons, `1×1` point anchors, and `INVAR_GLASS=solid`: no-op, preserving original `FromBeside` (`0.97..1.0`).
-
 pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : () -> ui::Look, side? : view::Side, along? : view::Along, offset? : Double, start_open? : (() -> Unit) -> Unit, loc~ : String = "") -> Unit {
   let side = match side { Some(v2) => v2, None => .Bottom }
   let along = match along { Some(v2) => v2, None => view::Along::Start }
@@ -448,8 +473,10 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       let layer_leave_end = signals::ref_new(0.0)
       let cancel_restore : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
       let cancel_close_delay : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+      let recoil_pill_id = trig.pill.id().at
       trig.morph_cancel = Some(fn() {
         superseded.set(true)
+        popover_close_recoil_drop(recoil_pill_id, my_owner)
         match cancel_close_delay.v {
           Some(c) => {
             cancel_close_delay.v = Option::None
@@ -786,6 +813,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           return
         }
         restored.v = true
+        popover_close_recoil_drop(recoil_pill_id, my_owner)
         if labels is Some(l) { l.morph_target.set(None) }
         trig.morph_cancel = None
         match cancel_close_delay.v {
@@ -841,6 +869,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       }
       layer.owns(fn() {
         if !is_closing.untracked() || superseded.untracked() || !trig.pill.alive() {
+          popover_close_recoil_drop(recoil_pill_id, my_owner)
           restore_trig()
         }
       })
@@ -875,6 +904,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           if close_ms <= 0.0 {
             restore_trig()
           } else {
+            if !pm.comma {
+              popover_close_recoils.untracked().set(recoil_pill_id, (my_owner, at_ms, trig.pill))
+            }
             cancel_restore.v = Some(trig.pill.at_moment(at_ms + close_ms, fn() { restore_trig() }, loc="src/controls/popover_shell_node.pion@ui"))
           }
         } else {

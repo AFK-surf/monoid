@@ -772,7 +772,7 @@ test "wide: repeated rail-tab float toggles, hover peeks, and mid-flight reversa
   // re-measure peek shift instead of dropping shift to 0 and covering the chat body.
   let (t_board, _) = board_at("board", 1280.0, 800.0)
   board_rail_press(t_board, "对话")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t_board.run_for(ui::move_most_ms)
   let (bdx, bdy, bdw, bdh) = match board_rail_rect(t_board, "对话") {
     Some(r) => r

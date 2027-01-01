@@ -556,6 +556,16 @@ pub fn agent_card_of(v : Option[codec::Json]) -> core_bus::TypedAgentCardView {
   match agent_card_view_of(v) { Some(x) => x; _ => core_bus::TypedAgentCardView::empty() }
 }
 
+/// A workspace's stations list (`stations`) as typed rows from the native bus, `last_said`, or JSON wire/fixture.
+pub fn stations_view_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedStationRow]] {
+  match view_said("stations", v) { Some(core_bus::TypedView::Stations(x)) => Some(x.items); _ => Option::None }
+}
+
+/// A chat draft's composer state (`composer`) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn composer_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedComposerView] {
+  match view_said("composer", v) { Some(core_bus::TypedView::Composer(x)) => Some(x); _ => Option::None }
+}
+
 /// A workspace's rigs (`rigs`, sensitive) from the native bus, `last_said`, or JSON wire/fixture.
 pub fn rigs_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedRigsView] {
   match view_said("rigs", v) { Some(core_bus::TypedView::Rigs(x)) => Some(x); _ => Option::None }
@@ -604,4 +614,29 @@ pub fn mark_item_empty() -> core_bus::TypedMarkItem {
 /// The `passwords` topic (Bitwarden plugin state and history).
 pub fn passwords_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPasswordsView] {
   match view_said("passwords", v) { Some(core_bus::TypedView::Passwords(x)) => Some(x); _ => None }
+}
+
+/// A workspace's vaults (`vaults`, sensitive) from the native bus or JSON wire/fixture.
+pub fn vaults_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedVaultsView] {
+  if view_said("vaults", v) is Some(core_bus::TypedView::Vaults(x)) { Some(x) } else { None }
+}
+
+/// A workspace's safe-mode lock view (`lock`, sensitive) from the native bus or JSON wire/fixture.
+pub fn lock_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLockView] {
+  if view_said("lock", v) is Some(core_bus::TypedView::Lock(x)) { Some(x) } else { None }
+}
+
+/// A station's plugins page (`plugins`, sensitive) from the native bus or JSON wire/fixture.
+pub fn plugins_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPluginsView] {
+  if view_said("plugins", v) is Some(core_bus::TypedView::Plugins(x)) { Some(x) } else { None }
+}
+
+/// One installed plugin's detail (`plugin`, sensitive) from the native bus or JSON wire/fixture; `None` when absent/null.
+pub fn plugin_detail_of(v : Option[codec::Json]) -> Option[core_bus::TypedPluginView] {
+  if view_said("plugin", v) is Some(core_bus::TypedView::Plugin(x)) { Some(x) } else { None }
+}
+
+/// This phone's adb sharing state (`adbShare`) from the native bus or JSON wire/fixture.
+pub fn adb_share_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAdbShareView] {
+  if view_said("adbShare", v) is Some(core_bus::TypedView::AdbShare(x)) { Some(x) } else { None }
 }

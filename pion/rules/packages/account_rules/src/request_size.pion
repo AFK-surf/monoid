@@ -1,0 +1,232 @@
+// Shared request-body-too-large / HTTP 413 classifier used across Station
+// (`station_drivers`, `parse_claude`) and Client Core (`views`) so all layers
+// agree without drift.
+
+fn rs_ascii_lower(s : String) -> String {
+  let bs = s.to_bytes()
+  let out = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    out.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
+  }
+  out.to_string()
+}
+
+fn rs_is_word_ascii(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn rs_is_digit_ascii(c : Int) -> Bool {
+  c >= 48 && c <= 57
+}
+
+fn rs_ends_with_bounded(bs : Bytes, end : Int, tok : Bytes) -> Bool {
+  let tl = tok.length()
+  let start = end - tl
+  if start < 0 { return false }
+  if start > 0 && rs_is_word_ascii(bs[start - 1].to_int() & 0xFF) { return false }
+  for j in 0..<tl {
+    if bs[start + j] != tok[j] { return false }
+  }
+  true
+}
+
+fn rs_starts_with_bounded(bs : Bytes, start : Int, tok : Bytes) -> Bool {
+  let tl = tok.length()
+  if start + tl > bs.length() { return false }
+  if start + tl < bs.length() && rs_is_word_ascii(bs[start + tl].to_int() & 0xFF) { return false }
+  for j in 0..<tl {
+    if bs[start + j] != tok[j] { return false }
+  }
+  true
+}
+
+fn rs_starts_with_bytes(bs : Bytes, start : Int, tok : Bytes) -> Bool {
+  let tl = tok.length()
+  if start + tl > bs.length() { return false }
+  for j in 0..<tl {
+    if bs[start + j] != tok[j] { return false }
+  }
+  true
+}
+
+fn rs_any_contains(haystack : String, needles : Array[String]) -> Bool {
+  for i in 0..<needles.length() {
+    if haystack.contains(needles[i]) { return true }
+  }
+  false
+}
+
+/// Rate-limit errors (such as OpenAI TPM "Request too large for gpt-4o ... on tokens per min (TPM)")
+/// are quota/rate limits, not HTTP 413 request-body-size failures.
+fn rs_is_rate_limit_tpm(lower : String) -> Bool {
+  let words : Array[String] = [
+    "tokens per min",
+    "(tpm)",
+    "requests per min",
+    "(rpm)",
+    "rate limit reached",
+    "rate_limit_exceeded",
+    "too many requests",
+  ]
+  rs_any_contains(lower, words)
+}
+
+/// Tool/external URL fetch failures (e.g. "tool fetch failed: HTTP 413 from https://...")
+/// report an upstream website error, not an oversized LLM API request body.
+fn rs_is_tool_fetch_error(lower : String) -> Bool {
+  let words : Array[String] = [
+    "tool fetch",
+    "web_fetch",
+    "webfetch",
+    "tool error",
+    "tool call failed",
+  ]
+  rs_any_contains(lower, words)
+}
+
+fn rs_has_http_413(lower : String) -> Bool {
+  let bs = lower.to_bytes()
+  let n = bs.length()
+  let non_http_prefixes : Array[String] = [
+    "exit status",
+    "exit_status",
+    "exitstatus",
+    "return status",
+    "wait status",
+    "process status",
+    "command status",
+    "exit code",
+    "exit_code",
+    "exitcode",
+    "exit",
+    "line",
+    "port",
+    "pid",
+    "errno",
+    "row",
+    "col",
+    "column",
+    "chunk",
+    "item",
+    "part",
+    "block",
+    "frame",
+    "page",
+    "index",
+    "offset",
+    "byte",
+    "bytes",
+    "size",
+    "length",
+    "count",
+    "step",
+    "attempt",
+  ]
+  let http_prefixes : Array[String] = [
+    "http",
+    "http/1.0",
+    "http/1.1",
+    "http/2",
+    "http/2.0",
+    "http/3",
+    "http status",
+    "http error",
+    "http_status",
+    "httpstatus",
+    "httpstatuscode",
+    "http_status_code",
+    "status",
+    "status code",
+    "status_code",
+    "statuscode",
+    "api error",
+  ]
+  let suffixes : Array[String] = [
+    "payload too large",
+    "request entity too large",
+    "request body too large",
+    "request too large",
+    "request_too_large",
+    "content too large",
+    "entity too large",
+    "body too large",
+  ]
+  let mut i = 0
+  while i + 3 <= n {
+    if (bs[i].to_int() & 0xFF) == 52 && (bs[i + 1].to_int() & 0xFF) == 49 && (bs[i + 2].to_int() & 0xFF) == 51 {
+      let prev = if i > 0 { bs[i - 1].to_int() & 0xFF } else { -1 }
+      let next = if i + 3 < n { bs[i + 3].to_int() & 0xFF } else { -1 }
+      let before_ok = i == 0 || (!rs_is_word_ascii(prev) && prev != 46)
+      let after_ok = i + 3 == n || (!rs_is_word_ascii(next) && !(next == 46 && i + 4 < n && rs_is_digit_ascii(bs[i + 4].to_int() & 0xFF)))
+      if before_ok && after_ok {
+        let mut p = i
+        while p > 0 {
+          let c = bs[p - 1].to_int() & 0xFF
+          if c == 32 || c == 9 || c == 58 || c == 61 || c == 40 || c == 91 { p = p - 1 } else { break }
+        }
+        // Check non-HTTP prefixes first so compound forms like "exit status 413"
+        // are rejected before matching the shorter "status" HTTP prefix.
+        let mut non_http = false
+        for bad in non_http_prefixes {
+          if rs_ends_with_bounded(bs, p, bad.to_bytes()) {
+            non_http = true
+            break
+          }
+        }
+        if !non_http {
+          let mut q = i + 3
+          while q < n {
+            let c = bs[q].to_int() & 0xFF
+            if c == 32 || c == 9 || c == 58 || c == 45 || c == 41 || c == 93 {
+              q = q + 1
+            } else if q + 2 < n && c == 0xE2 && (bs[q + 1].to_int() & 0xFF) == 0x80 && ((bs[q + 2].to_int() & 0xFF) == 0x93 || (bs[q + 2].to_int() & 0xFF) == 0x94) {
+              q = q + 3
+            } else {
+              break
+            }
+          }
+          // Reject downstream fetch errors such as "HTTP 413 from https://example.com".
+          let from_url = rs_starts_with_bytes(bs, q, "from http://".to_bytes()) || rs_starts_with_bytes(bs, q, "from https://".to_bytes())
+          if !from_url {
+            for pre in http_prefixes {
+              if rs_ends_with_bounded(bs, p, pre.to_bytes()) { return true }
+            }
+            for suf in suffixes {
+              if rs_starts_with_bounded(bs, q, suf.to_bytes()) { return true }
+            }
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// Whether a provider/runtime failure message indicates an HTTP 413 / oversized request body
+/// (where compacting the existing conversation cannot help and starting fresh is required).
+pub fn is_request_body_too_large(text : String) -> Bool {
+  let lower = rs_ascii_lower(text)
+  if rs_is_rate_limit_tpm(lower) || rs_is_tool_fetch_error(lower) {
+    return false
+  }
+  let body_words : Array[String] = [
+    "request body too large",
+    "payload too large",
+    "request entity too large",
+    "request_too_large",
+    "request exceeds the maximum size",
+    "request exceeds maximum size",
+    "request too large",
+    "body too large",
+    "too large for the model",
+    "exceeds maximum request size",
+    "exceeded maximum request size",
+    "exceeds the maximum request size",
+    "exceeded the maximum request size",
+    "request payload size exceeds",
+    "payload size exceeds",
+  ]
+  rs_any_contains(lower, body_words) || rs_has_http_413(lower)
+}

@@ -18,7 +18,7 @@ struct MarksUnsentChat {
 struct MarksUnsentRaw {
   id : String
   session : String
-  change_thread : Int
+  change_thread : Int64
   title : String
   at : Int64
   mine : Bool
@@ -74,7 +74,7 @@ fn marks_unsent_raw_of(rec : Option[store::ChatRecord], th : Int) -> MarksUnsent
   MarksUnsentRaw::{
     id,
     session: j_opt_str(raw, "session").unwrap_or(id),
-    change_thread: j_opt_int(raw, "thread").unwrap_or(th),
+    change_thread: j_opt_int64(raw, "thread").unwrap_or(th.to_int64()),
     title: given_title_of(raw).unwrap_or(""),
     at: j_opt_int64(raw, "lastActiveAt").unwrap_or(0L),
     mine: j_bool(raw, "mine"),
@@ -198,7 +198,7 @@ fn MarksMemo::unsent_chats_for(
         let keys = st_changing.unsent
         if keys.full_reloaded { keys.include_all(st_changing) }
         for th in keys.threads.keys() {
-          if cached.tracked_threads.contains(th) { cand.set(th, true) }
+          if th >= -2147483648L && th <= 2147483647L && cached.tracked_threads.contains(th.to_int()) { cand.set(th.to_int(), true) }
         }
         for k in keys.ids.keys() {
           match cached.raw_by_chat_id.get(k) {
@@ -402,7 +402,7 @@ fn MarksMemo::outbox_summary_delta(
   st_fg : Array[String],
   st_unsent : Map[Int, base_codec::Json],
   st_active : Map[Int, Bool],
-  st_sent_in : Map[Int, Int],
+  st_sent_in : Map[Int64, Int64],
   st_changing : MarksChanging,
   unsent_chats : Map[Int, MarksUnsentChat],
   outbox_rev : Int,
@@ -415,10 +415,10 @@ fn MarksMemo::outbox_summary_delta(
     let d = MarksStationBase::new()
     let is_failed = failed_threads.contains(th)
     let is_active = active_threads.contains(th)
-    let sent_max = st_sent_in.get(th).unwrap_or(0)
+    let sent_max = st_sent_in.get(th.to_int64()).unwrap_or(0L)
     let reach = match self.active_reach_by_station.get(st_addr) { Some(m) => m.get(th).unwrap_or(0); None => 0 }
     let mut seen_failed = false
-    match st.by_thread.get(th) {
+    match st.by_thread.get(th.to_int64()) {
       Some(xs) => {
         for row in xs {
           if row.thread != Some(th) { continue }
@@ -428,7 +428,7 @@ fn MarksMemo::outbox_summary_delta(
           let settled = self.ask_row_settled(row) || st_changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
           // (words on their way answer only a card they were sent after: `marks_row_inputs`)
           let answered = match row.decision_seq {
-            Some(cseq) => sent_max > cseq || reach > cseq
+            Some(cseq) => sent_max > cseq || reach.to_int64() > cseq
             None => is_active
           }
           let is_fg = match row.failure {
@@ -477,7 +477,7 @@ fn MarksMemo::outbox_summary_delta(
             for th in ths.keys() {
               let has_f = st_unsent.contains(th)
               let has_a = st_active.contains(th)
-              let has_s = st_sent_in.contains(th)
+              let has_s = st_sent_in.contains(th.to_int64())
               if has_f { cache.failed_threads.set(th, true) } else { cache.failed_threads.remove(th) }
               if has_a { cache.active_threads.set(th, true) } else { cache.active_threads.remove(th) }
               if has_f || has_a || has_s {
@@ -508,7 +508,7 @@ fn MarksMemo::outbox_summary_delta(
       }
       if st.dirty_threads.length() > 0 {
         for th in st.dirty_threads.keys() {
-          if cache.outbox_threads.contains(th) { dirty.set(th, true) }
+          if th >= -2147483648L && th <= 2147483647L && cache.outbox_threads.contains(th.to_int()) { dirty.set(th.to_int(), true) }
         }
         st.dirty_threads.clear()
       }
@@ -536,7 +536,9 @@ fn MarksMemo::outbox_summary_delta(
           }
         }
         for th in keys.threads.keys() {
-          if cache.outbox_threads.contains(th) { dirty.set(th, true) }
+          if th < -2147483648L || th > 2147483647L { continue }
+          let th32 = th.to_int()
+          if cache.outbox_threads.contains(th32) { dirty.set(th32, true) }
           match st.by_thread.get(th) {
             Some(xs) => {
               for row in xs {
@@ -598,8 +600,8 @@ fn MarksMemo::outbox_summary_delta(
         active_threads.set(th, true)
         outbox_threads.set(th, true)
       }
-      for th in st_sent_in.keys() {
-        outbox_threads.set(th, true)
+      for th64 in st_sent_in.keys() {
+        if th64 >= -2147483648L && th64 <= 2147483647L { outbox_threads.set(th64.to_int(), true) }
       }
       st_changing.outbox.clear()
       let cache = MarksOutboxSummaryCache::{

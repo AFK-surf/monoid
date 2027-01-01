@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 
@@ -13,15 +14,15 @@ import "signals"
 /// was reset under this device (`lock_root_reset`) is no such wait: what says so is its stations' word alone, which
 /// none of them signed for this device, so it never takes the workspace's place nor what the device kept of it.
 pub fn lock_waiting(core : Core, ws : String) -> Bool {
-  let me = field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "me")
-  flag(me, "waiting") || text(me, "needsAppText") != ""
+  lock_view_of(core, ws) is Some(l) && l.me is Some(me) && (me.waiting || me.needs_app_text.unwrap_or("") != "")
 }
 
 ///|
 /// What a web page nobody can approve in the workspace's lock says, the core's words (the lock's `me.needsAppText`):
 /// "" where it is not one.
 pub fn lock_needs_app(core : Core, ws : String) -> String {
-  text(field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "me"), "needsAppText")
+  guard lock_view_of(core, ws) is Some(l) && l.me is Some(me) else { return "" }
+  me.needs_app_text.unwrap_or("")
 }
 
 ///|
@@ -29,7 +30,7 @@ pub fn lock_needs_app(core : Core, ws : String) -> String {
 /// core's `lock` `replacedGenesis`: the root its stations keep now, "" where it is not so): this device is verified
 /// again by a code a trusted device of the workspace shows (`lock.adoptNewRoot`).
 pub fn lock_root_reset(core : Core, ws : String) -> String {
-  text((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "replacedGenesis")
+  match lock_view_of(core, ws) { Some(l) => l.replaced_genesis.unwrap_or(""); _ => "" }
 }
 
 ///|
@@ -50,15 +51,16 @@ pub enum LockStand {
 
 ///|
 /// `LockStand` of the core's `lock` (`l`).
-pub fn lock_stand_of(l : Option[codec::Json]) -> LockStand {
-  let me = field(l, "me")
-  if text(me, "needsAppText") != "" {
+pub fn lock_stand_of(l : Option[core_bus::TypedLockView]) -> LockStand {
+  guard l is Some(v) else { return LockStand::Asks }
+  let me = v.me
+  if me is Some(m) && m.needs_app_text.unwrap_or("") != "" {
     LockStand::NeedsApp
-  } else if text(me, "reboundText") != "" {
+  } else if me is Some(m) && m.rebound_text.unwrap_or("") != "" {
     LockStand::Rebound
-  } else if text(l, "replacedGenesis") != "" {
+  } else if v.replaced_genesis.unwrap_or("") != "" {
     LockStand::RootReset
-  } else if text(me, "forgetText") != "" {
+  } else if me is Some(m) && m.forget_text.unwrap_or("") != "" {
     LockStand::Replaced
   } else {
     LockStand::Asks
@@ -68,7 +70,7 @@ pub fn lock_stand_of(l : Option[codec::Json]) -> LockStand {
 ///|
 /// `LockStand` of this device in workspace `ws` now.
 pub fn lock_stand(core : Core, ws : String) -> LockStand {
-  lock_stand_of((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value)
+  lock_stand_of(lock_view_of(core, ws))
 }
 
 ///|
@@ -77,9 +79,9 @@ pub fn lock_stand(core : Core, ws : String) -> LockStand {
 /// the new one as it begins, after the locks it reads first: till then what was said with the try before stands, so that
 /// no step comes back between the two and the button pressed stays where it turns. `whose` the lock is (the workspace,
 /// the account): what was said of another's never stands.
-pub fn pair_held(whose : () -> String, said : () -> Option[codec::Json], asking : () -> Bool) -> () -> Option[codec::Json] {
-  let tried = fn(v : Option[codec::Json]) { text(field(v, "pair"), "state") != "" }
-  let held = signals::computed_ref(fn(before : Option[(String, Option[codec::Json])]) {
+pub fn pair_held(whose : () -> String, said : () -> Option[core_bus::TypedAdbPersonal], asking : () -> Bool) -> () -> Option[core_bus::TypedAdbPersonal] {
+  let tried = fn(v : Option[core_bus::TypedAdbPersonal]) { adb_pair_of(v).state != "" }
+  let held = signals::computed_ref(fn(before : Option[(String, Option[core_bus::TypedAdbPersonal])]) {
     let (of, now) = (whose(), said())
     match before {
       Some(was) if was.0 == of && !tried(now) && tried(was.1) && asking() => was

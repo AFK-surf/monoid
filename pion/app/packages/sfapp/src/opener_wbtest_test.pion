@@ -408,7 +408,7 @@ test "small: a crumb goes up to its chat the way back goes, the sub-chat sliding
           if !(stack_sessions() == ["", "s-c4"]) { panic("assert_eq failed at opener_wbtest.mbt:356") }
           if !(t.audit() == []) { panic("assert_eq failed at opener_wbtest.mbt:357") }
           // (on the stack under it: back to it, those over it taken off)
-          sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }))
+          sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }))
           t.run_for(ui::move_most_ms)
           if !(stack_sessions() == ["", "s-c4", "s-c1"]) { panic("assert_eq failed at opener_wbtest.mbt:361") }
           match t.query(.Link, label="任务拆分") {
@@ -1640,7 +1640,7 @@ test "wide: subchat sibling stepper shows position, steps next/prev with boundar
       panic("comma=\{comma}: prev button must be disabled at first sibling")
     }
     // Opening find hides the sibling stepper
-    sfpages::find_open(sfpages::chat_key(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" }))
+    sfpages::find_open(sfpages::chat_key(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "", chat_id: "" }))
     t.run_for(sfpages::find_in_ms + 20.0)
     if t.query(.Button, label="下一个子会话") is Some(_) || t.query(.Button, label="上一个子会话") is Some(_) {
       sf::set_comma_look(false)

@@ -90,7 +90,7 @@ fn st_walk(screen : (String, Double, Double, Int), after : Double, deliver : Dou
   sffixture::fix_sent_for.v = -1.0
   sffixture::fix_core_for.v = core
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_sent_twice_wbtest.mbt:87:11-87:89@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
@@ -267,7 +267,7 @@ test "words sent while the words sent before still stand in the field they set o
   sffixture::fix_pace.v = (100.0, 30000.0, sffixture::fix_turn_end_ms)
   sffixture::fix_sent_for.v = -1.0
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_sent_twice_wbtest.mbt:261:11-261:100@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
@@ -295,7 +295,7 @@ test "words sent while the words sent before still stand in the field they set o
 fn st_composer_open() -> ui::Tester {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_sent_twice_wbtest.mbt:284:11-284:100@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)

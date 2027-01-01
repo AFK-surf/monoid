@@ -150,7 +150,7 @@ fn composer_content_of(fj : base_codec::Json, fid : String, bytes : Option[Bytes
 /// A file's type as its host said it (`blob.type`).
 fn composer_type_of(fj : base_codec::Json) -> String {
   match base_codec::json_get(fj, "blob") {
-    Some(bj) => match cm_opt_str(bj, "type") { Some(t) => t; None => "" }
+    Some(bj) => cm_str(bj, "type")
     None => ""
   }
 }

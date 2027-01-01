@@ -24,6 +24,7 @@ extern "C" fn phys_sql_errmsg(handle : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn phys_sql_prepare(handle : Ptr, sql : Ptr, sql_len : Int, out_rc : Ptr) -> Ptr
 extern "C" fn phys_sql_finalize(stmt : Ptr) -> Int
 extern "C" fn phys_sql_reset(stmt : Ptr) -> Int
+extern "C" fn phys_sql_take_steps(stmt : Ptr) -> Int64
 extern "C" fn phys_sql_clear_bindings(stmt : Ptr) -> Int
 extern "C" fn phys_sql_step(stmt : Ptr) -> Int
 extern "C" fn phys_sql_bind_null(stmt : Ptr, idx : Int) -> Int
@@ -43,6 +44,7 @@ struct PhysSql {
   handle : Ptr
   stmts : Map[String, Ptr]
   len_buf : Ptr
+  mut vm_steps : Int64
   mut closed : Bool
 }
 
@@ -54,13 +56,14 @@ fn PhysSql::open(path : String) -> Result[PhysSql, String] {
   }
   let len_buf = unsafe { ptr_alloc(8.to_int64()) }
   unsafe { ptr_write_i64(len_buf, 0.to_int64(), 0.to_int64()) }
-  Ok(PhysSql::{ handle: h, stmts: Map::new(), len_buf, closed: false })
+  Ok(PhysSql::{ handle: h, stmts: Map::new(), len_buf, vm_steps: 0L, closed: false })
 }
 
 fn PhysSql::clear_stmts(self : PhysSql) -> Unit {
   for k in self.stmts.keys() {
     match self.stmts.get(k) {
       Some(st) => {
+        self.vm_steps += unsafe { phys_sql_take_steps(st) }
         let _ = unsafe { phys_sql_finalize(st) }
       }
       None => ()
@@ -80,7 +83,13 @@ fn PhysSql::close(self : PhysSql) -> Unit {
 }
 
 fn PhysSql::reset_meter(self : PhysSql) -> Unit {
+  self.vm_steps = 0L
   unsafe { phys_sql_meter_reset(self.handle) }
+}
+
+/// SQLite VM steps (`SQLITE_STMTSTATUS_VM_STEP`) executed since `reset_meter`.
+fn PhysSql::take_vm_steps(self : PhysSql) -> Int64 {
+  self.vm_steps
 }
 
 fn PhysSql::dirty_pages(self : PhysSql) -> Int64 {
@@ -208,6 +217,7 @@ fn PhysSql::run_sql(self : PhysSql, sql : String, params : Array[base_codec::Jso
   while rc == sqlite_ffi::SQLITE_ROW {
     rc = unsafe { phys_sql_step(st) }
   }
+  self.vm_steps += unsafe { phys_sql_take_steps(st) }
   let _ = unsafe { phys_sql_reset(st) }
   let _ = unsafe { phys_sql_clear_bindings(st) }
   if rc != sqlite_ffi::SQLITE_DONE {
@@ -275,6 +285,7 @@ fn PhysSql::all_sql(self : PhysSql, sql : String, params : Array[base_codec::Jso
     rows.push(base_codec::json_arr(row))
     rc = unsafe { phys_sql_step(st) }
   }
+  self.vm_steps += unsafe { phys_sql_take_steps(st) }
   let _ = unsafe { phys_sql_reset(st) }
   let _ = unsafe { phys_sql_clear_bindings(st) }
   if rc != sqlite_ffi::SQLITE_DONE {

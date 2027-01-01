@@ -65,6 +65,7 @@ pub struct Known {
   pub names : Map[String, String]
   pub processes : Map[String, String]
   pub client_keys : Map[String, String]
+  pub compact_acp : Map[String, String]
   pub local_page : Option[String]
   pub admin : Option[String]
   pub now : Double
@@ -134,6 +135,7 @@ pub fn Known::of(
     names: pairs_of(json_val(ask, "names")),
     processes: pairs_of(json_val(ask, "processes")),
     client_keys: pairs_of(json_val(ask, "clientKeys")),
+    compact_acp: pairs_of(json_val(ask, "compactAcp")),
     local_page: get_word("localPage"),
     admin: get_word("admin"),
     now: now,

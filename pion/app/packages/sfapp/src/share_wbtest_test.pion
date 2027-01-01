@@ -1,8 +1,11 @@
+import "collections"
 import "dmath"
 import "hostapi"
 import "motion"
+import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // Sharing in (share.mbt) over the fixture (share_fixture.mbt): the sheet, a chat tapped (shareIn.open, the chat opened),
@@ -147,6 +150,73 @@ test "an empty file shared alone: the sheet comes up with it, its name kept, not
   let files = share_in.files.get()
   if files.length() != 1 || files[0].name != "empty.txt" || files[0].bytes.length() != 0 { panic("the empty file not kept as it is") }
   if share_in.error.get() != "" { panic("said missing: " + share_in.error.get()) }
+}
+
+///|
+/// What is shared open in `look` ("comma", or still.fail's own) on a window `w` wide: a link, or two files.
+fn share_look_tester(look : String, w : Double, files : Bool) -> ui::Tester {
+  let mode = if files { "home" } else { "share-in" }
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  // (made in the run's own environment: its prefs say the look)
+  let made = fn() {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        new_run()
+        let s = sffixture::fixture(mode)
+        open_drive_fixture(mode)
+        kept.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=844.0, platform=2, env=[("STILLFAIL_LOOK", look)], loc="src/sfapp/share_wbtest_test.pion:share_look_tester@stillfail")
+  nav_rested(t)
+  if files {
+    t.share_in("", files=[("hill.png", compose_png()), ("notes.txt", "hello".to_bytes())])
+    t.draw()
+  }
+  sheet_rested(t, "sf-present")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "what is shared: its words, its picture and its marks on one line at the sides, as far from the top; in Comma's look every dialog's 16, its rows' grounds 8 in the wide panel, the last row as far over the foot" {
+  for look in ["comma", ""] {
+    let comma = look == "comma"
+    let words_in = if comma { 16.0 } else { 24.0 }
+    for w in [390.0, 900.0] {
+      let wide = w > 600.0
+      let rows_in = if !wide { words_in } else if comma { 8.0 } else { 12.0 }
+      for files in [false, true] {
+        let t = share_look_tester(look, w, files)
+        if sf::comma_look_now() != comma { panic("expected the look '\{look}'") }
+        let at = "in '\{look}' \{w} wide, \{if files { "files" } else { "a link" }}: "
+        let (x, y, pw, ph) = t.get(.Dialog).rect
+        let held = fn(what : String, got : Double, want : Double) { if (got - want).abs() > 0.51 { panic(at + what + " \{got}, expected \{want}") } }
+        // (where words of the panel are drawn, the page's under it left out)
+        let words = fn(s : String) { collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(q) { q.0 == s && q.1 >= x && q.2 >= y && q.5 > 0.5 })) }
+        held("发到 from the side", words("发到").1 - x, words_in)
+        for row in ["收集视频", "新建对话"] {
+          let (rx, _, rw, _) = t.get(.Button, label=row).rect
+          held(row + " from the side", rx - x, rows_in)
+          held(row + " from the other", x + pw - rx - rw, rows_in)
+        }
+        let (_, ny, _, nh) = t.get(.Button, label="新建对话").rect
+        if comma { held("the last row from the foot", y + ph - ny - nh, if wide { rows_in } else { words_in }) }
+        if files {
+          // (its picture's tile)
+          let tile = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.w == share_tile && d.h == share_tile && d.alpha > 0.5 && d.y >= y }))
+          held("the picture from the side", tile.x - x, words_in)
+          held("the picture from the top", tile.y - y, words_in)
+        } else if wide {
+          held("its title from the top", words("列表滑动的十个细节").2 - y, words_in)
+        }
+      }
+    }
+  }
+  sf::set_comma_look(false)
 }
 
 ///|

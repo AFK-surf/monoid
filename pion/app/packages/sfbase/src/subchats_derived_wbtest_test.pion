@@ -7,7 +7,7 @@ import "ui"
 // non-object / empty / fallback semantics, batch coalescing, and `Kept` / auth-scope lifecycle.
 
 fn sc_chat_ref(station : String, session : String) -> ChatRef {
-  ChatRef::{ station, session, title: "parent", station_name: "" }
+  ChatRef::{ station, session, title: "parent", station_name: "", chat_id: "" }
 }
 
 fn sc_json_item(station : String, session : String, title : String, mark? : String, state_lead? : String, state_text? : String, archived? : Bool, led? : Bool, since? : Double) -> codec::Json {

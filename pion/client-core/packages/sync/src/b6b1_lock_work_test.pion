@@ -116,7 +116,7 @@ test "b6b1 lock-topic-work: unchanged lock and vault pages for 300 members do no
     }
     let _ = store::put_workspace_pref(db, LW_WS, "lockLogs", base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr(kept))])))
     let core = mh_core(rt, db, keys, station, LW_WS, chain)
-    lw_must(core.safe_mode_view_for(LW_WS).members_json.length() == 300, "all 300 members are in view, " + side)
+    lw_must(core.safe_mode_view_for(LW_WS).members.length() == 300, "all 300 members are in view, " + side)
     // The first subscription reads station contacts. A known-empty result changes usage labels once.
     let _ = b6b1_work_sub(core, 635, "lock")
     let _ = b6b1_work_sub(core, 636, "vaults")
@@ -164,7 +164,7 @@ test "b6b1 lock-topic-work: unchanged lock and vault pages for 300 members do no
       let _ = lw_call(core, 640, "lock.state", b6b1_pair_args())
       pt_settle(rt)
       let signers = core.safe_mode_view_for(LW_WS).signers
-      lw_must(signers == 301, "the changed log's new device is visible, got " + signers.to_string())
+      lw_must(signers == 301L, "the changed log's new device is visible, got " + signers.to_string())
       lw_must(lock::stepped_count() == steps && lock::state4_count() == made + 1, "one log change makes the effective state once with zero carried-chain steps")
       lw_must(core.lock_writes.verified.count == signatures + 1, "only the log's new signature is checked")
     } else {
@@ -219,7 +219,7 @@ test "b6b1 lock-moved-carried: growing the root log changes the public lock with
   let before = lock::stepped_count()
   lw_must(core.load_person_lock_json(base_codec::json_arr(chain), sub), "a signed new personal device is taken")
   let _ = core.set_device_identity(device, Some(ed25519_key_id(phone)))
-  lw_must(core.safe_mode_view_for(LW_WS).me.confirmed, "the moved workspace recognizes the new device")
+  lw_must(core.safe_mode_view_for(LW_WS).me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed, "the moved workspace recognizes the new device")
   lw_must(lock::stepped_count() == before, "the workspace chain is not stepped when the personal log grows")
 }
 

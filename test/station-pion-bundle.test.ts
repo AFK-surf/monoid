@@ -377,6 +377,13 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
     ":(exclude,glob)pion/rules/packages/person_match/**/CLAUDE.md",
     ":(exclude,glob)pion/rules/packages/person_match/**/README.md",
   ].map((line) => `  ${JSON.stringify(line)},\n`).join("");
+  const ACCOUNT_RULES = [
+    "pion/rules/packages/account_rules",
+    ":(exclude,glob)pion/rules/packages/account_rules/**/*_test.pion",
+    ":(exclude,glob)pion/rules/packages/account_rules/**/AGENTS.md",
+    ":(exclude,glob)pion/rules/packages/account_rules/**/CLAUDE.md",
+    ":(exclude,glob)pion/rules/packages/account_rules/**/README.md",
+  ].map((line) => `  ${JSON.stringify(line)},\n`).join("");
   let readerSource = source;
   if (!show.stdout.includes('"pion/rules/packages/usage_summary"')) {
     const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(readerSource)?.[0];
@@ -388,6 +395,12 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
     const anchor = '  ":(exclude,glob)pion/rules/packages/usage_summary/**/README.md",\n';
     assert.ok(list?.includes(anchor), "the merge base's PION_READER_INPUTS lists pion/rules/packages/usage_summary");
     readerSource = readerSource.replace(list!, list!.replace(anchor, anchor + PERSON_MATCH));
+  }
+  if (!show.stdout.includes('"pion/rules/packages/account_rules"')) {
+    const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(readerSource)?.[0];
+    const anchor = '  ":(exclude,glob)pion/rules/packages/person_match/**/README.md",\n';
+    assert.ok(list?.includes(anchor), "the merge base's PION_READER_INPUTS lists pion/rules/packages/person_match");
+    readerSource = readerSource.replace(list!, list!.replace(anchor, anchor + ACCOUNT_RULES));
   }
   const readerScript = readerSource === source ? baseScript : keying(tmp, "native-base-reader.ts", readerSource);
   // Only the Rust-to-Pion cutover changes the runner recipe. Keep the base's Ghostty wrapper and other keys.

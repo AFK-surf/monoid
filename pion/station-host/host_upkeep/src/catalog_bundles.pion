@@ -230,7 +230,7 @@ fn Catalog::bundle_matches(self : Catalog, dir : station_replica::BundleDirector
   for prefix in station_replica::sort_strings(groups.keys()) {
     let rows = self.page(prefix)?
     for i in groups.get(prefix).unwrap_or([]) {
-      if rows.get(keys[i]).unwrap_or("") == locator { live[i] = 1.to_byte() }
+      if self.snap_row_get(prefix,rows,keys[i]).unwrap_or("") == locator { live[i] = 1.to_byte() }
     }
   }
   Ok(live)

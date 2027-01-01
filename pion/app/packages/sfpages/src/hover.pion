@@ -78,7 +78,9 @@ pub fn confirm_afresh_context(src : sfbase::Source, r : sfbase::ChatRef, key : S
   let haptic = match haptic { Some(v) => v, None => false }
   guard !sfbase::chat_moving_refused(src, r) else { return }
   let station = sfbase::chat_live_station(src, r)
-  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("readBack", codec::Json::True)]))
+  let m = agent_card_ask(station, key).1
+  m.set("readBack", codec::Json::True)
+  let params : codec::Json = codec::Json::Object(m)
   sf::confirm(sf::t("web-pages.chat.afreshConfirm"), sf::t("web-pages.chat.afreshBody"), sf::t("web-main.chat.afresh"), danger=false, fn() {
     guard !sfbase::chat_moving_refused(src, r) else { return }
     if haptic { ui::haptic(.Confirm) }
@@ -96,7 +98,7 @@ pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : Str
   let run = fn(what : String, call : String, params : codec::Json) {
     if !sfbase::chat_moving_refused(src, r) { sfbase::act(src, what, "", call, params) }
   }
-  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))]))
+  let params : codec::Json = codec::Json::Object(agent_card_ask(station, key).1)
   let busy = sfbase::core_doing(src, context_calls, [("station", station), ("key", key)])
   let (can_compact, can_clear, can_afresh) = sfbase::chat_agent_raw_caps(a)
   let items : Array[Option[sf::MenuItem]] = []
@@ -440,11 +442,10 @@ pub fn usage_tiles_node(parent : view::View, card : () -> core_bus::TypedAgentCa
     let has_ctx_tip = fn() { !unknown() || compaction_tip() != "" }
     r.show(at_once=true, fn() { ctx() is Some(_) }, fn(t) {
       across(t)
-      match context {
-        Some(open) =>
-        t.pick(at_once=true, has_ctx_tip, fn(k, show_tip) {
-          k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
-          let shown = tile(k, figure, fn() {
+      t.pick(at_once=true, has_ctx_tip, fn(k, show_tip) {
+        k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
+        let shown = match context {
+          Some(open) => tile(k, figure, fn() {
             if compacts() && (level() == "amber" || level() == "red") {
               sf::t("web-mobile.agent.contextCompactable")
             } else {
@@ -465,19 +466,12 @@ pub fn usage_tiles_node(parent : view::View, card : () -> core_bus::TypedAgentCa
               }
             }, loc="src/sfpages/hover.pion@stillfail")
           }))
-          if show_tip {
-            sf::tip_node(tips, shown, ctx_tip) |> ignore
-          }
-        }, loc="src/sfpages/hover.pion@stillfail")
-        Option::None =>
-        t.pick(at_once=true, has_ctx_tip, fn(k, show_tip) {
-          k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
-          let shown = tile(k, figure, fn() { sf::t("web-main.chat.agentCard.context") }, level, Option::None, Option::None)
-          if show_tip {
-            sf::tip_node(tips, shown, ctx_tip) |> ignore
-          }
-        }, loc="src/sfpages/hover.pion@stillfail")
-      }
+          Option::None => tile(k, figure, fn() { sf::t("web-main.chat.agentCard.context") }, level, Option::None, Option::None)
+        }
+        if show_tip {
+          sf::tip_node(tips, shown, ctx_tip) |> ignore
+        }
+      }, loc="src/sfpages/hover.pion@stillfail")
     }, loc="src/sfpages/hover.pion@stillfail")
   }, loc="src/sfpages/hover.pion@stillfail")
 }

@@ -253,6 +253,18 @@ fn LocalOutbox::keep_message_ack(
   n : Int,
   reply_body~ : Option[Bytes] = None,
 ) -> Bool {
+  self.keep_message_ack_i64(st, th, key, n.to_int64(), reply_body=reply_body)
+}
+
+/// Lossless `Int64` variant so wide server sequences (`> Int32::MAX`) still mark `sent` and stop re-POSTing (R24 P1-14).
+fn LocalOutbox::keep_message_ack_i64(
+  self : LocalOutbox,
+  st : String,
+  th : Int,
+  key : String,
+  n64 : Int64,
+  reply_body~ : Option[Bytes] = None,
+) -> Bool {
   if self.message_slot(st, th, key) is Some(slot) {
     let m = slot.value
     let prior = m.state
@@ -260,7 +272,8 @@ fn LocalOutbox::keep_message_ack(
     let prior_raw = m.raw_json
     let inline_done = self.settle_inline_ack_slot(slot, reply_body)
     self.set_message_state(m, "sent")
-    m.seq = Some(n)
+    m.seq = Some(n64)
+    m.raw_json = ol_with(m.raw_json, "seq", base_codec::json_int64(n64))
     let (db0, ep0) = (self.db, self.station_epoch(st))
     match self.in_fresh_station_tx(db0, st, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       self.write_thread_outbox_in_burst(b, st, th)
@@ -268,7 +281,7 @@ fn LocalOutbox::keep_message_ack(
       sql::SqlResult::Ok(_) => {
         if !self.same_outbox_ctx(db0, st, ep0) { return false }
         self.set_awaiting(st, slot, false)
-        self.outbox.tell(CoreEvent::OutboxResolved(st, th, key, n))
+        self.outbox.tell(CoreEvent::OutboxResolved(st, th.to_int64(), key, n64))
         match inline_done {
           Some((path_or_name, words)) => (self.on_inline_uploaded)(st, path_or_name, words)
           None => ()

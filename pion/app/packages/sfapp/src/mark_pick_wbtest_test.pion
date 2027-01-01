@@ -569,3 +569,129 @@ test "图标 on a wide window: the dialog's close button ends on the line its ti
     mark_close(t)
   }
 }
+
+///|
+test "彩色: tab lists device colour icons first without colour dots, supports EN/ZH search, saves without :colour suffix, and reopens selected" {
+  for s in mark_screens {
+    let about = "platform \{s.0}, wide \{s.1}"
+    let run = mark_open(platform=s.0, wide=s.1, emoji="", icon="")
+    let t = run.t
+    if !(t.find("彩色") is Some(_)) { panic("missing 彩色 tab: " + about) }
+    if !(t.find("图标") is Some(_) && t.find("Emoji") is Some(_) && t.find("图片") is Some(_)) {
+      panic("open_mark_pick must keep all 4 tabs (图标/彩色/Emoji/图片): " + about)
+    }
+    mark_press(t, "彩色")
+    if !(mark_buttons(t, "red").length() == 0) { panic("colour tab must not show monochrome colour dots: " + about) }
+    let cells = mark_cells(t)
+    if !(cells.length() >= 11) { panic("colour tab must show none + 10 device icons: " + about) }
+    if !(cells[0].label == "不使用图标") { panic("first cell must be 不使用图标: " + about) }
+    if !(cells[1].label == "color-mini-pc") { panic("second cell must be color-mini-pc: " + about) }
+    if !(cells[2].label == "color-mini-pc-studio") { panic("third cell must be color-mini-pc-studio: " + about) }
+    // English search
+    mark_press(t, "搜索图标")
+    t.type_text("chrome")
+    t.run_for(ui::move_most_ms)
+    if !(mark_buttons(t, "color-chrome").length() == 1) { panic("EN search chrome failed: " + about) }
+    for _ in 0..<6 {
+      t.backspace()
+    }
+    // Chinese search
+    t.type_text("折叠屏")
+    t.run_for(ui::move_most_ms)
+    if !(mark_buttons(t, "color-foldable-phone").length() == 1) { panic("ZH search 折叠屏 failed: " + about) }
+    // Select colour icon: saved WITHOUT :colour suffix
+    let btn = mark_buttons(t, "color-foldable-phone")[0].rect
+    t.tap(btn.0 + btn.2 / 2.0, btn.1 + btn.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !(run.set.length() == 1 && run.set[0].1 == "glyph:color-foldable-phone") {
+      panic("colour icon must save glyph:color-foldable-phone without :colour suffix: " + about)
+    }
+    if !(!sf::presenter_visible()) { panic("picker must close after picking colour icon: " + about) }
+    // Reopening with a colour glyph selects 彩色 tab directly with that item highlighted
+    mark_again(run, name="Willow", emoji="📱", icon="glyph:color-foldable-phone")
+    t.run_for(ui::move_most_ms)
+    if !(mark_buttons(t, "red").length() == 0) { panic("reopened colour icon must not show monochrome dots: " + about) }
+    if !(collections::arr_map(mark_buttons(t, "color-foldable-phone"), fn(b) { b.selected }) == [Some(true)]) {
+      panic("reopened colour icon must be selected: " + about)
+    }
+    t.click(.Button, label="不使用图标")
+    t.run_for(ui::move_most_ms)
+    if !(run.set.length() == 2 && run.set[1] == ("", "")) {
+      panic("clearing from colour tab must save empty mark: " + about)
+    }
+  }
+}
+
+///|
+test "open_folder_mark_pick: keeps only [图标, Emoji] without 彩色 tab and index 1 switches to Emoji" {
+  for s in mark_screens {
+    let about = "platform \{s.0}, wide \{s.1}"
+    sf::presenters_reset()
+    new_run()
+    let held : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+    let made = fn() {
+      match held.v {
+        Some(src) => src
+        None => {
+          let src = sffixture::fixture("chat")
+          held.v = Some(src)
+          src
+        }
+      }
+    }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=s.0, finish=true, loc="src/sfapp/mark_pick_wbtest.mbt:folder@stillfail")
+    if s.1 {
+      t.resize(1200.0, 800.0)
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let saved : Array[String] = []
+    settings::open_folder_mark_pick("Work", "", fn(_) { () }, fn(next, done) {
+      saved.push(next)
+      done(Ok(()))
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(t.find("图标") is Some(_) && t.find("Emoji") is Some(_)) {
+      panic("folder picker must show 图标 and Emoji tabs: " + about)
+    }
+    if !(t.find("彩色") is None) {
+      panic("folder picker must not show 彩色 tab: " + about)
+    }
+    if !(t.find("图片") is None) {
+      panic("folder picker must not show 图片 tab: " + about)
+    }
+    // Tap the second tab (index 1: Emoji); must switch to Emoji, not colour icons
+    let (ex, ey, ew, eh) = mark_word(t, "Emoji")
+    t.tap(ex + ew / 2.0, ey + eh / 2.0)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let cells = mark_cells(t)
+    if !(collections::arr_filter(cells, fn(b) { b.label != "不使用图标" && !station_emoji_has(b.label) }).length() == 0) {
+      panic("folder picker tab index 1 must show only Emoji cells, not colour icons: " + about)
+    }
+    if !(mark_buttons(t, "color-mini-pc").length() == 0) {
+      panic("folder picker must not render colour icons: " + about)
+    }
+    if !(mark_buttons(t, "red").length() == 0) {
+      panic("folder picker Emoji tab must not show monochrome colour dots: " + about)
+    }
+    let btn = mark_buttons(t, "🖥️")[0].rect
+    t.tap(btn.0 + btn.2 / 2.0, btn.1 + btn.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !(saved == ["🖥️"]) {
+      panic("folder picker must save selected emoji: " + about)
+    }
+    // Reopening a folder that somehow holds a legacy glyph:color-* must not enter hidden colour tab
+    settings::open_folder_mark_pick("Legacy", "glyph:color-mini-pc", fn(_) { () }, fn(next, done) {
+      saved.push(next)
+      done(Ok(()))
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(t.find("彩色") is None && mark_buttons(t, "color-mini-pc").length() == 0) {
+      panic("folder picker legacy color glyph must fall back without colour tab: " + about)
+    }
+    mark_close(t)
+  }
+}

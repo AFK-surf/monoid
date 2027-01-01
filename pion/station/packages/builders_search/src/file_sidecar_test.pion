@@ -1,0 +1,94 @@
+// Pure-Pion unit tests for `file_sidecar.pion` (no C FFI calls so `pionc test --package builders_search` links cleanly).
+
+test "file_sidecar: root normalization, exact coverage, gram eligibility, and compaction threshold" {
+  let norm = file_sidecar_normalize_roots(["/home/lin/work/", "/home/lin/docs", "/home/lin/work"])
+  expect_bs(norm.length() == 2, "deduped roots")
+  expect_bs(norm[0] == "/home/lin/docs" && norm[1] == "/home/lin/work", "sorted roots")
+  let enc = file_sidecar_encode_roots(["/home/lin/work/", "/home/lin/docs"])
+  expect_bs(enc == "/home/lin/docs\n/home/lin/work", "newline encoded")
+
+  expect_bs(file_sidecar_roots_exact_cover(enc, ["/home/lin/docs"]), "exact match covered")
+  expect_bs(!file_sidecar_roots_exact_cover(enc, ["/home/lin/work/sub"]), "subdir requires dirs row check, not string prefix")
+  expect_bs(!file_sidecar_roots_exact_cover(enc, ["/home/lin/docs", "/other"]), "uncovered second root fails")
+  expect_bs(!file_sidecar_roots_exact_cover(enc, []), "empty req fails")
+
+  expect_bs(!file_sidecar_query_grams_eligible(["a", "ab"]), "all short words ineligible")
+  expect_bs(file_sidecar_query_grams_eligible(["ab", "xyz"]), "mixed with 3-byte word eligible")
+  expect_bs(file_sidecar_query_grams_eligible(["中"]), "single 3-byte CJK char eligible")
+
+  expect_bs(file_sidecar_is_nomem("SQLITE_NOMEM"), "nomem code detected")
+  expect_bs(file_sidecar_is_nomem("out of memory"), "nomem text detected")
+  expect_bs(!file_sidecar_is_nomem("database is locked"), "busy is not nomem")
+
+  let m1 : Map[String, String] = Map::new()
+  m1.set("indexed_files", "3003")
+  m1.set("deleted_files", "1001")
+  expect_bs(!file_sidecar_should_compact(m1), "1001 not > 3003/3")
+  m1.set("indexed_files", "3002")
+  expect_bs(file_sidecar_should_compact(m1), "1001 > 3002/3 and > 1000 triggers compact")
+}
+
+test "file_sidecar: chunk_kind packing and generation pointer validation" {
+  let ck0 = file_sidecar_chunk_kind(5L, FILE_SIDECAR_KIND_NAME)
+  let ck1 = file_sidecar_chunk_kind(5L, FILE_SIDECAR_KIND_CONTENT)
+  expect_bs(ck0 == 10L && ck1 == 11L, "chunk_kind bit layout")
+  let pk = fs_pack_ck_gram(ck1, 0x616263)
+  expect_bs(fs_unpack_ck(pk) == ck1 && fs_unpack_gram(pk) == 0x616263, "pack/unpack roundtrip")
+
+  expect_bs(file_sidecar_dir("/var/lib/sf") == "/var/lib/sf/search-index", "dir")
+  expect_bs(file_sidecar_gen_name(7L) == "files-v1-7.db", "gen name")
+  expect_bs(file_sidecar_gen_path("/var/lib/sf", 7L) == "/var/lib/sf/search-index/files-v1-7.db", "gen path")
+  expect_bs(file_sidecar_current_pointer("/var/lib/sf") == "/var/lib/sf/search-index/files-current", "pointer path")
+
+  expect_bs(file_sidecar_parse_gen_name("files-v1-12.db") == Some(12L), "valid gen")
+  expect_bs(file_sidecar_parse_gen_name("files-v1-0.db").is_none(), "gen 0 rejected")
+  expect_bs(file_sidecar_parse_gen_name("../files-v1-1.db").is_none(), "traversal rejected")
+  expect_bs(file_sidecar_resolve_pointer("/var/lib/sf", "files-v1-3.db\n") == Some("/var/lib/sf/search-index/files-v1-3.db"), "pointer trim")
+  expect_bs(file_sidecar_resolve_pointer("/var/lib/sf", "files-v1-../evil.db").is_none(), "pointer traversal rejected")
+}
+
+test "file_sidecar: split gram extraction avoids duplicating postings for non-text files" {
+  let (ng, cg, ov) = file_sidecar_extract_split_grams("readme.md", Some("Hello World 中!".to_bytes()))
+  expect_bs(!ov, "small file does not overflow")
+  expect_bs(ng.length() > 0 && cg.length() > ng.length(), "name and content grams separated")
+  let want_hel = (0x68 << 16) | (0x65 << 8) | 0x6C
+  expect_bs(cg.contains(want_hel), "ASCII folded trigram 'hel' present")
+  let want_cjk = (0xE4 << 16) | (0xB8 << 8) | 0xAD
+  expect_bs(cg.contains(want_cjk), "UTF-8 CJK trigram present")
+  let (ng2, cg2, ov2) = file_sidecar_extract_split_grams("photo.png", None)
+  expect_bs(!ov2 && ng2.length() > 0 && cg2.length() == 0, "no content grams when content is None")
+}
+
+test "file_sidecar: posting merge promotes list to bitmap and rejects corrupt blobs" {
+  let first = match merge_chunk_posting_bytes(0x616263, 10L, None, make_seq_ints(1, 200)) {
+    Ok(b) => b
+    Err(e) => panic("first merge failed: " + e)
+  }
+  expect_bs((first[0].to_int() & 0xFF) == SIDECAR_LIST_TAG, "200 entries use list tag")
+  let second = match merge_chunk_posting_bytes(0x616263, 10L, Some(first), make_seq_ints(150, 200)) {
+    Ok(b) => b
+    Err(e) => panic("second merge failed: " + e)
+  }
+  expect_bs((second[0].to_int() & 0xFF) == SIDECAR_BITMAP_TAG, "349 unique entries promote to bitmap")
+  match spec_posting_decode(SEARCH_POSTING_SPEC, 0x616263, 10L, second) {
+    Ok(p) => {
+      let ids = posting_to_local_ints(p)
+      expect_bs(ids.length() == 349 && ids[0] == 1 && ids[348] == 349, "merged bounds match")
+    }
+    Err(e) => panic("decode failed: " + e)
+  }
+  let bad = Bytes::new(8)
+  bad[0] = SIDECAR_LIST_TAG as Byte
+  match merge_chunk_posting_bytes(0x616263, 10L, Some(bad), [1]) {
+    Err("corrupt_posting") => ()
+    _ => panic("corrupt posting must return Err(corrupt_posting)")
+  }
+}
+
+test "file_sidecar: prefix_upper_bound stays strictly valid UTF-8" {
+  expect_bs(prefix_upper_bound("abc") == Some("abd"), "ASCII prefix upper bound")
+  expect_bs(prefix_upper_bound("ab~") == Some("ab\u{7f}"), "0x7E+1=0x7F valid ASCII upper bound")
+  expect_bs(prefix_upper_bound("ab\u{7f}") == None, "0x7F tail returns None")
+  expect_bs(prefix_upper_bound("中文") == None, "UTF-8 non-ASCII tail returns None")
+  expect_bs(prefix_upper_bound("") == None, "empty returns None")
+}

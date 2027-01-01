@@ -18,7 +18,7 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
   let chat_lefts = signals::ref_new(0)
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = sffixture::fixture("chat")
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let params = sfbase::chat_params(chat)
   let which = fn(name : String, p : collections::OrderedMap[String, codec::Json]) {
     name == "prefs" || (name == "chat" && collections::ordered_map_get_mapkey(p, "session") == Some(codec::Json::String("s-c1")))
@@ -81,7 +81,7 @@ fn page_diag_chat_page_case(pop : Bool, intermediate : Bool, legacy : Bool, cove
             t.frame()
             let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(chat)), fn(d) { d.files.get() }).unwrap_or([])
             if !(refs.length() == 1) { panic("assert_eq failed at page_scope_client_wbtest.mbt:77") }
-            if !(settings::text(settings::field(collections::arr_get(refs, 0), "ref"), "mode") == "file") { panic("assert_eq failed at page_scope_client_wbtest.mbt:78") }
+            if !((match collections::arr_get(refs, 0) { Some(f) => (match f.file_ref { Some(r) => r.mode; Option::None => "" }); Option::None => "" }) == "file") { panic("assert_eq failed at page_scope_client_wbtest.mbt:78") }
             if cover {
               // (a page over the chat: another chat, by a chat's link, over it on 大屏 as a link in a message opens it,
               // Nav::push_over; popped or replaced before a frame builds it)

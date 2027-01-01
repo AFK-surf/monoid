@@ -105,8 +105,8 @@ test "workspace drop uses indexed deletes and preserves other workspaces on SQLi
   for tbl in drop_workspace_optional_tables() {
     if !store::WS_RECORD_TABLES_OF_WS.contains(tbl) && tbl != store::WS_CHAT_REF_TABLE && tbl != store::INBOX_ITEM_TABLE && tbl != store::STATION_HEARD_TABLE && tbl != store::NOTICE_ITEM_TABLE { tables.push(tbl) }
   }
-  // Six workspace deletes, one range and one legacy ID per table, plus workspace-scoped record, chat-ref, inbox, position and notice tables.
-  membership_must(plan.length() == 6 + 2 * tables.length() + store::WS_RECORD_TABLES_OF_WS.length() + 4, "redundant station deletes")
+  // Nine workspace deletes (including indexed `read-asked:<ws>/..0`, `rm:<ws>/..0`, and `rm:`..`rm;` ranges), one range and one legacy ID per table (plus `read-asked:`, `rm:` prefix, and `rm:`..`rm;` deletes for the deduplicated legacy station), plus workspace-scoped record, chat-ref, inbox, position and notice tables.
+  membership_must(plan.length() == 9 + 2 * tables.length() + 3 + store::WS_RECORD_TABLES_OF_WS.length() + 4, "redundant station deletes")
   let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", stations))
   for tbl in tables {
     let col = if tbl == "station" || tbl == "profile_pace" { "address" } else { "station" }

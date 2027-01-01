@@ -531,6 +531,7 @@ pub fn ClientCore::rebind_default_station(
       }
     }
   }
+  self.hydrate_station_reads_asked(eff_st)
   self.auth.ensure_workspace(eff_ws)
   if eff_ws != prev_ws {
     self.lock_state = None
@@ -577,6 +578,7 @@ pub fn ClientCore::switch_account_db(
     None => ()
   }
   // Stop all active station streams and clear extra stations BEFORE swapping DB handles.
+  self.flush_and_stash_read_terminals_for_old_db()
   self.close_station_contacts()
   self.events.stop()
   self.events.reset_state()
@@ -639,6 +641,8 @@ pub fn ClientCore::switch_account_db(
     Ok(_) => ()
   }
   let _ = self.retry_pending_purges(emit_boundary=emit_auth_boundary)
+  self.restore_stashed_read_terminals_for_sub(sub)
+  self.restore_persisted_reads_on_start()
   // (what the database's open left to after the first views, the jobs over past what is kept let go of, the room given
   // back: `#startMaint`, cc_maint.pion)
   self.maint_open()
@@ -656,7 +660,7 @@ pub fn ClientCore::switch_account_db(
   self.restore_notify_state()
   self.viewer_role = self.viewer_role_now()
   if emit_auth_boundary {
-    let _ = self.auth.bump_all()
+    let _ = self.bump_auth_for_mount()
   }
   Ok(())
 }
@@ -667,6 +671,7 @@ pub fn ClientCore::switch_account_db(
 /// `("st-local", "ws-default")`, discards all outbound frames and account-scoped registries,
 /// and leaves the runtime ready for a fresh same-process sign-in!
 pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : sql::Sql) -> Unit {
+  self.flush_and_stash_read_terminals_for_old_db()
   self.close_station_contacts()
   self.events.stop()
   self.events.reset_state()

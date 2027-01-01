@@ -168,7 +168,7 @@ test "draw opened batch reads: every statement new or changed searches its prima
   dob_must(linked.contains("SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "linked meta by station and key: " + linked)
   let one = dob_plan_ok(db, store::sql_chat_opened_named_station(), [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]"), base_codec::json_int(0)])
   let many = dob_plan_ok(db, store::sql_chat_opened_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}"), base_codec::json_int(1)])
-  dob_must(one.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") && many.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "opened named by key: " + one + " | " + many)
+  dob_must((one.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") || one.contains("SEARCH m USING INDEX sqlite_autoindex_chat_opened_named_1 (station=? AND req_id=?)")) && (many.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") || many.contains("SEARCH m USING INDEX sqlite_autoindex_chat_opened_named_1 (station=? AND req_id=?)")), "opened named by key: " + one + " | " + many)
   let named = dob_plan_ok(db, store::sql_chat_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
   dob_must(named.contains("SEARCH c USING COVERING INDEX chat_named_id") && named.contains("SEARCH c USING COVERING INDEX chat_session"), "named by id and session: " + named)
   let active = dob_plan_ok(db, store::sql_chat_opened_active_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
@@ -299,21 +299,22 @@ test "draw opened batch reads: moved held whole of a station of none, hops and c
   s.dispose()
 }
 
-test "draw opened batch reads: moved of a station of more than 64 asked by key, one of 64 held whole" {
+test "draw opened batch reads: moved of a station past MOVED_STATION_MOST asked by key, one at the limit held whole" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = dob_core(rt, s, "acct-dob-moved-cap")
-  dob_moves(core, "ws/big", 65)
-  dob_moves(core, "ws/full", 64)
+  let most = store::MOVED_STATION_MOST
+  dob_moves(core, "ws/big", most + 1)
+  dob_moves(core, "ws/full", most)
   dob_put_moved(core, "ws/a", "into-big", "ws/big")
   dob_put_moved(core, "ws/big", "into-big", "ws/end")
-  let keys = [("ws/big", "many-3"), ("ws/big", "never"), ("ws/full", "many-63"), ("ws/full", "never"), ("ws/a", "into-big")]
+  let keys = [("ws/big", "many-3"), ("ws/big", "never"), ("ws/full", "many-" + (most - 1).to_string()), ("ws/full", "never"), ("ws/a", "into-big")]
   let from = s.ran.length()
   let got = dob_moved(core, keys)
   dob_must(co_ran(s, from, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from, "WITH RECURSIVE opened_path(") == 1, "those of more, and the walk into it, by key: " + dob_ran(s, from))
   dob_must(got == dob_moved_truth(core, keys), "as made cold: " + got)
-  dob_must(match core.moved_cache.stations.get("ws/big") { Some(None) => true; _ => false }, "65 rows: not held whole")
-  dob_must(match core.moved_cache.stations.get("ws/full") { Some(Some(of)) => of.length() == 64; _ => false }, "64 rows: held whole")
+  dob_must(match core.moved_cache.stations.get("ws/big") { Some(None) => true; _ => false }, "over limit: not held whole")
+  dob_must(match core.moved_cache.stations.get("ws/full") { Some(Some(of)) => of.length() == most; _ => false }, "at limit: held whole")
   // (asked again of the station of more: by key, never read whole again)
   let from2 = s.ran.length()
   let again = dob_moved(core, [("ws/big", "many-9"), ("ws/full", "many-1")])

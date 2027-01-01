@@ -541,9 +541,9 @@ fn tb_read_run(seed : Int) -> Option[String] {
   b6c2a_r3_pump(rt, ends_after - ends_after / 2 + rng.between(0, 30000), step=250)
   for _ in 0..<rng.between(1, 5) { let _ = core.router.refresh_sub_force(1L) }
   b6c2a_r3_pump(rt, 2000, step=100)
-  // 1. Rolled back to what the station confirmed, never left as read nor stuck as held.
-  if core.viewer_marks.reads.get(st + ":7") != Some(2) {
-    return Some("kind " + kind.to_string() + ": the read not rolled back to the confirmed 2: " + tb_opt(core.viewer_marks.reads.get(st + ":7")))
+  // 1. Stays optimistically read and parked (never rolled back nor stuck in flight/held_reads).
+  if core.viewer_marks.reads.get(st + ":7") != Some(5) || core.read_recovery.parked.get(rr_thread_key(st, 7)) != Some(7L) {
+    return Some("kind " + kind.to_string() + ": the read not kept at 5 and parked: " + tb_opt(core.viewer_marks.reads.get(st + ":7")))
   }
   if core.read_recovery.held_reads.keys().length() != 0 || core.read_recovery.in_flight.keys().length() != 0 {
     return Some("kind " + kind.to_string() + ": a held read left behind after its PUT ended")
@@ -557,7 +557,7 @@ fn tb_read_run(seed : Int) -> Option[String] {
   // 4. A real retry signal (the station's stream open again): the read goes up again and is confirmed, never unread for
   // good.
   answering[0] = true
-  core.retry_open_chats_on_stream_open(st)
+  core.station_reached_again(st)
   b6c2a_r3_pump(rt, 500, step=50)
   if puts.length() != 2 || puts[1] != 5 || core.effective_read_position(st, 7) != Some(5) {
     return Some("kind " + kind.to_string() + ": after a retry signal the read was not confirmed: puts=" + puts.length().to_string() + " at " + tb_opt(core.effective_read_position(st, 7)))

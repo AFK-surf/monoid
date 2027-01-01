@@ -155,7 +155,10 @@ test "P1-3: aim_moved_call retargets chat.keep, chat.mute, decision.reply, decis
   dst.answer("POST", "/threads/42/messages", 200, "{\"seq\":4}")
   let _ = rt.run_ready()
 
-  // chat.read -> PUT /threads/42/read on destination
+  // chat.read -> PUT /threads/42/read on destination (with matching entry fingerprint so R23 P1-4 maps instead of deferring)
+  let _ = core.db.run(sql_entry_put(), params=[base_codec::json_str(s1), base_codec::json_int(7), base_codec::json_int(4), base_codec::json_str("{\"n\":4,\"ts\":\"1700.4\",\"author\":\"a\",\"clientKey\":\"ck-4\",\"kind\":\"message\",\"text\":\"ok\"}")])
+  let _ = core.db.run(sql_entry_put(), params=[base_codec::json_str(s2), base_codec::json_int(42), base_codec::json_int(4), base_codec::json_str("{\"n\":4,\"ts\":\"1700.4\",\"author\":\"a\",\"clientKey\":\"ck-4\",\"kind\":\"message\",\"text\":\"ok\"}")])
+  let _ = core.db.flush_soon()
   ch_start(core, 24, "chat.read", "{\"station\":\"" + s1 + "\",\"session\":\"chat\",\"thread\":7,\"seq\":4}")
   let _ = rt.run_ready()
   pra_must(src.count("PUT", "/threads/7/read") == 0 && dst.count("PUT", "/threads/42/read") == 1, "chat.read retargeted to destination")

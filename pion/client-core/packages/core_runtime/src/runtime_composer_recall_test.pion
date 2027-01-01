@@ -113,7 +113,7 @@ test "runtime: #10051 chat.said.mine of what the device holds, composer.take wit
   send(h, sess, "{\"id\":72,\"call\":\"composer.take\",\"params\":{\"key\":\"" + key + "\",\"text\":\"新的说法，再改\"}}")
   let taken = emitted_text()
   rcr_must(taken.contains("\"id\":72,\"ok\":{\"text\":\"新的说法，再改\""), "taken as shown: " + taken)
-  rcr_must(base_codec::json_stringify(sess.core.composers.value(key)).contains("\"text\":\"草稿 D\""), "the draft's words stay")
+  rcr_must(sess.core.composers.value(key).text == "草稿 D", "the draft's words stay")
   // what the history changed: kept with the draft, read back
   unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":73,\"call\":\"composer.recall\",\"params\":{\"key\":\"" + key + "\",\"edits\":{\"s:3\":\"新的说法，再改\",\"s:1\":\"  \"}}}")

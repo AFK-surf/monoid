@@ -5,10 +5,12 @@
 // several), each device once. A device its push
 // service says is gone is dropped (with every account); any other failure is logged and forgotten (the person hears of
 // it the next time a client runs).
-import { HEALTHY_SAMPLE_RATE, pushSampling } from "./push-sampling.ts";
 import { clock, readJson, readText, reply } from "./auth";
+import { header, onceMore, publicOrigins, signedMessages } from "./compat";
 import type { PushDevice, PushRegistration } from "./directory";
+import { sockets } from "./directory/types";
 import type { Env } from "./env";
+import { validKeyHex, verifyAnySignature } from "./grants";
 import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
 import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
@@ -18,8 +20,20 @@ import { pushNoticeCode } from "./pushCode.ts";
 import { supersededBy } from "./pushProduct.ts";
 import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, ssoRequiredPushBody, ssoRequiredPushTitle, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
-import { cloudLogToTelemetry, noted, recordRootSpan, stationSender } from "./tracing";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
+
+const hexBytes = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+async function stationSender(request: Request, env: Env, body: string, tag: string, former: readonly string[] = []): Promise<string | null> {
+  const station = header(request, "station");
+  const ts = Number(header(request, "ts"));
+  if (!validKeyHex(station) || !Number.isSafeInteger(ts) || Math.abs(ts - clock.now() / 1000) > 300) return null;
+  const digest = hexBytes(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body))));
+  const messages = signedMessages(tag, publicOrigins(env), `${station}:${ts}:${digest}`, former);
+  if (!(await verifyAnySignature(station, header(request, "signature") ?? "", messages))) return null;
+  const enrolled = await onceMore<boolean>(() => (sockets.where(env) === "primary" ? env.DIRECTORY.getByName("primary").isStation(station) : env.STATIONS.getByName(station).isStation(station)));
+  return enrolled ? station : null;
+}
 
 const MAX_BYTES = 256 * 1024;
 /** Notices one request may carry, people one notice may name, and pushes one request may make in all. */
@@ -30,8 +44,6 @@ const MAX_PUSHES = 200;
 const MAX_DISMISS = 50;
 /** How long a notify waits for each person's devices in use (`activePresence`) before pushing as if none were. */
 const PRESENCE_WAIT_MS = 800;
-
-export const pushTrace = { sample: () => Math.random() < HEALTHY_SAMPLE_RATE };
 
 function vapid(env: Env): Vapid | null {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return null;
@@ -158,6 +170,8 @@ interface Notice {
   title: string;
   by?: string;
   text: string;
+  /** Optional deep-link URL carried by `garden_social` notifications (validated `https:` / loopback `http:` / relative path). */
+  url?: string;
   /**
    * The station's own words as a code (`failed`/`block` kinds only), canonical JSON, forwarded as it is to the devices that
    * show what was said (`withCode`). Lives within the request: never stored in an object, sent on an event or logged.
@@ -187,6 +201,21 @@ function withCode(said: Record<string, string>, n: Notice, device: PushRegistrat
   return bytes(JSON.stringify(out)) <= CODE_BUDGET[device.kind] ? out : said;
 }
 
+function validNoticeUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0 || value.length > 2048) return undefined;
+  if (/[\r\n\0\\]/.test(value)) return undefined;
+  // Require an absolute https (or loopback http) origin so Garden Social links never resolve against Monoid's host.
+  try {
+    const parsed = new URL(value);
+    const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) return undefined;
+    if (parsed.username || parsed.password) return undefined;
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A notice as a station sends it, or null for one that is not (it is skipped). Kinds it does not know read as `done`. */
 function notice(value: unknown): Notice | null {
   if (!value || typeof value !== "object") return null;
@@ -200,9 +229,10 @@ function notice(value: unknown): Notice | null {
   const at = typeof n.at === "number" && Number.isFinite(n.at) ? Math.floor(n.at) : clock.now();
   const seq = typeof n.seq === "number" && Number.isSafeInteger(n.seq) && n.seq >= 0 ? n.seq : undefined;
   const requestKind = n.requestKind === "approval" || n.requestKind === "reply" ? n.requestKind : undefined;
+  const url = n.kind === "garden_social" ? validNoticeUrl(n.url) : undefined;
   // (a code not of the shape a push carries is none: the notice goes on with its text, as one from before codes did)
   const noticeCode = n.kind === "block" || n.kind === "failed" ? pushNoticeCode(n.noticeCode) : undefined;
-  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, ...(noticeCode === undefined ? {} : { noticeCode }), at, seq };
+  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, ...(url === undefined ? {} : { url }), ...(noticeCode === undefined ? {} : { noticeCode }), at, seq };
 }
 
 /** A chat read, archived or put aside on one device: its notifications taken off the others (`dismiss`). */
@@ -341,6 +371,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     const groupTag = `${base}/${n.session}`;
     // In each device's language, saying what was said only where it shows that.
     const opensProfiles = n.kind === "billed" || (n.audience === "managers" && n.session.startsWith("profile:"));
+    const isGardenSocial = n.kind === "garden_social";
     const payload = (lang: Lang, shows: Shows | null): Record<string, string> =>
       opensProfiles
         ? {
@@ -354,6 +385,20 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
             station,
             at: String(n.at),
           }
+        : isGardenSocial
+          ? {
+              type: "notice",
+              kind: n.kind,
+              title: line(n.title),
+              body: noticeBodyFor(shows, n.kind, n.text, n.by, lang),
+              tag: groupTag,
+              groupTag,
+              url: n.url ?? `/w/${targets.workspace}`,
+              workspace: targets.workspace,
+              station,
+              session: n.session,
+              at: String(n.at),
+            }
         : {
             type: "notice",
             kind: n.kind,
@@ -491,22 +536,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     "stillfail.push.web_sent": stats.webSent,
     "stillfail.push.web_failed": stats.webFailed,
   };
-  const notifyMs = Math.max(0, notifyEnded - notifyStarted);
-  const trace = notices.length || dismiss.length ? pushSampling(stats.failed, presenceTimedOut, notifyMs, pushTrace.sample) : null;
-  if (trace) {
-    const recorded = recordRootSpan(
-      env,
-      "cloud.push.notify",
-      notifyStarted,
-      notifyEnded,
-      { ...noteAttrs, "stillfail.push.presence_timed_out": presenceTimedOut, ...trace.attributes },
-      stats.failed > 0 && stats.sent === 0,
-      2,
-    );
-    if (ctx) ctx.waitUntil(recorded);
-    else await recorded;
-  }
-  return noted(reply({ sent: stats.sent }), { ...noteAttrs, ...trace?.notes });
+  return reply({ sent: stats.sent });
 }
 
 async function updateActivities(env: Env, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], now: number): Promise<void> {
@@ -586,8 +616,9 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
     }));
   }
   const results = await Promise.all(pushes);
-  await Promise.all([...failures.values()].map(({ provider, failure, count }) =>
-    cloudLogToTelemetry(env, "WARN", "push", "push delivery failed", { provider, status: failure.status, error: failure.error, count })));
+  for (const { provider, failure, count } of failures.values()) {
+    console.warn("push delivery failed:", JSON.stringify({ provider, status: failure.status, error: failure.error, count }));
+  }
   const goneByKey = new Map<string, PushRegistration>();
   for (const r of results) if (r.outcome === "gone") {
     const key = r.device.kind === "web" ? `web ${r.device.endpoint}` : r.device.kind === "apns" ? `apns ${r.device.sandbox ? 1 : 0} ${r.device.token}` : `fcm ${r.device.token}`;

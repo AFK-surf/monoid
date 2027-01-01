@@ -1512,3 +1512,45 @@ test "sidecar builder p4f: T5b blocked checkpoint leaves dirty WAL, zero-write r
   db.close()
   rss_cleanup(dir)
 }
+
+test "sidecar builder: derived SQLITE_NOMEM preserves healthy seal, verified state, and generation while backing off" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("nomem-backoff")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 10)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, state)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  let fid1 = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(fid1 != "" && sql_db::file_stat_of(seal1).is_some(), "healthy seal1 present")
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,11,'message','person','lin@example.com','nomem_trigger','[]',2000)").is_ok(),
+    "insert entry 11",
+  )
+  // Force next step past Layer B to open writer while all 64 derived slots are occupied.
+  state.clear_synced()
+  let held : Array[sql_db::Db] = []
+  let need = 64 - sql_db::derived_db_count().to_int()
+  for i in 0..<need {
+    let p = dir + "/fill_" + i.to_string() + ".db"
+    match sql_db::Db::create_isolated(p) {
+      Ok(d) => held.push(d)
+      Err(e) => panic("fill derived slot: " + e.message)
+    }
+  }
+  debug_assert(sql_db::derived_db_count() == 64L, "derived slots saturated at 64")
+  let res = b.step_search_sidecar(db, state)
+  for h in held { h.close() }
+  debug_assert(res is Ok(true), "NOMEM returns Ok(true) with backoff")
+  debug_assert(!builders_search::is_sidecar_suspect(v1_path, fid1), "healthy generation not marked suspect")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "healthy seal1 preserved on NOMEM")
+  debug_assert(list_sidecar_max_gen(sc_dir, db_only=true) == 1L, "no new generation created on NOMEM")
+  debug_assert(state.backoff_until_ms > 0L, "worker enters backoff after NOMEM")
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -474,7 +475,7 @@ test "stations_list and sidebar: reconnecting station hides network latency with
   let net_asked : signals::Ref[Int] = signals::ref_new(0)
   let meters_json = codec::Json::Array([
     codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("big", codec::Json::String("80")), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(80.0, Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 80%"))])),
-    codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("big", codec::Json::String("2.8")), ("unit", codec::Json::String("GB")), ("left", codec::Json::Number(2.8, Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 2.8 G"))])),
+    codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("big", codec::Json::String("2.8")), ("unit", codec::Json::String("GB")), ("left", codec::Json::Number(2.0, Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 2.8 G"))])),
     codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("磁盘")), ("big", codec::Json::String("271")), ("unit", codec::Json::String("GB")), ("left", codec::Json::Number(271.0, Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 271 G"))])),
   ])
   let alpha_row = fn() {
@@ -551,15 +552,20 @@ test "stations_list and sidebar: reconnecting station hides network latency with
     }
   })
   let side_row = fn() {
-    Some(codec::Json::Object(collections::ordered_map_from_array([
-      ("station", codec::Json::String("ws1/st1")),
-      ("id", codec::Json::String("st1")),
-      ("name", codec::Json::String("Alpha-Host")),
-      ("online", codec::Json::True),
-      ("reconnecting", if side_reconn.get() { codec::Json::True } else { codec::Json::False }),
-      ("summary", codec::Json::String("空闲")),
-      ("host", codec::Json::Object(collections::ordered_map_from_array([("meters", meters_json)]))),
-    ])))
+    Some(core_bus::TypedStationRow::{
+      ..settings::station_row_sample("ws1/st1", "Alpha-Host", online=true),
+      id: "st1",
+      reconnecting: side_reconn.get(),
+      summary: "空闲",
+      host: Some(core_bus::TypedHostRow::{
+        identity: "", os: "", egress_text: "",
+        meters: core_bus::Rows::of([
+          core_bus::TypedMeter::{ label: "", short: "CPU", percent: 0L, left: 80L, level: "ok", value: "", remaining: "空闲 80%", big: "80", unit: "%", title: "", title_short: None, total: "", total_short: None, note: None },
+          core_bus::TypedMeter::{ label: "", short: "内存", percent: 0L, left: 2L, level: "ok", value: "", remaining: "剩 2.8 G", big: "2.8", unit: "GB", title: "", title_short: None, total: "", total_short: None, note: None },
+          core_bus::TypedMeter::{ label: "", short: "磁盘", percent: 0L, left: 271L, level: "ok", value: "", remaining: "剩 271 G", big: "271", unit: "GB", title: "", title_short: None, total: "", total_short: None, note: None },
+        ]),
+      }),
+    })
   }
   let ts = station_part_tester(fn(p) {
     p.box(fn(col) {

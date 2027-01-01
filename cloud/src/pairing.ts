@@ -16,7 +16,6 @@ import { DurableObject } from "cloudflare:workers";
 import { clock, digest, readJson, reply } from "./auth";
 import { cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
-import { cloudLogToTelemetry } from "./tracing";
 
 /** A slot's two characters: the short codes' alphabet (shared/lock-form.ts `shortCodeOf`), none taken for another. */
 const ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -113,7 +112,7 @@ export class Pairing extends DurableObject<Env> {
 
   /** Test builds override it: a line of the cloud's log. */
   protected log(fields: Record<string, string | number | undefined>): void {
-    this.ctx.waitUntil(cloudLogToTelemetry(this.env, "INFO", "install", "station install", fields));
+    console.log(JSON.stringify({ kind: "install", ...fields }));
   }
 
   /** `install` is there now: in the log, and to the app where no later run of the installer came. */

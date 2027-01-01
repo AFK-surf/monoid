@@ -39,13 +39,7 @@ test "waiting people: the latest of each newcomer, none let in or gone" {
   has_app.set("cat", true)
   let rows = waiting_people_of(in_lock, has_app, people, requests, fn(base : String) -> String { "code-" + base.slice(0, 2) }, "en")
   lock_newcomers_must(rows.length() == 1, "one waits")
-  lock_newcomers_must(base_codec::json_stringify(rows[0]) == base_codec::json_stringify(base_codec::json_obj([
-    ("base", base_codec::json_str(a)),
-    ("sub", base_codec::json_str("bob")),
-    ("nameText", base_codec::json_str("Bob")),
-    ("email", base_codec::json_str("bob@example.com")),
-    ("metaText", base_codec::json_str("Bob's Mac · device code code-aa")),
-  ])), "Bob's latest device, its code")
+  lock_newcomers_must(rows[0].base == a && rows[0].sub == "bob" && rows[0].name_text == "Bob" && rows[0].email == "bob@example.com" && rows[0].meta_text == "Bob's Mac · device code code-aa", "Bob's latest device, its code")
   in_lock.set(a, true)
   lock_newcomers_must(waiting_people_of(in_lock, Map::new(), people, [requests[0]], fn(_b : String) -> String { "" }, "en").length() == 0, "a device let in is not listed")
 }

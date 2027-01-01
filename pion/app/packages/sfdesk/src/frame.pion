@@ -1047,7 +1047,7 @@ fn land_page(ws : String, ask : (String, collections::OrderedMap[String, codec::
   match mv.workspaces.get(ws) {
     Some(m) => match m.chat {
       Some(c) => if c.station != "" && c.key != "" {
-        Some(.Chat(sfbase::ChatRef::{ station: c.station, session: c.key, title: "", station_name: "" }))
+        Some(.Chat(sfbase::ChatRef::{ station: c.station, session: c.key, title: "", station_name: "", chat_id: "" }))
       } else {
         Some(.NewChat)
       }

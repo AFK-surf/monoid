@@ -361,7 +361,13 @@ fn open_existing_chat(db : sql_db::Db, key : String, created_by : String, title 
       None => ()
     }
     let seq = match t.first("SELECT COALESCE(MAX(id),0)+1 next FROM threads", [])? { Some(row) => row_id(row, "next")?; None => 1L }
-    let id = station_store::open_thread_of(t, "CHAT", station_store::format_message_ts(now, seq), title, Some(created_by), now, anchor)?
+    let tts = handoff_connect_alloc_fresh_chat_ts_in_tx(t, now, seq)?
+    let id = station_store::open_thread_of(t, "CHAT", tts, title, Some(created_by), now, anchor)?
+    match t.first("SELECT home FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(id)])? {
+      Some(r) if text_column(r, "home") == anchor => ()
+      _ => return Err(sql_db::sql_error(0, "chat thread address collision"))
+    }
+    handoff_connect_stamp_new_native_origin_in_tx(t, id, "CHAT", tts, now_ms=now)?
     let _ = join_chat(t, id, key, now)?
     Ok((id, true))
   }) {

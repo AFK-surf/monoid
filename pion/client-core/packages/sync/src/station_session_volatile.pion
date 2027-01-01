@@ -29,7 +29,7 @@ fn summary_diff_key(k : String) -> String {
     | "fast" | "afresh" | "runtimeSessionId" | "workspace" | "tui" | "agyFileInput" | "speed" | "cwd" | "profiles" | "context" | "contextBefore"
     | "compactions" | "compactionTimes" | "running" | "createdAt" | "lastActiveAt" | "lastActive" | "archivedAt" | "archivedBy"
     | "shownAt" | "from" | "conv" | "boundTo" | "process" | "startFailed" | "turns" | "workMs" | "pending" | "waits" | "firstText"
-    | "lastTurn" | "creator" | "participants" | "contextActions" | "watch" | "transcriptLength" | "transcriptAnew" | "usage" | "stationAuto" | "handoffStage" => k
+    | "lastTurn" | "creator" | "participants" | "contextActions" | "watch" | "transcriptLength" | "transcriptAnew" | "usage" | "stationAuto" | "stationScope" | "handoffStage" => k
     _ => "other"
   }
 }

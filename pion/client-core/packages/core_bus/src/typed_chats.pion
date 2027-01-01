@@ -66,6 +66,7 @@ pub enum TypedView {
   Tags(TypedTagsView)
   Workspaces(TypedWorkspacesView)
   Accounts(Rows[TypedWorkspaceAccountInfo])
+  Composer(TypedComposerView)
   Memberships(TypedMembershipsView)
   ChatGpus(TypedChatGpusView)
   PreviewLoad(TypedPreviewLoadView)
@@ -78,6 +79,7 @@ pub enum TypedView {
   ChatSubchats(TypedChatSubchatsView)
   TerminalCard(TypedTerminalCardView)
   AdbCard(TypedAdbCardView)
+  AdbShare(TypedAdbShareView)
   Status(TypedStatusView)
   ImageNear(TypedImageNearView)
   ScreenCard(TypedScreenCardView)
@@ -111,9 +113,14 @@ pub enum TypedView {
   Job(TypedJob)
   ChatJobs(TypedChatJobsView)
   LongJobs(TypedLongJobsView)
+  Stations(Rows[TypedStationRow])
   Rigs(TypedRigsView)
   Devices(TypedDevicesView)
   Passwords(TypedPasswordsView)
+  Vaults(TypedVaultsView)
+  Lock(TypedLockView)
+  Plugins(TypedPluginsView)
+  Plugin(TypedPluginView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -217,10 +224,15 @@ pub struct TypedRowTime {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedRowMessage {
   pub seq : Int64
   pub by : Option[TypedLastBy]
   pub preview : String
+  #json(default = None)
+  pub ts : Option[String]
+  #json(default = None)
+  pub client_key : Option[String]
 }
 
 #derive(Eq, Json)
@@ -628,6 +640,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Tags(x), TypedView::Tags(y)) => x == y
     (TypedView::Workspaces(x), TypedView::Workspaces(y)) => x == y
     (TypedView::Accounts(x), TypedView::Accounts(y)) => x == y
+    (TypedView::Composer(x), TypedView::Composer(y)) => x == y
     (TypedView::Memberships(x), TypedView::Memberships(y)) => x == y
     (TypedView::ChatGpus(x), TypedView::ChatGpus(y)) => x == y
     (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
@@ -640,6 +653,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ChatSubchats(x), TypedView::ChatSubchats(y)) => x == y
     (TypedView::TerminalCard(x), TypedView::TerminalCard(y)) => x == y
     (TypedView::AdbCard(x), TypedView::AdbCard(y)) => x == y
+    (TypedView::AdbShare(x), TypedView::AdbShare(y)) => x == y
     (TypedView::Status(x), TypedView::Status(y)) => x == y
     (TypedView::ImageNear(x), TypedView::ImageNear(y)) => x == y
     (TypedView::ScreenCard(x), TypedView::ScreenCard(y)) => x == y
@@ -673,9 +687,14 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Job(x), TypedView::Job(y)) => x == y
     (TypedView::ChatJobs(x), TypedView::ChatJobs(y)) => x == y
     (TypedView::LongJobs(x), TypedView::LongJobs(y)) => x == y
+    (TypedView::Stations(x), TypedView::Stations(y)) => rows_same(x.items, y.items)
     (TypedView::Rigs(x), TypedView::Rigs(y)) => x == y
     (TypedView::Devices(x), TypedView::Devices(y)) => x == y
     (TypedView::Passwords(x), TypedView::Passwords(y)) => x == y
+    (TypedView::Vaults(x), TypedView::Vaults(y)) => x == y
+    (TypedView::Lock(x), TypedView::Lock(y)) => x == y
+    (TypedView::Plugins(x), TypedView::Plugins(y)) => x == y
+    (TypedView::Plugin(x), TypedView::Plugin(y)) => x == y
     _ => false
   }
 }

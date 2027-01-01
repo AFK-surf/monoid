@@ -72,7 +72,7 @@ fn pcu_send_delivered(core : ClientCore, station : ChStation, id : Int, st : Str
   station.answer("POST", "/threads/7/messages", 200, "{\"n\":" + reply_n.to_string() + "}")
   let _ = core.rt.run_ready()
   match core.local_outbox.outbox_entry(canon_st, 7, key) {
-    Some(m) => ch_must(m.state == "sent" && m.seq == Some(reply_n) && !m.final_failed && m.error.is_none(), "chat.send receipt settled: state=" + m.state)
+    Some(m) => ch_must(m.state == "sent" && m.seq == Some(reply_n.to_int64()) && !m.final_failed && m.error.is_none(), "chat.send receipt settled: state=" + m.state)
     None => ch_must(false, "chat.send outbox entry present after 200")
   }
 }
@@ -113,7 +113,7 @@ fn pcu_answer_delivered(core : ClientCore, station : ChStation, id : Int, st : S
   ch_must(core.local_outbox.pending_message_count() == 0, "decision.answer receipt settled")
   let ck = "card-7-10-" + id.to_string()
   match core.local_outbox.outbox_entry(canon_st, 7, ck) {
-    Some(m) => ch_must(m.state == "sent" && m.seq == Some(reply_n) && !m.final_failed && m.error.is_none(), "decision.answer outbox message marked sent: state=" + m.state)
+    Some(m) => ch_must(m.state == "sent" && m.seq == Some(reply_n.to_int64()) && !m.final_failed && m.error.is_none(), "decision.answer outbox message marked sent: state=" + m.state)
     None => ch_must(false, "decision.answer outbox entry present after 200")
   }
 }

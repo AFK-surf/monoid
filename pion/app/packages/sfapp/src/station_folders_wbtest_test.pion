@@ -179,8 +179,13 @@ test "station folders: another folder chosen in the picker, what was told of how
   t.draw()
   t.run_for(4000.0)
   if t.bones_drawn() != 0 { panic("bones left once told") }
+  let (fx, fy) = fat(t, "GPU 执行集群")
+  let folder_all = match collections::arr_find_first(t.words(), fn(w) { w.0 == "全部" && w.5 > 0.5 && (w.2 + w.4 / 2.0 - fy).abs() < 20.0 }) {
+    Some(w) => (w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+    Option::None => panic("no folder filter saying 全部")
+  }
   for chip in ["GPU 执行集群", "全部", "未归类", "我的调试", "全部"] {
-    let (x, y) = fat(t, chip)
+    let (x, y) = if chip == "全部" { folder_all } else { fat(t, chip) }
     t.tap(x, y)
     for i in 0..<60 {
       t.run_for(1000.0 / 60.0)
@@ -331,10 +336,21 @@ test "station folders: Comma filters keep contrast and the table stays in place"
     let height = panel()
     let contrast = fn(label : String, other : String) {
       let p = sf::theme().p
-      let cap = (0.0,0.0,1280.0,800.0)
-      if p.text == p.muted || !bar_words_inks(t,label,cap).contains(p.text) || !bar_words_inks(t,other,cap).contains(p.muted) { panic("filter label contrast " + label) }
+      let (_, gy, _, gh) = gpu()
+      let row_mid = gy + gh / 2.0
+      let word_at = fn(word : String) {
+        match collections::arr_find_first(t.words(), fn(w) { w.0 == word && w.5 > 0.5 && (w.2 + w.4 / 2.0 - row_mid).abs() < 20.0 }) {
+          Some(w) => (w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+          Option::None => fat(t, word)
+        }
+      }
+      let (lx, ly) = word_at(label)
+      let (ox, oy) = word_at(other)
+      let cap_l = (lx - 40.0, ly - 18.0, 80.0, 36.0)
+      let cap_o = (ox - 40.0, oy - 18.0, 80.0, 36.0)
+      if p.text == p.muted || !bar_words_inks(t,label,cap_l).contains(p.text) || !bar_words_inks(t,other,cap_o).contains(p.muted) { panic("filter label contrast " + label) }
       let filled = fn(word : String) {
-        let (x,y) = fat(t,word)
+        let (x,y) = word_at(word)
         collections::arr_any(t.drawn_rects(),fn(r) {
           r.0 < x && x < r.0+r.2 && r.1 < y && y < r.1+r.3 && r.3 == 30.0 && r.4 == (if dark { p.chip } else { p.selected })
         })
@@ -541,6 +557,69 @@ test "station folders: all of those listed picked, then none, by the words at th
         if box_now().1 != at { panic("\{folder}, \{box_now().0}: \{box_now().1 .2} by \{box_now().1 .3} at \{box_now().1 .0},\{box_now().1 .1}, was \{w} by \{h} at \{x},\{y}") }
       }
       if box_now().0 != then || (ends() - end_at).abs() > 0.5 { panic("\{folder}: \{box_now().0} said, not \{then}, or its words end at \{ends()}, those before at \{end_at}") }
+    }
+  }
+}
+
+test "sheet_node dynamic foot_visible keeps concentric corners and zero horizontal jump on small station sheets" {
+  let cases : Array[(String, String)] = [
+    ("newchat-stations-folders", "exec-01"),
+    ("newchat-station", "Willow"),
+  ]
+  for look in ["", "comma"] {
+    for c in cases {
+      let (mode, row_part) = c
+      new_run()
+      let src = fixture_app(mode)
+      let env : Array[(String, String)] = if look == "" {
+        [("STILLFAIL_LOCALE", "zh")]
+      } else {
+        [("STILLFAIL_LOCALE", "zh"), ("STILLFAIL_LOOK", look)]
+      }
+      let look_tag = if look == "" { "default" } else { look }
+      let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=env)
+      t.host_says_finger(Some(true))
+      t.run_for(first_page_ms + ui::move_most_ms)
+      let faults0 = t.corner_faults()
+      if !(faults0 == []) { panic("\{look_tag} \{mode} foot_visible=false corner_faults: " + faults0.join(" | ")) }
+      let row_rect = fn() {
+        match collections::arr_find_first(t.all(.Button), fn(n) { n.label.contains(row_part) && n.rect.2 > 100.0 }) {
+          Some(n) => n.rect
+          None => {
+            let labels = collections::arr_map(t.all(.Button), fn(n) { n.label })
+            panic("\{look_tag} \{mode}: missing station row containing \{row_part}; buttons=" + labels.join(" | "))
+          }
+        }
+      }
+      let sheet_rect = match t.query(.Dialog, label=sf::t("android-chat.new.station.pick")) {
+        Some(d) => d.rect
+        None => panic("\{look_tag} \{mode}: missing station picker dialog")
+      }
+      let r0 = row_rect()
+      let want_side = sf::card_pad_now()
+      let left_gap = r0.0 - sheet_rect.0
+      let right_gap = (sheet_rect.0 + sheet_rect.2) - (r0.0 + r0.2)
+      if (left_gap - want_side).abs() > 0.5 || (right_gap - want_side).abs() > 0.5 {
+        panic("\{look_tag} \{mode}: expected \{want_side}pt concentric side margins, got left=\{left_gap} right=\{right_gap}")
+      }
+      // Toggle 多选 on (foot_visible: false -> true) and back off (true -> false), verifying no horizontal jump or corner fault.
+      for step in ["on", "off"] {
+        let multi = match t.query(.Button, label=sf::t("web-main.newChat.multiSelect")) {
+          Some(b) => b.rect
+          None => panic("\{look_tag} \{mode}: missing multi-select toggle before \{step}")
+        }
+        t.tap(multi.0 + multi.2 / 2.0, multi.1 + multi.3 / 2.0)
+        let end = t.time() + ui::move_most_ms
+        while t.time() < end {
+          t.frame()
+          let cur = row_rect()
+          if (cur.0 - r0.0).abs() > 0.5 || (cur.2 - r0.2).abs() > 0.5 {
+            panic("\{look_tag} \{mode} (\{step}): row jumped horizontally from x=\{r0.0} w=\{r0.2} to x=\{cur.0} w=\{cur.2}")
+          }
+        }
+        let faults = t.corner_faults()
+        if !(faults == []) { panic("\{look_tag} \{mode} (\{step}) corner_faults: " + faults.join(" | ")) }
+      }
     }
   }
 }

@@ -51,14 +51,14 @@ test "entry write stats emit all 12 buckets across multiple databases and via pu
 
   // put_entry writes to SQLite and counts one UTF-8 single-row entry write.
   let b = sql::Burst::new(db1)
-  ews_sync_must(put_entry(b, "ws/s", 1L, 1, "{\"k\":\"你好\"}", None) is sql::SqlResult::Ok(_), "put_entry")
+  ews_sync_must(put_entry(b, "ws/s", 1L, 1L, "{\"k\":\"你好\"}", None) is sql::SqlResult::Ok(_), "put_entry")
   ews_sync_must(b.commit() is sql::SqlResult::Ok(_), "commit put_entry")
   let after_put = ews_find_attr(take_write_stats([core1]), "stillfail.entry.write_size")
   ews_sync_must(after_put == "1:lt512=1/14", "put_entry utf8 bytes: " + after_put)
 
   // Replaying the same payload hits WHERE NOT EXISTS (changes == 0) and must not count across all 3 single-row paths.
   let b_dup = sql::Burst::new(db1)
-  ews_sync_must(put_entry(b_dup, "ws/s", 1L, 1, "{\"k\":\"你好\"}", None) is sql::SqlResult::Ok(_), "put_entry dup")
+  ews_sync_must(put_entry(b_dup, "ws/s", 1L, 1L, "{\"k\":\"你好\"}", None) is sql::SqlResult::Ok(_), "put_entry dup")
   ews_sync_must(b_dup.commit() is sql::SqlResult::Ok(_), "commit put_entry dup")
   ews_sync_must(store::take_entry_writes(db1) == "", "put_entry dup excluded")
 
@@ -81,7 +81,7 @@ test "entry write stats emit all 12 buckets across multiple databases and via pu
   let _ = b_fail.exec("DROP TABLE entry")
   ews_sync_must(b_fail.commit() is sql::SqlResult::Ok(_), "drop entry")
   let b2 = sql::Burst::new(db1)
-  ews_sync_must(put_entry(b2, "ws/s", 1L, 2, "{}", None) is sql::SqlResult::Err(_), "put_entry fails")
+  ews_sync_must(put_entry(b2, "ws/s", 1L, 2L, "{}", None) is sql::SqlResult::Err(_), "put_entry fails")
   let _ = b2.rollback()
   ews_sync_must(take_write_stats([core1]).length() == 0, "failed put_entry excluded")
   core1.stop()

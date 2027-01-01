@@ -85,7 +85,7 @@ fn tmj_by(by : core_bus::TypedMessageBy) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
-fn tmj_attachment(a : core_bus::TypedChatAttachment) -> base_codec::Json {
+pub fn tmj_attachment(a : core_bus::TypedChatAttachment) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = Array::with_capacity(16)
   fs.push(("name", base_codec::json_str(a.name)))
   fs.push(("path", base_codec::json_str(a.path)))
@@ -154,6 +154,7 @@ fn tmj_notice(
   if n.again_session is Some(v) { fs.push(("againSession", base_codec::json_str(v))) }
   if n.continue_session is Some(v) { fs.push(("continueSession", base_codec::json_str(v))) }
   if n.compact_session is Some(v) { fs.push(("compactSession", base_codec::json_str(v))) }
+  if n.afresh_session is Some(v) { fs.push(("afreshSession", base_codec::json_str(v))) }
   if n.link_at is Some(v) { fs.push(("linkAt", tmj_i64(v))) }
   if n.profile_action is Some(v) { fs.push(("profileAction", base_codec::json_str(v))) }
   if n.proxy_action is Some(v) { fs.push(("proxyAction", base_codec::json_str(v))) }

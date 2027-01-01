@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "sfapp"
+import "core_bus"
 import "sfbase"
 import "sffixture"
 import "ui"
@@ -307,40 +308,41 @@ test "plugins: a plugin's route names its station, and selection filters by capa
   if !(sfbase::plugin_route_of(sfbase::plugin_route("st1", "dev.example.a")) == Some(("st1", "dev.example.a"))) { panic("route round trip") }
   if !(sfbase::plugin_route_of("bitwarden") is Option::None) { panic("bitwarden is built in") }
   if !(sfbase::plugin_route_of("#x") is Option::None && sfbase::plugin_route_of("st1#") is Option::None) { panic("half a route") }
-  let mk = fn(id : String, online : Bool, mode : String, features : Option[Array[String]]) {
-    let fields : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("online", if online { codec::Json::True } else { codec::Json::False })]
-    if mode != "" {
-      fields.push(("mode", codec::Json::String(mode)))
+  let mk = fn(id : String, online : Bool, features : Option[Array[String]]) -> core_bus::TypedStationRow {
+    let ov = match features {
+      Some(fs) => Some(core_bus::TypedOverviewRow::{
+        viewer: Some(core_bus::TypedViewer::{ via: "", email: None, name: None, sub: None, role: None, workspace: None, device: None }),
+        counts: Some(core_bus::TypedCounts::{ sessions: 0L, running: 0L, warm: 0L }),
+        disk: None, drive: None, features: Some(core_bus::Rows::of(fs)),
+      })
+      None => None
     }
-    match features {
-      Some(fs) => {
-        let arr : Array[codec::Json] = collections::arr_map(fs, fn(f) { codec::Json::String(f) })
-        fields.push(("overview", codec::Json::Object(collections::ordered_map_from_array([("features", codec::Json::Array(arr))]))))
-      }
-      Option::None => ()
+    core_bus::TypedStationRow::{
+      station: "ws/" + id, id, name: id, emoji: None, icon: None, os_icon: None, summary: "", face: None, line: None,
+      online, reconnecting: false, blocked: None, state_text: "", state_busy: false, problems: core_bus::Rows::of([]),
+      unprotected: None, managed: None, protect: None, safe_mode_block: None, last_seen: None, version: None, way: None,
+      joined: false, home: None, mine: false, accept_auto_chats: false, labels: None, egress_group: None,
+      profile_mode: None, console_managed: None, mode: None, host: None, overview: ov,
     }
-    codec::Json::Object(collections::ordered_map_from_array(fields))
   }
-  let node_on = mk("node", true, "full", Some(["terminal", "projects"]))
-  let rig_on = mk("rig", true, "tasks", Some(["plugins", "scheduling"]))
-  let rig_mode_on = mk("rig2", true, "rig", Some(["plugins", "scheduling"]))
-  let pion_sched = mk("sched1", true, "full", Some(["terminal", "scheduling"]))
-  let pion_sched_off = mk("sched_off", false, "full", Some(["terminal", "scheduling"]))
-  let pion_off = mk("off1", false, "full", Some(["plugins"]))
-  let pion_on_1 = mk("st1", true, "full", Some(["terminal", "plugins"]))
-  let pion_on_2 = mk("st2", true, "full", Some(["plugins"]))
-  let unknown_off = mk("unk", false, "full", Option::None)
-  let node_off = mk("node_off", false, "full", Some(["terminal"]))
+  let node_on = mk("node", true, Some(["terminal", "projects"]))
+  let pion_sched = mk("sched1", true, Some(["terminal", "scheduling"]))
+  let pion_sched_off = mk("sched_off", false, Some(["terminal", "scheduling"]))
+  let pion_off = mk("off1", false, Some(["plugins"]))
+  let pion_on_1 = mk("st1", true, Some(["terminal", "plugins"]))
+  let pion_on_2 = mk("st2", true, Some(["plugins"]))
+  let unknown_off = mk("unk", false, Option::None)
+  let node_off = mk("node_off", false, Some(["terminal"]))
 
   // Online capable full stations only: explicit `"plugins"` ranks ahead of `"scheduling"`-only compat Pion stations,
-  // while legacy Node stations and tasks/rig stations are excluded.
-  if !(sfbase::plugins_stations([node_on, rig_on, rig_mode_on, pion_sched, pion_off, pion_on_1, pion_on_2, pion_on_1]) == ["st1", "st2", "sched1"]) { panic("capable online stations ranking") }
-  if !(sfbase::plugins_station([node_on, rig_on, pion_sched, pion_on_1]) == "st1") { panic("explicit plugins ahead of scheduling-only") }
-  if !(sfbase::plugins_station([node_on, rig_on, pion_off, pion_sched]) == "sched1") { panic("online scheduling-only compat fallback") }
-  if !(sfbase::plugins_station([node_on, rig_on, pion_sched_off, pion_off, unknown_off]) == "off1") { panic("offline explicit plugins ahead of offline scheduling") }
-  if !(sfbase::plugins_station([node_on, rig_on, pion_sched_off, unknown_off]) == "sched_off") { panic("offline scheduling-only compat fallback") }
+  // while legacy Node stations are excluded.
+  if !(sfbase::plugins_stations([node_on, pion_sched, pion_off, pion_on_1, pion_on_2, pion_on_1]) == ["st1", "st2", "sched1"]) { panic("capable online stations ranking") }
+  if !(sfbase::plugins_station([node_on, pion_sched, pion_on_1]) == "st1") { panic("explicit plugins ahead of scheduling-only") }
+  if !(sfbase::plugins_station([node_on, pion_off, pion_sched]) == "sched1") { panic("online scheduling-only compat fallback") }
+  if !(sfbase::plugins_station([node_on, pion_sched_off, pion_off, unknown_off]) == "off1") { panic("offline explicit plugins ahead of offline scheduling") }
+  if !(sfbase::plugins_station([node_on, pion_sched_off, unknown_off]) == "sched_off") { panic("offline scheduling-only compat fallback") }
   if !(sfbase::plugins_station([node_on, node_off, unknown_off]) == "unk") { panic("offline unknown-overview full station fallback") }
-  if !(sfbase::plugins_station([node_on, rig_on, node_off]) == "") { panic("no capable station yields empty") }
+  if !(sfbase::plugins_station([node_on, node_off]) == "") { panic("no capable station yields empty") }
   if !(sfbase::plugins_station([]) == "") { panic("none") }
 
   // Lazy fallback: healthy first candidate stops without probing backup stations.
@@ -663,4 +665,59 @@ test "plugins: runtime plugin add-account row gates on apiIssue, admin rights, a
   run_case("", false, true, true, "仅本站主工作区管理员可添加 Runtime 插件账号。")
   run_case("", true, false, true, "这台 station 暂未列出该插件，可能是没开实验开关或版本较旧，请开启开关或更新 station。")
   run_case("", true, true, false, "正在读取这台 station…")
+}
+
+///|
+test "plugins: readonly note updates reactively when locked flips with canWrite false" {
+  let locked_sig : signals::Signal[Bool] = signals::signal(false)
+  let base = sffixture::fixture("settings-ws-plugins-member")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let got = (base.topic_read)(name, params)
+      if name == "plugins" {
+        let on = locked_sig.get()
+        match got.value {
+          Some(codec::Json::Object(m)) => {
+            let next : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+            let it = collections::ordered_map_iter_lazy(m)
+            while true {
+              match (it.next)() {
+                Some((k, v)) => next.set(k, v)
+                None => break
+              }
+            }
+            next.set("canWrite", codec::Json::False)
+            next.set("locked", if on { codec::Json::True } else { codec::Json::False })
+            sfbase::Topic::{ ..got, value: Some(codec::Json::Object(next)) }
+          }
+          _ => got
+        }
+      } else {
+        got
+      }
+    },
+  }
+  sfapp::new_run()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-ws-plugins-member", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  let role_msg = "只有工作区的所有者和管理员可以更改插件。"
+  let locked_msg = "安全模式下，只有工作区所有者本人的受信任设备可以更改插件。"
+  if t.find(role_msg) is Option::None { panic("initial unlocked readonly note, got: " + said()) }
+  locked_sig.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find(locked_msg) is Option::None || t.find(role_msg) is Some(_) {
+    panic("expected locked readonly note after flip false->true, got: " + said())
+  }
+  locked_sig.set(false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find(role_msg) is Option::None || t.find(locked_msg) is Some(_) {
+    panic("expected role readonly note after flip true->false, got: " + said())
+  }
 }

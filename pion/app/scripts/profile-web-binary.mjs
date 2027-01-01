@@ -94,6 +94,10 @@ const headerParams = "(param $0 i64)(param $1 i32)(result i64)";
 const headerWord =
   "(i64.or(i64.shl(i64.extend_i32_u(local.get $1))(i64.const 32))(i64.const 1))";
 const closureTag = tag => (Number(tag) & 31) === 6;
+const isClosureHeader = value => {
+  const header = BigInt(value);
+  return (header & 0xffffffffn) === 1n && closureTag(Number((header >> 32n) & 0xffffffffn));
+};
 // A helper's call is the address of the closure's first payload word.
 const payloadStore = /\(i64\.store\(i32\.wrap_i64(?:\(local\.tee \$\w+)?$/;
 
@@ -144,6 +148,35 @@ function headerSlots(text, headers) {
   return values;
 }
 
+// An inline stack closure writes its header at +8, zero at +16, and the first
+// payload word at base + 24. Binaryen prints align=4 on i32 locals and omits
+// it when wrapping an i64 base local.
+const inlineHeaderStore =
+  /\(i64\.store offset=8(?: align=\d+)?\((?:i32\.wrap_i64\(local\.get \$(\w+)\)|local\.get \$(\w+))\)\(i64\.const (-?\d+)\)\)/g;
+
+function inlineStackClosures(text) {
+  const values = [];
+  for (const match of text.matchAll(inlineHeaderStore)) {
+    const [, i64Base, i32Base, header] = match;
+    if (!isClosureHeader(header)) continue;
+    const base = i64Base ?? i32Base;
+    const zero = i64Base
+      ? `\\(i64\\.store offset=16(?: align=\\d+)?\\(i32\\.wrap_i64\\(local\\.get \\$${base}\\)\\)\\(i64\\.const 0\\)\\)`
+      : `\\(i64\\.store offset=16(?: align=\\d+)?\\(local\\.get \\$${base}\\)\\(i64\\.const 0\\)\\)`;
+    const add = i64Base
+      ? `\\(i64\\.add\\(local\\.get \\$${base}\\)\\(i64\\.const 24\\)\\)`
+      : `\\(i64\\.extend_i32_u\\(i32\\.add\\(local\\.get \\$${base}\\)\\(i32\\.const 24\\)\\)\\)`;
+    const ptr = `(?:\\(local\\.tee \\$\\w+${add}\\)|${add})`;
+    const tail = new RegExp(`^${zero}\\(i64\\.store(?: align=\\d+)?\\(i32\\.wrap_i64${ptr}\\)(?=\\()`);
+    const pos = match.index + match[0].length;
+    const hit = tail.exec(text.slice(pos, pos + 256));
+    if (!hit) continue;
+    const start = pos + hit[0].length;
+    values.push(text.slice(start, afterExpression(text, start)));
+  }
+  return values;
+}
+
 // An allocation: the size, a constant or a local, then the constant tag and more.
 const taggedCall = /\(call \$\d+\((?:i32\.const \d+|local\.\w+ \$\w+)\)\(i32\.const (\d+)\)(?=\()/g;
 
@@ -153,6 +186,10 @@ function closureSlots(text, shared) {
   const slots = new Set();
   for (const [, address] of text.matchAll(/\(i(?:32|64)\.const (\d+)\)/g)) {
     if (shared.has(Number(address))) slots.add(shared.get(Number(address)));
+  }
+  for (const value of inlineStackClosures(text)) {
+    const slot = /^\(i64\.const (\d+)\)$/.exec(value)?.[1];
+    if (slot !== undefined) slots.add(Number(slot));
   }
   for (const store of text.matchAll(/\(i64\.store(?=\()/g)) {
     const pos = afterExpression(text, store.index + store[0].length);
@@ -230,6 +267,7 @@ function capturedParams(bodies, headers) {
     for (const call of body.matchAll(/\(call \$(\d+)\b/g)) {
       calls.push({ id, params, target: Number(call[1]), args: callArgs(body, call.index + call[0].length) });
     }
+    for (const value of inlineStackClosures(body)) add(id, params, value);
     const makes = headerSlots(body, headers).length ||
       [...body.matchAll(/\(i32\.const (\d+)\)\(i64\.const /g)].some(m => closureTag(m[1]));
     if (!makes) continue;

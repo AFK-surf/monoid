@@ -21,7 +21,8 @@ test("a computer added by itself: refused once anyone was let in, or a station i
       };
       return { id, enroll };
     };
-    const { code } = (await (await admin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const dir = await h.object("DIRECTORY", "primary");
+    const { code } = await dir.createInviteCode();
     const w = ((await (await bob("POST", "/v1/workspaces", { name: "Bob", invite_code: code })).json()) as any).id as string;
     const ask = (body: Record<string, unknown>) => bob("POST", `/v1/workspaces/${w}/enrollments`, { name: "Mac", ...body });
     const token = async (body: Record<string, unknown>) => ((await (await ask(body)).json()) as any).token as string;
@@ -59,7 +60,7 @@ test("a computer added by itself: refused once anyone was let in, or a station i
     assert.equal(await add({ stations: ["another", mac.id] }), 200);
 
     // Its person left it to another between the token and its use: one person's still, and not theirs.
-    const { code: next } = (await (await admin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const { code: next } = await dir.createInviteCode();
     const left = ((await (await bob("POST", "/v1/workspaces", { name: "Left", invite_code: next })).json()) as any).id as string;
     const late = ((await (await bob("POST", `/v1/workspaces/${left}/enrollments`, { name: "Mac", alone: true })).json()) as any).token as string;
     const dave = h.as(await h.login("dave"));
@@ -73,7 +74,7 @@ test("a computer added by itself: refused once anyone was let in, or a station i
     assert.deepEqual([theirs.members.length, theirs.invitations.length, theirs.stations], [1, 0, []]);
 
     // One its person took out never comes back by itself, by a token from before or a new asking; by their hand it does.
-    const { code: third } = (await (await admin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const { code: third } = await dir.createInviteCode();
     const out = ((await (await bob("POST", "/v1/workspaces", { name: "Out", invite_code: third })).json()) as any).id as string;
     const from = async (body: Record<string, unknown>) => bob("POST", `/v1/workspaces/${out}/enrollments`, { name: "Mac", ...body });
     const tokenOf = async (body: Record<string, unknown>) => ((await (await from(body)).json()) as any).token as string;
@@ -89,7 +90,7 @@ test("a computer added by itself: refused once anyone was let in, or a station i
     assert.deepEqual(await pc.enroll(await tokenOf({})), [200, false]);
 
     // One added by hand first stays so: its own late asking makes no token, and a token from before changes nothing.
-    const { code: fourth } = (await (await admin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const { code: fourth } = await dir.createInviteCode();
     const hand = ((await (await bob("POST", "/v1/workspaces", { name: "Hand", invite_code: fourth })).json()) as any).id as string;
     const at = async (body: Record<string, unknown>) => bob("POST", `/v1/workspaces/${hand}/enrollments`, { name: "Mac", ...body });
     const early = ((await (await at({ alone: true })).json()) as any).token as string;

@@ -87,7 +87,7 @@ test "大屏: 待处理 opens the chosen chat beside the board, and replaces one
 test "a notification while a chat is in view opens a chat page, even with the board preference on" {
   let (t, src) = notice_board_at(1440.0, 900.0)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
-    sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c11", title: "", station_name: "" }))
+    sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c11", title: "", station_name: "", chat_id: "" }))
   })
   t.run_for(ui::move_most_ms)
   // (a chat opened from the board on the wide frame shows the list again, open_where's: the preference turned on
@@ -116,7 +116,7 @@ test "a notification while a chat is in view opens a chat page, even with the bo
 test "大屏: 待处理 from a chat opens another chat page while the board preference is on" {
   let (t, src) = notice_board_at(1440.0, 900.0)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
-    sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c11", title: "", station_name: "" }))
+    sfbase::open_page(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c11", title: "", station_name: "", chat_id: "" }))
   })
   t.run_for(ui::move_most_ms)
   // (a chat opened from the board on the wide frame shows the list again, open_where's: the preference turned on

@@ -103,7 +103,7 @@ test "tag window repair checks one changed key only while a tag window needs it"
     let start = s.ran.length()
     let got = read(tag, core.rows_memo)
     let stmt = if tag.is_some() { "sum(t.state IS 'run')" } else { "sum(c.state IS 'run')" }
-    let buckets = if tag.is_some() { 0 } else { co_ran(s, start, "sum(b.n), sum(b.run) FROM chat_counts") }
+    let buckets = if tag.is_some() { 0 } else { co_ran(s, start, "FROM chat_counts AS b WHERE b.station IN") }
     ts_must((co_ran(s, start, stmt) + buckets > 0) == recount, "station count")
     ts_must(base_codec::json_eq(got, read(tag, views::RowsMemo::new())), "same answer")
   }

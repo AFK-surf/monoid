@@ -86,7 +86,7 @@ test "iOS chat .txt opened in reader renders Share button and shares via system 
     platform=1,
     loc="src/sfapp_pages_test/reader_chat_share_test.pion:76:11-76:70@stillfail",
   )
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   sfbase::open_preview(
     "ws1/st1",
@@ -274,7 +274,7 @@ test "narrow 360px phone chat .md reader with Source + Share + Find + Download k
     platform=2,
     loc="src/sfapp_pages_test/reader_chat_share_test.pion:244:11-244:70@stillfail",
   )
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   sfbase::open_preview(
     "ws1/st1",

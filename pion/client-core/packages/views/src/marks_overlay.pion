@@ -31,7 +31,7 @@ fn marks_overlay_names_row(memo : MarksMemo, row : MarkedRow, changing : MarksCh
   if changing.rev == 0 { return false }
   if changing.by_id.contains(row.id) { return true }
   if row.session != row.id && changing.by_id.contains(row.session) { return true }
-  match row.thread {
+  match row.thread_i64 {
     Some(th) => if changing.by_thread.contains(th) { return true }
     None => ()
   }
@@ -139,7 +139,7 @@ fn MarksMemo::overlay_summary_delta(
           let was = cache.ob_threads.contains(th)
           let now = ob_threads.contains(th)
           if was != now {
-            marks_overlay_add_rows(ids, st.by_thread.get(th))
+            marks_overlay_add_rows(ids, st.by_thread.get(th.to_int64()))
             if now { cache.ob_threads.set(th, true) } else { cache.ob_threads.remove(th) }
           }
         }
@@ -147,10 +147,10 @@ fn MarksMemo::overlay_summary_delta(
       // (made whole again, or no outbox left: the two sets compared whole)
       None => {
         for th in cache.ob_threads.keys() {
-          if !ob_threads.contains(th) { marks_overlay_add_rows(ids, st.by_thread.get(th)) }
+          if !ob_threads.contains(th) { marks_overlay_add_rows(ids, st.by_thread.get(th.to_int64())) }
         }
         for th in ob_threads.keys() {
-          if !cache.ob_threads.contains(th) { marks_overlay_add_rows(ids, st.by_thread.get(th)) }
+          if !cache.ob_threads.contains(th) { marks_overlay_add_rows(ids, st.by_thread.get(th.to_int64())) }
         }
         cache.ob_threads.clear()
         for th in ob_threads.keys() { cache.ob_threads.set(th, true) }
@@ -215,7 +215,7 @@ fn MarksMemo::dirty_ask_rows(self : MarksMemo, id : String) -> Unit {
       if let Some(rows) = st.by_ask.get(id) {
         for row in rows {
           st.dirty_row_ids.set(row.id, true)
-          if let Some(th) = row.thread { st.dirty_threads.set(th, true) }
+          if let Some(th) = row.thread_i64 { st.dirty_threads.set(th, true) }
         }
       }
     }

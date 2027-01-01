@@ -136,6 +136,7 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
 
     // B2: the thread family.
     coded(await s.ask(s.member, "PUT", `/threads/${thread}/dismissed`, { n: "x" }), 400, "n must be an integer", "station.admin.badN");
+    coded(await s.ask(s.member, "DELETE", `/threads/${thread}/dismissed`, { n: "x" }), 400, "n must be an integer", "station.admin.badN");
     const hidden = await s.ask(s.member, "PUT", `/threads/${thread}/hidden`, { hidden: 1 });
     seen.push(hidden.text);
     assert.deepEqual([hidden.status, hidden.text], [400, '{"error":"hidden must be a boolean","errorCode":{"key":"station.refused.badRequest","args":{"status":400}}}']);

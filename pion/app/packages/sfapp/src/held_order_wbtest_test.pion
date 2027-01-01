@@ -198,7 +198,7 @@ fn acted_hover(key : String, days : Array[sfbase::ChatDay]) -> Array[(String, Ar
 
 ///|
 fn acted_ref(id : String, station~ : String = "s") -> sfbase::ChatRef {
-  sfbase::ChatRef::{ station, session: id, title: id, station_name: "" }
+  sfbase::ChatRef::{ station, session: id, title: id, station_name: "", chat_id: "" }
 }
 
 ///|

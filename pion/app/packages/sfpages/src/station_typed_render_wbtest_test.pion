@@ -330,17 +330,17 @@ test "stationPart: stripped TypedView::StationPart heads render backup upgrade v
   sfbase::station_part_machine_logins_of(Some(ml_head)) is Some(_) &&
   sfbase::station_part_copies_of(Some(cp_head)) is Some(_)
   let base_core = sfbase::settings_core(sfbase::Source::{ ..sffixture::fixture("settings") }, rig_workspace)
-  let st_row = str_parse_app("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true}")
+  let st_row = core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/st1", "Willow", online=true), id: "st1" }
   let t_up = station_part_tester(fn(p) {
-    backup_row_node(p, base_core, fn() { 0 }, fn() { Some(st_row) }, fn() { (true, Option::None) })
+    backup_row_node(p, base_core, fn() { 0 }, fn() { st_row }, fn() { (true, Option::None) })
   }, w=640.0, h=200.0, platform=0)
   let w_up = str_words_joined(t_up)
   let t_conn = station_part_tester(fn(p) {
-    backup_row_node(p, base_core, fn() { 0 }, fn() { Some(st_row) }, fn() { (false, Option::None) })
+    backup_row_node(p, base_core, fn() { 0 }, fn() { st_row }, fn() { (false, Option::None) })
   }, w=640.0, h=200.0, platform=0)
   let w_conn = str_words_joined(t_conn)
   let t_typed = station_part_tester(fn(p) {
-    backup_row_node(p, base_core, fn() { 0 }, fn() { Some(st_row) }, fn() { (true, sfbase::station_part_copies_of(Some(cp_head))) })
+    backup_row_node(p, base_core, fn() { 0 }, fn() { st_row }, fn() { (true, sfbase::station_part_copies_of(Some(cp_head))) })
   }, w=640.0, h=200.0, platform=0)
   let w_typed = str_words_joined(t_typed)
   let t_ml = station_part_tester(fn(p) {

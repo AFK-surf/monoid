@@ -293,7 +293,7 @@ test "fb293_pr3: reassign_session rate_limit own recovery, local switch, atomic 
     debug_assert(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('p1','{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}',?1,'{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800009999000}]}',?1)", [sql_db::int64_to_json(now)]).is_ok(), "p1 re-exhausted")
     debug_assert(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('p2','{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}',?1,'{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800009999000}]}',?1)", [sql_db::int64_to_json(now)]).is_ok(), "p2 re-exhausted")
     rpf_insert_session(db, dir, "s-rl-wake", 12L, "p1", 0)
-    wake_auto(w, s, engine, db, owner, "s-rl-wake", QueuedAutoTurn::ResumeWake(12L, station_drivers::GO_ON_AFTER_SPENT, true, None, "", Some(("p1", true))))
+    wake_auto(w, s, engine, db, owner, "s-rl-wake", QueuedAutoTurn::ResumeWake(12L, station_drivers::GO_ON_AFTER_SPENT, true, None, "", Some(("p1", true)), ""))
     debug_assert(fo_session_profile(db, "s-rl-wake") == "p1" && !owner.active.contains("s-rl-wake"), "ResumeWake locked_target must never fall back to billed p-api")
 
     // 12) Pre-write blocking state (handoff_prepared) returns 409 with zero DB change,
@@ -481,7 +481,7 @@ test "fb293_pr3: local login wait, unrelated loan, remote capacity and targeted 
     let _ = owner.borrow.slot_asking.remove("s-slot")
     owner.waiting.set("s-slot", WaitingTimer::{ due_mono_ms: 200L, seconds: 1L })
     debug_assert(db.exec("UPDATE sessions SET profile='p1' WHERE key='s-slot'").is_ok(), "target changed before wake")
-    wake_auto(w, s, engine, db, owner, "s-slot", ResumeWake(4L, station_drivers::GO_ON_AFTER_SPENT, true, None, "", Some(("p-borrow", true))))
+    wake_auto(w, s, engine, db, owner, "s-slot", ResumeWake(4L, station_drivers::GO_ON_AFTER_SPENT, true, None, "", Some(("p-borrow", true)), ""))
     debug_assert(!owner.waiting.contains("s-slot") && !owner.failover.cap_queue.is_queued("s-slot") && !owner.failover.explicit_target.contains("s-slot"), "locked rejection ends wake")
 
     // P1-3: explicit switch to borrowed p-borrow with held original input parks on SlotClaim -> returns Ok(()), keeps p-borrow & explicit_target lock

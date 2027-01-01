@@ -1,13 +1,16 @@
-// Real-SQLite tests for non-blocking WAL truncation after the 32 MiB passive checkpoint
-// threshold and backoff behavior under concurrent readers.
+// Real-SQLite tests for non-blocking WAL truncation after the 16 MiB passive checkpoint
+// threshold and hard-cap `seal_checkpoint_busy` protection (>= 24 MiB, < 32 MiB) under concurrent readers.
 
 import "builders_search"
 import "host_shim"
 import "sql_db"
 import "station_sys"
 
-let PR9A_WAL_32M : Int64 = 33554432L
-let PR9A_WAL_NEAR_32M : Int64 = 29360128L
+let PR9A_WAL_16M : Int64 = 16777216L
+let PR9A_WAL_NEAR_16M : Int64 = 10485760L
+let PR9A_WAL_PRECHECK_20M : Int64 = 20971520L
+let PR9A_WAL_BUSY_24M : Int64 = 25165824L
+let PR9A_WAL_HARD_32M : Int64 = 33554432L
 let PR9A_WAL_RETRY_GROWTH : Int64 = 8388608L
 
 fn pr9a_make_jsonl(path : String, file_idx : Int, lines : Int, words_per_line : Int, tag : String) -> Unit {
@@ -76,7 +79,7 @@ fn pr9a_commit_gen(db : sql_db::Db, label : String) -> String {
   gen_val
 }
 
-fn pr9a_warm_near_32m(
+fn pr9a_warm_near_16m(
   w : World,
   writer : builders_search::HistorySidecarWriter,
   db_path : String,
@@ -88,15 +91,15 @@ fn pr9a_warm_near_32m(
     pr9a_make_jsonl(fp, i, 25, 500, tag_prefix + "_w_" + i.to_string())
     pr9a_index_full(w, writer, fp, 100L + i.to_int64(), "warm " + i.to_string())
     let wal = builders_search::history_sidecar_wal_bytes(db_path)
-    hssc_assert(wal > 0L && wal < PR9A_WAL_32M, "warm " + i.to_string() + " unexpectedly crossed 32 MiB: " + wal.to_string())
-    if wal >= PR9A_WAL_NEAR_32M {
+    hssc_assert(wal > 0L && wal < PR9A_WAL_16M, "warm " + i.to_string() + " unexpectedly crossed 16 MiB: " + wal.to_string())
+    if wal >= PR9A_WAL_NEAR_16M {
       return i + 1
     }
   }
-  panic("failed to reach near-32 MiB WAL during warmup")
+  panic("failed to reach near-16 MiB WAL during warmup")
 }
 
-fn pr9a_cross_32m(
+fn pr9a_cross_16m(
   w : World,
   writer : builders_search::HistorySidecarWriter,
   db_path : String,
@@ -105,19 +108,33 @@ fn pr9a_cross_32m(
   tag : String,
   expect_truncated : Bool,
 ) -> Int64 {
-  for k in 0..<16 {
+  let mut prev_wal = builders_search::history_sidecar_wal_bytes(db_path)
+  for k in 0..<24 {
     let fp = dir + "/cross_" + (start_idx + k).to_string() + ".jsonl"
     let tok = if k == 0 { tag } else { tag + "_" + k.to_string() }
     pr9a_make_jsonl(fp, start_idx + k, 25, 500, tok)
-    pr9a_index_full(w, writer, fp, 300L + k.to_int64(), "cross " + k.to_string())
+    match writer.index_file(fp, "claude", now_ms=300L + k.to_int64(), world=Some(w), wall_ms=hssc_stable_wall()) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+      Ok(_) => panic("cross " + k.to_string() + ": expected IndexedFull")
+      Err("seal_checkpoint_busy") if !expect_truncated => {
+        let wal = builders_search::history_sidecar_wal_bytes(db_path)
+        hssc_assert(wal >= PR9A_WAL_16M && wal < PR9A_WAL_HARD_32M, "expected 16 MiB <= wal < 32 MiB on busy, got " + wal.to_string())
+        return wal
+      }
+      Err(e) => panic("cross " + k.to_string() + ": " + e)
+    }
     let wal = builders_search::history_sidecar_wal_bytes(db_path)
     if expect_truncated {
-      if wal == 0L { return 0L }
-    } else if wal >= PR9A_WAL_32M {
+      // Sub-tx splitting truncates mid-file at >= 16 MiB, leaving only the trailing delta (< 16 MiB and < prev_wal).
+      if wal == 0L || (prev_wal >= PR9A_WAL_NEAR_16M && wal < prev_wal && wal < PR9A_WAL_16M) {
+        return wal
+      }
+    } else if wal >= PR9A_WAL_BUSY_24M {
       return wal
     }
+    prev_wal = wal
   }
-  panic("failed to cross 32 MiB WAL (expect_truncated=" + expect_truncated.to_string() + ")")
+  panic("failed to cross 16/24 MiB WAL (expect_truncated=" + expect_truncated.to_string() + ")")
 }
 
 fn pr9a_assert_hit(rd : builders_search::HistorySidecarReader, tok : String, label : String) -> Unit {
@@ -206,18 +223,18 @@ test "history_sidecar_pr9a_sqlite: wal_checkpoint_truncate_nowait enforces guard
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
-test "history_sidecar_pr9a_sqlite: writer truncates WAL to 0 B at 32 MiB and readers verify cleanly" (w : World) {
+test "history_sidecar_pr9a_sqlite: writer truncates WAL to 0 B at 16 MiB and readers verify cleanly" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("pr9a-no-rd")
   let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
-  let next_i = pr9a_warm_near_32m(w, writer, db_path, dir, "pr9a_nr")
+  let next_i = pr9a_warm_near_16m(w, writer, db_path, dir, "pr9a_nr")
 
   let rd_res = hssc_ok_str(builders_search::HistorySidecarReader::open_fast(db_path, wall_ms=hssc_stable_wall()), "open resident reader")
   let fv_before = builders_search::history_sidecar_full_verify_count()
-  let wal_post = pr9a_cross_32m(w, writer, db_path, dir, next_i, "pr9a_cross_nr", true)
-  hssc_assert(wal_post == 0L, "expected WAL truncated to 0 B at 32 MiB, got " + wal_post.to_string())
+  let wal_post = pr9a_cross_16m(w, writer, db_path, dir, next_i, "pr9a_cross_nr", true)
+  hssc_assert(wal_post < PR9A_WAL_16M, "expected auto-truncate at 16 MiB to leave WAL < 16 MiB, got " + wal_post.to_string())
 
   let rd_fresh = hssc_ok_str(builders_search::HistorySidecarReader::open_fast(db_path, wall_ms=hssc_stable_wall()), "open fresh reader")
   pr9a_assert_hit(rd_res, "pr9a_cross_nr", "resident reader")
@@ -225,49 +242,56 @@ test "history_sidecar_pr9a_sqlite: writer truncates WAL to 0 B at 32 MiB and rea
   hssc_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "zero full verify after truncation")
   rd_fresh.close()
   rd_res.close()
+  hssc_ok_str(writer.write_seal(wall_ms=hssc_stable_wall()), "seal after auto-truncate")
+  let wal_end = builders_search::history_sidecar_wal_bytes(db_path)
+  hssc_assert(wal_end == 0L, "expected WAL truncated to 0 B after seal, got " + wal_end.to_string())
   writer.close()
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
-test "history_sidecar_pr9a_sqlite: reader backoff skips exactly 16 commits and truncates on the 17th" (w : World) {
+test "history_sidecar_pr9a_sqlite: pinned reader enforces hard cap < 32 MiB and resumes cleanly on unpin" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("pr9a-rd-bo")
   let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
-  let next_i = pr9a_warm_near_32m(w, writer, db_path, dir, "pr9a_bo")
+  let next_i = pr9a_warm_near_16m(w, writer, db_path, dir, "pr9a_bo")
 
   let reader = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "attach blocking reader")
   hssc_ok_db(reader.exec("BEGIN"), "reader begin")
   let gen_before = pr9a_commit_gen(reader, "reader commit_gen before")
   hssc_assert(gen_before != "", "commit_gen populated")
 
-  let wal_locked = pr9a_cross_32m(w, writer, db_path, dir, next_i, "pr9a_bo_cross", false)
-  hssc_assert(wal_locked >= PR9A_WAL_32M, "WAL >= 32 MiB while reader holds lock, got " + wal_locked.to_string())
+  let wal_locked = pr9a_cross_16m(w, writer, db_path, dir, next_i, "pr9a_bo_cross", false)
+  hssc_assert(wal_locked >= PR9A_WAL_16M && wal_locked < PR9A_WAL_HARD_32M, "expected 16 MiB <= WAL < 32 MiB while reader holds lock, got " + wal_locked.to_string())
   hssc_assert(pr9a_commit_gen(reader, "reader commit_gen after") == gen_before, "reader snapshot commit_gen unchanged")
 
-  // Release reader immediately so only the backoff state prevents truncation on the next 16 commits.
+  // While pinned above 24 MiB, subsequent writes fail closed with seal_checkpoint_busy (never grow WAL).
+  let fp_blk = dir + "/bo_blocked.jsonl"
+  pr9a_make_jsonl(fp_blk, 2000, 1, 16, "pr9a_bo_blocked")
+  match writer.index_file(fp_blk, "claude", now_ms=500L, world=Some(w), wall_ms=hssc_stable_wall()) {
+    Err("seal_checkpoint_busy") => ()
+    Err(e) => panic("expected seal_checkpoint_busy while pinned, got " + e)
+    Ok(_) => panic("expected seal_checkpoint_busy while pinned, got Ok")
+  }
+  let wal_still = builders_search::history_sidecar_wal_bytes(db_path)
+  hssc_assert(wal_still == wal_locked && wal_still < PR9A_WAL_HARD_32M, "blocked write must not grow WAL, got " + wal_still.to_string())
+
+  // Release reader -> next write truncates the old >= 16 MiB WAL before committing fp_blk
+  // (leaving only fp_blk's own < 16 MiB delta until the next checkpoint/seal).
   hssc_ok_db(reader.exec("ROLLBACK"), "reader rollback")
   let _ = reader.close()
 
-  for i in 0..<16 {
-    let fp = dir + "/bo_skip_" + i.to_string() + ".jsonl"
-    pr9a_make_jsonl(fp, 2000 + i, 1, 16, "pr9a_bo_skip_" + i.to_string())
-    pr9a_index_full(w, writer, fp, 500L + i.to_int64(), "skipped commit " + i.to_string())
-    let wal_now = builders_search::history_sidecar_wal_bytes(db_path)
-    hssc_assert(wal_now >= PR9A_WAL_32M, "backoff must skip commit " + (i + 1).to_string() + "/16, got wal=" + wal_now.to_string())
-    hssc_assert(wal_now < wal_locked + PR9A_WAL_RETRY_GROWTH, "small commit " + (i + 1).to_string() + " grew WAL past +8 MiB")
-  }
-
-  let fp_retry = dir + "/bo_retry_17.jsonl"
-  pr9a_make_jsonl(fp_retry, 3000, 1, 16, "pr9a_bo_retry_17")
-  pr9a_index_full(w, writer, fp_retry, 700L, "17th commit retry")
+  pr9a_index_full(w, writer, fp_blk, 700L, "retry after unpin")
+  let wal_after_retry = builders_search::history_sidecar_wal_bytes(db_path)
+  hssc_assert(wal_after_retry < PR9A_WAL_16M, "expected retry after unpin to shrink old >=16 MiB WAL, got " + wal_after_retry.to_string())
+  hssc_ok_str(writer.write_seal(wall_ms=hssc_stable_wall()), "seal after unpin recovery")
   let wal_end = builders_search::history_sidecar_wal_bytes(db_path)
-  hssc_assert(wal_end == 0L, "expected 17th commit to truncate WAL to 0 B, got " + wal_end.to_string())
+  hssc_assert(wal_end == 0L, "expected seal after unpin to truncate WAL to 0 B, got " + wal_end.to_string())
 
   let fv_before = builders_search::history_sidecar_full_verify_count()
   let rd = hssc_ok_str(builders_search::HistorySidecarReader::open_fast(db_path, wall_ms=hssc_stable_wall()), "open_fast post-recovery")
-  for tok in ["pr9a_bo_cross", "pr9a_bo_skip_0", "pr9a_bo_skip_15", "pr9a_bo_retry_17"] {
+  for tok in ["pr9a_bo_cross", "pr9a_bo_blocked"] {
     pr9a_assert_hit(rd, tok, "post-recovery")
   }
   hssc_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "zero full verify after recovery")
@@ -276,18 +300,137 @@ test "history_sidecar_pr9a_sqlite: reader backoff skips exactly 16 commits and t
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
-test "history_sidecar_pr9a_sqlite: +8 MiB WAL growth triggers early retry before 16 commits" (w : World) {
+test "history_sidecar_pr9a_sqlite: large write while pinned refuses before growing past 32 MiB and truncates after unpin" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("pr9a-rd-grow")
   let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
-  let next_i = pr9a_warm_near_32m(w, writer, db_path, dir, "pr9a_gr")
+  let next_i = pr9a_warm_near_16m(w, writer, db_path, dir, "pr9a_gr")
 
   let reader = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "attach blocking reader")
   hssc_ok_db(reader.exec("BEGIN"), "reader begin")
   let gen_before = pr9a_commit_gen(reader, "reader commit_gen before")
-  let wal_locked = pr9a_cross_32m(w, writer, db_path, dir, next_i, "pr9a_grow_cross", false)
+  let wal_locked = pr9a_cross_16m(w, writer, db_path, dir, next_i, "pr9a_grow_cross", false)
+  hssc_assert(pr9a_commit_gen(reader, "reader commit_gen after") == gen_before, "reader snapshot commit_gen unchanged")
+
+  let fp_big = dir + "/grow_big.jsonl"
+  pr9a_make_jsonl(fp_big, 4000, 50, 500, "pr9a_grow_0")
+  match writer.index_file(fp_big, "claude", now_ms=500L, world=Some(w), wall_ms=hssc_stable_wall()) {
+    Err("seal_checkpoint_busy") => ()
+    Err(e) => panic("expected seal_checkpoint_busy for large pinned write, got " + e)
+    Ok(_) => panic("expected seal_checkpoint_busy for large pinned write, got Ok")
+  }
+  let wal_after_refuse = builders_search::history_sidecar_wal_bytes(db_path)
+  hssc_assert(wal_after_refuse < PR9A_WAL_HARD_32M && wal_after_refuse == wal_locked, "large pinned write must not grow WAL past hard cap")
+
+  hssc_ok_db(reader.exec("ROLLBACK"), "reader rollback")
+  let _ = reader.close()
+
+  pr9a_index_full(w, writer, fp_big, 600L, "large write after unpin")
+  let wal_after_big = builders_search::history_sidecar_wal_bytes(db_path)
+  hssc_assert(wal_after_big < PR9A_WAL_16M, "expected unpin + large write to shrink old >=16 MiB WAL, got " + wal_after_big.to_string())
+  hssc_ok_str(writer.write_seal(wall_ms=hssc_stable_wall()), "seal after large write recovery")
+  let wal_now = builders_search::history_sidecar_wal_bytes(db_path)
+  hssc_assert(wal_now == 0L, "expected WAL truncated to 0 B after unpin + seal, got " + wal_now.to_string())
+
+  let fv_before = builders_search::history_sidecar_full_verify_count()
+  let rd = hssc_ok_str(builders_search::HistorySidecarReader::open_fast(db_path, wall_ms=hssc_stable_wall()), "open_fast post-growth")
+  pr9a_assert_hit(rd, "pr9a_grow_cross", "post-growth")
+  pr9a_assert_hit(rd, "pr9a_grow_0", "post-growth")
+  hssc_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "zero full verify after growth retry")
+  rd.close()
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn pr9a_cross_16m_backoff_window(
+  w : World,
+  writer : builders_search::HistorySidecarWriter,
+  db_path : String,
+  dir : String,
+  start_idx : Int,
+  tag : String,
+) -> Int64 {
+  for k in 0..<80 {
+    let fp = dir + "/bw_" + (start_idx + k).to_string() + ".jsonl"
+    let tok = if k == 0 { tag } else { tag + "_" + k.to_string() }
+    pr9a_make_jsonl(fp, start_idx + k, 4, 200, tok)
+    match writer.index_file(fp, "claude", now_ms=300L + k.to_int64(), world=Some(w), wall_ms=hssc_stable_wall()) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+      Ok(_) => panic("bw " + k.to_string() + ": expected IndexedFull")
+      Err(e) => panic("bw " + k.to_string() + ": " + e)
+    }
+    let wal = builders_search::history_sidecar_wal_bytes(db_path)
+    if wal >= PR9A_WAL_16M {
+      hssc_assert(wal < PR9A_WAL_PRECHECK_20M, "expected wal inside [16 MiB, 20 MiB), got " + wal.to_string())
+      return wal
+    }
+  }
+  panic("failed to enter [16 MiB, 20 MiB) WAL backoff window")
+}
+
+test "history_sidecar_pr9a_sqlite: reader backoff skips exactly 16 commits and truncates on the 17th" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("pr9a-rd-skip16")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let next_i = pr9a_warm_near_16m(w, writer, db_path, dir, "pr9a_s16")
+
+  let reader = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "attach blocking reader")
+  hssc_ok_db(reader.exec("BEGIN"), "reader begin")
+  let gen_before = pr9a_commit_gen(reader, "reader commit_gen before")
+  hssc_assert(gen_before != "", "commit_gen populated")
+
+  let wal_locked = pr9a_cross_16m_backoff_window(w, writer, db_path, dir, next_i, "pr9a_s16_cross")
+  hssc_assert(wal_locked >= PR9A_WAL_16M && wal_locked < PR9A_WAL_PRECHECK_20M, "WAL in [16, 20) MiB, got " + wal_locked.to_string())
+  hssc_assert(pr9a_commit_gen(reader, "reader commit_gen after") == gen_before, "reader snapshot commit_gen unchanged")
+
+  // Release reader immediately so only backoff prevents truncation on the next 16 small commits.
+  hssc_ok_db(reader.exec("ROLLBACK"), "reader rollback")
+  let _ = reader.close()
+
+  for i in 0..<16 {
+    let fp = dir + "/bo_skip_" + i.to_string() + ".jsonl"
+    pr9a_make_jsonl(fp, 2000 + i, 1, 1, "pr9a_bo_skip_" + i.to_string())
+    pr9a_index_full(w, writer, fp, 500L + i.to_int64(), "skipped commit " + i.to_string())
+    let wal_now = builders_search::history_sidecar_wal_bytes(db_path)
+    hssc_assert(wal_now >= PR9A_WAL_16M && wal_now < PR9A_WAL_PRECHECK_20M, "backoff must skip commit " + (i + 1).to_string() + "/16, got wal=" + wal_now.to_string())
+    hssc_assert(wal_now < wal_locked + PR9A_WAL_RETRY_GROWTH, "small commit " + (i + 1).to_string() + " grew WAL past +8 MiB")
+  }
+
+  let fp_retry = dir + "/bo_retry_17.jsonl"
+  pr9a_make_jsonl(fp_retry, 3000, 1, 16, "pr9a_bo_retry_17")
+  pr9a_index_full(w, writer, fp_retry, 700L, "17th commit retry")
+  let wal_end = builders_search::history_sidecar_wal_bytes(db_path)
+  hssc_assert(wal_end < PR9A_WAL_16M, "expected 17th commit to truncate old >=16 MiB WAL, got " + wal_end.to_string())
+  hssc_ok_str(writer.write_seal(wall_ms=hssc_stable_wall()), "seal after 17th commit")
+  hssc_assert(builders_search::history_sidecar_wal_bytes(db_path) == 0L, "expected WAL 0 B after seal")
+
+  let fv_before = builders_search::history_sidecar_full_verify_count()
+  let rd = hssc_ok_str(builders_search::HistorySidecarReader::open_fast(db_path, wall_ms=hssc_stable_wall()), "open_fast post-skip16")
+  for tok in ["pr9a_s16_cross", "pr9a_bo_skip_0", "pr9a_bo_skip_15", "pr9a_bo_retry_17"] {
+    pr9a_assert_hit(rd, tok, "post-skip16")
+  }
+  hssc_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "zero full verify after skip16 recovery")
+  rd.close()
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_pr9a_sqlite: +8 MiB / 20 MiB WAL growth triggers early retry before 16 commits" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("pr9a-rd-early")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let next_i = pr9a_warm_near_16m(w, writer, db_path, dir, "pr9a_er")
+
+  let reader = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "attach blocking reader")
+  hssc_ok_db(reader.exec("BEGIN"), "reader begin")
+  let gen_before = pr9a_commit_gen(reader, "reader commit_gen before")
+  let wal_locked = pr9a_cross_16m_backoff_window(w, writer, db_path, dir, next_i, "pr9a_er_cross")
   hssc_assert(pr9a_commit_gen(reader, "reader commit_gen after") == gen_before, "reader snapshot commit_gen unchanged")
   hssc_ok_db(reader.exec("ROLLBACK"), "reader rollback")
   let _ = reader.close()
@@ -296,13 +439,13 @@ test "history_sidecar_pr9a_sqlite: +8 MiB WAL growth triggers early retry before
   let mut commits = 0
   let mut max_wal = wal_locked
   for k in 0..<15 {
-    let fp = dir + "/grow_" + k.to_string() + ".jsonl"
-    pr9a_make_jsonl(fp, 4000 + k, 50, 500, "pr9a_grow_" + k.to_string())
+    let fp = dir + "/grow_er_" + k.to_string() + ".jsonl"
+    pr9a_make_jsonl(fp, 4000 + k, 50, 500, "pr9a_er_grow_" + k.to_string())
     pr9a_index_full(w, writer, fp, 500L + k.to_int64(), "growth commit " + k.to_string())
     commits = k + 1
     let wal_now = builders_search::history_sidecar_wal_bytes(db_path)
     if wal_now > max_wal { max_wal = wal_now }
-    if wal_now == 0L {
+    if wal_now < PR9A_WAL_16M {
       truncated_early = true
       break
     }
@@ -310,14 +453,14 @@ test "history_sidecar_pr9a_sqlite: +8 MiB WAL growth triggers early retry before
   }
   hssc_assert(
     truncated_early && commits < 16,
-    "expected +8 MiB growth to truncate before 16 commits (commits=" + commits.to_string() + " max=" + max_wal.to_string() + ")",
+    "expected WAL growth to trigger early retry before 16 commits (commits=" + commits.to_string() + " max=" + max_wal.to_string() + ")",
   )
 
   let fv_before = builders_search::history_sidecar_full_verify_count()
-  let rd = hssc_ok_str(builders_search::HistorySidecarReader::open_fast(db_path, wall_ms=hssc_stable_wall()), "open_fast post-growth")
-  pr9a_assert_hit(rd, "pr9a_grow_cross", "post-growth")
-  pr9a_assert_hit(rd, "pr9a_grow_0", "post-growth")
-  hssc_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "zero full verify after growth retry")
+  let rd = hssc_ok_str(builders_search::HistorySidecarReader::open_fast(db_path, wall_ms=hssc_stable_wall()), "open_fast post-early-retry")
+  pr9a_assert_hit(rd, "pr9a_er_cross", "post-early-retry")
+  pr9a_assert_hit(rd, "pr9a_er_grow_0", "post-early-retry")
+  hssc_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "zero full verify after early retry")
   rd.close()
   writer.close()
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
@@ -344,7 +487,7 @@ test "history_sidecar_pr9a_sqlite: empty, cancel, and external tamper right afte
 
   // Cancel boundary returns explicit cancelled error before real auto-truncate and tamper check.
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
-  let next_i = pr9a_warm_near_32m(w, writer, db_path, dir, "pr9a_ed")
+  let next_i = pr9a_warm_near_16m(w, writer, db_path, dir, "pr9a_ed")
   let fp_cancel = dir + "/cancel.jsonl"
   pr9a_make_jsonl(fp_cancel, 5000, 2, 40, "pr9a_edge_cancel")
   match writer.index_file(
@@ -359,8 +502,8 @@ test "history_sidecar_pr9a_sqlite: empty, cancel, and external tamper right afte
     Err(e) => panic("expected cancelled error, got " + e)
     Ok(_) => panic("cancelled index must return Err")
   }
-  let wal_post = pr9a_cross_32m(w, writer, db_path, dir, next_i, "pr9a_ed_cross", true)
-  hssc_assert(wal_post == 0L, "expected automatic truncate to 0 B after cancel, got " + wal_post.to_string())
+  let wal_post = pr9a_cross_16m(w, writer, db_path, dir, next_i, "pr9a_ed_cross", true)
+  hssc_assert(wal_post < PR9A_WAL_16M, "expected automatic truncate below 16 MiB after cancel, got " + wal_post.to_string())
 
   // Corrupt boundary immediately after real automatic truncation fails closed.
   let ext = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "attach tamper")

@@ -635,12 +635,19 @@ pub fn history_raise_last_in_burst(b : sql::Burst, st : String, thread : Int, n 
   ])
 }
 
+/// Lossless `Int64` variant of `thread_of_session` (R20 P1-5).
+pub fn thread_of_session_i64(db : sql::Sql, st : String, session : String) -> Option[Int64] {
+  let statement = "SELECT id, sort_at, created_at FROM thread WHERE station = ? AND first_member = ? AND +listed = 1 AND surface IN ('chat', 'ember', 'stillfail')"
+  hr_latest_thread_i64(db, st, session, statement)
+}
+
 /// The latest listed thread of one of still.fail's own chats a session is the first member of
 /// (`client/core-ts/src/db/sessions-threads.ts` `threadOf`, `OWN_IN`); none where there is none.
 pub fn thread_of_session(db : sql::Sql, st : String, session : String) -> Option[Int] {
-  // Unary + keeps the listed-order index from displacing the lookup by first member.
-  let statement = "SELECT id, sort_at, created_at FROM thread WHERE station = ? AND first_member = ? AND +listed = 1 AND surface IN ('chat', 'ember', 'stillfail')"
-  hr_latest_thread(db, st, session, statement)
+  match thread_of_session_i64(db, st, session) {
+    Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int())
+    _ => None
+  }
 }
 
 // client/core-ts/src/views/views.ts: connectSessions finds the newest listed thread containing a session.
@@ -651,7 +658,7 @@ pub fn listed_thread_for_session(db : sql::Sql, st : String, session : String) -
 }
 
 /// Match SQLite DESC order on (sort_at, created_at, id). A null timestamp follows every integer.
-fn hr_thread_newer(row : (Int, Option[Int64], Option[Int64]), best : (Int, Option[Int64], Option[Int64])) -> Bool {
+fn hr_thread_newer_i64(row : (Int64, Option[Int64], Option[Int64]), best : (Int64, Option[Int64], Option[Int64])) -> Bool {
   for pair in [(row.1, best.1), (row.2, best.2)] {
     match pair {
       (Some(a), Some(b)) if a != b => return a > b
@@ -664,9 +671,9 @@ fn hr_thread_newer(row : (Int, Option[Int64], Option[Int64]), best : (Int, Optio
 }
 
 /// Rank only this session's matches so neither index lookup needs a temporary sort.
-fn hr_latest_thread(db : sql::Sql, st : String, session : String, statement : String) -> Option[Int] {
-  let rows = match rows_typed(db, statement, [sql::SqlParam::Text(st), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> (Int, Option[Int64], Option[Int64]) {
-    (r.col_int(0), r.col_opt_int64(1), r.col_opt_int64(2))
+fn hr_latest_thread_i64(db : sql::Sql, st : String, session : String, statement : String) -> Option[Int64] {
+  let rows = match rows_typed(db, statement, [sql::SqlParam::Text(st), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> (Int64, Option[Int64], Option[Int64]) {
+    (r.col_int64(0), r.col_opt_int64(1), r.col_opt_int64(2))
   }) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(_) => return None
@@ -674,7 +681,14 @@ fn hr_latest_thread(db : sql::Sql, st : String, session : String, statement : St
   if rows.length() == 0 { return None }
   let mut best = rows[0]
   for i in 1..<rows.length() {
-    if hr_thread_newer(rows[i], best) { best = rows[i] }
+    if hr_thread_newer_i64(rows[i], best) { best = rows[i] }
   }
   Some(best.0)
+}
+
+fn hr_latest_thread(db : sql::Sql, st : String, session : String, statement : String) -> Option[Int] {
+  match hr_latest_thread_i64(db, st, session, statement) {
+    Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int())
+    _ => None
+  }
 }

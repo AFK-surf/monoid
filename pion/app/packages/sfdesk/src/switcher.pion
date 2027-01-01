@@ -473,6 +473,12 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
 pub fn remote_live_offered() -> Array[sfpages::Offered] {
   let out : Array[sfpages::Offered] = []
   let live_words = sf::t("web-main.rail.remote") + " " + sf::t("web-pages.remote.live.heading")
+  let screen_words = fn(page : sfbase::Page) -> String {
+    match page {
+      sfbase::Page::Screen(at) if at.screen != "" => " " + at.screen
+      _ => ""
+    }
+  }
   for x in sfbase::open_remote_windows() {
     let (wid, page) = x
     let state = if page is sfbase::Page::Screen(at) && at.until_gone { sf::t("web-pages.remote.live.signIn") } else { sf::t("web-pages.remote.live.window") }
@@ -480,7 +486,7 @@ pub fn remote_live_offered() -> Array[sfpages::Offered] {
       id: "remote.window.\{wid}",
       group: "global",
       label: sfbase::remote_page_title(page),
-      words: live_words + " " + state,
+      words: live_words + " " + state + screen_words(page),
       icon: sfbase::remote_page_icon(page),
       keys: "",
       typed: false,
@@ -496,7 +502,7 @@ pub fn remote_live_offered() -> Array[sfpages::Offered] {
       id: "remote.tab.\{i}",
       group: "global",
       label: sfbase::remote_page_title(page),
-      words: live_words + " " + sf::t("web-pages.remote.arc.tab"),
+      words: live_words + " " + sf::t("web-pages.remote.arc.tab") + screen_words(page),
       icon: sfbase::remote_page_icon(page),
       keys: "",
       typed: false,

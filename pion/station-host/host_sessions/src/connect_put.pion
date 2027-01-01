@@ -392,10 +392,28 @@ fn plugin_entry(given : base_codec::Json, had : base_codec::Json) -> Result[Opti
   let bot_name = pick_str("botName")
   let bot_id = pick_str("botId")
   let secret_ref = pick_str("secretRef")
+  if !host_plugins::is_valid_secret_ref(secret_ref) {
+    return Err(refusal(400, "plugin.secretRef contains invalid characters"))
+  }
+  let old_secrets = match base_codec::json_get(old, "secrets") { Some(sv) => sv; None => base_codec::json_null() }
+  let secrets_val = match base_codec::json_get(g, "secrets") {
+    Some(pv) => match host_connects::merge_plugin_secrets_patch(old_secrets, pv) {
+      Ok(sv) => sv
+      Err(e) => return Err(refusal(400, e))
+    }
+    None => match host_connects::merge_plugin_secrets_patch(old_secrets, base_codec::json_obj([])) {
+      Ok(sv) => sv
+      Err(_) => base_codec::json_obj([])
+    }
+  }
   let out : Array[(String, base_codec::Json)] = [("pluginId", base_codec::json_str(pid)), ("config", cfg_val)]
   if bot_name != "" { out.push(("botName", base_codec::json_str(bot_name))) }
   if bot_id != "" { out.push(("botId", base_codec::json_str(bot_id))) }
   if secret_ref != "" { out.push(("secretRef", base_codec::json_str(secret_ref))) }
+  match secrets_val {
+    Obj(sfs) if sfs.length() > 0 => out.push(("secrets", base_codec::json_obj(sfs)))
+    _ => ()
+  }
   Ok(Some(base_codec::json_obj(out)))
 }
 

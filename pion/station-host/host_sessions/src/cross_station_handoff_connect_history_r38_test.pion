@@ -1,0 +1,305 @@
+// Round 38 regression tests for PR #18749 (P1-A, P1-B, P2):
+// P1-B: `letters` same-sender same-ms collision (`letterReserveStart` + `append_letter` + disambig + owed).
+// P1-A: pure-numeric disambiguation accepted by `parse_message_quotes`, persistent `:_ts:` across
+//       `commit_staged_in_tx` -> `apply_deltas_in_tx` for both `quotes` and `card.quote.ts`, zero flips.
+// P2:   64-row native `CHAT` batch import + `EXPLAIN QUERY PLAN` hitting `entries_ts` B-tree index.
+import "base_codec"
+import "js_json"
+import "reader_serve"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn r38_seed_sess(db : sql_db::Db, sk : String, ws : String) -> Unit {
+  chh_must(db.run(
+    "INSERT OR REPLACE INTO sessions(key,connect,scope,runtime,profile,profile_pinned,workspace,token,created_at,last_active_at,ws) VALUES(?1,'feishu-1','thread','claude','p1',0,'/tmp/r38',?1,100,100,?2)",
+    [base_codec::json_str(sk), base_codec::json_str(ws)],
+  ).is_ok(), "seed sess " + sk)
+}
+
+fn r38_quote_obj(ts : String, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("ts", base_codec::json_str(ts)),
+    ("author", base_codec::json_str("lin@example.com")),
+    ("text", base_codec::json_str(text)),
+  ])
+}
+
+fn r38_quote_ts_for(qs_raw : String, want_text : String) -> String {
+  match base_codec::json_parse(qs_raw) {
+    Ok(Arr(xs)) => {
+      for x in xs {
+        if field(x, "text") == want_text { return field(x, "ts") }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
+fn r38_card_quote_ts(card_raw : String) -> String {
+  match base_codec::json_parse(card_raw) {
+    Ok(j) => field(prop(j, "quote"), "ts")
+    _ => ""
+  }
+}
+
+test "cross_station_handoff_connect_history: (r38-p1-letters-same-ms-collision) symmetric reserve and disambig" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r38-letters")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let sk = "hub-bot@hub:C_R381:s1"
+  r38_seed_sess(db, sk, "ws-r381")
+  let ta = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.200010", Some("LetA"), Some("lin@example.com"), 100L, sk))
+  let tb = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.200011", Some("LetB"), Some("lin@example.com"), 100L, sk))
+  chh_must(db.run(
+    "INSERT OR REPLACE INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',100,NULL),(?3,?2,'chat',100,NULL)",
+    [sql_db::int64_to_json(ta), base_codec::json_str(sk), sql_db::int64_to_json(tb)],
+  ).is_ok(), "join threads")
+  for i in [1, 2, 3, 4] {
+    let ts = station_store::format_message_ts(65000L, i.to_int64())
+    let q = "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,?2,?3,'agent','P/chat:abc',?4,65000,'{\"way\":\"send\",\"title\":\"t\"}')"
+    chh_must(db.run(q, [sql_db::int64_to_json(ta), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("seed" + i.to_string())]).is_ok(), "seed la")
+    chh_must(db.run(q, [sql_db::int64_to_json(tb), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("seed" + i.to_string())]).is_ok(), "seed lb")
+  }
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_save_reserve_start_in_tx(t, "h-r381", sk, [tb])
+  }).is_ok(), "save reserveStart")
+  chh_must(handoff_step(db, fn(t) {
+    let ta_j = sql_db::int64_to_json(ta)
+    let tb_j = sql_db::int64_to_json(tb)
+    ix(append_letter(t, ta_j, "P/chat:abc", "source delta", "send", "t", 65600L, to=[sk]))?
+    ix(append_letter(t, ta_j, "P/chat:abc", "收到", "send", "t", 65700L, to=[sk]))?
+    ix(append_letter(t, tb_j, "P/chat:abc", "target new", "send", "t", 65600L, to=[sk]))?
+    ix(append_letter(t, tb_j, "P/chat:abc", "收到", "send", "t", 65700L, to=[sk]))?
+    Ok(())
+  }).is_ok(), "append colliding letters")
+  let b_new_n = chh_int(db, "SELECT n AS c FROM letters WHERE thread=?1 AND text='target new'", [sql_db::int64_to_json(tb)])
+  chh_must(b_new_n == 5L, "append_letter stays strictly contiguous n=5 (zero jump)")
+  let a_delta_ts = chh_text(db, "SELECT ts AS v FROM letters WHERE thread=?1 AND text='source delta'", [sql_db::int64_to_json(ta)])
+  let b_new_ts = chh_text(db, "SELECT ts AS v FROM letters WHERE thread=?1 AND text='target new'", [sql_db::int64_to_json(tb)])
+  chh_must(a_delta_ts == b_new_ts, "source delta and target new collide on same ms ts")
+
+  let rows_a = chh_must_rows(db.all("SELECT * FROM letters WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(ta)]))
+  let (_, lm_ab) = match handoff_connect_load_maps_with_db(db, base_codec::json_obj([("handoffId", base_codec::json_str("h-r381"))])) { Ok(p) => p; Err(e) => panic(e) }
+  let replay_letters = fn(rows : Array[Map[String, base_codec::Json]], dst_tid : Int64, lm : Map[String, Int64]) -> Unit {
+    let tc = handoff_connect_new_native_ts_cache()
+    chh_must(handoff_step(db, fn(t) {
+      let ins_l : Array[Int64] = []
+      for r in rows {
+        handoff_connect_insert_row_in_tx(t, "letters", dst_tid, sk, handoff_row_to_json(r), Map::new(), lm, ins_letters=ins_l, is_delta=true, ts_cache=Some(tc))?
+      }
+      Ok(())
+    }).is_ok(), "replay letters")
+  }
+  replay_letters(rows_a, tb, lm_ab)
+  replay_letters(rows_a, tb, lm_ab) // duplicate activate / resend idempotency
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM letters WHERE thread=?1", [sql_db::int64_to_json(tb)]) == 8L && chh_int(db, "SELECT MAX(n) AS c FROM letters WHERE thread=?1", [sql_db::int64_to_json(tb)]) == 8L, "B keeps all 8 contiguous letters (4 seed + 2 A + 2 B)")
+  let a_on_b_ts = chh_text(db, "SELECT ts AS v FROM letters WHERE thread=?1 AND text='source delta'", [sql_db::int64_to_json(tb)])
+  chh_must(a_on_b_ts != a_delta_ts && handoff_connect_is_numeric_ts(a_on_b_ts), "A letter disambiguated with pure-numeric ts, got: " + a_on_b_ts)
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM letters WHERE thread=?1 AND text='收到'", [sql_db::int64_to_json(tb)]) == 2L, "both identical-text 收到 letters kept on B")
+  let a_ack_on_b_ts = chh_text(db, "SELECT ts AS v FROM letters WHERE thread=?1 AND n=8 AND text='收到'", [sql_db::int64_to_json(tb)])
+  chh_must(a_ack_on_b_ts != "" && handoff_connect_is_numeric_ts(a_ack_on_b_ts), "identical-text disambig ts numeric")
+
+  // Owed routing A -> B preserves 2/2 deliveries for the colliding pair.
+  chh_must(db.run("DELETE FROM letter_deliveries WHERE session=?1 AND thread=?2", [base_codec::json_str(sk), sql_db::int64_to_json(tb)]).is_ok(), "clear b ldels")
+  let owed_a = match handoff_owed(db, sk, waiting_only=true) { Ok(xs) => xs; Err(e) => panic("owed a: " + e) }
+  let from_a : Array[base_codec::Json] = []
+  for m in owed_a { if handoff_json_i64(m, "sourceThreadId", 0L) == ta { from_a.push(m) } }
+  chh_must(from_a.length() == 2, "A owes 2 colliding letters")
+  let tmap_ab = [base_codec::json_obj([("from", sql_db::int64_to_json(ta)), ("to", sql_db::int64_to_json(tb))])]
+  chh_must(handoff_step(db, fn(t) {
+    let touched : Array[Int64] = []; let told : Array[base_codec::Json] = []
+    for m in from_a {
+      let (dtid, dn) = handoff_connect_resolve_triggering_target(t, sk, m, tmap_ab, None, false, [], Map::new(), lm_ab, Map::new(), Map::new())
+      ix(handoff_take_in_tx(t, sk, m, "lin@example.com", 66000L, touched, told, reset_stale=true, skip_edit=true, dst_tid_opt=dtid, dst_n_opt=dn, only_existing=dtid.is_some()))?
+    }
+    Ok(())
+  }).is_ok(), "take a->b letters")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM letter_deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL", [base_codec::json_str(sk), sql_db::int64_to_json(tb)]) == 2L, "B receives 2/2 pending letter_deliveries")
+
+  // Bounce B -> A (+ resend idempotency) and route B's 2 colliding new letters to A.
+  let rows_b = chh_must_rows(db.all("SELECT * FROM letters WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(tb)]))
+  let lm_ba : Map[String, Int64] = Map::new()
+  replay_letters(rows_b, ta, lm_ba)
+  replay_letters(rows_b, ta, lm_ba)
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM letters WHERE thread=?1", [sql_db::int64_to_json(ta)]) == 8L, "A keeps all 8 letters after B->A")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM letters WHERE thread=?1 AND text='收到'", [sql_db::int64_to_json(ta)]) == 2L, "both identical-text 收到 letters kept on A")
+  chh_must(db.run("DELETE FROM letter_deliveries WHERE session=?1 AND thread=?2", [base_codec::json_str(sk), sql_db::int64_to_json(ta)]).is_ok(), "clear a ldels")
+  chh_must(db.run("UPDATE letter_deliveries SET delivered_at=66500 WHERE session=?1 AND thread=?2", [base_codec::json_str(sk), sql_db::int64_to_json(tb)]).is_ok(), "mark prior b ldels handled")
+  let b_n1 = chh_int(db, "SELECT n AS c FROM letters WHERE thread=?1 AND text='target new'", [sql_db::int64_to_json(tb)])
+  let b_n2 = chh_int(db, "SELECT n AS c FROM letters WHERE thread=?1 AND n=6 AND text='收到'", [sql_db::int64_to_json(tb)])
+  chh_must(db.run("INSERT OR REPLACE INTO letter_deliveries(session,thread,n,delivered_at) VALUES(?1,?2,?3,NULL),(?1,?2,?4,NULL)", [base_codec::json_str(sk), sql_db::int64_to_json(tb), sql_db::int64_to_json(b_n1), sql_db::int64_to_json(b_n2)]).is_ok(), "re-queue b letters")
+  let owed_b = match handoff_owed(db, sk, waiting_only=true) { Ok(xs) => xs; Err(e) => panic("owed b: " + e) }
+  let from_b : Array[base_codec::Json] = []
+  for m in owed_b { if handoff_json_i64(m, "sourceThreadId", 0L) == tb { from_b.push(m) } }
+  chh_must(from_b.length() == 2, "B owes 2 letters back to A")
+  let tmap_ba = [base_codec::json_obj([("from", sql_db::int64_to_json(tb)), ("to", sql_db::int64_to_json(ta))])]
+  chh_must(handoff_step(db, fn(t) {
+    let touched : Array[Int64] = []; let told : Array[base_codec::Json] = []
+    for m in from_b {
+      let (dtid, dn) = handoff_connect_resolve_triggering_target(t, sk, m, tmap_ba, None, false, [], Map::new(), lm_ba, Map::new(), Map::new())
+      ix(handoff_take_in_tx(t, sk, m, "lin@example.com", 67000L, touched, told, reset_stale=true, skip_edit=true, dst_tid_opt=dtid, dst_n_opt=dn, only_existing=dtid.is_some()))?
+    }
+    Ok(())
+  }).is_ok(), "take b->a letters")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM letter_deliveries WHERE session=?1 AND thread=?2 AND delivered_at IS NULL", [base_codec::json_str(sk), sql_db::int64_to_json(ta)]) == 2L, "A receives 2/2 pending letter_deliveries")
+  db.close()
+}
+
+test "cross_station_handoff_connect_history: (r38-p1-quotes-and-card-roundtrip) persisted ts map across staged and deltas" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r38-quotes")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let sk = "hub-bot@hub:C_R382:s1"
+  r38_seed_sess(db, sk, "ws-r382")
+  let ta = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.200020", Some("QtA"), Some("lin@example.com"), 100L, sk))
+  let tb = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.200021", Some("QtB"), Some("lin@example.com"), 100L, sk))
+  chh_must(db.run(
+    "INSERT OR REPLACE INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',100,NULL),(?3,?2,'chat',100,NULL)",
+    [sql_db::int64_to_json(ta), base_codec::json_str(sk), sql_db::int64_to_json(tb)],
+  ).is_ok(), "join")
+  for i in [1, 2, 3, 4] {
+    let ts = "65.60000" + i.to_string()
+    let q = "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,1000)"
+    chh_must(db.run(q, [sql_db::int64_to_json(ta), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("m" + i.to_string())]).is_ok(), "sa")
+    chh_must(db.run(q, [sql_db::int64_to_json(tb), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("m" + i.to_string())]).is_ok(), "sb")
+  }
+  chh_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,5,'message','65.600005','person','lin@example.com','from A',1000)", [sql_db::int64_to_json(ta)]).is_ok(), "a5")
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_save_reserve_start_in_tx(t, "h-r382-ab", sk, [tb])?;
+    let (bn, _) = ix(station_store::insert_message_in_tx(t, station_store::NewMessage::{ thread: tb, ts: Some("65.600005"), author_kind: "person", author: "lin@example.com", agent_identity: None, text: Some("from B"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 1000L }))?
+    if bn != 5L { return Err("expected contiguous b n=5, got " + bn.to_string()) }
+    Ok(())
+  }).is_ok(), "res b and b5")
+
+  // A -> B collides: on B, `from A` becomes `65.600005001` and `from B` stays `65.600005`.
+  let (em_ab, _) = match handoff_connect_load_maps_with_db(db, base_codec::json_obj([("handoffId", base_codec::json_str("h-r382-ab"))])) { Ok(p) => p; Err(e) => panic(e) }
+  r37_replay_entries(db, ta, db, tb, sk, em_ab, is_delta=true)
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='from A' AND ts='65.600005001'", [sql_db::int64_to_json(tb)]) == 1L, "from A gets 65.600005001 on B")
+
+  // Underlying `reader_serve::ts_like_units` accepts pure-numeric disambiguated ts and rejects `#h1`.
+  chh_must(reader_serve::ts_like_units(js_json::utf16_units("65.600005001")), "ts_like_units accepts 65.600005001")
+  chh_must(!reader_serve::ts_like_units(js_json::utf16_units("65.600005#h1")), "ts_like_units rejects legacy #h1")
+
+  // Snapshot (pre-export) dual-quote reply + card on B quoting `from A` (`65.600005001`).
+  let dual_q = base_codec::json_stringify(base_codec::json_arr([r38_quote_obj("65.600005001", "from A"), r38_quote_obj("65.600005", "from B")]))
+  let card_snap_q = base_codec::json_stringify(base_codec::json_arr([r38_quote_obj("65.600005001", "from A")]))
+  let card_snap = base_codec::json_stringify(base_codec::json_obj([("type", base_codec::json_str("text")), ("quote", r38_quote_obj("65.600005001", "from A"))]))
+  chh_must(db.run(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,quotes,at) VALUES(?1,7,'message','65.600006','person','lin@example.com','snap reply',?2,1010)",
+    [sql_db::int64_to_json(tb), base_codec::json_str(dual_q)],
+  ).is_ok(), "snap reply")
+  chh_must(db.run(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,quotes,card,at) VALUES(?1,8,'message','65.600007','agent','agent','snap card',?2,?3,1011)",
+    [sql_db::int64_to_json(tb), base_codec::json_str(card_snap_q), base_codec::json_str(card_snap)],
+  ).is_ok(), "snap card")
+
+  // Stage and commit B -> A snapshot via real `handoff_connect_stage_page_in_tx` + `commit_staged_in_tx`.
+  let hid_ba = "h-r382-ba"
+  let snap_rows : Array[base_codec::Json] = []
+  for r in chh_must_rows(db.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(tb)])) {
+    snap_rows.push(handoff_row_to_json(r))
+  }
+  let em_ba : Map[String, Int64] = Map::new()
+  let lm_ba : Map[String, Int64] = Map::new()
+  chh_must(handoff_step(db, fn(t) {
+    let tables = [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr(snap_rows))])]
+    handoff_connect_stage_page_in_tx(t, hid_ba, sk, ta, "p1", tables, "B", "A", "")?;
+    let touched : Array[Int64] = []
+    handoff_connect_commit_staged_in_tx(t, hid_ba, sk, em_ba, lm_ba, touched)
+  }).is_ok(), "commit staged B->A")
+
+  // Reload persisted `connect_nmap` from DB (zero in-memory ts_remap carryover!).
+  let (loaded_e, loaded_l) = match handoff_connect_load_nmap_db(db, hid_ba) {
+    Ok(Some(p)) => p; Ok(None) => panic("missing connect_nmap"); Err(e) => panic(e)
+  }
+  chh_must(loaded_e.contains(ta.to_string() + ":_ts:65.600005001"), "connect_nmap persists :_ts: for from A")
+  chh_must(loaded_e.contains(ta.to_string() + ":_ts:65.600005"), "connect_nmap persists :_ts: for from B")
+
+  // Post-export DELTA dual-quote reply + card on B quoting `from B` (`65.600005`).
+  let card_delta_q = base_codec::json_stringify(base_codec::json_arr([r38_quote_obj("65.600005", "from B")]))
+  let card_delta = base_codec::json_stringify(base_codec::json_obj([("type", base_codec::json_str("text")), ("quote", r38_quote_obj("65.600005", "from B"))]))
+  chh_must(db.run(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,quotes,at) VALUES(?1,9,'message','65.600008','person','lin@example.com','delta reply',?2,1020)",
+    [sql_db::int64_to_json(tb), base_codec::json_str(dual_q)],
+  ).is_ok(), "delta reply")
+  chh_must(db.run(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,quotes,card,at) VALUES(?1,10,'message','65.600009','agent','agent','delta card',?2,?3,1021)",
+    [sql_db::int64_to_json(tb), base_codec::json_str(card_delta_q), base_codec::json_str(card_delta)],
+  ).is_ok(), "delta card")
+  let delta_items : Array[base_codec::Json] = []
+  for r in chh_must_rows(db.all("SELECT * FROM entries WHERE thread=?1 AND n>=9 ORDER BY n ASC", [sql_db::int64_to_json(tb)])) {
+    delta_items.push(base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(tb)), ("row", handoff_row_to_json(r))]))
+  }
+  let tmap_ba = [base_codec::json_obj([("from", sql_db::int64_to_json(tb)), ("to", sql_db::int64_to_json(ta))])]
+  chh_must(handoff_step(db, fn(t) {
+    let touched : Array[Int64] = []
+    let (e2, l2) = handoff_connect_apply_deltas_in_tx(t, sk, tmap_ba, delta_items, [], touched, loaded_e, loaded_l)?
+    let _ = handoff_connect_apply_deltas_in_tx(t, sk, tmap_ba, delta_items, [], touched, e2, l2)? // resend idempotency
+    Ok(())
+  }).is_ok(), "apply deltas B->A")
+
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(ta)]) == 10L, "A has exact 10 entries (4 seed + A + B + 2 snap + 2 delta)")
+  for lbl in ["snap reply", "delta reply"] {
+    let qs = chh_text(db, "SELECT COALESCE(quotes,'') AS v FROM entries WHERE thread=?1 AND text=?2", [sql_db::int64_to_json(ta), base_codec::json_str(lbl)])
+    chh_must(r38_quote_ts_for(qs, "from A") == "65.600005", lbl + " quotes from A -> 65.600005, got: " + qs)
+    chh_must(r38_quote_ts_for(qs, "from B") == "65.600005001", lbl + " quotes from B -> 65.600005001, got: " + qs)
+  }
+  let sq_raw = chh_text(db, "SELECT COALESCE(quotes,'') AS v FROM entries WHERE thread=?1 AND text='snap card'", [sql_db::int64_to_json(ta)])
+  let sc_raw = chh_text(db, "SELECT COALESCE(card,'') AS v FROM entries WHERE thread=?1 AND text='snap card'", [sql_db::int64_to_json(ta)])
+  chh_must(r38_quote_ts_for(sq_raw, "from A") == "65.600005", "snap card quotes[0].ts -> 65.600005, got: " + sq_raw)
+  chh_must(r38_card_quote_ts(sc_raw) == "65.600005", "snap card.quote.ts -> 65.600005, got: " + sc_raw)
+  let dq_raw = chh_text(db, "SELECT COALESCE(quotes,'') AS v FROM entries WHERE thread=?1 AND text='delta card'", [sql_db::int64_to_json(ta)])
+  let dc_raw = chh_text(db, "SELECT COALESCE(card,'') AS v FROM entries WHERE thread=?1 AND text='delta card'", [sql_db::int64_to_json(ta)])
+  chh_must(r38_quote_ts_for(dq_raw, "from B") == "65.600005001", "delta card quotes[0].ts -> 65.600005001, got: " + dq_raw)
+  chh_must(r38_card_quote_ts(dc_raw) == "65.600005001", "delta card.quote.ts -> 65.600005001, got: " + dc_raw)
+
+  // 3-hop `handoff_connect_compose_hop_n_map` `_ts:` inheritance & precedence:
+  // (1) A->B uncollided + B->C collided inherits dst_map's `:_ts:`;
+  // (2) A->B collided (`mid_src` has `:_ts:`) is never overwritten by dst_map's same-key `:_ts:`.
+  let mid_src = base_codec::json_obj([("20", base_codec::json_obj([("_ts:65.600006", base_codec::json_int(7))]))])
+  let dst_map : Map[String, Int64] = Map::new()
+  dst_map.set("30:7", 1007L)
+  dst_map.set("30:_ts:65.600005", 1005L)
+  dst_map.set("30:_ts:65.600006", 999L)
+  let comp = handoff_connect_compose_hop_n_map(base_codec::json_obj([]), mid_src, dst_map, 30L, 20L)
+  chh_must(comp.get("30:_ts:65.600005") == Some(1005L), "3-hop inherits dst_map :_ts: when A->B did not collide")
+  chh_must(comp.get("30:_ts:65.600006") == Some(1007L), "3-hop preserves A->B composed :_ts: over dst_map collision")
+  db.close()
+}
+
+test "cross_station_handoff_connect_history: (r38-p2-native-index-and-linear) 64-row import uses entries_ts index" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r38-p2")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let sk = "hub-bot@hub:C_R383:s1"
+  r38_seed_sess(db, sk, "ws-r383")
+  let ta = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.200030", Some("IdxA"), Some("lin@example.com"), 100L, sk))
+  let tb = chh_must_i64(station_store::open_thread_of(db, "CHAT", "2.200031", Some("IdxB"), Some("lin@example.com"), 100L, sk))
+  for i in 1..=64 {
+    let ts = station_store::format_message_ts(70000L + i.to_int64() * 10L, i.to_int64())
+    chh_must(db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
+      [sql_db::int64_to_json(ta), base_codec::json_int(i), base_codec::json_str(ts), base_codec::json_str("msg-" + i.to_string()), sql_db::int64_to_json(70000L + i.to_int64() * 10L)],
+    ).is_ok(), "seed 64")
+  }
+  let em : Map[String, Int64] = Map::new()
+  r37_replay_entries(db, ta, db, tb, sk, em, is_delta=false)
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tb)]) == 64L, "all 64 native rows imported")
+  let plan_rows = chh_must_rows(db.all(
+    "EXPLAIN QUERY PLAN SELECT n, kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND ts>=?2 AND ts<?3 ORDER BY n ASC",
+    [sql_db::int64_to_json(tb), base_codec::json_str("70.010001"), base_codec::json_str("70.010001:")],
+  ))
+  let mut detail = ""
+  for r in plan_rows { detail = detail + text_column(r, "detail") + " | " }
+  chh_must(detail.contains("entries_ts"), "EXPLAIN QUERY PLAN must use entries_ts index, got: " + detail)
+  chh_must(!detail.contains("SCAN entries"), "EXPLAIN QUERY PLAN must not full-scan entries, got: " + detail)
+  db.close()
+}

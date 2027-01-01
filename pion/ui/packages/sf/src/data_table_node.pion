@@ -407,6 +407,16 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
     } else {
       (0.0, 0.0)
     }
+    // (frameless in a dialog in Comma's look, its rows' grounds out past the line of the panel's words as every row's
+    // there are, so what its heads and its rows say stands on that line)
+    let out = if !is_card && in_even_panel_node(outer) { dmin(corner_inset, panel_in_of(outer).sides) } else { 0.0 }
+    if out > 0.0 {
+      let at = panel_in_of(outer)
+      outer
+      .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/data_table_node.pion@ui")
+      .lends(panel_in_lent, PanelIn::{ ..at, words: at.words + out, sides: at.sides - out, rows_out: dmax(0.0, at.rows_out - out) })
+      |> ignore
+    }
     match max_height {
       Some(mh) if is_card => outer.max_height(.By(fn() { Some(mh()) }), loc="src/controls/data_table_node.pion@ui") |> ignore
       _ => ()
@@ -421,6 +431,8 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
             style_node(hdr, fn() {
               if is_card {
                 dt_head_row_card().then(ui::style(min_h=ui::Len::Fixed(dt_head_card_min_h + card_ends)))
+              } else if out > 0.0 {
+                dt_head_row_plain().then(ui::style(px=room(out - ui::Space::S1.px())))
               } else {
                 dt_head_row_plain()
               }
@@ -436,7 +448,7 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
             if is_card {
               div.padding(view::Live::Is((card_pad_x, 0.0, card_pad_x, 4.0)), loc="src/controls/data_table_node.pion@ui") |> ignore
             } else {
-              style_node(div, fn() { dt_head_rule_plain() }, loc="src/controls/data_table_node.pion@ui")
+              style_node(div, fn() { if out > 0.0 { dt_head_rule_plain().then(ui::style(px=room(out))) } else { dt_head_rule_plain() } }, loc="src/controls/data_table_node.pion@ui")
             }
             div.box(fn(ln) { style_node(ln, fn() { rule_line }, loc="src/controls/data_table_node.pion@ui") }, loc="src/controls/data_table_node.pion@ui") |> ignore
           }, loc="src/controls/data_table_node.pion@ui")

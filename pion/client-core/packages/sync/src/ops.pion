@@ -475,7 +475,17 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
       "POST",
       "/sessions/",
       "/handoff",
-      Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered", "settings", "activeJobs", "expectedActiveJobs"])),
+      Some(p_pick(params, ["to", "unlockAuto", "includeTarget", "resumeUnanswered", "settings", "activeJobs", "expectedActiveJobs"])),
+      OpEffect::Session(p_word(params, "key")),
+    )
+    "session.stations" =>
+    make_station_op_at(
+      params,
+      "key",
+      "POST",
+      "/sessions/",
+      "/stations",
+      Some(p_pick(params, ["allStations", "autoStation", "stationLabels", "stations"])),
       OpEffect::Session(p_word(params, "key")),
     )
     "session.unlockAuto" => make_station_op(params, "POST", "/sessions/unlock-auto", Some(p_pick(params, ["keys", "all"])), OpEffect::None)
@@ -485,7 +495,11 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     "session.evict" => make_station_op_at(params, "key", "POST", "/sessions/", "/evict", None, OpEffect::Process(key_raw))
     "session.compact" => make_station_op_at(params, "key", "POST", "/sessions/", "/compact", None, OpEffect::Session(p_word(params, "key")))
     "session.clear" => {
-      let body = if p_has(params, "readBack") { Some(p_pick(params, ["readBack"])) } else { None }
+      let body = if p_has(params, "readBack") || p_has(params, "continue") || p_has(params, "thread") || p_has(params, "seq") {
+        Some(p_pick(params, ["readBack", "continue", "thread", "seq"]))
+      } else {
+        None
+      }
       make_station_op_at(params, "key", "POST", "/sessions/", "/clear", body, OpEffect::Session(p_word(params, "key")))
     }
     "session.delete" => {
@@ -657,7 +671,9 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     let th = match p_u64(params, "thread") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
     let seq = match p_u64(params, "seq") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
     let body = base_codec::json_obj([("n", base_codec::json_int64(seq))])
-    return make_station_op(params, "PUT", "/threads/" + th.to_string() + "/dismissed", Some(body), OpEffect::Thread(false))
+    // (`undo`: what the viewer let go of asked of them again, of a station that says `undismiss` alone)
+    let method_name = if p_bool(params, "undo") { "DELETE" } else { "PUT" }
+    return make_station_op(params, method_name, "/threads/" + th.to_string() + "/dismissed", Some(body), OpEffect::Thread(false))
   }
   if op == "decision.close" {
     let th = match p_u64(params, "thread") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }

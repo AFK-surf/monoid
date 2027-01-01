@@ -174,7 +174,7 @@ struct TgPendingPair {
   update_id : Int64
   user : String
   chat : String
-  ack : Channel[Bool]
+  ack : Channel[InboundAck]
 }
 
 struct TgRun {
@@ -191,7 +191,7 @@ struct TgRun {
 /// Sends a pairing event and waits for the actor's word. An unsettled one with the event sent is kept in `run` under its
 /// update, so it is read again from its `ack`.
 fn tg_pair_begin(run : TgRun, inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, update_id : Option[Int64], user : String, chat : String, stop : host_runtime::CancelToken, wait_ms : Int64) -> InboundWait {
-  let ack : Channel[Bool] = Channel::new(INBOUND_ACK_ROOM)
+  let ack : Channel[InboundAck] = Channel::new(INBOUND_ACK_ROOM)
   if !inbound_send_on(inbound, ev, ack) { return Unsettled }
   let got = inbound_wait_ack(ack, stop, wait_ms)
   match (got, update_id) {
@@ -402,69 +402,9 @@ pub fn run_telegram_worker(
       }
       Callback(cb) => {
         // A card's button: said in its thread as the person's message, and the card shows the answer.
-        let words = host_upkeep::config_lang(w, data)
-        let chat_s = cb.chat.to_string()
-        let msg_s = cb.message.to_string()
-        let mut said = cb.label
-        match cb.multi {
-          // (a multi-select card's option sets its box and is no answer; Submit answers with the checked labels, in the
-          // card's order, once there is one)
-          Some(m) if cb.admitted => {
-            if telegram_was_answered(cfg.id, chat_s, msg_s) {
-              telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
-              return Ok(())
-            }
-            match station_connects::tg_pick_step(m, telegram_picks_shown(cfg.id, chat_s, msg_s, cb.user.id)) {
-              Keyboard(mask) => {
-                telegram_toggled(w, stop, token, words, cfg.id, chat_s, msg_s, cb.id, cb.user.id, m, mask)
-                return Ok(())
-              }
-              Empty => {
-                telegram_answer_callback(w, stop, token, cb.id, words.tr("station.slack.chooseFirst", []))
-                return Ok(())
-              }
-              Answer(_, text) => said = Some(text)
-            }
-          }
-          _ => ()
-        }
-        let label = match said {
-          Some(l) if cb.admitted => l
-          _ => {
-            telegram_answer_callback(w, stop, token, cb.id, "")
-            return Ok(())
-          }
-        }
-        if telegram_was_answered(cfg.id, chat_s, msg_s) {
-          telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
-          return Ok(())
-        }
-        // (the person is known before their message is handed over, as for an event: it is named by it)
-        telegram_note_person(data, cfg.id, cb.user.id, cb.user.name, false, unsafe { hc_wall_ms() })
-        telegram_note_handle(cfg.id, cb.user.id, cb.user.handle)
-        handle.people.learn(cfg.id, cb.user.id, cb.user.name)
-        if !deliver(tg_event(cfg, "telegram", cb.channel, cb.thread_ts, "cb-" + cb.id, cb.user.id, label, true, "", "")) {
-          return Err(tg_callback_refused(cfg.id, "cb-" + cb.id))
-        }
-        // (a press the sessions actor passed after repeated failures was not taken: the person is told nothing of an answer,
-        // the card stays as it was and its button can be pressed again)
-        if telegram_take_passed(cfg.id, "cb-" + cb.id) {
-          telegram_answer_callback(w, stop, token, cb.id, "")
-          return Ok(())
-        }
-        // (the card ended, or another Submit took it, while the message was on its way: its words are no more to change)
-        if !telegram_claim_answered(cfg.id, chat_s, msg_s) {
-          telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
-          return Ok(())
-        }
-        let who = match telegram_known_person(data, cfg.id, cb.user.id) {
-          Some(n) if n != "" => n
-          _ => cb.user.name
-        }
-        telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.sent", []))
-        telegram_clear_keyboard(w, stop, token, chat_s, msg_s)
-        telegram_edit_answered(w, stop, token, chat_s, msg_s, cb.text, cb.entities, words.tr("station.telegram.answeredBy", [("name", who), ("answer", label)]))
-        Ok(())
+        telegram_handle_callback(w, stop, data, cfg.id, token, Some(handle), cb, fn(label : String) -> Bool {
+          deliver(tg_event(cfg, "telegram", cb.channel, cb.thread_ts, "cb-" + cb.id, cb.user.id, label, true, "", ""))
+        })
       }
       Event(ev, user, title) => deliver_event(ev, user, title, base_codec::json_get(update, "message"))
     }

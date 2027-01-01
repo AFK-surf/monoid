@@ -101,7 +101,7 @@ test("devices and stations asking on a guest's origin are handed this cloud's ow
   });
   try {
     const tokens = await h.login("alice");
-    await h.as(tokens, "admin")("POST", `/v1/admin/users/${tokens.subject}/beta`, { on: true });
+    await (await h.object("DIRECTORY", "primary")).setBeta(tokens.subject, true);
     const auth = { authorization: `Bearer ${tokens.access_token}` };
     const created = (await (await h.fetch("/v1/workspaces", { method: "POST", headers: { "content-type": "application/json", ...auth, ...forwarded() }, body: JSON.stringify({ name: "Exampleorg" }) })).json()) as { id: string };
 

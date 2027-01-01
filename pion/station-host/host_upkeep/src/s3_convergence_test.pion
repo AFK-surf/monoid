@@ -34,6 +34,7 @@ fn s3_conv_fake_sink(list_res : Result[Bytes, station_replica::S3ErrorKind]) -> 
       list_res
     },
     put_immutable: fn(_k : String, _b : Bytes) -> Result[station_replica::S3Write, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::Offline) },
+    put_immutable_batch: None,
     put_control: fn(_k : String, _b : Bytes) -> Result[station_replica::S3Write, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::Offline) },
     put_conditional: fn(_k : String, _b : Bytes, _e : Option[String]) -> Result[String, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::Offline) },
     publish_fence: fn(_r : station_replica::FencePublishRequest) -> Result[String, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::Offline) },
@@ -130,7 +131,7 @@ test "oversized non-chunk attachment skips with non-PII diagnostic while transcr
 test "partial commit does not fake completion timestamp or clear prior error status" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("s3-conv-partial-truth")
-  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json_for(rig.target)]))]))])
   debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
@@ -500,7 +501,7 @@ test "S3Backup::reach never retries S3 requests while holding a catalog write lo
 test "P0-1: inventory pack verification never counts as upload progress and forces upload within 3 rounds" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("s3-conv-p01-inv")
-  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json_for(rig.target)]))]))])
   debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
@@ -570,7 +571,7 @@ test "P0-1: inventory pack verification never counts as upload progress and forc
 test "P1-1: step_yield_window_ms caps total yield duration so cold chunks cannot starve" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("s3-conv-p11-window")
-  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json_for(rig.target)]))]))])
   debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3

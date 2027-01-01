@@ -264,20 +264,20 @@ test "b6c2a R3 P1-2: signed-in account calling chat.read on unmounted secondary 
     Some((txt, _)) => txt
     None => ""
   }
-  b6c2a_r3_must(res.contains("\"error\"") && res.contains("\"offline\""), "P1-2: chat.read on unmounted secondary station returned offline error instead of fake Ok")
+  b6c2a_r3_must(res.contains("\"waiting\":true") && !res.contains("\"error\""), "P1-2: chat.read on unmounted secondary station returns Ok(waiting:true)")
   let db_th = match store::get_thread(db, st2, 7) {
     sql::SqlResult::Ok(Some(rec)) => rec.read
     _ => None
   }
   b6c2a_r3_must(db_th == Some(2), "P1-2: SQLite thread.read stayed at confirmed 2")
-  b6c2a_r3_must(core.viewer_marks.reads.get(st2 + ":7") == Some(5) && core.read_recovery.parked.length() == 1, "P1-2: the person's read shown at once in memory alone, parked while transport missing")
+  b6c2a_r3_must(core.viewer_marks.reads.get(st2 + ":7") == Some(5) && core.read_recovery.parked.length() == 1, "P1-2: read shown at once and parked while transport missing")
   b6c2a_r3_must(core.read_recovery.held_reads.length() == 0 && core.read_recovery.attend_sent.length() == 0, "P1-2: zero leaked held_reads or attend_sent")
 
-  // Focusing `ws/s2` while still unmounted also leaks nothing, and attaching `ws/s2` later dispatches `PUT(5)` cleanly!
+  // Focusing `ws/s2` while still unmounted keeps the existing parked target without leaking `held_reads`.
   let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s2\",\"thread\":7}}")
   let _ = core.handle_wire("{\"id\":2,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s2\",\"thread\":7,\"end\":true}}}")
   b6c2a_r3_pump(rt, 30)
-  b6c2a_r3_must(core.read_recovery.held_reads.length() == 0 && core.read_recovery.attend_sent.length() == 0, "P1-2: focus on unmounted station leaked nothing")
+  b6c2a_r3_must(core.read_recovery.held_reads.length() == 0, "P1-2: focus on unmounted station leaked no held_reads")
 
   core.attach_station_transport(st2, make_tr(Some(puts_s2)), workspace="ws")
   match core.station_events(st2) {
@@ -363,7 +363,7 @@ test "b6c2a R3 P1-3: focused shared chat with persistent 503 sends strictly 1 PU
   b6c2a_r3_pump(rt, 1000, step=50)
 
   b6c2a_r3_must(put_seqs.length() == 1 && put_seqs[0] == 5, "P1-3: strictly 1 PUT sent under continuous focus + persistent 503 (got " + put_seqs.length().to_string() + ")")
-  b6c2a_r3_must(core.viewer_marks.reads.get(st + ":7") == Some(2), "P1-3: viewer_marks rolled back to confirmed 2 after 503")
+  b6c2a_r3_must(core.viewer_marks.reads.get(st + ":7") == Some(5) && core.read_recovery.parked.get(rr_thread_key(st, 7)) == Some(7L), "P1-3: viewer_marks stayed optimistically at 5 and parked after 503")
 
   // Recover station (`503 -> 200`): passive refresh STILL does not spam until a genuine retry signal arrives
   fail_503[0] = false
@@ -372,7 +372,7 @@ test "b6c2a R3 P1-3: focused shared chat with persistent 503 sends strictly 1 PU
   b6c2a_r3_must(put_seqs.length() == 1, "P1-3: passive refresh without retry signal did not re-send")
 
   // Genuine retry signal (stream reconnect / re-focus): immediately sends `PUT(5)` and converges!
-  core.retry_open_chats_on_stream_open(st)
+  core.station_reached_again(st)
   b6c2a_r3_pump(rt, 50)
   b6c2a_r3_must(put_seqs.length() == 2 && put_seqs[1] == 5 && core.effective_read_position(st, 7) == Some(5), "P1-3: reconnect retry signal sent PUT(5) and converged")
   core.stop()
@@ -455,26 +455,29 @@ test "b6c2a R3 P1-4: SQLite write failure on 2xx persistence and pure-local writ
   b6c2a_r3_must(put_seqs.length() == 1 && put_seqs[0] == 5, "P1-4(a): PUT(5) ran and hit 2xx SQL commit fault")
   b6c2a_r3_must(saw_sql_err_40, "P1-4(a): 2xx SQLite commit failure surfaced sql_error instead of fake Ok")
   b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7").is_none(), "P1-4(a): confirmed_reads NOT advanced when 2xx SQL commit failed")
-  b6c2a_r3_must(core.read_recovery.held_reads.length() == 0 && core.read_recovery.attend_sent.length() == 0, "P1-4(a): held_reads and attend_sent rolled back")
-  b6c2a_r3_must(core.viewer_marks.reads.get(st + ":7").is_none(), "P1-4(a): viewer_marks rolled back after 2xx SQL failure")
+  b6c2a_r3_must(core.read_recovery.held_reads.length() == 0 && core.read_recovery.attend_sent.length() == 0, "P1-4(a): held_reads and attend_sent cleared for retry")
+  b6c2a_r3_must(core.read_recovery.parked.get(st + "\u{01}7").is_some() && core.viewer_marks.reads.get(st + ":7") == Some(5), "P1-4(a): optimistic read parked & viewer_marks kept at 5 on 2xx SQL failure")
 
-  // (b) Focusing thread 7 at `end: true` (`up_to == 5`) while SQL still fails sends strictly 1 PUT (no synchronous tight-loop),
-  //     clears `attend_sent` without locking `attend_failed`, and once SQLite recovers retries the EXACT SAME page & seq `5`!
+  // (b) Focusing thread 7 at `end: true` (`up_to == 5`) while SQL still fails respects backoff without a tight loop;
+  //     after backoff expires it attempts 1 PUT, and once SQLite recovers retries the EXACT SAME seq `5` and commits!
   let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s1\",\"thread\":7}}")
   let _ = core.handle_wire("{\"id\":2,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s1\",\"thread\":7,\"end\":true}}}")
   b6c2a_r3_pump(rt, 50)
-  b6c2a_r3_must(put_seqs.length() == 2, "P1-4(b): focus auto-read attempted 1 PUT without synchronous loop")
+  b6c2a_r3_must(put_seqs.length() == 1, "P1-4(b): focus auto-read respects backoff without tight-loop storm")
+  core.station_reached_again(st)
+  b6c2a_r3_pump(rt, 50)
+  b6c2a_r3_must(put_seqs.length() == 1, "P1-4(b): reconnect retries local commit for station_accepted with 0 extra PUTs")
   b6c2a_r3_must(core.read_recovery.held_reads.length() == 0 && core.read_recovery.attend_sent.length() == 0 && core.read_recovery.attend_failed.length() == 0, "P1-4(b): attend_sent & attend_failed stay unlocked on transient SQL error")
 
-  // Recover SQLite and re-evaluate the EXACT SAME page and sequence `5` (`refresh_sub_force`) -> sends `PUT(5)` and commits to SQLite!
+  // Recover SQLite and re-evaluate the EXACT SAME page and sequence `5` -> commits locally with 0 extra PUTs!
   fail_thread_read_sql[0] = false
-  let _ = core.router.refresh_sub_force(1L)
+  core.station_reached_again(st)
   b6c2a_r3_pump(rt, 50)
   let saved_th = match store::get_thread(db, st, 7) {
     sql::SqlResult::Ok(Some(rec)) => rec.read
     _ => None
   }
-  b6c2a_r3_must(put_seqs.length() == 3 && put_seqs[2] == 5 && core.effective_read_position(st, 7) == Some(5) && saved_th == Some(5), "P1-4(b): same page & seq retried and persisted read=5 once SQLite recovered")
+  b6c2a_r3_must(put_seqs.length() == 1 && put_seqs[0] == 5 && core.effective_read_position(st, 7) == Some(5) && saved_th == Some(5), "P1-4(b): same page & seq committed read=5 once SQLite recovered with 0 extra PUTs")
 
   // (c) Pure-local anonymous SQLite mode (`tr_opt == None`, unbound) keeps SQLite-first write and surfaces `sql_error` without advancing `viewer_marks`!
   let anon_db = match sql::Sql::open(sh, "r3-p1-4-anon") {
@@ -791,15 +794,15 @@ test "b6c2a R4 P1-1: chat.read(5) hitting 503 leaves SQLite at 2, detaching tran
   let r1_sync = core.handle_wire("{\"id\":301,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s2\",\"thread\":7,\"seq\":5}}")
   b6c2a_r3_must(r1_sync.is_none(), "R4 P1-1: chat.read(5) with mounted transport awaits PUT")
   b6c2a_r3_pump(rt, 30)
-  let mut saw_301_err = false
+  let mut saw_301_waiting = false
   for f in wire_frames {
-    if f.contains("\"id\":301") && f.contains("\"error\"") {
-      saw_301_err = true
+    if f.contains("\"id\":301") && f.contains("\"waiting\":true") && !f.contains("\"error\"") {
+      saw_301_waiting = true
     }
   }
-  b6c2a_r3_must(puts_s2.length() == 1 && puts_s2[0].0 == 5 && saw_301_err, "R4 P1-1: first chat.read(5) sent PUT(5) and surfaced 503 error")
+  b6c2a_r3_must(puts_s2.length() == 1 && puts_s2[0].0 == 5 && saw_301_waiting, "R4 P1-1: first chat.read(5) sent PUT(5) and settled waiting:true on 503")
 
-  // Verify SQLite `thread.read` and `shared_mark` were NEVER polluted with unconfirmed `5`!
+  // Verify SQLite `thread.read` and `shared_mark` were NEVER polluted with unconfirmed `5`, while optimistic read stays active!
   let db_read_after_503 = match store::get_thread(db, st2, 7) {
     sql::SqlResult::Ok(Some(rec)) => rec.read
     _ => None
@@ -807,27 +810,26 @@ test "b6c2a R4 P1-1: chat.read(5) hitting 503 leaves SQLite at 2, detaching tran
   let sm_after_503 = sim_db.inner.shared_marks.get(st2 + ":read:7")
   b6c2a_r3_must(db_read_after_503 == Some(2), "R4 P1-1: SQLite thread.read stayed at confirmed 2 after 503")
   b6c2a_r3_must(sm_after_503 != Some("5"), "R4 P1-1: SQLite shared_mark was NOT polluted with unconfirmed 5")
-  b6c2a_r3_must(core.viewer_marks.reads.get(st2 + ":7") != Some(5), "R4 P1-1: viewer_marks rolled back after 503")
+  b6c2a_r3_must(core.viewer_marks.reads.get(st2 + ":7") == Some(5) && core.read_recovery.parked.get(rr_thread_key(st2, 7)) == Some(7L), "R4 P1-1: viewer_marks stayed at 5 and parked after 503")
 
-  // Step 2: Detach secondary station `ws/s2` transport (clearing in-memory `marks_loaded`, `confirmed_reads`, `held_reads`),
-  // then call `chat.read(seq=5)` again -> MUST return `offline` with `0` extra PUTs (NEVER fake `Ok(5)`)!
+  // Step 2: Detach secondary station `ws/s2` transport: parked read persists, calling `chat.read(seq=5)` returns `Ok(waiting:true)` with 0 extra PUTs!
   core.detach_station_transport(st2)
   b6c2a_r3_must(core.station_transport_of(st2).is_none(), "R4 P1-1: ws/s2 transport detached")
   let r2_off = match core.handle_wire("{\"id\":302,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s2\",\"thread\":7,\"seq\":5}}") {
     Some((txt, _)) => txt
     None => ""
   }
-  b6c2a_r3_must(r2_off.contains("\"id\":302") && r2_off.contains("\"error\"") && r2_off.contains("\"offline\""), "R4 P1-1: chat.read(5) while detached returned offline instead of fake Ok(5)")
+  b6c2a_r3_must(r2_off.contains("\"id\":302") && r2_off.contains("\"waiting\":true") && !r2_off.contains("\"error\""), "R4 P1-1: chat.read(5) while detached returned waiting:true")
   b6c2a_r3_must(puts_s2.length() == 1, "R4 P1-1: 0 extra PUTs sent while detached")
 
-  // Step 3: Re-attach `ws/s2` transport (holding `PUT` reply first to prove it awaits station confirmation and keeps SQLite at 2 while in flight)!
+  // Step 3: Re-attach `ws/s2` transport: stream open automatically replays parked PUT(5) and awaits 2xx!
   mode_503[0] = false
   hold_put[0] = true
   core.attach_station_transport(st2, make_s2_tr(), workspace="ws")
+  b6c2a_r3_pump(rt, 80)
+  b6c2a_r3_must(puts_s2.length() == 2 && puts_s2[1].0 == 5, "R4 P1-1: re-attached station automatically replayed PUT(5)")
   let r3_sync = core.handle_wire("{\"id\":303,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s2\",\"thread\":7,\"seq\":5}}")
-  b6c2a_r3_must(r3_sync.is_none(), "R4 P1-1: chat.read(5) after re-attach awaits station PUT instead of early Ok")
-  b6c2a_r3_pump(rt, 20)
-  b6c2a_r3_must(puts_s2.length() == 2 && puts_s2[1].0 == 5, "R4 P1-1: re-attached station dispatched PUT(5)")
+  b6c2a_r3_must(r3_sync.is_none(), "R4 P1-1: chat.read(5) while replayed PUT(5) is in flight awaits station confirmation")
   let db_in_flight = match store::get_thread(db, st2, 7) {
     sql::SqlResult::Ok(Some(rec)) => rec.read
     _ => None
@@ -1034,7 +1036,7 @@ fn b6c2a_r5_run_late_put_non_regression(advance_via_shared_mark : Bool) -> Unit 
   let _ = core.handle_wire("{\"id\":501,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":5}}")
   b6c2a_r3_pump(rt, 20)
   b6c2a_r3_must(held_puts.length() == 1 && held_puts[0].0 == 5, "R5 P1-2: PUT(5) held in flight")
-  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(2), "R5 P1-2: confirmed_reads still at 2 while PUT(5) is in flight")
+  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(2L), "R5 P1-2: confirmed_reads still at 2 while PUT(5) is in flight")
 
   // While `PUT(5)` is in flight, either station marks (`shared_mark = "8"`) OR a newer thread summary (`thread.read = 8`) lands.
   if advance_via_shared_mark {
@@ -1060,7 +1062,7 @@ fn b6c2a_r5_run_late_put_non_regression(advance_via_shared_mark : Bool) -> Unit 
   if advance_via_shared_mark {
     b6c2a_r3_must(th_after.read == Some(8) && th_after.unread == Some(1), "R5 P1-2(mark): SQLite thread.read=8 and partial-read thread.unread=1 preserved")
     b6c2a_r3_must(sm_after == Some("8"), "R5 P1-2(mark): SQLite shared_mark stayed '8'")
-    b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8) && core.effective_read_position(st, 7) == Some(8), "R5 P1-2(mark): confirmed_reads monotonic at 8")
+    b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8L) && core.effective_read_position(st, 7) == Some(8), "R5 P1-2(mark): confirmed_reads monotonic at 8")
     let mut saw_501_8 = false
     for f in wire_frames {
       if f.contains("\"id\":501") && f.contains("\"read\":8") {
@@ -1071,7 +1073,7 @@ fn b6c2a_r5_run_late_put_non_regression(advance_via_shared_mark : Bool) -> Unit 
   } else {
     b6c2a_r3_must(th_after.read == Some(8) && th_after.unread == Some(2), "R6 P1-1(thread): SQLite thread.read/unread stayed at 8/2 without regressing")
     b6c2a_r3_must(sm_after == Some("5"), "R6 P1-1(thread): disk thread.read=8 NOT promoted into shared_mark ('5')")
-    b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(5) && core.effective_read_position(st, 7) == Some(5), "R6 P1-1(thread): confirmed_reads is 5 (not 8)")
+    b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(5L) && core.effective_read_position(st, 7) == Some(5), "R6 P1-1(thread): confirmed_reads is 5 (not 8)")
     let mut saw_501_5 = false
     for f in wire_frames {
       if f.contains("\"id\":501") && f.contains("\"read\":5") {
@@ -1194,17 +1196,15 @@ test "b6c2a R5 P2-1: single-shot SELECT failure inside update_thread_read Burst 
   }
   b6c2a_r3_must(select_failures_injected[0] == 1 && saw_601_sql_err, "R5 P2-1: 1-shot SELECT failure surfaced sql_error to caller")
   b6c2a_r3_must(th_after_fail.read == Some(2) && th_after_fail.unread == Some(8), "R5 P2-1: thread.read/unread stayed at 2/8 when SELECT failed")
-  b6c2a_r3_must(chat_after_fail.unread == 1, "R5 P2-1: chat.unread stayed 1 (NOT prematurely cleared)")
+  b6c2a_r3_must(chat_after_fail.unread == 0, "R5 P2-1: optimistic chat.unread stayed 0 on 2xx SELECT failure")
   b6c2a_r3_must(base_sql.inner.shared_marks.get(st + ":read:7") != Some("10"), "R5 P2-1: shared_mark NOT written when SELECT failed")
-  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(2), "R5 P2-1: confirmed_reads stayed at 2 (NOT advanced)")
+  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(2L), "R5 P2-1: confirmed_reads stayed at 2 (NOT advanced)")
 
-  // Step 2: Retry `chat.read(seq=10)` -> 1-shot fault is gone, so `PUT(10)` runs again and commits cleanly!
-  let _ = core.handle_wire("{\"id\":602,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":10}}")
+  // Step 2: Retry after backoff clears -> `station_accepted` commits locally with 0 extra PUTs!
+  core.station_reached_again(st)
+  if let Some((txt, _)) = core.handle_wire("{\"id\":602,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":10}}") { wire_frames.push(txt) }
   b6c2a_r3_pump(rt, 20)
-  b6c2a_r3_must(held_puts.length() == 2 && held_puts[1].0 == 10, "R5 P2-1: retry dispatched second PUT(10)")
-  let cb2 = held_puts[1].1
-  cb2(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":10}".to_bytes() }))
-  b6c2a_r3_pump(rt, 20)
+  b6c2a_r3_must(held_puts.length() == 1 && held_puts[0].0 == 10, "R5 P2-1: retry committed locally with 0 extra PUTs")
 
   let mut saw_602_ok = false
   for f in wire_frames {
@@ -1220,7 +1220,7 @@ test "b6c2a R5 P2-1: single-shot SELECT failure inside update_thread_read Burst 
     Some(c) => c
     None => panic("missing chat k1 after retry")
   }
-  b6c2a_r3_must(saw_602_ok && th_after_ok.read == Some(10) && th_after_ok.unread == Some(0) && chat_after_ok.unread == 0 && base_sql.inner.shared_marks.get(st + ":read:7") == Some("10") && core.read_recovery.confirmed_reads.get(st + ":7") == Some(10), "R5 P2-1: retry succeeded and persisted read=10, unread=0, chat.unread=0, shared_mark='10'")
+  b6c2a_r3_must(saw_602_ok && th_after_ok.read == Some(10) && th_after_ok.unread == Some(0) && chat_after_ok.unread == 0 && base_sql.inner.shared_marks.get(st + ":read:7") == Some("10") && core.read_recovery.confirmed_reads.get(st + ":7") == Some(10L), "R5 P2-1: retry succeeded and persisted read=10, unread=0, chat.unread=0, shared_mark='10'")
   core.stop()
   let _ = rt.run_ready()
 }
@@ -1282,7 +1282,7 @@ test "b6c2a R6 P1-1: restart stale disk thread.read=8 with station mark=2 keeps 
   b6c2a_r3_seed_thread(db, st, 7, 10, 8, 1)
   core.start()
   b6c2a_r3_pump(rt, 50)
-  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(2) && core.effective_read_position(st, 7) == Some(2), "R6 P1-1: initial confirmed/effective read clamped to station mark 2")
+  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(2L) && core.effective_read_position(st, 7) == Some(2), "R6 P1-1: initial confirmed/effective read clamped to station mark 2")
 
   // Step 1: `chat.read(seq=5)` -> `PUT(5)` returns `{"n": 5}` -> `shared_mark == "5"`, `confirmed_reads == 5`, `Ok(5)` (NEVER `8`!).
   let _ = core.handle_wire("{\"id\":701,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":5}}")
@@ -1300,7 +1300,7 @@ test "b6c2a R6 P1-1: restart stale disk thread.read=8 with station mark=2 keeps 
   b6c2a_r3_must(puts.length() == 1 && puts[0] == 5 && saw_701_5, "R6 P1-1: chat.read(5) sent PUT(5) and settled with read:5 (not 8)")
   b6c2a_r3_must(th_after_5.read == Some(8) && th_after_5.unread == Some(1), "R6 P1-1: disk thread.read=8 and unread=1 stayed untouched")
   b6c2a_r3_must(sim_db.inner.shared_marks.get(st + ":read:7") == Some("5"), "R6 P1-1: shared_mark is '5' (NOT '8')")
-  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(5) && core.effective_read_position(st, 7) == Some(5), "R6 P1-1: confirmed_reads & effective_read_position are 5 (NOT 8)")
+  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(5L) && core.effective_read_position(st, 7) == Some(5), "R6 P1-1: confirmed_reads & effective_read_position are 5 (NOT 8)")
 
   // Step 2: Subsequent explicit `chat.read(seq=8)` MUST NOT short-circuit — it dispatches `PUT(8)` and advances confirmed mark to `8`!
   let _ = core.handle_wire("{\"id\":702,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":8}}")
@@ -1312,7 +1312,7 @@ test "b6c2a R6 P1-1: restart stale disk thread.read=8 with station mark=2 keeps 
     }
   }
   b6c2a_r3_must(puts.length() == 2 && puts[1] == 8 && saw_702_8, "R6 P1-1: subsequent chat.read(8) dispatched PUT(8) and settled with read:8")
-  b6c2a_r3_must(sim_db.inner.shared_marks.get(st + ":read:7") == Some("8") && core.read_recovery.confirmed_reads.get(st + ":7") == Some(8), "R6 P1-1: shared_mark & confirmed_reads now at 8")
+  b6c2a_r3_must(sim_db.inner.shared_marks.get(st + ":read:7") == Some("8") && core.read_recovery.confirmed_reads.get(st + ":7") == Some(8L), "R6 P1-1: shared_mark & confirmed_reads now at 8")
   core.stop()
   let _ = rt.run_ready()
 }
@@ -1373,7 +1373,7 @@ test "b6c2a R6 P2-2: PUT(5) reply n=8 covering queued chat.read(7) settles both 
   let _ = core.handle_wire("{\"id\":802,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":7}}")
   b6c2a_r3_pump(rt, 10)
   let rk = rr_thread_key(st, 7)
-  b6c2a_r3_must(held_puts.length() == 1 && held_puts[0].0 == 5 && core.read_recovery.queued_target.get(rk) == Some(7), "R6 P2-2: PUT(5) in flight and target 7 queued")
+  b6c2a_r3_must(held_puts.length() == 1 && held_puts[0].0 == 5 && core.read_recovery.queued_target.get(rk) == Some(7L), "R6 P2-2: PUT(5) in flight and target 7 queued")
 
   let cb = held_puts[0].1
   cb(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":8}".to_bytes() }))

@@ -220,7 +220,7 @@ fn mcp_entry_with_flags(srv : core_bus::TypedMcpServer, enabled : Bool, shared :
 #derive(Eq)
 struct McpServed {
   key : String
-  station : codec::Json
+  station : core_bus::TypedStationRow
   server : core_bus::TypedMcpServer
 }
 
@@ -243,7 +243,14 @@ fn mcp_served_none(key : String) -> McpServed {
     tools_truncated: false,
     error: Option::None,
   }
-  McpServed::{ key, station: codec::Json::Null, server }
+  let station = core_bus::TypedStationRow::{
+    station: "", id: "", name: "", emoji: None, icon: None, os_icon: None, summary: "", face: None, line: None,
+    online: false, reconnecting: false, blocked: None, state_text: "", state_busy: false, problems: core_bus::Rows::of([]),
+    unprotected: None, managed: None, protect: None, safe_mode_block: None, last_seen: None, version: None, way: None,
+    joined: false, home: None, mine: false, accept_auto_chats: false, labels: None, egress_group: None,
+    profile_mode: None, console_managed: None, mode: None, host: None, overview: None,
+  }
+  McpServed::{ key, station, server }
 }
 
 ///|
@@ -267,15 +274,15 @@ struct McpTally {
 /// were read before keeps them (they are what it last said), one away with none known and one up not read yet counted
 /// apart, so the page never says there is none where it does not know; one up that could not be read is counted with
 /// those away (never waited for without end).
-fn mcp_tally(rows : Array[codec::Json], read : (String) -> settings::Read) -> McpTally {
+fn mcp_tally(rows : Array[core_bus::TypedStationRow], read : (String) -> settings::Read) -> McpTally {
   let served : Array[McpServed] = []
   let mut offline = 0
   let mut reading = 0
   let mut online = 0
   let mut shared = 0
   for st in rows {
-    let addr = settings::text(Some(st), "station")
-    let up = settings::flag(Some(st), "online")
+    let addr = st.station
+    let up = st.online
     let r = read(addr)
     let sv = sfbase::station_view_of(r.value)
     let overview = match sv { Some(s) => s.overview; Option::None => Option::None }
@@ -302,32 +309,29 @@ fn mcp_tally(rows : Array[codec::Json], read : (String) -> settings::Read) -> Mc
 ///|
 /// Where a server is added unless chosen otherwise, of the stations up in `rows`: this machine's, else the first that
 /// hosts one already (in `served`), else the first; "" where none is up.
-fn mcp_default_host(rows : Array[codec::Json], served : Array[McpServed]) -> String {
-  let up = collections::arr_filter(rows, fn(s) { settings::flag(Some(s), "online") })
+fn mcp_default_host(rows : Array[core_bus::TypedStationRow], served : Array[McpServed]) -> String {
+  let here_id = settings::this_machine_id()
+  let up = collections::arr_filter(rows, fn(s) { s.online })
   for s in up {
-    if settings::is_this_machine(Some(s)) {
-      return settings::text(Some(s), "station")
+    if settings::station_row_is_this(s, here_id) {
+      return s.station
     }
   }
   for s in up {
-    let addr = settings::text(Some(s), "station")
-    if collections::arr_iter(served).any(fn(x) { settings::text(Some(x.station), "station") == addr }) {
-      return addr
+    if collections::arr_iter(served).any(fn(x) { x.station.station == s.station }) {
+      return s.station
     }
   }
   match collections::arr_get(up, 0) {
-    Some(s) => settings::text(Some(s), "station")
+    Some(s) => s.station
     Option::None => ""
   }
 }
 
 ///|
 /// A station's name as MCP 服务 says it (its address where it has none).
-fn mcp_station_name(st : Option[codec::Json]) -> String {
-  match settings::text(st, "name") {
-    "" => settings::text(st, "station")
-    n => n
-  }
+fn mcp_station_name(st : core_bus::TypedStationRow) -> String {
+  if st.name != "" { st.name } else { st.station }
 }
 
 ///|
@@ -338,10 +342,10 @@ fn mcp_station_name(st : Option[codec::Json]) -> String {
 /// do while all are away, else the first one to add; stations away or not read yet said in a quiet line under it all.
 pub fn mcp_servers_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let topic = fn() { settings::stations_of(core, here()) }
-  let stations = fn() {
-    match topic().value {
-      Some(codec::Json::Array(a)) => a
-      _ => []
+  let stations = fn() -> Array[core_bus::TypedStationRow] {
+    match settings::stations_rows(topic().value) {
+      Some(a) => a.to_array()
+      None => []
     }
   }
   let manager = fn() {
@@ -544,12 +548,12 @@ fn mcp_narrow_count(b : view::View, count : Int) -> String {
 /// - Line 3, under its name, while it says one and its station is up: its error whole, in red.
 /// Its station away (what it last said of it kept): its state said as that, grey, never as it last ran nor failed.
 /// Pressed (by owners and admins while its station is up), its dialog; its menu the same reach.
-fn mcp_row_node(b : view::View, core : settings::Core, x : () -> McpServed, now : () -> Option[McpServed], stations : () -> Array[codec::Json], read : (String) -> settings::Read, manager : () -> Bool, badge : Bool, piece : () -> sf::CardPiece, lit : sf::CardRowLit, key : String, prev_key : () -> Option[String]) -> Unit {
+fn mcp_row_node(b : view::View, core : settings::Core, x : () -> McpServed, now : () -> Option[McpServed], stations : () -> Array[core_bus::TypedStationRow], read : (String) -> settings::Read, manager : () -> Bool, badge : Bool, piece : () -> sf::CardPiece, lit : sf::CardRowLit, key : String, prev_key : () -> Option[String]) -> Unit {
   let sv = fn() { x().server }
-  let st = fn() { Some(x().station) }
-  let address = signals::untracked(fn() { settings::text(st(), "station") })
+  let st = fn() { x().station }
+  let address = signals::untracked(fn() { st().station })
   let name = fn() { sv().name }
-  let station_up = fn() { settings::flag(st(), "online") }
+  let station_up = fn() { st().online }
   let can_edit = fn() { manager() && station_up() }
   let station_name = fn() { mcp_station_name(st()) }
   // (its reload on its way: a ring at its row's end, its menu's 重新加载 still meanwhile)
@@ -560,7 +564,7 @@ fn mcp_row_node(b : view::View, core : settings::Core, x : () -> McpServed, now 
     guard now() is Some(cur) else { return }
     let srv = cur.server
     let n = srv.name
-    if n == "" || !signals::untracked(manager) || !settings::flag(Some(cur.station), "online") {
+    if n == "" || !signals::untracked(manager) || !cur.station.online {
       return
     }
     let enabled = if field == "enabled" { next } else { srv.enabled }
@@ -657,7 +661,7 @@ fn mcp_row_node(b : view::View, core : settings::Core, x : () -> McpServed, now 
           sub.box(fn(s) {
             sf::style_node(s, fn() { cn_station_slot() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
             s.max_width(.Is(Some(mcp_station_max_w)), loc="src/sfpages/station_mcp_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_mcp_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
-            sfbase::station_mark_at_node(s, fn() { settings::text(st(), "station") }, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, sfbase::StationMarkAt::Inline, loc="src/sfpages/station_mcp_node.pion@stillfail")
+            sfbase::station_mark_at_node(s, fn() { st().station }, fn() { st().emoji.unwrap_or("") }, fn() { st().icon.unwrap_or("") }, sfbase::StationMarkAt::Inline, loc="src/sfpages/station_mcp_node.pion@stillfail")
             sf::words_node(s, fn() { mcp_station_name(st()) }, fn() { cn_meta_cut }, loc="src/sfpages/station_mcp_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_mcp_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/station_mcp_node.pion@stillfail")
           |> ignore
@@ -689,20 +693,20 @@ fn mcp_row_node(b : view::View, core : settings::Core, x : () -> McpServed, now 
 /// changed: a server moves by being added elsewhere). Added, it is saved only where its station is still up and has
 /// none of its name yet (as `read` reads that station's servers now, read whole and without fault); else it says why,
 /// what was typed kept, the station chosen never changed for it.
-fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::Json], read : (String) -> settings::Read, address : String, editing : Option[core_bus::TypedMcpServer]) -> Unit {
+fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[core_bus::TypedStationRow], read : (String) -> settings::Read, address : String, editing : Option[core_bus::TypedMcpServer]) -> Unit {
   let is_edit = editing is Some(_)
   let host = signals::signal(address)
-  let row_of = fn(a : String) { collections::arr_find_first(stations(), fn(s) { settings::text(Some(s), "station") == a }) }
+  let row_of = fn(a : String) { collections::arr_find_first(stations(), fn(s) { s.station == a }) }
   let host_name = fn(a : String) {
     match row_of(a) {
-      Some(s) => mcp_station_name(Some(s))
+      Some(s) => mcp_station_name(s)
       Option::None => a
     }
   }
-  let host_up = fn(a : String) { row_of(a) is Some(s) && settings::flag(Some(s), "online") }
+  let host_up = fn(a : String) { match row_of(a) { Some(s) => s.online; None => false } }
   // (the stations up, and the one chosen while it is away: still seen as chosen, never swapped for another)
   let hosts = fn() {
-    let out = collections::arr_map(collections::arr_filter(stations(), fn(s) { settings::flag(Some(s), "online") }), fn(s) { (settings::text(Some(s), "station"), mcp_station_name(Some(s))) })
+    let out = collections::arr_map(collections::arr_filter(stations(), fn(s) { s.online }), fn(s) { (s.station, mcp_station_name(s)) })
     let chosen = host.get()
     if chosen != "" && !collections::arr_iter(out).any(fn(h) { h.0 == chosen }) {
       out.push((chosen, host_name(chosen)))

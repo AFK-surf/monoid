@@ -25,6 +25,7 @@ struct MessageFilesAt {
   said : () -> Bool
   picture : Option[MessagePicture]
   share : () -> Option[MessageShare]
+  action_src : Option[sfbase::Source]
 }
 
 ///|
@@ -68,6 +69,7 @@ pub fn message_files_of_node(parent : view::View, src : sfbase::Source, tips : s
     said: fn() { false },
     picture: Option::None,
     share: fn() { Option::None },
+    action_src: Option::None,
   }
   message_files_node(parent, src, tips, place, list, fn() { mine }, fn() { Option::None }, fn() { "" })
 }
@@ -285,13 +287,14 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
     let here = place.here()
     let a = a()
     let owner = owner_of(here, a)
+    let act = place.action_src.unwrap_or(src)
     let items : Array[Option[sf::MenuItem]] = []
     match quote_of(here, a, owner, by()) {
       Some(q) => items.push(Some(sf::menu_item_of(sf::t("web-main.chat.quote"), q, icon="quote")))
       Option::None => ()
     }
     // (those offered here alone, no line where one is not: message_files's file_options)
-    for x in [beside_option(here, a, at()), browser_option(src, here, a, owner), download_option(src, here, a, owner), share_option(src, here, a, owner)] {
+    for x in [beside_option(here, a, at()), browser_option(act, here, a, owner), download_option(act, here, a, owner), share_option(act, here, a, owner)] {
       if x is Some(_) {
         items.push(x)
       }
@@ -300,7 +303,7 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
       Some(id) => parent.tree.view_of(id)
       None => None
     }
-    with_reveal(src, here, a, owner, fn(reveal) {
+    with_reveal(act, here, a, owner, fn(reveal) {
       if reveal is Some(_) {
         items.push(reveal)
       }

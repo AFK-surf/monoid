@@ -1,0 +1,377 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "locate"
+import "nodepath"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "read lane: StoreAttachRetry backs off exponentially and heals on real SQLite replacement" (w : World) {
+  host_shim::set_world(w)
+  let retry = StoreAttachRetry::new()
+  debug_assert(retry.should_try(0L), "first attempt allowed at 0")
+  debug_assert(retry.wait_ms(0L) == 0L, "first attempt wait_ms is 0")
+  debug_assert(retry.should_try(1000L), "first attempt allowed at 1000")
+
+  // First failure starts 200ms backoff and skips attempts inside the window.
+  let mut calls = 0
+  let fail_attach = fn() -> Result[Int, String] {
+    calls += 1
+    Err("out of memory")
+  }
+  let mut vclock = 1000L
+  let read_vclock = fn() -> Int64 { vclock }
+  match try_attach_store(retry, read_vclock, fail_attach) {
+    Err((err, delay)) => debug_assert(err == "out of memory" && delay == 200L, "first failure delay 200ms")
+    _ => panic("expected first failure")
+  }
+  debug_assert(calls == 1 && retry.failures == 1 && retry.next_try_ms == 1200L && retry.backoff_ms == 400L && retry.last_err == "out of memory", "state after first failure")
+  debug_assert(retry.wait_ms(1000L) == 200L && retry.wait_ms(1199L) == 1L && retry.wait_ms(1200L) == 0L, "wait_ms counts down to next_try_ms")
+  vclock = 1000L
+  match try_attach_store(retry, read_vclock, fail_attach) {
+    Ok(None) => ()
+    _ => panic("must skip inside backoff window")
+  }
+  vclock = 1199L
+  match try_attach_store(retry, read_vclock, fail_attach) {
+    Ok(None) => ()
+    _ => panic("must skip right before next_try_ms")
+  }
+  debug_assert(calls == 1, "attach not called while backed off")
+
+  // Exponential backoff progresses 200 -> 400 -> 800 -> 1600 -> 3200 -> 5000 -> 5000.
+  let mut now = 1200L
+  for expected in [400L, 800L, 1600L, 3200L, 5000L, 5000L] {
+    vclock = now
+    match try_attach_store(retry, read_vclock, fail_attach) {
+      Err((_, delay)) => debug_assert(delay == expected, "expected delay " + expected.to_string() + " got " + delay.to_string())
+      _ => panic("expected failure at " + now.to_string())
+    }
+    now += expected
+  }
+  debug_assert(retry.failures == 7 && retry.backoff_ms == ATTACH_RETRY_MAX_MS, "backoff capped at 5000ms")
+
+  // Blocking attach samples monotonic clock after attach() returns so backoff never expires in the past.
+  let busy_retry = StoreAttachRetry::new()
+  let mut busy_clock = 1000L
+  let mut busy_calls = 0
+  let read_busy_clock = fn() -> Int64 { busy_clock }
+  let slow_fail_attach = fn() -> Result[Int, String] {
+    busy_calls += 1
+    busy_clock += 5000L
+    Err("database is locked")
+  }
+  match try_attach_store(busy_retry, read_busy_clock, slow_fail_attach) {
+    Err((err, delay)) => {
+      debug_assert(err == "database is locked" && delay == 200L, "slow failure first delay 200ms")
+      debug_assert(busy_clock == 6000L && busy_retry.next_try_ms == 6200L, "next_try_ms anchored at return time (6200), got " + busy_retry.next_try_ms.to_string())
+    }
+    _ => panic("expected slow attach failure")
+  }
+  debug_assert(!busy_retry.should_try(6000L) && !busy_retry.should_try(6199L), "backoff active after return time")
+  busy_clock = 6199L
+  match try_attach_store(busy_retry, read_busy_clock, slow_fail_attach) {
+    Ok(None) => ()
+    _ => panic("must skip slow attach retry before 6200ms")
+  }
+  debug_assert(busy_calls == 1, "slow attach not retried before return-anchored deadline")
+  busy_clock = 6200L
+  match try_attach_store(busy_retry, read_busy_clock, slow_fail_attach) {
+    Err((_, delay)) => debug_assert(delay == 400L && busy_retry.next_try_ms == 11600L, "second slow failure anchored at 11200+400")
+    _ => panic("expected slow attach retry at 6200ms")
+  }
+  debug_assert(busy_calls == 2, "slow attach retried once deadline passed")
+
+  // Heal on a real SQLite file replaced from corrupt bytes back to a valid DB.
+  let dir = scratch("mrl-attach-heal")
+  let bad_path = dir + "/stillfail.db"
+  let good_path = dir + "/good.db"
+  debug_assert(station_sys::write_file_atomic(bad_path, "not a sqlite database".to_bytes()), "write corrupt db")
+  let good_db = match sql_db::Db::create(good_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(good_db.exec("CREATE TABLE ok(x INTEGER); INSERT INTO ok VALUES (42);").is_ok(), "seed good db")
+  good_db.close()
+  let good_bytes = match station_sys::read_file_strict(good_path) { Ok(b) => b; Err(_) => panic("read good db failed") }
+
+  let real_retry = StoreAttachRetry::new()
+  let mut real_clock = 5000L
+  let read_real_clock = fn() -> Int64 { real_clock }
+  let real_attach = fn() -> Result[ReadConn, String] { ReadConn::attach(bad_path) }
+  match try_attach_store(real_retry, read_real_clock, real_attach) {
+    Err((_, delay)) => debug_assert(delay == 200L && real_retry.failures == 1, "corrupt file fails attach")
+    Ok(Some(c)) => { c.close(); panic("corrupt db must fail ReadConn::attach") }
+    Ok(None) => panic("first real attach must not skip")
+  }
+  debug_assert(station_sys::write_file_atomic(bad_path, good_bytes), "replace corrupt db with valid sqlite")
+  real_clock = 5199L
+  match try_attach_store(real_retry, read_real_clock, real_attach) {
+    Ok(None) => ()
+    Ok(Some(c)) => { c.close(); panic("must wait for backoff before retrying") }
+    Err(_) => panic("must wait for backoff before retrying")
+  }
+  real_clock = 5200L
+  let healed = match try_attach_store(real_retry, read_real_clock, real_attach) {
+    Ok(Some(c)) => c
+    Ok(None) => panic("must retry at next_try_ms")
+    Err((e, _)) => panic("healed db must attach: " + e)
+  }
+  debug_assert(real_retry.failures == 0 && real_retry.next_try_ms == 0L && real_retry.backoff_ms == ATTACH_RETRY_INITIAL_MS && real_retry.last_err == "", "success resets retry state")
+  debug_assert(healed.db.first("SELECT x FROM ok", []).is_ok(), "healed connection reads valid sqlite")
+  healed.close()
+}
+
+test "read lane: real worker thread refuses with 503 attach error instead of station stopping" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("mrl-attach-fail-e2e")
+  debug_assert(station_sys::write_file_atomic(dir + "/stillfail.db", "invalid sqlite bytes".to_bytes()), "write invalid db")
+  scope(w, fn(s : Scope) -> Unit {
+    let _ = match start_member_read_lane(w, s, dir, 1) {
+      Ok(l) => l
+      Err(e) => panic("start_member_read_lane: " + e)
+    }
+    let lane = match member_read_lane_for(dir) {
+      Some(l) => l
+      None => panic("lane not registered")
+    }
+    // 1) Plain LaneJob::Read receives 503 station.refused.busy with attach error, never "station stopping".
+    let read_reply : Channel[host_http::Reply] = Channel::new(1)
+    let read_job = LaneJob::Read(LaneRead::{
+      what: LaneAsked::Op("summary", "{\"key\":\"s0\"}", "en"),
+      to: LaneTo::Chan(read_reply),
+      data: dir,
+      names: ImmArray::new(),
+      wait: ReadWait::WaitShown,
+      cancel: host_runtime::CancelToken::new(),
+    })
+    debug_assert(lane.submit(read_job), "submit Read")
+    match read_reply.recv_timeout(5000L) {
+      Ok(Some(rep)) => {
+        debug_assert(rep.status == 503, "Read refused with 503")
+        debug_assert(rep.body.contains("the members' read lane could not open the store"), "Read body mentions attach failure: " + rep.body)
+        debug_assert(rep.body.contains("\"key\":\"station.refused.busy\""), "Read body uses busy code: " + rep.body)
+        debug_assert(!rep.body.contains("station stopping"), "Read body must not say station stopping: " + rep.body)
+      }
+      _ => panic("Read reply timed out")
+    }
+
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+
+    // 2) SharedOfJob receives status 503 and attach error body.
+    let shared_reply : Channel[SharedOfDone] = Channel::new(1)
+    let sjob = SharedOfJob::{
+      dirty_gen: 1L,
+      data: dir,
+      db_path: dir + "/stillfail.db",
+      names: ImmArray::new(),
+      sessions: ["s0"].to_imm(),
+      threads: ImmArray::new(),
+      whole: false,
+      seq: 1L,
+      is_baseline: false,
+      box,
+      reply: shared_reply,
+      cancel: host_runtime::CancelToken::new(),
+    }
+    debug_assert(lane.submit(LaneJob::SharedOf(sjob), quiet=true), "submit SharedOf")
+    match shared_reply.recv_timeout(5000L) {
+      Ok(Some(done)) => {
+        debug_assert(!done.ok && done.status == 503, "SharedOf refused with 503")
+        debug_assert(done.body.contains("the members' read lane could not open the store"), "SharedOf body mentions attach failure: " + done.body)
+        debug_assert(!done.body.contains("station stopping"), "SharedOf body must not say station stopping: " + done.body)
+      }
+      _ => panic("SharedOf reply timed out")
+    }
+
+    // 3) SessionsOfJob receives status 503 and attach error detail.
+    let sessions_reply : Channel[SessionsOfDone] = Channel::new(1)
+    let kjob = SessionsOfJob::{
+      data: dir,
+      db_path: dir + "/stillfail.db",
+      names: ImmArray::new(),
+      keys: ["s0"].to_imm(),
+      seq: 2L,
+      box,
+      reply: sessions_reply,
+      cancel: host_runtime::CancelToken::new(),
+    }
+    debug_assert(lane.submit(LaneJob::SessionsOf(kjob), quiet=true), "submit SessionsOf")
+    match sessions_reply.recv_timeout(5000L) {
+      Ok(Some(done)) => {
+        debug_assert(!done.ok && done.status == 503, "SessionsOf refused with 503")
+        debug_assert(done.error.contains("the members' read lane could not open the store"), "SessionsOf error mentions attach failure: " + done.error)
+        debug_assert(!done.error.contains("station stopping"), "SessionsOf error must not say station stopping: " + done.error)
+      }
+      _ => panic("SessionsOf reply timed out")
+    }
+
+    stop_member_read_lane(dir)
+  })
+}
+
+fn sar_seed_lengths_store(dir : String) -> Unit {
+  let ws1 = dir + "/ws1"
+  let ws2 = dir + "/ws2"
+  let home = dir + "/homes/cc"
+  let proj1 = match locate::claude_project(ws1) { Some(p) => p; None => panic("claude_project ws1") }
+  let proj2 = match locate::claude_project(ws2) { Some(p) => p; None => panic("claude_project ws2") }
+  let pdir1 = home + "/projects/" + proj1
+  let pdir2 = home + "/projects/" + proj2
+  debug_assert(station_sys::mkdir_p(ws1) && station_sys::mkdir_p(ws2), "mkdir workspaces")
+  debug_assert(station_sys::mkdir_p(pdir1) && station_sys::mkdir_p(pdir2), "mkdir project dirs")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      base_codec::json_stringify(base_codec::json_obj([
+        ("profiles", base_codec::json_arr([
+          base_codec::json_obj([
+            ("id", base_codec::json_str("cc")),
+            ("runtime", base_codec::json_str("claude")),
+            ("home", base_codec::json_str(home)),
+          ]),
+        ])),
+      ])).to_bytes(),
+    ),
+    "write config.json",
+  )
+  let line = "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2025-11-24T10:30:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n"
+  debug_assert(station_sys::write_file_atomic(nodepath::join(transcript_path_sep(), [pdir1, "rs1.jsonl"]), (line + line + line).to_bytes()), "write rs1")
+  debug_assert(station_sys::write_file_atomic(nodepath::join(transcript_path_sep(), [pdir2, "rs2.jsonl"]), (line + line + line + line).to_bytes()), "write rs2")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,runtime_session_id,token,created_at,last_active_at,ws) VALUES('s1','chat','c1','claude','cc',?1,'rs1','t1',1,1,'w1')", [base_codec::json_str(ws1)]).is_ok(), "seed s1")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,runtime_session_id,token,created_at,last_active_at,ws) VALUES('s_owed','chat','c2','claude','cc',?1,'rs2','t2',1,1,'w1')", [base_codec::json_str(ws2)]).is_ok(), "seed s_owed")
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,runtime,profile,at) VALUES('s1','rs1','claude','cc',1000)", []).is_ok(), "seed rs1 history")
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,runtime,profile,at) VALUES('s_owed','rs2','claude','cc',1000)", []).is_ok(), "seed rs2 history")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,detail) VALUES('turn1','s_owed','message',1763979000000,1763979001000,'done')", []).is_ok(), "seed owed turn")
+  db.close()
+}
+
+test "transcript lengths reader preserves pending batch and catch_up across attach failure and auto-retries" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("tlr-attach-retry")
+  sar_seed_lengths_store(dir)
+  scope(w, fn(s : Scope) -> Unit {
+    let reader = TranscriptLengthsReader::new(sep=transcript_path_sep())
+    let stop = host_runtime::CancelToken::new()
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let calls = AtomicInt::new(0)
+    let first_failed : Channel[Bool] = Channel::new(1)
+    let exited : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      reader.serve_loop(
+        w,
+        dir,
+        stop,
+        box,
+        fn() -> Int64 { clock_monotonic_us() / 1000L },
+        fn() -> Result[sql_db::Db, String] {
+          let n = calls.fetch_add(1) + 1
+          if n == 1 {
+            let _ = first_failed.send(true)
+            return Err("out of memory")
+          }
+          attach_lengths_reader(dir, stop=Some(reader.reads))
+        },
+      )
+      let _ = exited.send(true)
+    })
+
+    reader.catch_up()
+    reader.ask("s1", 1L)
+    match first_failed.recv_timeout(5000L) {
+      Ok(Some(true)) => ()
+      _ => panic("expected initial attach failure")
+    }
+    // Coalesce a newer version during the backoff window without sending any further wake afterwards.
+    reader.ask("s1", 2L)
+    debug_assert(calls.load() == 1, "must stay backed off during initial window")
+
+    let mut saw_s1_v2 = false
+    let mut saw_owed = false
+    let mut i = 0
+    while (!saw_s1_v2 || !saw_owed) && i < 8 {
+      i += 1
+      match box.recv_timeout(5000L) {
+        Ok(Some(Request::TranscriptLengthRead(key, ver, n, _))) => {
+          if key == "s1" {
+            debug_assert(ver == 2L && n == 3L, "expected s1 ver=2 n=3, got ver=" + ver.to_string() + " n=" + n.to_string())
+            saw_s1_v2 = true
+          } else if key == "s_owed" {
+            debug_assert(ver == 0L && n == 4L, "expected s_owed ver=0 n=4, got ver=" + ver.to_string() + " n=" + n.to_string())
+            saw_owed = true
+          }
+        }
+        Ok(Some(_)) => ()
+        _ => panic("timed out waiting for auto-retried transcript length deliveries")
+      }
+    }
+    debug_assert(saw_s1_v2 && saw_owed, "both coalesced s1(v2) and catch_up owed session delivered")
+    debug_assert(calls.load() == 2, "attach auto-retried exactly once after backoff expiry")
+
+    host_runtime::cancel(stop)
+    reader.close()
+    match exited.recv_timeout(5000L) {
+      Ok(Some(true)) => ()
+      _ => panic("serve_loop did not exit on close")
+    }
+  })
+}
+
+test "transcript lengths reader exits immediately on close during 5000ms backoff" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("tlr-attach-stop")
+  scope(w, fn(s : Scope) -> Unit {
+    let reader = TranscriptLengthsReader::new(sep=transcript_path_sep())
+    let stop = host_runtime::CancelToken::new()
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+    let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+    let calls = AtomicInt::new(0)
+    let clock = Mutex::new(10000L)
+    let in_backoff : Channel[Bool] = Channel::new(1)
+    let exited : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      reader.serve_loop(
+        w,
+        dir,
+        stop,
+        box,
+        fn() -> Int64 {
+          if calls.load() >= 6 {
+            return 500000L
+          }
+          let v = clock.with_lock(fn(t) { t })
+          let _ = clock.lock()
+          clock.set(v + 10000L)
+          clock.unlock()
+          v
+        },
+        fn() -> Result[sql_db::Db, String] {
+          let n = calls.fetch_add(1) + 1
+          if n == 6 {
+            let _ = in_backoff.send(true)
+          }
+          Err("out of memory")
+        },
+      )
+      let _ = exited.send(true)
+    })
+
+    reader.ask("s1", 1L)
+    match in_backoff.recv_timeout(5000L) {
+      Ok(Some(true)) => ()
+      _ => panic("did not reach 5000ms backoff state")
+    }
+    let started = clock_monotonic_us() / 1000L
+    host_runtime::cancel(stop)
+    reader.close()
+    match exited.recv_timeout(2000L) {
+      Ok(Some(true)) => ()
+      _ => panic("serve_loop blocked on backoff instead of exiting on close")
+    }
+    let elapsed = clock_monotonic_us() / 1000L - started
+    debug_assert(elapsed < 1000L, "expected immediate exit during 5000ms backoff, took " + elapsed.to_string() + "ms")
+  })
+}

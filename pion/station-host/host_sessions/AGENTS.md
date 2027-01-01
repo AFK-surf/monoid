@@ -25,7 +25,7 @@
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
 - A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
-  left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
+  left it to automatic assignment or to several stations (or a member later updated it via `POST /sessions/:key/stations`), and then only to those (`session_stations.pion`, carried
   with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
   (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
   several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one
@@ -112,20 +112,21 @@
   station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
   lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
   written straight to the store never reached people's Slack or Feishu thread.
-- A connect message is told taken to its platform's reader (`ack`) only once kept: written here, or answered by the
-  station its thread is with (any answer, whatever its `delivered` says, but `THREAD_WENT`: it goes after its thread).
-  One with no settled route is left untold: it comes again, kept once by its ts. A thread's first station is pinned and
-  marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that station
-  takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never because a
-  station went quiet.
-- A Telegram message the actor fails to take is acked false and comes again, and its thread is told nothing, except a
-  refusal for good. It is passed (acked true, its thread told once it was skipped) only when the station is not stopping,
-  it failed 5 times of its own, the first 10 minutes ago, no error is the station's own (a store busy, full or unreadable,
-  a handover, a full or open-circuit station, a refused route or account, a stop: `tg_failure_transient`), fewer than 5
-  of the connect's messages were passed in the hour, and a real write to the store goes through (a table made and dropped
-  with no wait: an empty transaction proves nothing). The 64 KiB probe backs `tg_failure_transient` as a second line:
-  free-list or WAL pages can let one write succeed under `ENOSPC`. The notice is best effort, and the counts are memory alone
-  (`telegram_passed.pion`). A button's press passed is marked for its reader, which leaves its card unanswered.
+- A connect message is told taken (`ack`) only once kept: written here, or answered by its thread's station (except
+  `THREAD_WENT`: it follows its thread). One with no settled route stays untold (except plugin `v1alpha2`: see below)
+  and comes again, kept once by its ts. The actor pins and marks (`connect_route_intents`) a thread's first station
+  before handover; the mark clears only when taken, refused outright, or tidy sees its pin changed, station gone, or
+  too old—never on silence.
+- A Telegram message the actor fails to take is acked false and comes again, silent unless refused for good. It is
+  passed (acked true, told once) only when not stopping, 5 own failures starting 10 min ago, no station error
+  (`tg_failure_transient`), <5 passed/h, and a non-blocking 64 KiB write probe succeeds (`telegram_passed.pion`).
+- Plugin `v1alpha2` `message`, `message.edited`, and Telegram `card.answered` persist atomically (`0600`) to
+  `<data>/replica/plugin-inbox/` (`plugin_inbound_spool.pion`: 16 FIFO lanes, backoff, 64/512 caps, adjacent-text
+  edit dedup for `v1->v2->v1`) before `on_event` returns `Ok(())`. Unreadable/corrupt spools fail closed untouched;
+  dequeue pops only after disk write/unlink succeeds; move refuses non-empty/unreadable spools; delete unlinks.
+  Sync `card.answered` (e.g. Discord) waits 2.5s (`PLUGIN_CARD_SYNC_ACK_WAIT_MS`). The actor releases `ev.ack`
+  (`Dropped` for `plugin-card`, else `Taken`) before `station_display_name`/notice enqueue under the same
+  refusal/`telegram_pass_settled`/`finish_plugin_undelivered` rules.
 - A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
   (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
   `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown

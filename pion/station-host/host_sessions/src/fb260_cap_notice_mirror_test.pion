@@ -107,6 +107,16 @@ fn fb260_insert_letter(db : sql_db::Db, tid : Int64, n : Int64, key : String, te
   )
 }
 
+fn fb260_told_has_thread_entry(told_seen : Array[String], tid : Int64, notice_key : String) -> Bool {
+  let id_part = "\"type\":\"thread\",\"id\":" + tid.to_string() + ",\"entries\":[{"
+  for s in told_seen {
+    if s.contains(id_part) && s.contains("\"authorKind\":\"station\"") && s.contains("\"noticeCode\"") && s.contains(notice_key) {
+      return true
+    }
+  }
+  false
+}
+
 fn fb260_told_has(told_seen : Array[String], row : base_codec::Json) -> Bool {
   let target = base_codec::json_stringify(row)
   for s in told_seen {
@@ -147,7 +157,7 @@ test "fb260(1): feishu handoff session letter hitting concurrency cap or hourly 
     _ => panic("missing cap notice entry for handoff:demo1")
   }
   debug_assert(fb260_told_has(told_seen, comma_session_row("handoff:demo1")), "told_rows includes session row")
-  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(10L))), "told_rows includes thread row for App SSE")
+  debug_assert(fb260_told_has_thread_entry(told_seen, 10L, "station.notice.accountCapProtectionPaused"), "told_rows includes thread entry for App SSE")
 
   // 1b) Hourly rate cap on handoff: session with session_send letter.
   told_seen.clear()
@@ -180,7 +190,7 @@ test "fb260(1): feishu handoff session letter hitting concurrency cap or hourly 
     _ => panic("missing rate_cap notice entry for handoff:demo2")
   }
   debug_assert(fb260_told_has(told_seen, comma_session_row("handoff:demo2")), "told_rows includes session row for rate cap")
-  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(11L))), "told_rows includes thread row for rate cap")
+  debug_assert(fb260_told_has_thread_entry(told_seen, 11L, "station.notice.accountRateCapPaused"), "told_rows includes thread entry for rate cap")
 
   // 1c) rate_cap_pause_after_stop: kind='input' stays internal; kind='message' mirrors externally.
   told_seen.clear()
@@ -192,7 +202,7 @@ test "fb260(1): feishu handoff session letter hitting concurrency cap or hourly 
   )
   rate_cap_pause_after_stop(w, db, owner, "handoff:stop-in", 12L, "cc", 5, 5, now_ms + 20L, turn="t-in")
   debug_assert(take_station_said(db).length() == 0, "stopped input turn must not mirror to Feishu")
-  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(12L))), "stopped input turn emits thread row")
+  debug_assert(fb260_told_has_thread_entry(told_seen, 12L, "station.notice.accountRateCapStopped"), "stopped input turn emits thread entry")
 
   fb260_insert_session(db, dir, "handoff:stop-msg", "fs_demo_1", "cc", 1)
   fb260_insert_feishu_thread(db, 13L, "oc_demo_1", "om_demo_13", "handoff:stop-msg", "fs_demo_1")
@@ -228,7 +238,7 @@ test "fb260(2): feishu session job/cron notice hitting cap stays internal withou
     _ => panic("missing cron cap notice")
   }
   debug_assert(fb260_told_has(told_seen, comma_session_row("handoff:cron1")), "told_rows includes cron session row")
-  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(20L))), "told_rows includes cron thread row")
+  debug_assert(fb260_told_has_thread_entry(told_seen, 20L, "station.notice.accountCapProtectionPaused"), "told_rows includes cron thread entry")
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -247,18 +257,18 @@ test "fb260(3): admit_auto and pause_for_alternative hitting cap stay internal w
   fb260_insert_session(db, dir, "handoff:auto1", "fs_demo_1", "cc", 1)
   fb260_insert_feishu_thread(db, 30L, "oc_demo_1", "om_demo_30", "handoff:auto1", "fs_demo_1")
   let row1 = match db.first("SELECT * FROM sessions WHERE key='handoff:auto1'", []) { Ok(Some(r)) => r; _ => panic("row1") }
-  let ok1 = admit_auto(w, db, owner, cfg, Some("W1"), row1, "handoff:auto1", true, now_ms, QueuedAutoTurn::ResumeWake(30L, "resume", true, None, "t-prev1", None))
+  let ok1 = admit_auto(w, db, owner, cfg, Some("W1"), row1, "handoff:auto1", true, now_ms, QueuedAutoTurn::ResumeWake(30L, "resume", true, None, "t-prev1", None, ""))
   debug_assert(!ok1, "admit_auto must queue when capped")
   debug_assert(take_station_said(db).length() == 0, "admit_auto must not mirror to Feishu")
-  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(30L))), "admit_auto emits thread row")
+  debug_assert(fb260_told_has_thread_entry(told_seen, 30L, "station.notice.accountCapProtectionPaused"), "admit_auto emits thread entry")
 
   told_seen.clear()
   fb260_insert_session(db, dir, "handoff:auto2", "fs_demo_1", "cc", 1)
   fb260_insert_feishu_thread(db, 31L, "oc_demo_1", "om_demo_31", "handoff:auto2", "fs_demo_1")
   let row2 = match db.first("SELECT * FROM sessions WHERE key='handoff:auto2'", []) { Ok(Some(r)) => r; _ => panic("row2") }
-  pause_for_alternative(Some(w), db, owner, cfg, row2, "handoff:auto2", "cc", now_ms + 1L, QueuedAutoTurn::ResumeWake(31L, "resume", true, None, "t-prev2", None))
+  pause_for_alternative(Some(w), db, owner, cfg, row2, "handoff:auto2", "cc", now_ms + 1L, QueuedAutoTurn::ResumeWake(31L, "resume", true, None, "t-prev2", None, ""))
   debug_assert(take_station_said(db).length() == 0, "pause_for_alternative must not mirror to Feishu")
-  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(31L))), "pause_for_alternative emits thread row")
+  debug_assert(fb260_told_has_thread_entry(told_seen, 31L, "station.notice.accountCapProtectionPaused"), "pause_for_alternative emits thread entry")
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

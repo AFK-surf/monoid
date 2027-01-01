@@ -267,7 +267,7 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
     station: notice.station,
     session: notice.session,
     title: notice.title,
-    station_name: notice.station_name.unwrap_or(""),
+    station_name: notice.station_name.unwrap_or(""), chat_id: "",
   }
   if notice.seq is Some(n) && n > 0L { sfbase::go_to(chat, n.to_double(), ask=true) }
   sfbase::history_push()
@@ -498,14 +498,21 @@ fn attention_acknowledge(src : sfbase::Source, i : core_bus::TypedMarkItem) -> O
   let thread = i.thread.unwrap_or(0L)
   guard i.kind == "wait" && thread > 0L && i.seq is Some(seq) else { return None }
   Some(fn() {
-    sfbase::act(src, sf::t("web-main.attention.read"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(i.station)), ("thread", codec::Json::Number(thread.to_double(), None)), ("seq", codec::Json::Number(seq.to_double(), None))])))
+    sfbase::act(src, sf::t("web-main.attention.read"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([
+      ("station", codec::Json::String(i.station)),
+      ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string()))),
+      ("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))),
+    ])))
   })
 }
 
 fn attention_read_seq(i : core_bus::TypedMarkItem) -> Option[Int64] {
   match i.last_seq {
     Some(n) => Some(n)
-    None => i.seq
+    None => match i.seq {
+      Some(n) => Some(n)
+      None => if i.session.unwrap_or("") != "" { Some(0L) } else { None }
+    }
   }
 }
 
@@ -513,10 +520,26 @@ fn attention_can_read(i : core_bus::TypedMarkItem) -> Bool {
   i.thread.unwrap_or(0L) > 0L && attention_read_seq(i) is Some(_)
 }
 
-fn attention_read_chat(src : sfbase::Source, i : core_bus::TypedMarkItem, remove : Bool) -> Unit {
-  guard attention_can_read(i) && attention_read_seq(i) is Some(seq) else { return }
-  let params = collections::ordered_map_from_array([("station", codec::Json::String(i.station)), ("thread", codec::Json::Number(i.thread.unwrap_or(0L).to_double(), None)), ("seq", codec::Json::Number(seq.to_double(), None))])
+fn attention_read_params(i : core_bus::TypedMarkItem, remove : Bool) -> collections::OrderedMap[String, codec::Json] {
+  let thread = i.thread.unwrap_or(0L)
+  let seq = attention_read_seq(i).unwrap_or(0L)
+  let params = collections::ordered_map_from_array([
+    ("station", codec::Json::String(i.station)),
+    ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string()))),
+    ("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))),
+  ])
+  let sess = i.session.unwrap_or("")
+  if sess != "" {
+    params.set("id", codec::Json::String(sess))
+    params.set("session", codec::Json::String(sess))
+  }
   if remove { params.set("keep", codec::Json::False) }
+  params
+}
+
+fn attention_read_chat(src : sfbase::Source, i : core_bus::TypedMarkItem, remove : Bool) -> Unit {
+  guard attention_can_read(i) else { return }
+  let params = attention_read_params(i, remove)
   sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(params))
 }
 
@@ -651,7 +674,7 @@ fn attention_clear_read(src : sfbase::Source, w : sfbase::Workspace, list : Arra
           ("undo", codec::Json::True),
         ]
         if entry.2 is Some(seq) {
-          pairs.push(("seq", codec::Json::Number(seq.to_double(), Option::None)))
+          pairs.push(("seq", codec::Json::Number(seq.to_double(), Some(seq.to_string()))))
         }
         (src.call)("inbox.keep", codec::Json::Object(collections::ordered_map_from_array(pairs)), sfbase::answer_unread)
       }
@@ -682,11 +705,12 @@ fn attention_archive(src : sfbase::Source, i : core_bus::TypedMarkItem) -> Optio
   Some(fn() {
     let key = attention_key(i)
     attention_hide_in_flight(key)
-    if i.kind == "done" && !attention_read_kept(i) && i.seq is Some(seq) {
-      sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(i.station)), ("thread", codec::Json::Number(thread.to_double(), Option::None)), ("seq", codec::Json::Number(seq.to_double(), Option::None)), ("keep", codec::Json::False)])))
+    if i.kind == "done" && !attention_read_kept(i) && attention_can_read(i) {
+      let p_read = attention_read_params(i, true)
+      sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(p_read))
     }
     let (archived, undone) = attention_archive_kept(src, i.station, session, i.kind == "done" && sfbase::inbox_on(src), attention_read_kept(i))
-    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(i.station)), ("session", codec::Json::String(session)), ("archived", codec::Json::True), ("thread", codec::Json::Number(thread.to_double(), Option::None))])
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(i.station)), ("session", codec::Json::String(session)), ("archived", codec::Json::True), ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string())))])
     ui::haptic(.Confirm)
     let title = if i.title == "" { sf::t("web-main.attention.untitled") } else { i.title }
     let undo = sfbase::archive_undo(src, p)

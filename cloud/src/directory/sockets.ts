@@ -12,7 +12,6 @@ import type { AccountEvent, Role, StationEvent } from "../types";
 import { isSocketOpen, sendIfOpen } from "../ws-send";
 import { stationDueFrom } from "../station-due";
 import { DirectoryOutbox, type Target } from "./outbox";
-import { canPlatformStationUseHub } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk, type ScopedFrame } from "./types";
 
@@ -113,7 +112,6 @@ function frameWorkspaceId(raw: string): string | null {
         return ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry) && typeof ev.entry.id === "string"
           ? ev.entry.id
           : null;
-      case "feedback":
       case "org_intervention":
         return typeof ev.workspace === "string" ? ev.workspace : null;
       case "personal_lock":
@@ -122,7 +120,6 @@ function frameWorkspaceId(raw: string): string | null {
       case "login_sessions":
       case "release":
       case "relays":
-      case "admin":
       case "org":
         return null;
       default: {
@@ -320,11 +317,8 @@ export class DirectorySockets {
           const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
           const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
           const rawFrames = bodies.flatMap((b) => b.frames ?? []);
-          const merged = this.#db.enterprise.mergeOutboxBodies?.(kind, bodies) ?? null;
           let body: Delivery;
-          if (merged) {
-            body = merged;
-          } else if (kind === "account") {
+          if (kind === "account") {
             const partitioned = this.#partitionAccountFrames(key, rawFrames);
             body = {
               frames: partitioned.frames,
@@ -441,29 +435,7 @@ export class DirectorySockets {
    */
   #partitionAccountFrames(sub: string, rawFrames: string[]): { frames: string[]; scopedFrames: ScopedFrame[] } {
     const authorized = this.#authorizeAccountFrames(sub, rawFrames);
-    const verifiedByWs = new Map<string, string[] | null>();
-    const verifiedOf = (ws: string): string[] | null => {
-      if (verifiedByWs.has(ws)) return verifiedByWs.get(ws)!;
-      const list = this.#db.enterprise.verifiedSidsForWorkspace?.(sub, ws) ?? null;
-      verifiedByWs.set(ws, list);
-      return list;
-    };
-    const frames: string[] = [];
-    const scopedFrames: ScopedFrame[] = [];
-    for (const frame of authorized) {
-      const ws = frameWorkspaceId(frame);
-      if (!ws) {
-        frames.push(frame);
-        continue;
-      }
-      const verified = verifiedOf(ws);
-      if (verified === null) {
-        frames.push(frame);
-      } else if (verified.length > 0) {
-        scopedFrames.push({ frame, sids: verified });
-      }
-    }
-    return { frames, scopedFrames };
+    return { frames: authorized, scopedFrames: [] };
   }
 
   /** Expire a short-lived ActivityKit credential even if the phone never reconnects. */
@@ -479,12 +451,7 @@ export class DirectorySockets {
   /** The alarm at the next delivery due again, unless it is set sooner. */
   async arm(): Promise<void> {
     const next = this.#outbox.next();
-    const nextKick = this.#host.nextHubKickAt();
-    let dueMs: number | null = next !== null ? Math.max(next * 1000, Date.now()) : null;
-    if (nextKick !== null) {
-      const kickMs = Math.max(nextKick * 1000, Date.now());
-      dueMs = dueMs === null ? kickMs : Math.min(dueMs, kickMs);
-    }
+    const dueMs: number | null = next !== null ? Math.max(next * 1000, Date.now()) : null;
     if (dueMs !== null) await this.#earlier(dueMs);
     else if (this.#requested !== Infinity) await this.#earlier(this.#requested);
   }
@@ -516,7 +483,6 @@ export class DirectorySockets {
   /** Every delivery under way has got there or failed (the tests' barrier, instead of waiting a while). */
   async settled(): Promise<void> {
     while (this.#soon !== null || this.#sending.size > 0 || this.#ephemeral.size > 0) await Promise.all([this.#soon, ...this.#sending.values(), ...this.#ephemeral]);
-    await this.#host.hubKicksSettled();
   }
 
   /**
@@ -692,12 +658,12 @@ export class DirectorySockets {
       return new Response(null, { status: 101, webSocket: pair[0], headers: { "sec-websocket-protocol": header(request, "protocol") ?? EVENTS_PROTOCOLS[0] } });
     }
     const station = header(request, "station")!;
-    if (!this.#host.isStation(station) && !this.#db.managedStation(station)) return Response.json({ error: "station_removed" }, { status: 404 });
+    if (!this.#host.isStation(station)) return Response.json({ error: "station_removed" }, { status: 404 });
     // One socket per station: a reconnect replaces the one it gave up on.
     for (const old of this.presence(station)) this.drop(old, CLOSE.replaced, "replaced");
     this.#db.run("UPDATE stations SET last_seen = ?, version = COALESCE(?, version) WHERE id = ?", nowSeconds(), header(request, "version"), station);
     const hadDue = this.#db.stationHasCap(station, CAP_SCHEDULE_DUE);
-    this.#db.recordStationCaps(station, header(request, "caps") ?? "", this.#host);
+    this.#db.recordStationCaps(station, header(request, "caps") ?? "");
     const frame = this.frame(station);
     if (frame === null) return Response.json({ error: "station_removed" }, { status: 404 });
     this.#db.ctx.acceptWebSocket(pair[1], [`station:${station}`]);
@@ -788,71 +754,31 @@ export class DirectorySockets {
 
   /** A station's state frame (#sendState); null for one in no workspace. */
   frame(station: string): string | null {
-    const { found, capable, org, controlledWorkspaces, inboundControllers } = this.#db.enterprise.stationFrameData(station, this.#db);
-    if (!found.length) {
-      // An organization still owns a suspended or unbound station. Withdraw the last binding without marking it removed.
-      if (!capable) return null;
-      return JSON.stringify({ type: "state", org, workspace: "", workspace_name: "", peers: [], workspaces: [], revocations: [],
-        origin: this.#db.env.PUBLIC_ORIGIN, ...relays(this.#db.relays(this.#host.meshRelays()), true), grant_keys: grantKeys(this.#db.env) });
-    }
+    const found = this.#db.rows(
+      `SELECT m.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon,
+              m.name, m.rig, m.enrolled_by, w.relays, w.ways_off
+       FROM station_members m JOIN workspaces w ON w.id = m.workspace
+       WHERE m.station = ? ORDER BY (m.rig IS NOT NULL), m.enrolled_at, m.rowid`,
+      station,
+    );
+    if (!found.length) return null;
     const since = nowSeconds() - REVOCATION_DAYS * 86400;
-    // The rigs apart from the stations (`rigs`): a station from before them reads no such field and so takes no rig
-    // for a station (which it would let ask anything of it). A rig is told the stations (they alone ask of it), not
-    // the other rigs, and whose it is (`rig`).
-    // (`ways`: the workspace's own relays and the ways it turned off, as kept here before its stations kept them: what a
-    // station takes as its first of them, station/src/mesh/ways.ts), but one of still.fail's a workspace also added as its
-    // own before it was still.fail's: kept as both, a station took it for neither (2026-11-16, 上海 in exampleorg-算法)
     const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
-    let managed: ReturnType<DirectoryDb["one"]>;
-    for (const w of found) {
-      const candidate = this.#db.one(
-        "SELECT id, pool, sleep_mode FROM managed_stations WHERE workspace = ? AND station = ? LIMIT 1",
-        w.workspace,
-        station,
-      );
-      if (candidate?.pool === "platform") {
-        managed = candidate;
-        break;
-      }
-      if (!managed && candidate) managed = candidate;
-    }
-    // Platform cloud stations receive Hub routing ONLY when bound to a single workspace with an explicit
-    // workspace-level cloud_stations grant, `platform_hub_opt_in = 1`, Hub enabled, and unexpired grant.
-    const hub = managed?.pool === "platform"
-      ? (found.length === 1 && canPlatformStationUseHub(
-            this.#db,
-            found[0]!.workspace as string,
-            station,
-            nowSeconds(),
-            (ws, hubEn) => Boolean(this.#host.hubUrlForWorkspace(ws, hubEn)),
-          )
-          ? this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>)
-          : null)
-      : this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
-    const [home, ...joined] = found.map(({ access, vault, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => {
-      const garden = rig !== 1 && access !== "oneway" && this.#host.lockAllowsStation(row.workspace as string, station) ? this.#host.stationGardenFor(row.workspace as string) : null;
-      return {
-        ...(row as { workspace: string; workspace_name: string; name: string }),
-        ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
-        ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
-        ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
-        peers: this.#db.rows(`SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL${this.#db.enterprise.hasOrgSchema ? " AND m.access IS NOT 'oneway'" : ""} ORDER BY m.enrolled_at, m.rowid`, row.workspace),
-        ...(access === "oneway" ? { access, vault_allow: vault === 1, membership_excluded: true } : rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
-        revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
-        lock: this.#host.lockHead(row.workspace as string),
-        ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
-        ...(garden ? { garden } : {}),
-        // (a workspace whose lock does not let this station in: named in none of its membership tokens, grants.ts)
-        ...(rig !== 1 && !this.#host.lockAllowsStation(row.workspace as string, station) ? { membership_excluded: true } : {}),
-      };
-    });
+    const [home, ...joined] = found.map(({ relays: wsRelays, ways_off, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({
+      ...(row as { workspace: string; workspace_name: string; name: string }),
+      ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
+      ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
+      ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
+      peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid", row.workspace),
+      ...(rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
+      revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
+      lock: this.#host.lockHead(row.workspace as string),
+      ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
+      ...(rig !== 1 && !this.#host.lockAllowsStation(row.workspace as string, station) ? { membership_excluded: true } : {}),
+    }));
     const { peers, revocations, lock, locked: __, ...row } = home! as typeof home & { locked?: true };
-    // Every workspace's own relays after still.fail's (one endpoint, homed on any of them): a station from before them
-    // keeps one more relay as it keeps the rest.
-    // `stillfail_relays`: still.fail's alone, so a station tells them from its workspaces' own where one of those is
-    // also one of still.fail's (station/src/mesh/ways.ts `stillFails`).
     const stillfail_relays = [...told.relay_urls];
     const relay_urls = [...told.relay_urls];
     const seenRelays = new Set(ours);
@@ -865,9 +791,6 @@ export class DirectorySockets {
     }
     return JSON.stringify({
       type: "state",
-      ...(org ? { org } : {}),
-      ...(controlledWorkspaces?.length ? { controlled_workspaces: controlledWorkspaces } : {}),
-      ...(inboundControllers?.length ? { inbound_controllers: inboundControllers } : {}),
       peers,
       ...row,
       origin: this.#db.env.PUBLIC_ORIGIN,
@@ -878,14 +801,6 @@ export class DirectorySockets {
       revocations,
       lock,
       workspaces: joined,
-      ...(hub ? { hub } : {}),
-      ...(managed ? {
-        managed: {
-          id: managed.id as string,
-          pool: managed.pool === "platform" ? "platform" : "workspace",
-          sleep_mode: managed.sleep_mode === "always_on" ? "always_on" : "auto",
-        },
-      } : {}),
     });
   }
 
@@ -1021,11 +936,11 @@ export class DirectorySockets {
     const { at, station: by } = body;
     if (!Number.isSafeInteger(at) || (at as number) < 0 || typeof by !== "string" || by.length > 128 || !Array.isArray(body.relays) || !Array.isArray(body.off)) return;
     const member = this.#db.one(
-      `SELECT rig${this.#db.enterprise.hasOrgSchema ? ", access" : ""} FROM station_members WHERE station = ? AND workspace = ?`,
+      "SELECT rig FROM station_members WHERE station = ? AND workspace = ?",
       station,
       workspace,
     );
-    if (!member || member.rig === 1 || member.access === "oneway") return;
+    if (!member || member.rig === 1) return;
     const row = this.#db.one("SELECT relays, ways_off, ways_at, ways_station FROM workspaces WHERE id = ?", workspace);
     if (!row) return;
     const was = { at: row.ways_at as number | null, station: (row.ways_station as string | null) ?? "" };
@@ -1078,7 +993,6 @@ export class DirectorySockets {
       if (typeof next === "number") await this.activityExpiry(next);
       if (sweepFn(Date.now())) await this.#earlier(Date.now() + SILENT_MS);
       this.flush();
-      void this.#host.flushHubKicks().catch((err) => console.error("hub kick flush failed", err));
       await Promise.all(this.#sending.values());
     } finally {
       // Preserve later retries and any deadline an interrupted alarm write still owes.

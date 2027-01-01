@@ -709,7 +709,7 @@ test "switch dialog updates handoffStage live without title change for whole and
     open_fixture_over("chat-stuck", src)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/switch_station_wbtest_test.pion:358@stillfail")
     t.run_for(ui::move_most_ms)
-    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
     let has_keyed = signals::untracked(fn() { sfbase::chat_messages(src, r) }) is Some(_)
     if has_keyed != keyed {
       panic("keyed=\{keyed} unexpected chat_messages presence: \{has_keyed}")
