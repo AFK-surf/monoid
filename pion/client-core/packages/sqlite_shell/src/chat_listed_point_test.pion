@@ -46,42 +46,40 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   cor_must(!cor_ok(store::derive_chat_step_in(db, 100)), "all rows derived")
   cor_ok(db.exec("COMMIT"))
 
-  // 1. All-direct-id hit batch: EXACTLY 1 SQL (chat_listed_id), 0 chat_session queries, point_sql == 1.
+  // 1. All-direct-id hit batch: EXACTLY 1 atomic `UNION ALL` SQL (`chat_listed_id` + `chat_listed_session`).
   let direct_only = [("ws/a", "c-direct"), ("ws/a", "both"), ("ws/b", "c-direct")]
   let s0 = sh.ran.length()
   let m_dir = cor_ok(store::chat_listed_active_matches(db, direct_only))
   cor_must(sh.ran.length() - s0 == 1, "matches all-hit runs 1 SQL: " + (sh.ran.length() - s0).to_string())
-  cor_must(sh.ran[s0].contains("INDEXED BY chat_listed_id") && !sh.ran[s0].contains("chat_session") && !sh.ran[s0].contains("UNION ALL"), "matches all-hit SQL: " + sh.ran[s0])
+  cor_must(sh.ran[s0].contains("INDEXED BY chat_listed_id") && sh.ran[s0].contains("UNION ALL") && sh.ran[s0].contains("INDEXED BY chat_listed_session") && !sh.ran[s0].contains("chat_session"), "matches all-hit UNION ALL SQL: " + sh.ran[s0])
   cor_must(m_dir.length() == 3, "matches all-hit count")
 
   let st_dir = store::SummaryQueryStats::new()
   let s1 = sh.ran.length()
   let r_dir = cor_ok(store::chat_opened_summary_active(db, direct_only, stats=Some(st_dir)))
   cor_must(sh.ran.length() - s1 == 1 && st_dir.point_sql == 1 && st_dir.scan_sql == 0, "summary all-hit runs 1 SQL")
-  cor_must(sh.ran[s1].contains("INDEXED BY chat_listed_id") && !sh.ran[s1].contains("chat_session"), "summary all-hit uses chat_listed_id")
+  cor_must(sh.ran[s1].contains("INDEXED BY chat_listed_id") && sh.ran[s1].contains("UNION ALL") && sh.ran[s1].contains("INDEXED BY chat_listed_session"), "summary all-hit uses UNION ALL")
   cor_must(r_dir.get(store::listed_target_key("ws/a", "both")) is Some(bw) && bw.id == "both", "id==req wins collision over lower-ord alias")
 
-  // 2. Mixed batch (direct + alias + archived-id-with-active-alias + archived-only + missing): 2 SQLs, arm 2 gets ONLY unmatched.
+  // 2. Mixed batch (direct + alias + archived-id-with-active-alias + archived-only + missing): 1 atomic `UNION ALL` SQL.
   let mixed = [("ws/a", "c-direct"), ("ws/a", "both"), ("ws/a", "s-alias-req"), ("ws/a", "arch-x"), ("ws/a", "arch-only"), ("ws/a", "missing"), ("ws/b", "c-direct")]
   let st_mix = store::SummaryQueryStats::new()
   let s2 = sh.ran.length()
   let r_mix = cor_ok(store::chat_opened_summary_active(db, mixed, stats=Some(st_mix)))
-  cor_must(sh.ran.length() - s2 == 2 && st_mix.point_sql == 2, "mixed runs 2 SQLs")
-  cor_must(sh.ran[s2].contains("INDEXED BY chat_listed_id") && !sh.ran[s2].contains("chat_session") && !sh.ran[s2].contains("chat_listed_session"), "mixed arm1 uses chat_listed_id")
-  cor_must(sh.ran[s2 + 1].contains("INDEXED BY chat_listed_session") && !sh.ran[s2 + 1].contains("chat_listed_id") && !sh.ran[s2 + 1].contains("chat_session"), "mixed arm2 uses chat_listed_session when ready")
-  let arm2_arg = base_codec::json_stringify(sh.ran_params[s2 + 1][0])
-  cor_must(!arm2_arg.contains("c-direct") && !arm2_arg.contains("both") && arm2_arg.contains("s-alias-req") && arm2_arg.contains("arch-x") && arm2_arg.contains("missing"), "arm2 skips arm1 hits: " + arm2_arg)
+  cor_must(sh.ran.length() - s2 == 1 && st_mix.point_sql == 1, "mixed runs 1 atomic UNION ALL SQL")
+  cor_must(sh.ran[s2].contains("INDEXED BY chat_listed_id") && sh.ran[s2].contains("UNION ALL") && sh.ran[s2].contains("INDEXED BY chat_listed_session") && !sh.ran[s2].contains("chat_session"), "mixed uses chat_listed_id UNION ALL chat_listed_session")
   cor_must(r_mix.length() == 5, "mixed hits=5: " + r_mix.length().to_string())
   cor_must(r_mix.get(store::listed_target_key("ws/a", "s-alias-req")) is Some(ac) && ac.id == "c-alias-act", "alias resolved")
   cor_must(r_mix.get(store::listed_target_key("ws/a", "arch-x")) is Some(ax) && ax.id == "live-for-arch", "archived id falls back to active alias")
   cor_must(!r_mix.contains(store::listed_target_key("ws/a", "arch-only")) && !r_mix.contains(store::listed_target_key("ws/a", "missing")), "archived/missing excluded")
   cor_must(r_mix.get(store::listed_target_key("ws/b", "c-direct")) is Some(bd) && bd.id == "c-direct", "multi-station preserved")
+  cor_must(r_mix.get(store::listed_target_key("ws/a", "both")) is Some(bw2) && bw2.id == "both", "id==req wins in UNION ALL regardless of arm order")
 
-  // Deferred `chat_listed_session`: arm2 falls back to `chat_session` with identical results.
+  // Deferred `chat_listed_session`: arm2 falls back to `chat_session` within the single `UNION ALL` SQL.
   db.verified_tables.remove("chat_listed_session")
   let s2d = sh.ran.length()
   let r_mix_d = cor_ok(store::chat_opened_summary_active(db, mixed))
-  cor_must(sh.ran.length() - s2d == 2 && sh.ran[s2d].contains("INDEXED BY chat_listed_id") && sh.ran[s2d + 1].contains("INDEXED BY chat_session") && !sh.ran[s2d + 1].contains("chat_listed_id"), "deferred mixed arm2 uses chat_session")
+  cor_must(sh.ran.length() - s2d == 1 && sh.ran[s2d].contains("INDEXED BY chat_listed_id") && sh.ran[s2d].contains("UNION ALL") && sh.ran[s2d].contains("INDEXED BY chat_session"), "deferred mixed arm2 uses chat_session")
   cor_must(r_mix_d.length() == 5, "deferred mixed hits=5")
 
   // Matches API parity on mixed batch (ready and deferred)
@@ -102,32 +100,43 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   db.verified_tables.remove("chat_listed_session")
   let s4 = sh.ran.length()
   let r_leg = cor_ok(store::chat_opened_summary_active(db, mixed))
-  cor_must(sh.ran.length() - s4 == 2 && !sh.ran[s4].contains("INDEXED BY chat_named_id") && !sh.ran[s4].contains("INDEXED BY chat_listed_id") && !sh.ran[s4 + 1].contains("INDEXED BY chat_session") && r_leg.length() == 5, "legacy deferred strips hints safely")
+  cor_must(sh.ran.length() - s4 == 1 && !sh.ran[s4].contains("INDEXED BY chat_named_id") && !sh.ran[s4].contains("INDEXED BY chat_listed_id") && !sh.ran[s4].contains("INDEXED BY chat_session") && r_leg.length() == 5, "legacy deferred strips hints safely")
   // Restore `chat_listed_id` while `!job_creator_ready`: arm1 keeps `chat_listed_id` (no creator col), arm2 strips `chat_session`.
   db.indexes_later.remove("chat_listed_id")
   let s5 = sh.ran.length()
   let r_leg2 = cor_ok(store::chat_opened_summary_active(db, mixed))
-  cor_must(sh.ran.length() - s5 == 2 && sh.ran[s5].contains("INDEXED BY chat_listed_id") && !sh.ran[s5 + 1].contains("INDEXED BY chat_session") && r_leg2.length() == 5, "legacy keeps chat_listed_id on arm1")
+  cor_must(sh.ran.length() - s5 == 1 && sh.ran[s5].contains("INDEXED BY chat_listed_id") && !sh.ran[s5].contains("INDEXED BY chat_session") && r_leg2.length() == 5, "legacy keeps chat_listed_id on arm1")
   // With `chat_listed_session` ready and `!job_creator_ready`, arm2 keeps `chat_listed_session` (no creator col).
   db.verified_tables.set("chat_listed_session", true)
   let s5r = sh.ran.length()
   let r_leg3 = cor_ok(store::chat_opened_summary_active(db, mixed))
-  cor_must(sh.ran.length() - s5r == 2 && sh.ran[s5r].contains("INDEXED BY chat_listed_id") && sh.ran[s5r + 1].contains("INDEXED BY chat_listed_session") && r_leg3.length() == 5, "legacy keeps chat_listed_session on arm2")
+  cor_must(sh.ran.length() - s5r == 1 && sh.ran[s5r].contains("INDEXED BY chat_listed_id") && sh.ran[s5r].contains("INDEXED BY chat_listed_session") && r_leg3.length() == 5, "legacy keeps chat_listed_session on arm2")
   db.verified_tables.set("chat_creator", true)
 
-  // 4. EQP after ANALYZE stays driven by json_each on both arms (no reversed join / SCAN c), ready and deferred.
+  // 4. EQP after ANALYZE stays driven by json_each on both branches (no reversed join / SCAN c), ready and deferred.
   cor_ok(db.exec("ANALYZE"))
   let s6 = sh.ran.length()
   let _ = cor_ok(store::chat_opened_summary_active(db, mixed))
-  let p1 = clp_plan(db, sh.ran[s6], sh.ran_params[s6])
-  let p2 = clp_plan(db, sh.ran[s6 + 1], sh.ran_params[s6 + 1])
-  cor_must(p1.contains("SCAN s") && p1.contains("SCAN k") && p1.contains("SEARCH c USING INDEX chat_listed_id") && !p1.contains("SCAN c"), "arm1 ANALYZE EQP: " + p1)
-  cor_must(p2.contains("SCAN s") && p2.contains("SCAN k") && p2.contains("SEARCH c USING INDEX chat_listed_session") && !p2.contains("SCAN c"), "arm2 ready ANALYZE EQP: " + p2)
+  let p_all = clp_plan(db, sh.ran[s6], sh.ran_params[s6])
+  cor_must(p_all.contains("SCAN s") && p_all.contains("SCAN k") && p_all.contains("SEARCH c USING INDEX chat_listed_id") && p_all.contains("SEARCH c USING INDEX chat_listed_session") && !p_all.contains("SCAN c"), "ready ANALYZE EQP: " + p_all)
   db.verified_tables.remove("chat_listed_session")
   let s6d = sh.ran.length()
   let _ = cor_ok(store::chat_opened_summary_active(db, mixed))
-  let p2d = clp_plan(db, sh.ran[s6d + 1], sh.ran_params[s6d + 1])
-  cor_must(p2d.contains("SCAN s") && p2d.contains("SCAN k") && p2d.contains("SEARCH c USING INDEX chat_session") && !p2d.contains("SCAN c"), "arm2 deferred ANALYZE EQP: " + p2d)
+  let p_all_d = clp_plan(db, sh.ran[s6d], sh.ran_params[s6d])
+  cor_must(p_all_d.contains("SCAN s") && p_all_d.contains("SCAN k") && p_all_d.contains("SEARCH c USING INDEX chat_listed_id") && p_all_d.contains("SEARCH c USING INDEX chat_session") && !p_all_d.contains("SCAN c"), "deferred ANALYZE EQP: " + p_all_d)
+
+  // 5. Single-snapshot atomicity: flipping `(id='arch-x', session='arch-x')` <-> `(id='live-for-arch', session='arch-x')`
+  // executes inside ONE statement (`UNION ALL`), eliminating any split-SELECT miss window.
+  db.verified_tables.set("chat_listed_session", true)
+  let s_atom = sh.ran.length()
+  let r_atom_m = cor_ok(store::chat_listed_active_matches(db, [("ws/a", "arch-x")]))
+  let r_atom_s = cor_ok(store::chat_opened_summary_active(db, [("ws/a", "arch-x")]))
+  cor_must(sh.ran.length() - s_atom == 2 && r_atom_m.length() == 1 && r_atom_s.get(store::listed_target_key("ws/a", "arch-x")) is Some(ax0) && ax0.id == "live-for-arch", "before swap sees alias in 1 SQL per API")
+  cor_ok(db.exec("BEGIN IMMEDIATE; UPDATE chat SET archived = 1 WHERE station = 'ws/a' AND id = 'live-for-arch'; UPDATE chat SET archived = 0 WHERE station = 'ws/a' AND id = 'arch-x'; COMMIT;"))
+  let s_atom2 = sh.ran.length()
+  let r_atom_m2 = cor_ok(store::chat_listed_active_matches(db, [("ws/a", "arch-x")]))
+  let r_atom_s2 = cor_ok(store::chat_opened_summary_active(db, [("ws/a", "arch-x")]))
+  cor_must(sh.ran.length() - s_atom2 == 2 && r_atom_m2.length() == 1 && r_atom_s2.get(store::listed_target_key("ws/a", "arch-x")) is Some(ax1) && ax1.id == "arch-x", "after swap sees unarchived id in 1 SQL per API")
 
   db.close()
   sh.dispose()

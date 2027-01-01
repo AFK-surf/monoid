@@ -1213,10 +1213,10 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   }
   let chat_made_now = read_chat_made()
   let core_current = !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && chat_made_now == Some(CHAT_MADE)
-  let mut has_legacy_or_retired = false
-  for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false; has_legacy_or_retired = true } }
-  for name in CHAT_INDEXES_RETIRED { if had.get(name).is_some() { idx_ok = false; has_legacy_or_retired = true } }
-  let only_legacy_retire = later && core_current && !idx_ok
+  let mut has_legacy = false
+  for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false; has_legacy = true } }
+  let mut has_retired = false
+  for name in CHAT_INDEXES_RETIRED { if had.get(name).is_some() { idx_ok = false; has_retired = true } }
   // (its triggers there, `chat_agent` is: both are made in one transaction)
   let mut pending = had.contains(CHAT_COUNTS_REMAKE)
   let outdated : Map[String, Bool] = Map::new()
@@ -1232,8 +1232,11 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   if summary_old { outdated.set("chat_summary_plain", true) }
   if listed_session_old { outdated.set("chat_listed_session", true) }
   if archive_old { outdated.set("chat_archive", true) }
-  let schema_ok_no_sync = !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && chat_made_now == Some(CHAT_MADE) && !unmade_old && !counts_old && !has_legacy_or_retired
-  if schema_ok_no_sync && (idx_ok || (later && had.get("chat_unmade").is_some())) {
+  let defer_chat = had.get("chat_unmade").is_some() && !unmade_old && chat_defer_only_on_chat(had, outdated, has_retired=has_retired)
+  let base_current = !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && !unmade_old && !counts_old && chat_made_now == Some(CHAT_MADE)
+  let schema_ok_no_sync = base_current && !has_legacy
+  let only_legacy_retire = later && base_current && (has_legacy || has_retired) && (core_current || defer_chat)
+  if schema_ok_no_sync && (idx_ok || (later && defer_chat)) {
     if idx_ok {
       match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1245,25 +1248,16 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
           return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
         }
       }
-    } else if chat_defer_only_on_chat(had, outdated) {
-      let is_empty = match chat_table_empty(db, "chat") {
+    } else if !match chat_table_empty(db, "chat") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(e) => e } {
+      match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(e) => e
-      }
-      if !is_empty {
-        match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => if rows.length() == 0 {
-            match ensure_chat_indexes_later(db, chat_index_of_tag, outdated=Some(outdated)) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-            if !pending { db.verified_tables.set("chat_counts", true) }
-            db.verified_tables.set("chat_creator", true)
-            if !chat_index_waits(db, "chat_summary_plain") { db.verified_tables.set("chat_summary_plain", true) }
-            if !chat_index_waits(db, "chat_listed_session") { db.verified_tables.set("chat_listed_session", true) }
-            return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
-          }
+        sql::SqlResult::Ok(rows) => if rows.length() == 0 {
+          enqueue_chat_indexes_later_ro(db, chat_index_of_tag, had, outdated, has_retired, CHAT_INDEXES_RETIRED, CHAT_INDEX_TASK, chat_index_wider)
+          if !pending { db.verified_tables.set("chat_counts", true) }
+          db.verified_tables.set("chat_creator", true)
+          if !chat_index_waits(db, "chat_summary_plain") { db.verified_tables.set("chat_summary_plain", true) }
+          if !chat_index_waits(db, "chat_listed_session") { db.verified_tables.set("chat_listed_session", true) }
+          return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
         }
       }
     }
@@ -1474,6 +1468,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   })
   match result {
     sql::SqlResult::Err(e) if only_legacy_retire && ascii_lower_preserve(e.message).contains("readonly") => {
+      enqueue_chat_indexes_later_ro(db, chat_index_of_tag, had, outdated, has_retired, CHAT_INDEXES_RETIRED, CHAT_INDEX_TASK, chat_index_wider)
       db.set_read_only(true)
       return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
     }

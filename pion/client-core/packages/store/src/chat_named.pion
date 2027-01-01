@@ -1245,27 +1245,20 @@ fn listed_scan_query(db : sql::Sql, index : String, scan_stations : Array[String
   (stmt, [sql::SqlParam::Text(grouped_station_keys_json(scan_targets)), sql::SqlParam::Text(stations_json)])
 }
 
-/// Point lookup of listed chats in two arms: arm 0 matches `id` via `chat_listed_id` (`chat_named_id` while deferred);
-/// arm 1 matches `session` aliases via `chat_listed_session` (`chat_session` while deferred) for unmatched keys only.
-fn listed_point_stmt(db : sql::Sql, targets : Array[(String, String)], with_summary : Bool, by_session : Bool) -> (String, Array[sql::SqlParam]) {
+/// Atomic single-statement `UNION ALL` lookup of listed chats across both arms:
+/// arm 0 matches `id` via `chat_listed_id` (`chat_named_id` while deferred);
+/// arm 1 matches `session` aliases via `chat_listed_session` (`chat_session` while deferred).
+fn listed_point_stmt(db : sql::Sql, targets : Array[(String, String)], with_summary : Bool) -> (String, Array[sql::SqlParam]) {
   let tail = if with_summary { ", c.ord, " + summary_record_sql(db) } else { "" }
-  let stmt = if by_session {
-    if chat_listed_session_ready(db) {
-      "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_listed_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.session IS NOT NULL AND c.id <> c.session"
-    } else {
-      "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.id <> c.session"
-    }
+  let id_idx = if !db.indexes_later.contains("chat_listed_id") { "chat_listed_id" } else { "chat_named_id" }
+  let (sess_idx, sess_null) = if chat_listed_session_ready(db) {
+    ("chat_listed_session", " AND c.session IS NOT NULL")
   } else {
-    let idx = if !db.indexes_later.contains("chat_listed_id") { "chat_listed_id" } else { "chat_named_id" }
-    "SELECT c.station, c.id, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + idx + " WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value"
+    ("chat_session", "")
   }
-  (job_creator_sql(db, stmt, false), [sql::SqlParam::Text(grouped_station_keys_json(targets))])
-}
-
-fn listed_unmatched_targets(targets : Array[(String, String)], done : (String) -> Bool) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  for t in targets { if !done(listed_target_key(t.0, t.1)) { out.push(t) } }
-  out
+  let arm0 = "SELECT c.station, c.id, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + id_idx + " WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value"
+  let arm1 = "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + sess_idx + " WHERE c.station = s.key AND c.session = k.value AND c.archived = 0" + sess_null + " AND c.id <> c.session"
+  (job_creator_sql(db, arm0 + " UNION ALL " + arm1, false), [sql::SqlParam::Text(grouped_station_keys_json(targets))])
 }
 
 fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool, stats : Option[SummaryQueryStats] = None) -> sql::SqlResult[ListedQuerySpec] {
@@ -1417,13 +1410,8 @@ pub fn chat_listed_active_matches(db : sql::Sql, targets : Array[(String, String
     }
   }
   if spec.point is Some(targets) {
-    let mut pending = targets
-    for arm in 0..<2 {
-      if pending.length() == 0 { break }
-      let (stmt, params) = listed_point_stmt(db, pending, false, arm == 1)
-      if db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool { take(r.col_text(0), r.col_text(1)); true }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-      if arm == 0 { pending = listed_unmatched_targets(targets, fn(k) { wanted.get(k) is Some(true) }) }
-    }
+    let (stmt, params) = listed_point_stmt(db, targets, false)
+    if db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool { take(r.col_text(0), r.col_text(1)); true }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(out)
 }
@@ -1470,17 +1458,12 @@ pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String
     }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   if spec.point is Some(targets) {
-    let mut pending = targets
-    for arm in 0..<2 {
-      if pending.length() == 0 { break }
-      if stats is Some(st) { st.point_sql += 1 }
-      let (stmt, params) = listed_point_stmt(db, pending, true, arm == 1)
-      if db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
-        take(r.col_text(0), r.col_text(1), r.col_text(2), r.col_double(3), r, [false], [None])
-        true
-      }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-      if arm == 0 { pending = listed_unmatched_targets(targets, fn(k) { out.contains(k) }) }
-    }
+    if stats is Some(st) { st.point_sql += 1 }
+    let (stmt, params) = listed_point_stmt(db, targets, true)
+    if db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      take(r.col_text(0), r.col_text(1), r.col_text(2), r.col_double(3), r, [false], [None])
+      true
+    }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(out)
 }

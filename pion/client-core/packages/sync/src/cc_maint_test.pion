@@ -167,6 +167,54 @@ test "natively an index at MAINT_OPENS waits 5s, gives way to foreground work, a
   s.dispose()
 }
 
+test "natively chat_listed_session enqueues via log.index, gives way to foreground work, finishes on quiet, and reopen is no-op" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  mt_run(db, "INSERT INTO chat (station, id, archived, ord, session, led, created_at, thread, json) SELECT 'w/a', 'c' || i, 0, i, CASE WHEN i % 3 = 0 THEN 'alias-' || i ELSE 'c' || i END, 1, i, i, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3000) SELECT i FROM r)")
+  mt_run(db, "DROP INDEX chat_listed_session")
+  db.verified_tables.remove("chat_listed_session")
+  db.indexes_later.set("chat_listed_session", true)
+  let task = store::maint_chat_index_task("chat_listed_session")
+  mt_must(task == "log.index:chat_listed_session", "log.index task family")
+  core.maint_open()
+  core.maint_only(task)
+  core.maint_begin()
+  mt_must(core.maint_has(task), "registered via maint_open")
+  let since = core.rt.now()
+  let d_wait = core.maint_turn(since, Some(maint_quiet_of(since, false, false)), false)
+  mt_must(d_wait == Some(store::MAINT_IDLE_MS) || d_wait == Some(store::MAINT_IDLE_HIDDEN_MS), "waits for quiet before building log.index")
+  mt_must(!mt_has_index(db, "chat_listed_session") && core.maint_has(task), "not built while active")
+  let quiet_now = since + store::MAINT_IDLE_MS
+  mt_must(core.maint_turn(quiet_now, Some(maint_quiet_of(since, false, true)), false) == Some(0L), "first_pending waits")
+  mt_must(!mt_has_index(db, "chat_listed_session") && core.maint_has(task), "not built while first_pending")
+  mt_waiting(s, true)
+  let _ = core.maint_turn(quiet_now, Some(maint_quiet_of(since, false, false)), false)
+  mt_must(!mt_has_index(db, "chat_listed_session") && !store::chat_listed_session_ready(db) && core.maint_has(task), "rolled back and stays queued on foreground give_way")
+  let preempted = core.maint_take_told()
+  mt_must(preempted.length() == 1 && preempted[0].task == task && preempted[0].outcome == "preempted" && !preempted[0].forced, "preempted non-forced")
+  mt_waiting(s, false)
+  let since2 = quiet_now + 1000L
+  let quiet_now2 = since2 + store::MAINT_IDLE_MS
+  let _ = core.maint_turn(quiet_now2, Some(maint_quiet_of(since2, false, false)), false)
+  mt_must(mt_has_index(db, "chat_listed_session") && store::chat_listed_session_ready(db) && !db.indexes_later.contains("chat_listed_session") && !core.maint_has(task), "built on quiet retry")
+  let done = core.maint_take_told()
+  mt_must(done.length() == 1 && done[0].task == task && done[0].outcome == "done" && !done[0].forced, "done non-forced")
+  let sv1 = sql::col_int(mt_rows(db, "PRAGMA schema_version")[0], 0)
+  db.close()
+  let reopened = match store::open_account_db(s.sh, MT_ACCT) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("reopen: " + e.message)
+  }
+  let core2 = ClientCore::new(OPS_WS, DL_ST, rt, reopened, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core2.set_db_account_sub("u-alice")
+  core2.maint_open()
+  mt_must(store::chat_listed_session_ready(reopened) && !core2.maint_has(task), "reopen does not re-queue")
+  mt_must(sql::col_int(mt_rows(reopened, "PRAGMA schema_version")[0], 0) == sv1, "schema_version unchanged on reopen")
+  s.dispose()
+}
+
 /// A database whose entries' indexes an older schema left: rows enough that making them is long enough to be
 /// interrupted.
 fn mt_log_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {

@@ -118,6 +118,50 @@ test "maint_chat_index chat_project_folder is preempted mid-flight during CREATE
   mip_done(r, db)
 }
 
+test "maint_chat_index chat_listed_session is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" {
+  let r = rig()
+  let db = mip_open(r)
+  let _ = ok(
+    db.run(
+      "INSERT INTO chat (station, id, archived, ord, session, led, created_at, thread, json) SELECT 'w/a', 'c' || i, 0, i, CASE WHEN i % 3 = 0 THEN 'alias-' || i ELSE 'c' || i END, 1, i, i, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 5000) SELECT i FROM r)",
+    ),
+  )
+  let _ = ok(db.exec("DROP INDEX chat_listed_session"))
+  db.verified_tables.remove("chat_listed_session")
+  db.indexes_later.set("chat_listed_session", true)
+  must(!mip_has_index(db, "chat_listed_session"), "chat_listed_session dropped before maint")
+
+  let trigger = 1000L
+  unsafe {
+    gw_waits(0, 0L)
+    mip_arm_waiting_on_progress(0, trigger, 1)
+  }
+  let res = store::maint_chat_index(db, Some(sql::budget(give_way=true)), "chat_listed_session")
+  let calls = unsafe { mip_progress_calls() }
+  unsafe {
+    mip_disarm_progress()
+    gw_waits(0, 0L)
+  }
+  must(calls == trigger, "expected exact CREATE INDEX progress callbacks == " + trigger.to_string() + ", got " + calls.to_string())
+  must(res is store::MaintStepped::Out, "expected MaintStepped::Out on mid-flight give_way preemption")
+  must(!mip_has_index(db, "chat_listed_session"), "chat_listed_session must be rolled back after preemption")
+  must(!store::chat_listed_session_ready(db) && db.indexes_later.contains("chat_listed_session"), "must remain deferred after preemption")
+  must(!ok(db.in_transaction()) && mip_integrity_ok(db), "clean rolled-back state")
+
+  // Foreground write/read remains unblocked after preemption.
+  let _ = ok(db.run("INSERT INTO chat (station, id, archived, ord, session, led, created_at, thread, json) VALUES ('w/a', 'c5001', 0, 5001, 'alias-5001', 1, 5001, 5001, '{}')"))
+  let got_total = sql::col_int(ok(db.all("SELECT count(*) FROM chat WHERE station = 'w/a'"))[0], 0)
+  must(got_total == 5001, "foreground write/read after preemption expected 5001, got " + got_total.to_string())
+
+  let res2 = store::maint_chat_index(db, Some(sql::budget(give_way=true)), "chat_listed_session")
+  must(res2 is store::MaintStepped::More(false), "expected completion on quiet retry")
+  must(mip_has_index(db, "chat_listed_session") && store::chat_listed_session_ready(db) && !db.indexes_later.contains("chat_listed_session"), "built and ready after retry")
+  must(!ok(db.in_transaction()) && mip_integrity_ok(db), "clean committed state")
+  let hits = sql::col_int(ok(db.all("SELECT count(*) FROM chat INDEXED BY chat_listed_session WHERE station = 'w/a' AND archived = 0 AND session IS NOT NULL AND id <> session AND session = 'alias-5001'"))[0], 0)
+  must(hits == 1, "chat_listed_session finds newly inserted alias")
+  mip_done(r, db)
+}
+
 test "maint_log_index entry_n is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" {
   let r = rig()
   let db = mip_open(r)

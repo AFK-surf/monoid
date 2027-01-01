@@ -456,7 +456,7 @@ test "opened summary: sixteen point lookups and seventeen changes rebuild" {
       }
       om_must(patch_keys == 16, "point patch reads exactly 16 keys: " + patch_keys.to_string())
     } else {
-      om_must(co_ran(sh, start, "INDEXED BY chat_listed_id") > 0 && co_ran(sh, start, "INDEXED BY chat_listed_session") > 0 && co_ran(sh, start, "MATERIALIZED") == 0, "ready cold rebuild uses 2-arm point")
+      om_must(co_ran(sh, start, "INDEXED BY chat_listed_id") > 0 && co_ran(sh, start, "INDEXED BY chat_listed_session") > 0 && co_ran(sh, start, "UNION ALL") > 0 && co_ran(sh, start, "MATERIALIZED") == 0, "ready cold rebuild uses atomic UNION ALL point")
       let mut full_keys = 0
       for i in start..<sh.ran.length() {
         if sh.ran[i].contains("INDEXED BY chat_listed_id") && sh.ran[i].contains("c.id = k.value") {

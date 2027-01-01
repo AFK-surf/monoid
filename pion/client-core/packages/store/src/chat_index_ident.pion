@@ -544,9 +544,10 @@ fn ro_chat_session_legacy_ok(spec : String) -> Bool {
 }
 
 /// Whether every missing or outdated `chat_index_of_tag` index belongs to `chat`
-/// so a non-empty `later` open can enqueue them lock-free without touching `chat_agent`/`chat_tag`.
-fn chat_defer_only_on_chat(had : Map[String, String], outdated : Map[String, Bool]) -> Bool {
-  let mut saw_pending = false
+/// (or only retired `chat` indexes remain) so a non-empty `later` open can enqueue them
+/// lock-free without touching `chat_agent`/`chat_tag`.
+fn chat_defer_only_on_chat(had : Map[String, String], outdated : Map[String, Bool], has_retired~ : Bool = false) -> Bool {
+  let mut saw_pending = has_retired
   for idx in chat_indexes() {
     let (name, table, _) = idx
     if !chat_index_of_tag(name) { continue }
@@ -556,6 +557,44 @@ fn chat_defer_only_on_chat(had : Map[String, String], outdated : Map[String, Boo
     }
   }
   saw_pending
+}
+
+/// Strictly read-only enqueue of deferred/wider `chat` indexes from the already-read `had` and
+/// `outdated` maps. Never queries `sqlite_master`, never acquires a write lock, and never emits
+/// `DROP`/`CREATE`, eliminating TOCTOU sync DDL on non-empty lock-free opens.
+fn enqueue_chat_indexes_later_ro(
+  db : sql::Sql,
+  include : (String) -> Bool,
+  had : Map[String, String],
+  outdated : Map[String, Bool],
+  has_retired : Bool,
+  retired_names : Array[String],
+  task_prefix : String,
+  wider_fn : (String, String) -> Bool,
+) -> Unit {
+  if has_retired {
+    for r in retired_names {
+      if had.contains(r) { db.verified_tables.set(r, true) }
+    }
+  }
+  for idx in chat_indexes() {
+    let (name, _, _) = idx
+    if !include(name) { continue }
+    match had.get(name) {
+      Some(q) => {
+        if name == "chat_at_work" && has_retired {
+          db.tasks_later.set(task_prefix + name, true)
+        } else if outdated.contains(name) {
+          if wider_fn(name, q) {
+            db.tasks_later.set(task_prefix + name, true)
+          } else {
+            db.indexes_later.set(name, true)
+          }
+        }
+      }
+      None => db.indexes_later.set(name, true)
+    }
+  }
 }
 
 /// Strictly validate an index DDL from `main.sqlite_master` on read-only handles.
