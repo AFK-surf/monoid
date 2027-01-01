@@ -1004,8 +1004,8 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
     let stop_w = fn() {
       let m = act_w.get()
       let base = if m > 0.5 { m } else { sf::node_words_w(word(), ui::tree_theme().text_size(.Meta).0) + ui::Space::S1_5.px() }
-      // (extra 4pt on touch so a 24pt schedule key's 44pt reach expansion stays clear of `words` past the 8pt gap)
-      if ui::pointing() is .Finger { base + ui::Space::S1.px() } else { base }
+      // (extra 4pt on touch or hybrid native-touch input so a 24pt schedule key's 44pt reach expansion stays clear of `words` past the 8pt gap)
+      if ui::pointing() is .Finger || sf::native_input() is .Finger { base + ui::Space::S1.px() } else { base }
     }
     o.box(fn(b) {
       let go = fn() { if signals::untracked(leads) { open_job_go(src, signals::untracked(job), close) } }

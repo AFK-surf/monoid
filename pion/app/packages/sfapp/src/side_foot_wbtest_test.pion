@@ -328,7 +328,7 @@ fn foot_long(mine : Bool) -> codec::Json {
 ///|
 /// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
 /// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
-fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], doing_now? : signals::Signal[Option[codec::Json]], every_now? : signals::Signal[Option[codec::Json]], trouble_now? : signals::Signal[Option[codec::Json]], native? : ui::Pointing) -> ui::Tester {
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], doing_now? : signals::Signal[Option[codec::Json]], every_now? : signals::Signal[Option[codec::Json]], trouble_now? : signals::Signal[Option[codec::Json]], pointing? : ui::Pointing, native? : ui::Pointing) -> ui::Tester {
   let comma = comma.unwrap_or(false)
   let locale = locale.unwrap_or("")
   new_run()
@@ -405,8 +405,9 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : B
   if locale != "" {
     env.push(("STILLFAIL_LOCALE", locale))
   }
-  let p = native.unwrap_or(.Mouse)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=p, native=p, env=env, loc="src/sfapp/side_foot_wbtest_test.pion@stillfail")
+  let n = native.unwrap_or(pointing.unwrap_or(.Mouse))
+  let p = pointing.unwrap_or(n)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=p, native=n, env=env, loc="src/sfapp/side_foot_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   t
 }
@@ -1689,6 +1690,82 @@ test "wide: two-line job row subtitle stays left of stop and schedule actions wi
     no_action(asked, mode + " schedule subtitle right edge")
     if sfdesk::wide.jobs_open.get() { panic(mode + ": tapping schedule subtitle right edge did not navigate") }
   }
+  // 3. Hybrid input (touch tablet with attached mouse: native=.Finger, pointing=.Mouse) with a full-width schedule subtitle.
+  let long_next = "下次 16:05 正在执行超长回归构建检查并收集完整覆盖率报告用于发布前确认"
+  let patch_sched_next = fn(raw : codec::Json) -> codec::Json {
+    match raw {
+      codec::Json::Object(root) => {
+        let out = root.copy()
+        match root.get("groups") {
+          Some(codec::Json::Array(groups)) => {
+            let next_groups : Array[codec::Json] = []
+            for g in groups {
+              match g {
+                codec::Json::Object(go) => {
+                  let gm = go.copy()
+                  match go.get("jobs") {
+                    Some(codec::Json::Array(jobs)) => {
+                      let next_jobs : Array[codec::Json] = []
+                      for j in jobs {
+                        match j {
+                          codec::Json::Object(jo) if settings::text(Some(j), "id") == "j-sched" => {
+                            let jm = jo.copy()
+                            match jo.get("scheduleView") {
+                              Some(codec::Json::Object(svo)) => {
+                                let svm = svo.copy()
+                                svm.set("nextText", codec::Json::String(long_next))
+                                jm.set("scheduleView", codec::Json::Object(svm))
+                              }
+                              _ => ()
+                            }
+                            next_jobs.push(codec::Json::Object(jm))
+                          }
+                          _ => next_jobs.push(j)
+                        }
+                      }
+                      gm.set("jobs", codec::Json::Array(next_jobs))
+                    }
+                    _ => ()
+                  }
+                  next_groups.push(codec::Json::Object(gm))
+                }
+                _ => next_groups.push(g)
+              }
+            }
+            out.set("groups", codec::Json::Array(next_groups))
+          }
+          _ => ()
+        }
+        codec::Json::Object(out)
+      }
+      _ => raw
+    }
+  }
+  let asked : Array[String] = []
+  let every : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=true, asked~, every_now=every, pointing=.Mouse, native=.Finger)
+  every.set(Some(patch_sched_next(sffixture::unified_jobs(true))))
+  t.run_for(ui::move_most_ms)
+  let (_, pop) = foot_jobs_opened(t)
+  let row = collections::opt_unwrap(side_row_at(t, "检查构建", pop.x + pop.w))
+  if row.3 <= 38.0 {
+    panic("hybrid: expected two-line schedule row 检查构建, got height=" + dmath::format_double_shortest(row.3))
+  }
+  t.move_to(row.0 + 24.0, row.1 + 12.0)
+  t.run_for(ui::move_most_ms)
+  let pause_r = collections::opt_unwrap(t.query(.Button, label="暂停")).rect
+  let run_r = collections::opt_unwrap(t.query(.Button, label="立即运行")).rect
+  let stop_r = collections::opt_unwrap(t.query(.Button, label="停止「检查构建」")).rect
+  check_no_room_faults(t, "hybrid two-line schedule")
+  let act_left = sf::dmin(run_r.0, sf::dmin(pause_r.0, stop_r.0))
+  let sub_r = sub_right_word_in(t, row, "hybrid 检查构建")
+  if sub_r.0 + sub_r.2 > act_left - 11.5 {
+    panic("hybrid: schedule subtitle too close to actions for native .Finger reach: sub_right=\{dmath::format_double_shortest(sub_r.0 + sub_r.2)} act_left=\{dmath::format_double_shortest(act_left)}")
+  }
+  t.tap(sub_r.0 + sub_r.2 - 1.0, sub_r.1 + sub_r.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  no_action(asked, "hybrid schedule subtitle right edge")
+  if sfdesk::wide.jobs_open.get() { panic("hybrid: tapping schedule subtitle right edge did not navigate") }
   ui::set_pointing(Option::None)
   sf::set_comma_look(false)
 }
