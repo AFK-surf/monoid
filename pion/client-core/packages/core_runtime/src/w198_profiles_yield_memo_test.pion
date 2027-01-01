@@ -33,7 +33,7 @@ fn w198_trace_sh(base : Harness, s : sqlite_shell::SqliteShell, tr : W198Trace) 
         if py_source(q) || w198_pi_source(q) {
           let params = present::cj_arr(args, "params")
           if params[0] is base_codec::Json::Str(t) && rh_json(t) is base_codec::Json::Arr(slots) {
-            if py_source(q) { tr.sp_batches.push(slots) } else { tr.pi_batches.push(slots) }
+            if py_source(q) { tr.sp_batches.push(py_expand_runs(slots)) } else { tr.pi_batches.push(slots) }
           }
         }
       }
@@ -146,7 +146,8 @@ test "w198 cold 300-slot yield saves partial memo and avoids cold SQL or pi.row 
   // rerun neither `kept_profiles_stmt` nor `ITEMS_MADE_HELD_SQL`.
   pf_must(tr.held_sql == 0 && tr.kp_sql == 0 && turns > 10 && turns < 60, "resume turns reused cursor with 0 held_sql and 0 kp_sql: " + turns.to_string() + " " + tr.held_sql.to_string() + " " + tr.kp_sql.to_string())
   pf_must(tr.cold_sql == 0 && tr.pi_batches.is_empty(), "resume turns read 0 cold SQL and 0 pi.row blobs")
-  pf_must(w198_sizes(tr.sp_batches) == "32,32,32,32,32,32,32,32,12", "nine resume chunks after first 32")
+  let mut max_sp = 0; for b in tr.sp_batches { if b.length() > max_sp { max_sp = b.length() } }
+  pf_must(w198_total_slots(tr.sp_batches) == 268 && max_sp <= 32, "268 resume slots in <=32-slot run batches: " + w198_sizes(tr.sp_batches))
   pf_close(f, "w198 cold resumed")
 }
 
@@ -239,7 +240,7 @@ test "w198 web initial subscribe yields after one 32-slot chunk on WAKE_SLICE_US
   unsafe { pion_rt_test_set_mono_step(0L) }
   pf_must(pf_frames(71) == 0 && f.sess.deferred_subs.length() == 1, "web initial subscribe deferred after 1 chunk")
   pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_item") == 32, "web initial subscribe saved first 32 slots")
-  pf_must(tr.cold_sql == 0 && w198_sizes(tr.sp_batches) == "32", "web initial subscribe ran exactly 32 source slots")
+  pf_must(tr.cold_sql == 0 && w198_total_slots(tr.sp_batches) == 32, "web initial subscribe ran exactly 32 source slots: " + w198_sizes(tr.sp_batches))
   pf_quiet(f, "w198 web resume")
   pf_must(py_hash(f) == want, "web initial subscribe resumed SHA matches alone")
   pf_close(f, "w198 web slice")

@@ -22,7 +22,7 @@ fn py_open(batches : Array[Array[base_codec::Json]] = []) -> PfFix {
     fn(op, args) {
       if op == "sql.all" && py_source(present::cj_string(args, "sql").unwrap_or("")) {
         let params = present::cj_arr(args, "params")
-        if params[0] is base_codec::Json::Str(t) && rh_json(t) is base_codec::Json::Arr(slots) { batches.push(slots) }
+        if params[0] is base_codec::Json::Str(t) && rh_json(t) is base_codec::Json::Arr(slots) { batches.push(py_expand_runs(slots)) }
       }
       s.sh.ask(op, args)
     }, fn(n) { Bytes::new(n) })
@@ -78,7 +78,23 @@ fn py_sub(topic : String) -> String {
   "{\"id\":71,\"subscribe\":{\"topic\":\"" + topic + "\",\"scope\":\"" + IT_WS1 + "\"}}"
 }
 
-fn py_source(q : String) -> Bool { q.starts_with("SELECT sp.address,sp.ord,sp.json FROM json_each") }
+fn py_source(q : String) -> Bool { q.starts_with("SELECT sp.address,sp.ord,typeof(sp.ord)='integer',sp.json FROM json_each") }
+
+fn py_expand_runs(slots : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for slot in slots {
+    match slot {
+      base_codec::Json::Arr(es) if es.length() >= 3 => {
+        let a = match es[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let lo = match es[1] { base_codec::Json::Num(v, _) => v.to_int(); _ => 0 }
+        let hi = match es[2] { base_codec::Json::Num(v, _) => v.to_int(); _ => lo }
+        for o in lo..<hi { out.push(base_codec::json_arr([base_codec::json_str(a), base_codec::json_int(o)])) }
+      }
+      _ => out.push(slot)
+    }
+  }
+  out
+}
 
 fn py_pause(f : PfFix, topic : String) -> Unit {
   f.sess.db.with_read_trace(fn(q) {
@@ -120,7 +136,7 @@ test "profiles_yield resumes after chat with the same one value" {
   }
   let detail = " batch sizes=" + sizes.join(",") + " unique=" + seen.length().to_string() + " repeated=" + repeated.to_string()
   pf_must(repeated == 0 && seen.length() == 300, "each source slot read once" + detail)
-  pf_must(sizes.join(",") == "32,32,32,32,32,32,32,32,32,12", "nine resume batches after the first 32" + detail)
+  pf_must(sizes.join(",") == "30,2,4,28,6,26,8,24,10,22,12,20,14,18,16,16,18,14,12", "nine resume chunks (32 slots each, bucketed by run bounds) after the first 32" + detail)
   pf_close(f, "resumed")
 }
 

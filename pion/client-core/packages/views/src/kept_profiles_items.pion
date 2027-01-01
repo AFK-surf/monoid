@@ -82,17 +82,13 @@ fn items_made_scan(
   }
 }
 
-/// Batched `station_profile` validity check for stations missing at least one `0..<cnt` slot in `profile_item`.
-/// `?1` is a JSON array of `[address, cnt, has_pi]` entries where `has_pi` is `1` when at least one valid integer
-/// `profile_item` slot in `[0, cnt)` was observed and `0` otherwise.
+/// Batched `station_profile` boundary check for stations missing at least one `0..<cnt` slot in `profile_item`.
+/// `?1` is a JSON array of `[address, cnt]` entries.
 let ITEMS_MADE_VALIDATE_SQL : String =
 "SELECT j.value->>0 FROM json_each(?1) j WHERE " +
-"CASE WHEN j.value->>2 " +
-"THEN (NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord < 0) " +
-"AND NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord >= j.value->>1) " +
-"AND EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord = (j.value->>1) - 1)) " +
-"ELSE (SELECT count(*) = j.value->>1 AND min(sp.ord) = 0 AND max(sp.ord) = (j.value->>1) - 1 AND sum(typeof(sp.ord) = 'integer') = j.value->>1 " +
-"FROM station_profile sp WHERE sp.address=j.value->>0) END"
+"NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord < 0) " +
+"AND NOT EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord > (j.value->>1) - 1) " +
+"AND EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address=j.value->>0 AND sp.ord = (j.value->>1) - 1)"
 
 /// Compares the lowercase hexadecimal encoding of `bytes` against `hex` without allocating a temporary `String`.
 /// Equivalent to `base_codec::hex_encode(bytes) == hex` for all inputs (rejects mismatched/odd lengths, uppercase
@@ -124,20 +120,12 @@ fn items_made_slot_ord(r : sql::SqlRow, cnt : Int64) -> Option[Int] {
 
 /// Validates stations missing at least one `0..<cnt` slot in `profile_item` via one batched `ITEMS_MADE_VALIDATE_SQL`
 /// query, returning the set of valid station addresses.
-fn items_made_validate_missing(db : sql::Sql, missing : Array[(String, Int, Bool)]) -> sql::SqlResult[Map[String, Bool]] {
+fn items_made_validate_missing(db : sql::Sql, missing : Array[(String, Int)]) -> sql::SqlResult[Map[String, Bool]] {
   let valid : Map[String, Bool] = Map::new()
   if missing.length() == 0 { return sql::SqlResult::Ok(valid) }
-  let arr : Array[base_codec::Json] = Array::with_capacity(missing.length())
-  for entry in missing {
-    arr.push(base_codec::json_arr([
-      base_codec::json_str(entry.0),
-      base_codec::json_int(entry.1),
-      base_codec::json_int(if entry.2 { 1 } else { 0 }),
-    ]))
-  }
   match db.query_each(
     ITEMS_MADE_VALIDATE_SQL,
-    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr)))],
+    [sql::SqlParam::Text(slot_pairs_json(missing))],
     fn(r : sql::SqlRow) -> Bool {
       valid.set(r.col_text(0), true)
       true
