@@ -1564,7 +1564,9 @@ test "an account's page names the proxy setting only to who may change its stati
   for x in [("owner", true), ("admin", true), ("member", false), ("viewer", false)] {
     o.core.viewer_role = x.0
     let page = o.value(och_topic("profileDetail", [("scope", CH_WS), ("station", st), ("id", "p-1")]))
-    let said = present::cj_string(present::cj_at(present::cj_at(page, "profile"), "trouble"), "detail").unwrap_or("none")
+    let prof = present::cj_at(page, "profile")
+    opr_must(present::cj_at(prof, "trouble") is base_codec::Json::Null, x.0 + ": unavailable quota stays out of trouble")
+    let said = present::cj_string(present::cj_at(prof, "quota"), "detail").unwrap_or("none")
     let named = said.contains(i18n::tr(o.core.lang, "web-pages.stations.agentEnv"))
     opr_must(named == x.1 && (named || said == "station's words"), x.0 + ": " + said)
   }

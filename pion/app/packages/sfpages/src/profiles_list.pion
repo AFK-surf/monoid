@@ -839,14 +839,20 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
     // followed by plain muted `Monoid 下发` origin on the same line when pooled (no glowing pill box).
     row.show(at_once=true, fn() { row_status_text() != "" || pooled }, fn(meta) {
       sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
-      meta.show(at_once=true, fn() { row_status_text() != "" }, fn(st) {
-        st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-        sf::words_node(st, row_status_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-      }, loc="src/sfpages/profiles_list.pion@stillfail")
       if pooled {
+        meta.show(at_once=true, fn() { row_status_text() != "" }, fn(st) {
+          st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          sf::words_node(st, row_status_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        }, loc="src/sfpages/profiles_list.pion@stillfail")
         meta.box(fn(src) {
           src.shrink(.Is(0.0), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
           sf::words_node(src, profile_pool_label, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        }, loc="src/sfpages/profiles_list.pion@stillfail")
+        |> ignore
+      } else {
+        meta.box(fn(st) {
+          st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          sf::words_node(st, row_status_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/profiles_list.pion@stillfail")
         |> ignore
       }
