@@ -469,7 +469,7 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 360;
+const R30_JSON_EXTRACT_TOTAL = 346;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
@@ -481,7 +481,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/chat_named.pion": 23,
   "packages/store/src/chat_opened_delta.pion": 2,
   "packages/store/src/chat_opened_layout.pion": 3,
-  "packages/store/src/chat_opened_pack.pion": 8,
+  "packages/store/src/chat_opened_pack.pion": 5,
   "packages/store/src/chat_reads_many.pion": 7,
   "packages/store/src/chat_summary_plain.pion": 1,
   "packages/store/src/chat_tag.pion": 13,
@@ -492,7 +492,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/connect_active.pion": 2,
   "packages/store/src/connect_sessions.pion": 6,
   "packages/store/src/detail_jobs.pion": 1,
-  "packages/store/src/elsewhere_reads.pion": 5,
+  "packages/store/src/elsewhere_reads.pion": 1,
   "packages/store/src/entry_media.pion": 1,
   "packages/store/src/entry_person.pion": 5,
   "packages/store/src/history_reads.pion": 1,
@@ -518,7 +518,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/slack_said.pion": 3,
   "packages/store/src/station_page_docs.pion": 2,
   "packages/store/src/station_parts.pion": 1,
-  "packages/store/src/station_parts_slim.pion": 13,
+  "packages/store/src/station_parts_slim.pion": 6,
   "packages/store/src/station_usage_store.pion": 2,
   "packages/store/src/thread_writes.pion": 3,
   "packages/store/src/ws_records.pion": 13,
@@ -545,7 +545,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/views/src/marks_cold.pion": 2,
   "packages/views/src/marks_kept.pion": 4,
 };
-const R30_JSON_TYPE_TOTAL = 222;
+const R30_JSON_TYPE_TOTAL = 197;
 const R30_JSON_TYPE_MOST = {
   "packages/core_runtime/src/former_records.pion": 1,
   "packages/store/src/cache_usage.pion": 1,
@@ -556,7 +556,7 @@ const R30_JSON_TYPE_MOST = {
   "packages/store/src/connect_active.pion": 2,
   "packages/store/src/connect_sessions.pion": 3,
   "packages/store/src/detail_jobs.pion": 2,
-  "packages/store/src/elsewhere_reads.pion": 5,
+  "packages/store/src/elsewhere_reads.pion": 1,
   "packages/store/src/entry_media.pion": 6,
   "packages/store/src/history_reads.pion": 1,
   "packages/store/src/kept_rows.pion": 3,
@@ -573,8 +573,8 @@ const R30_JSON_TYPE_MOST = {
   "packages/store/src/slack_said.pion": 2,
   "packages/store/src/station_model_row.pion": 6,
   "packages/store/src/station_page_docs.pion": 13,
-  "packages/store/src/station_parts.pion": 59,
-  "packages/store/src/station_parts_slim.pion": 5,
+  "packages/store/src/station_parts.pion": 39,
+  "packages/store/src/station_parts_slim.pion": 4,
   "packages/sync/src/borrow_preload.pion": 1,
   "packages/sync/src/cc_read_coverage.pion": 4,
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 2,
