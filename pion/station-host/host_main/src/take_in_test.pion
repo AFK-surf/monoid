@@ -97,3 +97,44 @@ test "take in: done where it comes up before the station serves, in the order gi
   ti_must(all == "now passwords {\"boxes\":[]}; now vault {}; now finish false; passwords {\"boxes\":[]}; vault {}; finish false", all)
   jobs.wait_done(1000L, fn() -> Bool { panic("nothing is left") })
 }
+
+test "take in: started before attach_vault handles buffered carried asynchronously and idempotent end exits cleanly" (w : World) {
+  let control = vhl_launcher()
+  let early_line = "{\"op\":\"carried\",\"carried\":{\"passwords\":{\"boxes\":[]},\"vault\":{\"unsaved\":[]}}}"
+  ti_must(control.handle_control_line(early_line, fn(_) { Ok(()) }, fn() {}, fn() { None }, fn(_) {}) is Ok(true), "buffered carried accepted")
+
+  let jobs = control.take_in
+  let did : Mutex[Array[String]] = Mutex::new([])
+  let entered : Channel[Unit] = Channel::new(1)
+  let release : Channel[Unit] = Channel::new(1)
+  jobs.begin()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      jobs.run(fn(job : TakeInJob) -> Unit {
+        let _ = entered.try_send(())
+        let _ = release.recv()
+        did.with_lock(fn(xs) { xs.push(ti_name(job)) })
+      })
+    })
+    // Caller simulates attach_passwords + attach_vault while worker is blocked on the first job.
+    control.carried.update(fn(text) {
+      let cur = carried_value(text)
+      jobs.passwords(cur, fn(_) { panic("must not run passwords inline after begin") })
+      json::stringify(strip_passwords_field(cur))
+    })
+    control.attach_vault_hooks(jobs.vault_hooks(
+      control.handed_over,
+      fn() -> Option[base_codec::Json] { None },
+      fn(_) { panic("must not run vault inline after begin") },
+      fn(_) { panic("must not run finish inline after begin") },
+    ))
+    let _ = entered.recv()
+    ti_must(did.with_lock(fn(xs) { xs.length() }) == 0, "attach returned before worker finished")
+    // Calling end() twice simulates both normal exit and unconditional owners cleanup (idempotent).
+    jobs.end()
+    jobs.end()
+    release.close()
+  })
+  let order = did.with_lock(fn(xs) { xs.join("; ") })
+  ti_must(order == "passwords {\"boxes\":[]}; vault {\"unsaved\":[]}; finish true", order)
+}

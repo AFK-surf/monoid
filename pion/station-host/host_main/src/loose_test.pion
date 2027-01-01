@@ -111,3 +111,54 @@ test "loose parts: a part being joined may still start one, which is waited for 
   })
   debug_assert(left.load() == 0 && ran.load() == 1, "it ran and was joined")
 }
+
+test "loose parts: told_at_us anchors grace window to stop_at[0] and falls back to now when <= 0" (w : World) {
+  let t1 = LooseTold::new()
+  let now_us = clock_monotonic_us()
+  let earlier_us = now_us - 600000L
+  t1.told_at_us(earlier_us)
+  debug_assert(t1.told_at() == earlier_us, "keeps stop_at[0] when > 0")
+  debug_assert(loose_left_ms(t1.told_at(), now_us, 1000L) == 400L, "does not grant fresh 1000ms window")
+  t1.told_at_us(now_us)
+  debug_assert(t1.told_at() == earlier_us, "first timestamp stands")
+
+  let t_expired = LooseTold::new()
+  t_expired.told_at_us(now_us - 1500000L)
+  debug_assert(loose_left_ms(t_expired.told_at(), now_us, 1000L) == 0L, "already elapsed stop_at[0] leaves 0ms")
+
+  let t_zero = LooseTold::new()
+  let before = clock_monotonic_us()
+  t_zero.told_at_us(0L)
+  let after = clock_monotonic_us()
+  debug_assert(t_zero.told_at() >= before && t_zero.told_at() <= after, "0 falls back to now")
+
+  let t_neg = LooseTold::new()
+  let before2 = clock_monotonic_us()
+  t_neg.told_at_us(-10L)
+  let after2 = clock_monotonic_us()
+  debug_assert(t_neg.told_at() >= before2 && t_neg.told_at() <= after2, "negative falls back to now")
+
+  let tracker = host_mesh::ShutdownTracker::new(prefix="loose")
+  let hang : Channel[Unit] = Channel::new(1)
+  let ms : Mutex[Int64] = Mutex::new(-1L)
+  let overdue : Channel[(ImmArray[String], Int64)] = Channel::new(1)
+  scope(w, fn(obs : Scope) -> Unit {
+    spawn(obs, fn() -> Unit {
+      if overdue.recv() is Some((_, elapsed)) {
+        let _ = ms.lock()
+        ms.set(elapsed)
+        ms.unlock()
+        hang.close()
+      }
+    })
+    with_loose_watch(w, tracker, fn(loose : Scope, loose_told : LooseTold) -> Unit {
+      let up : Channel[Unit] = Channel::new(1)
+      spawn(loose, fn() -> Unit { tracker.enter("hangs"); up.close(); let _ = hang.recv(); tracker.leave("hangs") })
+      let _ = up.recv()
+      loose_told.told_at_us(clock_monotonic_us() - 1500000L)
+    }, overdue, most_ms=1000L)
+  })
+  let got_ms = ms.lock()
+  ms.unlock()
+  debug_assert(got_ms >= 1500L, "anchored elapsed reflects stop_at[0]: " + got_ms.to_string())
+}
