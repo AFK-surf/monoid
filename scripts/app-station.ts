@@ -12,6 +12,8 @@
 // an error). Anything else that keeps it from being had or trusted fails the build, never an app shipped without it
 // unsaid.
 // STILLFAIL_RELEASES: where releases are fetched from (default https://app.still.fail/releases).
+// Fetch uses per-phase idle timeouts (headers and body chunks) plus a per-attempt cap and exponential backoff so a
+// stalled connection fails and retries within the CI wait budget without cutting healthy slow transfers.
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -436,23 +438,130 @@ export function repackStationZip(zip: Uint8Array, platform: string): Buffer {
   return out;
 }
 
-async function getOptional(url: string): Promise<Buffer | null> {
+function positiveEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function nonNegativeEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+const MAX_ATTEMPTS = 3;
+const HEADER_TIMEOUT_MS = positiveEnv("STILLFAIL_APP_STATION_HEADER_TIMEOUT_MS", 15_000);
+const STALL_TIMEOUT_MS = positiveEnv("STILLFAIL_APP_STATION_STALL_TIMEOUT_MS", 15_000);
+const ATTEMPT_TIMEOUT_MS = positiveEnv("STILLFAIL_APP_STATION_ATTEMPT_TIMEOUT_MS", 90_000);
+const RETRY_BASE_MS = nonNegativeEnv("STILLFAIL_APP_STATION_RETRY_MS", 1_000);
+
+function logStage(msg: string): void {
+  process.stderr.write(`${new Date().toISOString()} app-station: ${msg}\n`);
+}
+
+function formatError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  const inner = e instanceof Error && e.cause !== undefined ? `: ${e.cause instanceof Error ? e.cause.message : String(e.cause)}` : "";
+  return `${msg}${inner}`.replace(/\s+/g, " ").trim();
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms)); // timer: retry backoff after a transient fetch failure
+
+async function getOptional(label: string, url: string): Promise<Buffer | null> {
   let why = "";
-  for (let tries = 0; tries < 3; tries++) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const started = performance.now();
+    const elapsedMs = () => Math.round(performance.now() - started);
+    const controller = new AbortController();
+    let phase: "headers" | "body" = "headers";
+    let headerMs: number | null = null;
+    let received = 0;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const armIdle = (nextPhase: "headers" | "body", ms: number) => {
+      phase = nextPhase;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => { // timer: per-phase idle timeout for response headers or body chunks
+        controller.abort(new Error(`${nextPhase} idle timeout after ${ms}ms`));
+      }, ms);
+    };
+    const totalTimer = setTimeout(() => { // timer: per-attempt total timeout cap
+      controller.abort(new Error(`attempt timeout after ${ATTEMPT_TIMEOUT_MS}ms (phase=${phase})`));
+    }, ATTEMPT_TIMEOUT_MS);
+    let retryDelay: number | null = null;
+    let fatal = false;
+    logStage(`fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} start url=${url}`);
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(90_000) });
-      if (r.ok) return Buffer.from(await r.arrayBuffer());
-      if (r.status === 404) return null;
-      why = `${r.status}`;
+      armIdle("headers", HEADER_TIMEOUT_MS);
+      const r = await fetch(url, { signal: controller.signal });
+      headerMs = elapsedMs();
+      if (r.status === 404) {
+        await r.body?.cancel().catch(() => {});
+        logStage(`fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=404 headers=${headerMs}ms total=${elapsedMs()}ms`);
+        return null;
+      }
+      if (!r.ok) {
+        await r.body?.cancel().catch(() => {});
+        why = `${r.status}`;
+        const retryable = isRetryableStatus(r.status) && attempt < MAX_ATTEMPTS;
+        retryDelay = retryable ? RETRY_BASE_MS * 2 ** (attempt - 1) : null;
+        logStage(
+          `fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=${r.status} headers=${headerMs}ms total=${elapsedMs()}ms` +
+            (retryDelay !== null ? ` retry_in=${retryDelay}ms` : ""),
+        );
+        if (!retryable) {
+          fatal = true;
+          throw new Error(`${url}: ${why}`);
+        }
+      } else {
+        const chunks: Uint8Array[] = [];
+        if (r.body) {
+          armIdle("body", STALL_TIMEOUT_MS);
+          reader = r.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value.byteLength > 0) {
+              chunks.push(value);
+              received += value.byteLength;
+              armIdle("body", STALL_TIMEOUT_MS);
+            }
+          }
+        }
+        const bytes = Buffer.concat(chunks);
+        logStage(`fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=${r.status} bytes=${bytes.length} headers=${headerMs}ms total=${elapsedMs()}ms`);
+        return bytes;
+      }
     } catch (e) {
-      why = String(e);
+      if (fatal) throw e;
+      const cause = controller.signal.aborted ? controller.signal.reason : e;
+      if (reader) reader.cancel().catch(() => {});
+      why = formatError(cause);
+      const retryable = attempt < MAX_ATTEMPTS;
+      retryDelay = retryable ? RETRY_BASE_MS * 2 ** (attempt - 1) : null;
+      logStage(
+        `fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} phase=${phase} bytes=${received} headers=${headerMs === null ? "-" : `${headerMs}ms`} total=${elapsedMs()}ms error=${why}` +
+          (retryDelay !== null ? ` retry_in=${retryDelay}ms` : ""),
+      );
+      if (!retryable) throw new Error(`${url}: ${why}`);
+    } finally {
+      clearTimeout(idleTimer);
+      clearTimeout(totalTimer);
     }
+    if (retryDelay !== null && retryDelay > 0) await pause(retryDelay);
   }
   throw new Error(`${url}: ${why}`);
 }
 
-async function get(url: string): Promise<Buffer> {
-  const body = await getOptional(url);
+async function get(label: string, url: string): Promise<Buffer> {
+  const body = await getOptional(label, url);
   if (body === null) throw new Error(`${url}: 404`);
   return body;
 }
@@ -469,9 +578,10 @@ async function published(platform: string, channel: string, base: string): Promi
   const mismatch = () => new Error(`the ${channel} release's ${platform} is not the one its signed words name (one put since: run again)`);
   const digestOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   const readFeed = async () => {
-    const release = verifyFeed(JSON.parse((await get(feedUrl)).toString("utf8")));
+    const release = verifyFeed(JSON.parse((await get(`${channel}-feed`, feedUrl)).toString("utf8")));
     const said = release.builds[platform];
     if (!said) throw new Error(`the ${channel} release ${release.version} has no ${platform}`);
+    logStage(`feed ${channel} version=${release.version} build=${release.build} sha256=${said.sha256.toLowerCase().slice(0, 12)}`);
     return { release, said };
   };
   const archiveUrlFor = (build: number, sha: string) =>
@@ -483,25 +593,38 @@ async function published(platform: string, channel: string, base: string): Promi
   let file: Buffer;
   for (let reRead = 0; ; reRead++) {
     const archiveUrl = archiveUrlFor(release.build, said.sha256);
-    const archived = archiveUrl ? await getOptional(archiveUrl) : null;
+    if (!archiveUrl) logStage(`archive skipped (invalid build or sha256), using mutable`);
+    const archived = archiveUrl ? await getOptional(`${channel}-archive`, archiveUrl) : null;
     if (archived !== null) {
       // Immutable archive returned 200: fail closed on mismatch and never fall back to the mutable alias.
-      if (digestOf(archived) !== said.sha256.toLowerCase()) throw mismatch();
+      const gotDigest = digestOf(archived);
+      const wantDigest = said.sha256.toLowerCase();
+      if (gotDigest !== wantDigest) {
+        logStage(`archive digest mismatch expected=${wantDigest.slice(0, 12)} actual=${gotDigest.slice(0, 12)} (failing closed)`);
+        throw mismatch();
+      }
       file = archived;
       break;
     }
-    const mutable = await get(mutableUrl);
+    if (archiveUrl) logStage(`archive miss (404), falling back to mutable`);
+    const mutable = await get(`${channel}-mutable`, mutableUrl);
     const digest = digestOf(mutable);
-    if (digest === said.sha256.toLowerCase()) {
+    const wantDigest = said.sha256.toLowerCase();
+    if (digest === wantDigest) {
       file = mutable;
       break;
     }
-    if (reRead >= 1) throw mismatch();
+    if (reRead >= 1) {
+      logStage(`mutable digest mismatch expected=${wantDigest.slice(0, 12)} actual=${digest.slice(0, 12)} (failing closed)`);
+      throw mismatch();
+    }
+    logStage(`mutable digest mismatch expected=${wantDigest.slice(0, 12)} actual=${digest.slice(0, 12)}, re-reading feed`);
     const next = await readFeed();
     if (next.release.build < release.build || (next.release.build === release.build && next.said.sha256 === said.sha256)) {
       throw mismatch();
     }
     if (digest === next.said.sha256.toLowerCase()) {
+      logStage(`feed advanced build=${next.release.build} matched mutable digest`);
       release = next.release;
       said = next.said;
       file = mutable;
@@ -511,7 +634,9 @@ async function published(platform: string, channel: string, base: string): Promi
     said = next.said;
   }
   const tar = win ? null : gunzipSync(file, { maxOutputLength: 1 << 30 });
-  return (tar ? tarHas(tar, DOOR) : zipHas(file, DOOR)) ? { build: release.build, version: release.version, file, tar } : null;
+  const hasDoor = tar ? tarHas(tar, DOOR) : zipHas(file, DOOR);
+  if (!hasDoor) logStage(`published ${channel} build=${release.build} has no ${DOOR}`);
+  return hasDoor ? { build: release.build, version: release.version, file, tar } : null;
 }
 
 export async function carry(dir: string, platform: string, channel: string, base: string): Promise<string> {
@@ -519,16 +644,20 @@ export async function carry(dir: string, platform: string, channel: string, base
   // no app ever goes back to a station older than one it ran, station_own.h)
   const had = (await published(platform, channel, base)) ?? (channel === "stable" ? await published(platform, "beta", base) : null);
   if (!had) return NONE;
+  const repackStart = performance.now();
   let name: string;
   let bytes: Buffer;
   if (platform.startsWith("win32-")) {
     name = "station.zip";
+    logStage(`repack ${name} start build=${had.build} input=${had.file.length}B`);
     bytes = repackStationZip(had.file, platform);
   } else {
     if (!had.tar) throw new Error(`missing unpacked tar for ${platform}`);
     name = "station.tar";
+    logStage(`repack ${name} start build=${had.build} input=${had.tar.length}B`);
     bytes = repackStationTar(had.tar, platform);
   }
+  logStage(`repack ${name} done output=${bytes.length}B elapsed=${Math.round(performance.now() - repackStart)}ms`);
   mkdirSync(dir, { recursive: true });
   for (const old of ["station.tar", "station.tar.xz", "station.tar.gz", "station.zip", "station.build"]) rmSync(join(dir, old), { force: true });
   writeFileSync(join(dir, name), bytes);
@@ -543,7 +672,9 @@ if (import.meta.main) {
     process.exit(2);
   }
   try {
-    const said = await carry(dir, platform, channel, process.env.STILLFAIL_RELEASES || "https://app.still.fail/releases");
+    const base = process.env.STILLFAIL_RELEASES || "https://app.still.fail/releases";
+    logStage(`start platform=${platform} channel=${channel} base=${base}`);
+    const said = await carry(dir, platform, channel, base);
     // (a stable release never goes out without one: stable.yml)
     if (said === NONE && process.env.STILLFAIL_STATION_REQUIRED === "1") throw new Error(said);
     console.log(`${said === NONE ? "::warning::" : ""}app-station: ${said}`);

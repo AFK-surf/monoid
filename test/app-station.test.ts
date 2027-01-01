@@ -740,3 +740,273 @@ test("pure-Pion uncompressed containers shrink bsdiff deltas dramatically on Win
   assert.ok(linuxDeltaAfter.length < linuxDeltaBefore.length * 0.1, `expected linux delta shrink: ${linuxDeltaBefore.length} -> ${linuxDeltaAfter.length}`);
   assert.ok(macDeltaAfter.length < macDeltaBefore.length * 0.1, `expected mac delta shrink: ${macDeltaBefore.length} -> ${macDeltaAfter.length}`);
 });
+
+function buildSignedWinArm64Release(build: number): { feed: Buffer; zip: Buffer; zipSha: string } {
+  const at = join(dir, `retry-r${build}`);
+  rmSync(at, { recursive: true, force: true });
+  mkdirSync(at, { recursive: true });
+  const zip = makeZip([
+    { name: "stillfail/APP_DOOR", data: Buffer.from("1\n"), method: 8 },
+    { name: "stillfail/mesh/target/release/stillfail-station.exe", data: Buffer.from(`launcher-${build}\n`), method: 8, mode: 0o100755 },
+    { name: "stillfail/station/stillfail-station-pion.exe", data: Buffer.from("pion-arm64-".repeat(200)), method: 8, mode: 0o100755 },
+  ]);
+  const zipPath = join(at, "s.zip");
+  writeFileSync(zipPath, zip);
+  const zipSha = createHash("sha256").update(zip).digest("hex");
+  const feedPath = join(at, "station.json");
+  execFileSync(process.execPath, ["scripts/release-sign.ts", "station", feedPath, "--build", String(build), "--commit", "b".repeat(40), `win32-arm64=${zipPath}`], {
+    cwd: root,
+    env: { ...process.env, CI: "", RELEASE_SIGNING_KEY: readFileSync(join(dir, "key.pem"), "utf8"), STILLFAIL_RELEASE_KEYS: keys },
+    stdio: "pipe",
+  });
+  return { feed: readFileSync(feedPath), zip, zipSha };
+}
+
+function runAppStation(
+  out: string,
+  args: string[],
+  envBase: string,
+  extraEnv: Record<string, string> = {},
+  timeoutMs = 5_000,
+): Promise<{ code: number | null; signal: string | null; stdout: string; stderr: string; elapsedMs: number }> {
+  const started = performance.now();
+  return new Promise((done) => {
+    execFile(
+      process.execPath,
+      ["scripts/app-station.ts", out, ...args],
+      {
+        cwd: root,
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+        env: {
+          ...process.env,
+          STILLFAIL_RELEASES: envBase,
+          STILLFAIL_RELEASE_KEYS: keys,
+          STILLFAIL_APP_STATION_HEADER_TIMEOUT_MS: "150",
+          STILLFAIL_APP_STATION_STALL_TIMEOUT_MS: "150",
+          STILLFAIL_APP_STATION_ATTEMPT_TIMEOUT_MS: "1500",
+          STILLFAIL_APP_STATION_RETRY_MS: "10",
+          ...extraEnv,
+        },
+      },
+      (err, stdout, stderr) => {
+        const e = err as (NodeJS.ErrnoException & { signal?: string; killed?: boolean }) | null;
+        done({
+          code: e ? (typeof e.code === "number" ? e.code : null) : 0,
+          signal: e?.signal ?? null,
+          stdout,
+          stderr,
+          elapsedMs: Math.round(performance.now() - started),
+        });
+      },
+    );
+  });
+}
+
+async function startTempServer(
+  t: { after: (fn: () => void) => void },
+  handler: (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => void,
+): Promise<string> {
+  const srv = createServer(handler);
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    srv.closeAllConnections?.();
+    srv.close();
+  });
+  return `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+}
+
+test("retries after hung response headers and logs attempt, phase, and timing", async (t) => {
+  const rel = buildSignedWinArm64Release(501);
+  const archivePath = `/station/archive/beta/501-${rel.zipSha}-win32-arm64.zip`;
+  let archiveHits = 0;
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archiveHits++;
+      if (archiveHits === 1) {
+        req.on("close", () => res.destroy());
+        return; // hang before sending response headers
+      }
+      res.writeHead(200, { "content-type": "application/zip" }).end(rel.zip);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "retry-headers");
+  const got = await runAppStation(out, ["win32-arm64", "beta"], srvBase);
+  assert.equal(got.code, 0, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(archiveHits, 2);
+  assert.equal(readFileSync(join(out, "station.build"), "utf8"), "501\n");
+  assert.deepEqual(readFileSync(join(out, "station.zip")), repackStationZip(rel.zip, "win32-arm64"));
+  assert.match(got.stderr, /start platform=win32-arm64 channel=beta/);
+  assert.match(got.stderr, /fetch beta-archive attempt=1\/3 phase=headers bytes=0 .*error=headers idle timeout.*retry_in=10ms/);
+  assert.match(got.stderr, /fetch beta-archive attempt=2\/3 status=200 bytes=\d+ headers=\d+ms total=\d+ms/);
+  assert.match(got.stderr, /repack station\.zip done output=\d+B elapsed=\d+ms/);
+});
+
+test("retries after mid-body stall and logs partial bytes received", async (t) => {
+  const rel = buildSignedWinArm64Release(502);
+  const archivePath = `/station/archive/beta/502-${rel.zipSha}-win32-arm64.zip`;
+  let archiveHits = 0;
+  const half = Math.max(1, Math.floor(rel.zip.length / 2));
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archiveHits++;
+      if (archiveHits === 1) {
+        req.on("close", () => res.destroy());
+        res.writeHead(200, { "content-type": "application/zip", "content-length": String(rel.zip.length) });
+        res.write(rel.zip.subarray(0, half));
+        return; // stall mid-body
+      }
+      res.writeHead(200, { "content-type": "application/zip" }).end(rel.zip);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "retry-body-stall");
+  const got = await runAppStation(out, ["win32-arm64", "beta"], srvBase);
+  assert.equal(got.code, 0, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(archiveHits, 2);
+  assert.equal(readFileSync(join(out, "station.build"), "utf8"), "502\n");
+  assert.match(got.stderr, new RegExp(`fetch beta-archive attempt=1/3 phase=body bytes=${half} .*error=body idle timeout.*retry_in=10ms`));
+  assert.match(got.stderr, /fetch beta-archive attempt=2\/3 status=200 bytes=\d+ headers=\d+ms total=\d+ms/);
+});
+
+test("retries transient 503 with exponential backoff and succeeds on second attempt", async (t) => {
+  const rel = buildSignedWinArm64Release(503);
+  const archivePath = `/station/archive/beta/503-${rel.zipSha}-win32-arm64.zip`;
+  let feedHits = 0;
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      feedHits++;
+      if (feedHits === 1) {
+        res.writeHead(503).end("unavailable");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      res.writeHead(200, { "content-type": "application/zip" }).end(rel.zip);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "retry-503");
+  const got = await runAppStation(out, ["win32-arm64", "beta"], srvBase);
+  assert.equal(got.code, 0, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(feedHits, 2);
+  assert.match(got.stderr, /fetch beta-feed attempt=1\/3 status=503 .*retry_in=10ms/);
+  assert.match(got.stderr, /fetch beta-feed attempt=2\/3 status=200 bytes=\d+/);
+});
+
+test("404 on archive falls back directly to mutable without retrying and logs fallback", async (t) => {
+  const rel = buildSignedWinArm64Release(504);
+  const archivePath = `/station/archive/beta/504-${rel.zipSha}-win32-arm64.zip`;
+  let archiveHits = 0;
+  let mutableHits = 0;
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archiveHits++;
+      res.writeHead(404).end("missing");
+      return;
+    }
+    if (req.url === "/beta/stillfail-station-win32-arm64.zip") {
+      mutableHits++;
+      res.writeHead(200, { "content-type": "application/zip" }).end(rel.zip);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "archive-404-mutable");
+  const got = await runAppStation(out, ["win32-arm64", "beta"], srvBase);
+  assert.equal(got.code, 0, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(archiveHits, 1);
+  assert.equal(mutableHits, 1);
+  assert.match(got.stderr, /fetch beta-archive attempt=1\/3 status=404/);
+  assert.match(got.stderr, /archive miss \(404\), falling back to mutable/);
+  assert.match(got.stderr, /fetch beta-mutable attempt=1\/3 status=200/);
+});
+
+test("fails closed on non-retryable 403 and on archive SHA256 mismatch without falling back to mutable", async (t) => {
+  const rel = buildSignedWinArm64Release(505);
+  const archivePath = `/station/archive/beta/505-${rel.zipSha}-win32-arm64.zip`;
+  let mode: "403" | "tampered" = "403";
+  let archiveHits = 0;
+  let mutableHits = 0;
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archiveHits++;
+      if (mode === "403") res.writeHead(403).end("forbidden");
+      else res.writeHead(200, { "content-type": "application/zip" }).end(Buffer.from("corrupt"));
+      return;
+    }
+    if (req.url === "/beta/stillfail-station-win32-arm64.zip") {
+      mutableHits++;
+      res.writeHead(200, { "content-type": "application/zip" }).end(rel.zip);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const out403 = join(dir, "fail-403");
+  const r403 = await runAppStation(out403, ["win32-arm64", "beta"], srvBase);
+  assert.equal(r403.code, 1, `stdout=${r403.stdout}\nstderr=${r403.stderr}`);
+  assert.equal(archiveHits, 1, "403 must not retry");
+  assert.equal(mutableHits, 0, "403 on archive must not fall back to mutable");
+  assert.equal(existsSync(out403), false);
+  assert.match(r403.stderr, /fetch beta-archive attempt=1\/3 status=403/);
+
+  mode = "tampered";
+  archiveHits = 0;
+  const outSha = join(dir, "fail-sha");
+  const rSha = await runAppStation(outSha, ["win32-arm64", "beta"], srvBase);
+  assert.equal(rSha.code, 1, `stdout=${rSha.stdout}\nstderr=${rSha.stderr}`);
+  assert.equal(archiveHits, 1);
+  assert.equal(mutableHits, 0);
+  assert.equal(existsSync(outSha), false);
+  assert.match(rSha.stderr, /archive digest mismatch/);
+  assert.match(rSha.stderr, /signed words/);
+});
+
+test("logs all 3 attempts when every retry hangs before headers and exits 1 quickly", async (t) => {
+  const rel = buildSignedWinArm64Release(506);
+  const archivePath = `/station/archive/beta/506-${rel.zipSha}-win32-arm64.zip`;
+  let archiveHits = 0;
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archiveHits++;
+      req.on("close", () => res.destroy());
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "retry-exhausted");
+  const got = await runAppStation(out, ["win32-arm64", "beta"], srvBase);
+  assert.equal(got.code, 1, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(archiveHits, 3);
+  assert.equal(existsSync(out), false);
+  assert.match(got.stderr, /attempt=1\/3 phase=headers .*retry_in=10ms/);
+  assert.match(got.stderr, /attempt=2\/3 phase=headers .*retry_in=20ms/);
+  assert.match(got.stderr, /attempt=3\/3 phase=headers/);
+});
