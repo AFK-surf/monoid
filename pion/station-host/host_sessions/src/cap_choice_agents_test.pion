@@ -225,7 +225,10 @@ test "cap choice: two agents wait, and one is refused, in a store that had no ro
   // (the station it goes to)
   let (store, owner) = cap_two_waiting(w)
   cap_two_refused(w, store.db, owner, "other", 120L)
-  let there = cap_two_moved(store.db, owner.data, first=without)
+  debug_assert(store.db.exec("UPDATE turns SET progress_seq=7 WHERE detail='other: session_cap'").is_ok(), "heard of")
+  let there = cap_two_moved(store.db, owner.data, first=without + "; ALTER TABLE turns DROP COLUMN progress_seq")
+  // (the rest it had no room for goes along, of the first one brought too)
+  debug_assert(int_column(ma_row(there.db, "SELECT COUNT(*) AS c FROM turns WHERE detail='other: session_cap' AND progress_seq=7"), "c") == 2L, "what goes with them")
   for c in [("chat", "{\"offers\":0}"), ("other", "{\"offers\":0,\"refused\":0}")] { debug_assert(cap_two_says(there.db, c.0) == c.1, c.0 + " says " + cap_two_says(there.db, c.0)) }
   debug_assert(cap_two_go_on(w, there.db, cap_two_restarted(w, there.db, owner)) == "waits cc3", "kept there")
   there.close()

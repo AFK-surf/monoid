@@ -1749,6 +1749,9 @@ fn import_other_row(
     return Ok(0)
   }
   if table == "turns" {
+    let said = pause_words(row_str(r, "posted", ""))
+    // (also into a store that had no room yet for what a turn says)
+    if said is Some(_) { ensure_turn_seq_columns(db)? }
     let mut cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
     if !cols.contains("held_stamped") && (match r.get("held_stamped") { Some(v) => !(v is Null); None => false }) {
       match db.exec("ALTER TABLE turns ADD COLUMN held_stamped INTEGER") {
@@ -1759,9 +1762,8 @@ fn import_other_row(
       cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
     }
     let copy = copy_known_columns(cols, r)
-    match pause_words(row_str(r, "posted", "")) {
-      // (also into a store that had no room yet for what a turn says)
-      Some(words) => { ensure_turn_seq_columns(db)?; copy.set("posted", base_codec::json_str(words)) }
+    match said {
+      Some(words) => copy.set("posted", base_codec::json_str(words))
       None => { let _ = copy.remove("posted") }
     }
     if let Some(rt) = row_i64_opt(r, "thread") {

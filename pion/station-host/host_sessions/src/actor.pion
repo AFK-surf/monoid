@@ -640,7 +640,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           _ => ()
         }
-        if let Err(e) = stopped_back_read(db, owner) { not_looked("the turns taken back not read: " + e.message) }
       })
       let turns_open = turns_left(db)
       let org_artifacts_retry = OrgArtifactsRetry::new()
