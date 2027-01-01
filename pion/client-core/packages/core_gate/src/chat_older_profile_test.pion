@@ -1120,6 +1120,16 @@ test "regression: cross-page decision/approval order/ask_clear, tail-trim delete
     ("thread", base_codec::json_int(1011)), ("session", base_codec::json_str("r1-chat")),
     ("title", base_codec::json_str("Reg1")), ("lastActiveAt", base_codec::json_int64(base_ts + 200_000L)),
     ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ("card", base_codec::json_obj([
+      ("seq", base_codec::json_int(90)),
+      ("card", base_codec::json_obj([
+        ("type", base_codec::json_str("options")),
+        ("options", base_codec::json_arr([
+          base_codec::json_obj([("label", base_codec::json_str("Allow"))]),
+          base_codec::json_obj([("label", base_codec::json_str("Deny"))]),
+        ])),
+      ])),
+    ])),
   ])]))]))
   let e1 : Array[(Int, String)] = []
   for n in 1..=151 {
@@ -1139,31 +1149,45 @@ test "regression: cross-page decision/approval order/ask_clear, tail-trim delete
         ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1011)), ("kind", base_codec::json_str("message")),
         ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")),
         ("text", base_codec::json_str("Alpha")), ("at", base_codec::json_int64(ts)),
-        ("answer", base_codec::json_obj([("seq", base_codec::json_int(50)), ("chosen", base_codec::json_str("Alpha"))])),
+        ("quotes", base_codec::json_arr([base_codec::json_obj([("ts", base_codec::json_str("50"))])])),
       ])
     } else if n == 90 || n == 91 {
+      let vault_fields : Array[(String, base_codec::Json)] = [
+        ("request", base_codec::json_str("r-" + n.to_string())),
+        ("name", base_codec::json_str("gh-" + n.to_string())),
+        ("reason", base_codec::json_str("deploy")),
+        ("mode", base_codec::json_str("proxy")),
+        ("hosts", base_codec::json_arr([base_codec::json_str("api.example.com")])),
+      ]
+      if n == 91 {
+        vault_fields.push(("outcome", base_codec::json_obj([("status", base_codec::json_str("granted"))])))
+      } else {
+        vault_fields.push(("mine", base_codec::json_bool(true)))
+      }
       base_codec::json_obj([
         ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1011)), ("kind", base_codec::json_str("message")),
         ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("ag-1")),
         ("text", base_codec::json_str("approve " + n.to_string())), ("at", base_codec::json_int64(ts)),
-        ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("mcpServer", base_codec::json_obj([("name", base_codec::json_str("srv-" + n.to_string()))])), ("options", base_codec::json_arr([
-          base_codec::json_obj([("id", base_codec::json_str("confirm")), ("label", base_codec::json_str("Yes")), ("action", base_codec::json_str("close")), ("recommended", base_codec::json_bool(true))]),
-          base_codec::json_obj([("id", base_codec::json_str("decline")), ("label", base_codec::json_str("No")), ("action", base_codec::json_str("close"))]),
-        ]))])),
+        ("card", base_codec::json_obj([
+          ("type", base_codec::json_str("options")),
+          ("options", base_codec::json_arr([
+            base_codec::json_obj([("label", base_codec::json_str("Allow"))]),
+            base_codec::json_obj([("label", base_codec::json_str("Deny"))]),
+          ])),
+          ("vault", base_codec::json_obj(vault_fields)),
+        ])),
       ])
     } else {
       base_codec::json_obj([
         ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1011)), ("kind", base_codec::json_str("message")),
-        ("authorKind", base_codec::json_str(if n % 2 == 1 { "person" } else { "agent" })),
-        ("author", base_codec::json_str(if n % 2 == 1 { "lin@example.com" } else { "ag-1" })),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("ag-1")),
         ("text", base_codec::json_str("m " + n.to_string())), ("at", base_codec::json_int64(ts)),
       ])
     }
     e1.push((n, base_codec::json_stringify(j)))
   }
   let _ = store::log_put(c1.db, "entry", primary, 1011, e1)
-  let _ = c1.db.exec(store::sql_entry_edit_index())
-  c1.db.indexes_later.remove("entry_edit")
   let _ = rt_flush_all(c1.db)
   let _ = rt_wire_must(c1, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011,\"rows\":50}}", "w")
   let _ = rt_wire_must(c1, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"r1-chat\"},\"keyed\":true}", "s")
@@ -1172,7 +1196,7 @@ test "regression: cross-page decision/approval order/ask_clear, tail-trim delete
   let _ = rt_wire_must(c1, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011}}", "o1")
   let _ = c1.answer_chat_topic(2L, sub1, c1.own_topic_host())
   let _ = rt_wire_must(c1, "{\"id\":11,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011}}", "o2")
-  let _ = c1.answer_chat_topic(2L, sub1, c1.own_topic_host())
+  let inc1_151 = cp_view_json(c1.answer_chat_topic(2L, sub1, c1.own_topic_host()))
   let _ = rt_wire_must(c1, "{\"id\":12,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011}}", "o3")
   let inc1 = cp_view_json(c1.answer_chat_topic(2L, sub1, c1.own_topic_host()))
   c1.stop(); tp1.ps.close()
@@ -1188,6 +1212,21 @@ test "regression: cross-page decision/approval order/ask_clear, tail-trim delete
   let ful1 = cp_view_json(cf1.answer_chat_topic(2L, subf1, cf1.own_topic_host()))
   cf1.stop(); tpf1.ps.close()
   if inc1 != ful1 { phys_test_gone(dir); panic("reg1 parity mismatch vs cold #1..150") }
+  let pos91 = inc1.index_of("approve 91")
+  let pos90 = inc1.index_of("approve 90")
+  if pos91 < 0 || pos90 < 0 || pos91 >= pos90 {
+    phys_test_gone(dir)
+    panic("reg1 expected approval card 91 before 90, got p91=" + pos91.to_string() + " p90=" + pos90.to_string())
+  }
+  if !inc1.contains("\"askClear\":true") {
+    let (fb1, lb1, _) = cp_view_bounds(inc1)
+    phys_test_gone(dir)
+    panic("reg1 expected askClear=true at #1..150, bounds=" + fb1.to_string() + ".." + lb1.to_string())
+  }
+  if !inc1_151.contains("\"chosen\":\"Alpha\"") {
+    phys_test_gone(dir)
+    panic("reg1 expected decision.chosen=Alpha at #2..151")
+  }
 
   // Reg 3: 200 entries paged to #1..150 trimming #199 delete #100 -> exact match vs cold.
   let p3 = dir + "/reg3_trim_del.db"
@@ -1224,8 +1263,6 @@ test "regression: cross-page decision/approval order/ask_clear, tail-trim delete
     e3.push((n, base_codec::json_stringify(j)))
   }
   let _ = store::log_put(c3.db, "entry", primary, 1013, e3)
-  let _ = c3.db.exec(store::sql_entry_edit_index())
-  c3.db.indexes_later.remove("entry_edit")
   let _ = rt_flush_all(c3.db)
   let _ = rt_wire_must(c3, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1013,\"rows\":50}}", "w")
   let _ = rt_wire_must(c3, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"r3-chat\"},\"keyed\":true}", "s")
@@ -1252,6 +1289,7 @@ test "regression: cross-page decision/approval order/ask_clear, tail-trim delete
   cf3.stop(); tpf3.ps.close()
   if f3 != 1L || l3 != 150L { phys_test_gone(dir); panic("reg3 expected bounds 1..150, got " + f3.to_string() + ".." + l3.to_string()) }
   if inc3 != ful3 { phys_test_gone(dir); panic("reg3 tail-trim delete parity mismatch") }
+  if !inc3.contains("r3 msg 100") { phys_test_gone(dir); panic("reg3 expected trimmed #199 delete #100 to leave #100 visible") }
 
   // Reg 4: direct core.db INSERT of #301 edit -> #200 (no chat_entry_changed) + unready entry_edit does NOT cache None.
   let p4 = dir + "/reg4_direct_edit.db"
@@ -1294,7 +1332,7 @@ test "regression: cross-page decision/approval order/ask_clear, tail-trim delete
   let v4_unready = cp_view_json(c4.answer_chat_topic(2L, sub4, c4.own_topic_host()))
   if v4_unready.contains("EDITED_AFTER_INDEX_READY_301") { c4.stop(); tp4.ps.close(); phys_test_gone(dir); panic("reg4: unready index unexpectedly read edits_past") }
   // Make index ready without touching entry or calling chat_entry_changed: must re-read and show #301!
-  let _ = c4.db.exec(store::sql_entry_edit_index())
+  let _ = store::maint_log_index(c4.db, None, "entry_edit")
   c4.db.indexes_later.remove("entry_edit")
   let v4_ready = cp_view_json(c4.answer_chat_topic(2L, sub4, c4.own_topic_host()))
   if !v4_ready.contains("EDITED_AFTER_INDEX_READY_301") { c4.stop(); tp4.ps.close(); phys_test_gone(dir); panic("reg4: unready entry_edit wrongly cached None") }

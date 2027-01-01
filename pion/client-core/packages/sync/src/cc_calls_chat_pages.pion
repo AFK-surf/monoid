@@ -249,13 +249,21 @@ fn ChatPage::with_room(self : ChatPage, view : core_bus::TypedChatView) -> core_
 }
 
 /// Entry `n` written, an edit of entry `edits` (0: no edit; `None`: not known).
-fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread : Int, n : Int, edits : Option[Int]) -> Unit {
+fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread : Int, n : Int, edits : Option[Int], db : Option[sql::Sql] = None) -> Unit {
   match pages.get(chat_page_key(station, thread)) {
     Some(page) => if n > page.last.unwrap_or(2147483647) {
       // (only an edit of what the page shows, or what may be one, has those past it looked for again: never what goes on
       // at the chat's end meanwhile)
       match (page.edits_past, edits) {
-        (Some((raw, _, _, _)), Some(t)) if raw.length() == 0 || t < raw[0].0 || t > raw[raw.length() - 1].0 => ()
+        (Some((raw, prev_edits, edb, g)), Some(t)) if raw.length() == 0 || t < raw[0].0 || t > raw[raw.length() - 1].0 => {
+          if let Some(cur_db) = db {
+            if physical_equal(cur_db, edb) && g.is_valid() && g.same_db(cur_db) && g.same_epoch(cur_db) {
+              let mut ng = g
+              let _ = ng.settle(cur_db)
+              page.edits_past = Some((raw, prev_edits, edb, ng))
+            }
+          }
+        }
         _ => { page.edits_past = None; page.older_raw = None; page.mark_older_pending_miss("miss_db_guard") }
       }
     } else if n >= page.first.unwrap_or(0) {
@@ -294,7 +302,7 @@ fn chat_page_hides_entry(pages : Map[String, ChatPage], station : String, thread
 }
 
 pub fn ClientCore::chat_entry_changed(self : ClientCore, station : String, thread : Int, n : Int, edits : Option[Int] = None) -> Unit {
-  invalidate_chat_entry(self.chat_pages, station, thread, n, edits)
+  invalidate_chat_entry(self.chat_pages, station, thread, n, edits, db=Some(self.db))
 }
 
 pub fn ClientCore::imported_chat_entries(self : ClientCore, owners : Map[String, Bool]) -> Unit {
@@ -361,7 +369,7 @@ fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
   let ks = self.chat_pages.keys()
   for i in 0..<ks.length() {
     if ks[i].starts_with(prefix) {
-      match self.chat_pages.get(ks[i]) { Some(p) => self.cancel_older_prefetch(p); None => () }
+      match self.chat_pages.get(ks[i]) { Some(p) => { self.cancel_older_prefetch(p); self.flush_older_pending(p, "miss_unsub") }; None => () }
       self.chat_pages.remove(ks[i])
     }
   }
@@ -379,7 +387,7 @@ fn ClientCore::forget_chat_pages_for_stations(
     let k = ks[i]
     if (ws_prefix.length() > 0 && k.starts_with(ws_prefix)) ||
     key_matches_station_soh(k, station_set, soh_prefixes) {
-      match self.chat_pages.get(k) { Some(p) => self.cancel_older_prefetch(p); None => () }
+      match self.chat_pages.get(k) { Some(p) => { self.cancel_older_prefetch(p); self.flush_older_pending(p, "miss_unsub") }; None => () }
       self.chat_pages.remove(k)
     }
   }
@@ -625,6 +633,7 @@ fn ClientCore::chat_page_let_go(self : ClientCore, st : String, th : Int) -> Uni
   match self.chat_pages.get(key) {
     Some(p) => {
       self.cancel_older_prefetch(p)
+      self.flush_older_pending(p, "miss_unsub")
       self.chat_pages.remove(key)
       let calls : Array[OpenCall] = []
       for c in p.calls { calls.push(c) }

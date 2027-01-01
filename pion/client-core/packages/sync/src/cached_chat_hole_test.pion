@@ -1176,6 +1176,11 @@ test "w39: R2 regressions (changing overlay, elsewhere #100..#101, volatile+setA
     let inc_rev = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
     let cold_rev = cch_r2_cold_view(core, 2L, sub, st, 706)
     cch_must(inc_rev == cold_rev, "reg6: rejected context.setAfresh revert matches cold full view")
+    // Re-enable optimistic afresh after revert to verify round-trip flip back on.
+    let _ = core.handle_wire("{\"id\":51,\"call\":\"context.setAfresh\",\"params\":{\"station\":\"" + st + "\",\"afreshWhenCold\":true,\"afreshAbove\":0.1}}")
+    let inc_re = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
+    let cold_re = cch_r2_cold_view(core, 2L, sub, st, 706)
+    cch_must(inc_re == cold_re, "reg6: re-enabled context.setAfresh matches cold full view")
     core.stop()
   }
 
@@ -1252,16 +1257,73 @@ test "w39: R2 regressions (changing overlay, elsewhere #100..#101, volatile+setA
     let explicit_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st1)), ("key", base_codec::json_str("c9-a")), ("chatId", base_codec::json_str("c9-a"))] }
     let v_exp = cch_r2_view_json(core.answer_chat_topic(sid1, explicit_topic, core.own_topic_host()))
     cch_must(v_exp.contains("R2 Chat c9-a") && !v_exp.contains("Office Chat B"), "reg9: explicit key+chatId topic works & stays isolated")
-    // SQL ROLLBACK must never leave rolled-back title in OlderRawCache.
+    // SQL ROLLBACK must never leave rolled-back title in OlderRawCache even if populated inside the tx.
     let _ = db.run("BEGIN")
     match db.run("UPDATE chat SET json = json_set(json, '$.title', 'ROLLED_BACK_TITLE') WHERE station = ?1 AND id = 'c9-a'", params=[base_codec::json_str(st1)]) {
       sql::SqlResult::Ok(_) => ()
       sql::SqlResult::Err(e) => panic("reg9 update inside tx: " + e.message)
     }
+    let in_tx = cch_r2_view_json(core.answer_chat_topic(sid1, sub1, core.own_topic_host()))
+    cch_must(in_tx.contains("ROLLED_BACK_TITLE"), "reg9: tx saw uncommitted title before rollback")
     let _ = db.run("ROLLBACK")
     let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + st1 + "\",\"thread\":709}")
     let after_rb = cch_r2_view_json(core.answer_chat_topic(sid1, sub1, core.own_topic_host()))
     cch_must(!after_rb.contains("ROLLED_BACK_TITLE") && after_rb.contains("R2 Chat c9-a"), "reg9: ROLLBACK never leaks rolled-back title")
+    // P1-7: unsubscribe while older_pending is non-empty flushes miss_unsub (1 -> 1).
+    let unsub_before = core.spent_extra.get("chat.older.miss.unsub").unwrap_or(0L)
+    let pg1 = core.open_chat_page(st1, 709, false)
+    pg1.note_older_prepend()
+    core.chat_page_let_go(st1, 709)
+    let unsub_after = core.spent_extra.get("chat.older.miss.unsub").unwrap_or(0L)
+    cch_must(unsub_after - unsub_before == 1L, "reg9: unsubscribe flushes pending older outcome 1->1, got delta=" + (unsub_after - unsub_before).to_string())
+    // P1-5: indirect session.summary.conv change must not be pinned by target_guard.
+    let _ = db.run(
+      "INSERT OR REPLACE INTO session(station, key, listed, summary, detail) VALUES(?1, 'alias-s', 1, '{\"key\":\"alias-s\",\"conv\":\"c9-a\"}', NULL)",
+      params=[base_codec::json_str(st1)],
+    )
+    let _ = core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st1 + "\",\"session\":\"alias-s\"},\"keyed\":true}")
+    let mut sub_alias_opt : Option[(Int64, protocol::Topic)] = None
+    for s in core.router.active_subs_snapshot() {
+      if s.1.param_nonempty_str("session") == Some("alias-s") { sub_alias_opt = Some(s) }
+    }
+    let (sid_al, sub_al) = match sub_alias_opt { Some(x) => x; None => panic("reg9 missing alias-s sub") }
+    let va1 = cch_r2_view_json(core.answer_chat_topic(sid_al, sub_al, core.own_topic_host()))
+    cch_must(va1.contains("R2 Chat c9-a"), "reg9: indirect conv initially resolves to c9-a")
+    let _ = db.run(
+      "UPDATE session SET summary = '{\"key\":\"alias-s\",\"conv\":\"c9-a2\"}' WHERE station = ?1 AND key = 'alias-s'",
+      params=[base_codec::json_str(st1)],
+    )
+    let th2_a = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(711)), ("last", base_codec::json_int(10)), ("read", base_codec::json_int(10)), ("unread", base_codec::json_int(0))]))
+    let ch2_a = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("c9-a2")), ("ord", base_codec::json_int(2)),
+      ("thread", base_codec::json_int(711)), ("session", base_codec::json_str("c9-a2")),
+      ("title", base_codec::json_str("Indirect Target A2")), ("lastActiveAt", base_codec::json_int64(base_ts + 1_300_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ]))
+    let _ = db.run("INSERT OR REPLACE INTO thread(station, id, last, read, unread, json) VALUES(?1, 711, 10, 10, 0, ?2)", params=[base_codec::json_str(st1), base_codec::json_str(th2_a)])
+    let _ = db.run("INSERT OR REPLACE INTO chat(station, archived, id, ord, thread, session, json, unread) VALUES(?1, 0, 'c9-a2', 2, 711, 'c9-a2', ?2, 0)", params=[base_codec::json_str(st1), base_codec::json_str(ch2_a)])
+    cch_seed_sql(db, st1, 711, 1, 10)
+    let va2 = cch_r2_view_json(core.answer_chat_topic(sid_al, sub_al, core.own_topic_host()))
+    cch_must(va2.contains("Indirect Target A2"), "reg9: indirect session.summary.conv update takes effect immediately")
+    // P0: redirected moved chat (st1/709 -> st2/710) must never apply source outbox override to destination.
+    let src_ob = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("src-709")), ("clientKey", base_codec::json_str("src-709")),
+      ("text", base_codec::json_str("SRC_OUTBOX_A")), ("state", base_codec::json_str("sending")),
+      ("createdAt", base_codec::json_int64(base_ts + 500_000L)),
+    ])]))
+    let dst_ob = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("dst-710")), ("clientKey", base_codec::json_str("dst-710")),
+      ("text", base_codec::json_str("DEST_OUTBOX_KEEP")), ("state", base_codec::json_str("sending")),
+      ("createdAt", base_codec::json_int64(base_ts + 500_000L)),
+    ])]))
+    let _ = db.run(store::sql_guarded_upsert("outbox", ["station", "thread"], ["json"]), params=[base_codec::json_str(st1), base_codec::json_int(709), base_codec::json_str(src_ob)])
+    let _ = db.run(store::sql_guarded_upsert("outbox", ["station", "thread"], ["json"]), params=[base_codec::json_str(st2), base_codec::json_int(710), base_codec::json_str(dst_ob)])
+    let _ = db.run("INSERT OR REPLACE INTO moved(station, session, thread, dest_station, dest_session, dest_thread, at) VALUES(?1, 'c9-a', 709, ?2, 'c9-b', 710, ?3)", params=[base_codec::json_str(st1), base_codec::json_str(st2), base_codec::json_int64(base_ts + 1_400_000L)])
+    let _ = core.answer_chat_topic(sid1, sub1, core.own_topic_host())
+    match store::get_outbox(db, st2, 710) {
+      sql::SqlResult::Ok(Some(ob)) => cch_must(ob.json.contains("DEST_OUTBOX_KEEP"), "reg9 P0: destination outbox preserved across moved redirect")
+      _ => panic("reg9 P0: destination outbox row was unexpectedly deleted on moved redirect")
+    }
     core.stop()
   }
 }

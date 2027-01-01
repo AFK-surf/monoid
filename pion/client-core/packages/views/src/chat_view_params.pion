@@ -418,7 +418,7 @@ pub fn project_chat_by_params(
   chat_id : Option[String] = None,
   archived_row : Bool = false,
   suppress_chat_id : Bool = false,
-  out_chat_meta_state : Option[Array[(Bool, Bool)]] = None,
+  out_chat_meta_state : Option[Array[(Option[base_codec::Json], Bool, Bool)]] = None,
   outbox_override : Option[Option[String]] = None,
   changing_override : Option[Array[store::ChangingRow]] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
@@ -534,9 +534,6 @@ pub fn project_chat_by_params(
       }
     }
   } else if eff_meta.is_none() {
-    if let Some(out_ms) = out_chat_meta_state {
-      out_ms.push((eff_archived, suppress_chat_id))
-    }
     match eff_thread {
       Some(th) => {
         let mut picked_meta = false
@@ -642,8 +639,9 @@ pub fn project_chat_by_params(
   }
 
   if let Some(out_ms) = out_chat_meta_state {
-    out_ms.push((eff_archived, suppress_chat_id))
+    out_ms.push((eff_meta, eff_archived, suppress_chat_id))
   }
+  let redirected = eff_station != station || eff_thread != thread
   match eff_thread {
     Some(th) => {
       let md = match md_store_for {
@@ -684,8 +682,8 @@ pub fn project_chat_by_params(
         answered~,
         out_handoff~,
         out_quota_superseded~,
-        outbox_override~,
-        changing_override~,
+        outbox_override=if redirected { None } else { outbox_override },
+        changing_override=if redirected { None } else { changing_override },
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
