@@ -81,7 +81,7 @@ fn recycle_with(item : sfbase::ChatItem, lead : String, lead_text : String, peop
 }
 
 ///|
-test "home_row_shape pools rows by their second line's kind and their faces alone, in 12 pools apart from the headings" {
+test "home_row_shape pools rows by faces alone under Comma look (2 pools) and separates animated wait/watch under legacy look (6 pools)" {
   let none = recycle_test_item("c1", "A", "", "", "", "hello", "", false)
   let said = fn(tone : String, lead : String, lead_text : String, text : String, people : Int) {
     recycle_with(recycle_test_item("c2", "B", tone, text, "", "", "", false), lead, lead_text, people)
@@ -94,26 +94,42 @@ test "home_row_shape pools rows by their second line's kind and their faces alon
     said("need", "decision", "待处理", "待处理 · 请批准", 0),
     said("busy", "", "", "正在写测试", 0),
   ]
+  let was_comma = sf::comma_look_now()
+  // Under Comma look, all 6 second-line kinds share 2 pools (no faces / with faces).
+  sf::set_comma_look(true)
+  let comma_shapes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  for it in kinds {
+    for people in [0, 2] {
+      let code = home_row_shape(recycle_with(it, it.state_lead, it.state_lead_text, people), "agents")
+      if code < 0 || code >= 2 {
+        panic("Comma home_row_shape out of [0, 2): \{code}")
+      }
+      comma_shapes.set(code, true)
+    }
+  }
+  if comma_shapes.length() != 2 {
+    panic("expected 2 distinct pools under Comma look, got \{comma_shapes.length()}")
+  }
+  // Under legacy look, wait and watch stay separate from the unified static/plain/decision/last pool (3 * 2 = 6 pools).
+  sf::set_comma_look(false)
   let shapes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for it in kinds {
     for people in [0, 2] {
       let code = home_row_shape(recycle_with(it, it.state_lead, it.state_lead_text, people), "agents")
-      if code < 0 || code >= 12 || code == 100 || code == 101 {
-        panic("home_row_shape out of [0, 12): \{code}")
+      if code < 0 || code >= 6 || code == 100 || code == 101 {
+        panic("legacy home_row_shape out of [0, 6): \{code}")
       }
       shapes.set(code, true)
     }
   }
-  // (each kind of second line, with faces and without: a pool each, so a row taken for another keeps its switch_by and
-  // its faces' show as they are)
-  if shapes.length() != 12 {
-    panic("expected 12 distinct pools of 6 kinds by faces, got \{shapes.length()}")
+  if shapes.length() != 6 {
+    panic("expected 6 distinct pools under legacy look, got \{shapes.length()}")
   }
-  // (a decision whose words do not start with its lead word is drawn as plain words, the "" kind's)
+  // (a decision whose words do not start with its lead word pools with plain words)
   if home_row_shape(said("need", "decision", "待处理", "请批准", 0), "agents") != home_row_shape(kinds[5], "agents") {
     panic("a decision drawn as plain words must pool with the plain words")
   }
-  // (what a row's title and marks differ by is no pool of its own: its tone, its station's mark, where it came from)
+  // (tone, station mark or origin must not split the pool)
   let plain = home_row_shape(said("", "done", "", "已完成", 1), "agents")
   for other in [
     recycle_with(recycle_test_item("c3", "C", "", "已完成", "", "", "laptop", false), "done", "", 1),
@@ -129,6 +145,7 @@ test "home_row_shape pools rows by their second line's kind and their faces alon
   if home_row_shape(mine, "agents") != home_row_shape(kinds[1], "agents") || home_row_shape(mine, "people") == home_row_shape(kinds[1], "people") {
     panic("faces pool must follow row_with_people")
   }
+  sf::set_comma_look(was_comma)
 }
 
 ///|

@@ -20,16 +20,6 @@ import "view"
 pub fn avatar_node(parent : view::View, id : () -> String, name : () -> String, picture : () -> String, size : Double, ring? : () -> (Double, Double, Int64), loc~ : String = "") -> Unit {
   let half = size / 2.0
   parent.box(made_for=loc, fn(d) {
-    let px = fn() { size * d.pixel_scale() }
-    // (its picture's node made only once it is decoded: its decode asked here, nothing drawn of it asking it before)
-    let decoded = fn() {
-      let p = picture()
-      if p == "" {
-        return false
-      }
-      d.image_ask(p, px())
-      d.image_ready(p, px())
-    }
     d
     .width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
@@ -44,25 +34,47 @@ pub fn avatar_node(parent : view::View, id : () -> String, name : () -> String, 
       Some(r) => d.ring(.By(r), loc="src/controls/mark_node.pion@ui") |> ignore
       Option::None => ()
     }
-    d.show(decoded, fn(p) {
-      // (covering it, at once: avatar's picture, as Compose draws the bitmap it was handed)
-      p
-      .width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
-      .height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
-      .radius(.Is(half), loc="src/controls/mark_node.pion@ui")
-      .image(.By(fn() { Some((picture(), "", 8192)) }), loc="src/controls/mark_node.pion@ui")
-      .image_covers(.Is(true), loc="src/controls/mark_node.pion@ui")
+    // Single child reused for decoded image or initial text: keeps vertical centering at large font scales while
+    // eliminating the 2 `show` wrapper slots (4 -> 2 nodes per face).
+    d.box(fn(c) {
+      c.sets_together(fn() {
+        let p = picture()
+        if p != "" {
+          let px = size * d.pixel_scale()
+          d.image_ask(p, px)
+          if d.image_ready(p, px) {
+            return (true, p, "")
+          }
+        }
+        (false, "", initial(name()))
+      }, fn(st) {
+        let (is_pic, pic, init_words) = st
+        if is_pic {
+          c
+          .width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
+          .height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
+          .radius(.Is(half), loc="src/controls/mark_node.pion@ui")
+          .words(.Is(""), loc="src/controls/mark_node.pion@ui")
+          .image(.Is(Some((pic, "", 8192))), loc="src/controls/mark_node.pion@ui")
+          .image_covers(.Is(true), loc="src/controls/mark_node.pion@ui")
+          |> ignore
+        } else {
+          c
+          .width(.Is(Option::None), loc="src/controls/mark_node.pion@ui")
+          .height(.Is(Option::None), loc="src/controls/mark_node.pion@ui")
+          .radius(.Is(0.0), loc="src/controls/mark_node.pion@ui")
+          .image(.Is(Option::None), loc="src/controls/mark_node.pion@ui")
+          .words(.Is(init_words), loc="src/controls/mark_node.pion@ui")
+          .words_look(.Is(view::WordsLook::{ size: half, weight: 600, line: half, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }), loc="src/controls/mark_node.pion@ui")
+          .ink(.Is(face_ink), loc="src/controls/mark_node.pion@ui")
+          .words_centered(.Is(true), loc="src/controls/mark_node.pion@ui")
+          .words_optical_ink(.Is(true), loc="src/controls/mark_node.pion@ui")
+          |> ignore
+        }
+      })
       |> ignore
     }, loc="src/controls/mark_node.pion@ui")
-    d.show(fn() { !decoded() }, fn(l) {
-      l
-      .words(.By(fn() { initial(name()) }), loc="src/controls/mark_node.pion@ui")
-      .words_look(.Is(view::WordsLook::{ size: half, weight: 600, line: half, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }), loc="src/controls/mark_node.pion@ui")
-      .ink(.Is(face_ink), loc="src/controls/mark_node.pion@ui")
-      .words_centered(.Is(true), loc="src/controls/mark_node.pion@ui")
-      .words_optical_ink(.Is(true), loc="src/controls/mark_node.pion@ui")
-      |> ignore
-    }, loc="src/controls/mark_node.pion@ui")
+    |> ignore
   }, loc="src/controls/mark_node.pion@ui")
   |> ignore
 }
@@ -165,7 +177,7 @@ pub fn station_mark_node(parent : view::View, emoji : () -> String, icon : () ->
     (data_image(i), false)
   }
   parent.box(made_for=loc, fn(m) {
-    if visible_only {
+    if visible_only && over is Some(_) {
       m.gone_empty(.Is(true), loc="src/controls/mark_node.pion@ui") |> ignore
     }
     let picture_ready = fn() {
@@ -179,6 +191,115 @@ pub fn station_mark_node(parent : view::View, emoji : () -> String, icon : () ->
         m.image_ask(key, px)
         m.image_ready(key, px)
       }
+    }
+    if over is Option::None {
+      // Single node without `over`: switch glyph / picture / emoji in place instead of 3 `show` child slots.
+      let last_kind = signals::ref_new(-1)
+      m.sets_together(fn() {
+        let g = glyph()
+        if g is Some((name, colour)) {
+          let (shapes, drawn) = if explicit_color_glyph(name) is Some(ck) {
+            (color_icon_shapes(ck, size, dark=theme().dark), "/icon/" + ck + "/")
+          } else {
+            let color = glyph_color(colour, theme().dark).unwrap_or(tint())
+            let sh = match glyph_invar_drawn(name, size, color) {
+              Some(s) => s
+              Option::None => {
+                let (lines, dots) = glyph_paths(name).unwrap_or(([], []))
+                let layers : Array[pixels::VectorPath] = []
+                for d in lines {
+                  layers.push(pixels::VectorPath::{ d: d, fill: 0L, stroke: 0x000000FFL, width: 1.75, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 })
+                }
+                for d in dots {
+                  layers.push(pixels::VectorPath::{ d: d, fill: 0x000000FFL, stroke: 0L, width: 0.0, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 })
+                }
+                paint::vector_shapes(pixels::Vector::{ w: 24.0, h: 24.0, layers: layers }, size, m.pixel_scale(), tint=color)
+              }
+            }
+            (sh, "sf/pic/glyph/" + name)
+          }
+          return (1, "", 0L, 0.0, 0.0, shapes, drawn)
+        }
+        let pk = picture().0
+        let pic_ok = if pk == "" {
+          false
+        } else if !visible_only {
+          true
+        } else {
+          let px = size * m.pixel_scale()
+          m.image_ask(pk, px)
+          m.image_ready(pk, px)
+        }
+        if pic_ok {
+          return (2, pk, 0L, 0.0, 0.0, [], "")
+        }
+        let em = emoji()
+        if em != "" {
+          m.words_redone() |> ignore
+          let w = ui::text_advance(em, size=node_sp(m, size * 0.9))
+          let dy = if ui::web_lines_on() {
+            let (line, words) = (node_sp_line(m, size * 0.9, size), node_sp(m, size * 0.9))
+            ui::line_baseline(line, size=words, em=mark_em) - ui::line_baseline(line, size=words)
+          } else {
+            0.0
+          }
+          return (3, em, ui::tree_theme().fg, w, dy, [], "")
+        }
+        (0, "", 0L, 0.0, 0.0, [], "")
+      }, fn(st) {
+        let (kind, s, fg, ew, dy, shapes, drawn) = st
+        let prev = last_kind.v
+        last_kind.v = kind
+        if visible_only {
+          // Draw occurs directly on `m` with no child nodes, so mark empty only when `kind == 0`.
+          m.gone_empty(.Is(kind == 0), loc="src/controls/mark_node.pion@ui") |> ignore
+        }
+        if prev != kind {
+          if prev == 1 {
+            m.shapes(.Is([]), loc="src/controls/mark_node.pion@ui").drawn_as(.Is(""), loc="src/controls/mark_node.pion@ui") |> ignore
+          } else if prev == 2 {
+            m.radius(.Is(0.0), loc="src/controls/mark_node.pion@ui").image(.Is(Option::None), loc="src/controls/mark_node.pion@ui") |> ignore
+          } else if prev == 3 {
+            m.words(.Is(""), loc="src/controls/mark_node.pion@ui").offset(.Is((0.0, 0.0)), loc="src/controls/mark_node.pion@ui") |> ignore
+          }
+        }
+        if kind == 1 {
+          if prev != 1 {
+            m.width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui").height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui") |> ignore
+          }
+          m.shapes(.Is(shapes), loc="src/controls/mark_node.pion@ui").drawn_as(.Is(drawn), loc="src/controls/mark_node.pion@ui") |> ignore
+        } else if kind == 2 {
+          if prev != 2 {
+            m
+            .width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
+            .height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
+            .radius(.Is(size * 0.24), loc="src/controls/mark_node.pion@ui")
+            .image_covers(.Is(true), loc="src/controls/mark_node.pion@ui")
+            .image_fades(.Is(!visible_only), loc="src/controls/mark_node.pion@ui")
+            |> ignore
+          }
+          m.image(.Is(Some((s, "", 8192))), loc="src/controls/mark_node.pion@ui") |> ignore
+        } else if kind == 3 {
+          m
+          .width(.Is(Some(ew)), loc="src/controls/mark_node.pion@ui")
+          .words(.Is(s), loc="src/controls/mark_node.pion@ui")
+          .words_look(.Is(view::WordsLook::{ size: size * 0.9, weight: 400, line: size, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }), loc="src/controls/mark_node.pion@ui")
+          .ink(.Is(fg), loc="src/controls/mark_node.pion@ui")
+          |> ignore
+          if prev == 3 {
+            m.offset(.Is((0.0, dy)), loc="src/controls/mark_node.pion@ui") |> ignore
+          } else {
+            m.height(.Is(Option::None), loc="src/controls/mark_node.pion@ui") |> ignore
+            if dy != 0.0 {
+              m.offset(.Is((0.0, dy)), loc="src/controls/mark_node.pion@ui") |> ignore
+            }
+          }
+        } else if prev != -1 && prev != 0 {
+          m.width(.Is(Option::None), loc="src/controls/mark_node.pion@ui").height(.Is(Option::None), loc="src/controls/mark_node.pion@ui") |> ignore
+        }
+      })
+      |> ignore
+      return
     }
     m.show(fn() { glyph() is Some(_) }, at_once=visible_only, fn(g) { glyph_drawn_node(g, glyph, size, tint) }, loc="src/controls/mark_node.pion@ui")
     m.show(picture_ready, at_once=visible_only, fn(p) {

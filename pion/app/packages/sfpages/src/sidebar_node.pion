@@ -1815,22 +1815,22 @@ fn sidebar_warm_chunk(order : Array[Int], warmed : (Int) -> Bool, elapsed : () -
 }
 
 ///|
-/// The pool a recycled Home chat row is put by in (`0..12`): its second line's kind (row_line_kind: none, or
-/// state_line_kind's five) and whether who is in it shows faces (row_with_people). A row taken for another of its
-/// pool keeps its second line's `switch_by` and its faces' `show` as they are, the subtrees a row taken across pools
-/// made again most (58% of what Home's scroll made, its faces 60% of that, the second line 31%). The title's mark, the
-/// marks after it and the station's are a node or two each where they differ, so no pool of their own: each kept
-/// apart would split the pool into more rows made whole than they save.
+/// The pool a recycled Home chat row is put by in:
+/// - Under Comma look (`0..2`): split only by whether faces show (`row_with_people`), because all six second-line
+///   kinds share one unified static icon + lead + rest subtree with zero teardown across recycles.
+/// - Under legacy look (`0..6`): keep animated `wait` and `watch` multi-part icons separate from the unified
+///   static/plain/decision/last pool, each split by `row_with_people`.
 fn home_row_shape(item : sfbase::ChatItem, lead : String) -> Int {
-  let kind = match row_line_kind(item) {
-    Option::None => 0
-    Some("static") => 1
-    Some("wait") => 2
-    Some("watch") => 3
-    Some("decision") => 4
-    Some(_) => 5
+  let people = if row_with_people(item, lead) { 1 } else { 0 }
+  if sf::comma_look() {
+    return people
   }
-  kind * 2 + (if row_with_people(item, lead) { 1 } else { 0 })
+  let kind = match row_line_kind(item) {
+    Some("wait") => 1
+    Some("watch") => 2
+    _ => 0
+  }
+  kind * 2 + people
 }
 
 ///|
