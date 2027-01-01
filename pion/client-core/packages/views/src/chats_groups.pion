@@ -912,7 +912,7 @@ fn GroupPaging::is_open(self : GroupPaging, row : core_bus::TypedChatItem) -> Bo
   match self.open_thread {
     Some(t) => row.thread == Some(t.to_int64())
     None => match self.open_session {
-      Some(s) => row.session == s || row.id == s
+      Some(s) => row.session == s || row.id == s || row.client_key == Some(s)
       None => false
     }
   }

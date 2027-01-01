@@ -1342,7 +1342,7 @@ pub fn project_chats(
       }
       total += 1
       if filter.group_by_project { group_totals_add_row(totals, row, p_at, Some(false)) }
-      if loose_sum is Some(s) { s.extra.set(st_brief.address + "/" + row_id, (Some(false), None)) }
+      if loose_sum is Some(s) && row.pin_folder.is_none() { s.extra.set(st_brief.address + "/" + row_id, (Some(false), None)) }
       projected.push(ProjectedItem::{
         station: st_brief.address,
         id: row_id,

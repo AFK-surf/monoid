@@ -188,3 +188,12 @@ test "offline chat.archive apply_op writes changing once with held:true and fire
   tch_must(held.length() == 1 && held[0].held && held[0].raw_json.contains("\"held\":true"), "held archive carries held:true")
   core.stop()
 }
+
+test "overlay scope: pending_queue refreshes chats list only for new: keys" {
+  let (core, _, a) = page_test_seed(effect::Runtime::new(), "over-pq-chats")
+  let t_new = overlay_test_take(core, [CoreEvent::OverlayApplied(a, "new:k", "pending_queue")])
+  tch_must(t_new.chats && t_new.all_dirty, "new: pending_queue must refresh chats list")
+  let t_old = overlay_test_take(core, [CoreEvent::OverlayApplied(a, "k", "pending_queue")])
+  tch_must(!t_old.chats && !t_old.all_dirty, "non-new: pending_queue must not refresh chats list")
+  core.stop()
+}

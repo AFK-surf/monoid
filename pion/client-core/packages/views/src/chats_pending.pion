@@ -66,12 +66,18 @@ fn pending_list_row(
     Some((ms, mth)) => (ms, Some(mth.to_int64()), false)
     None => (key, None, true)
   }
-  let project = match pending_ask_of(pj) {
-    Some(ask) => match j_opt_str(ask, "project") {
-      Some(proj) if proj.length() > 0 => Some(proj)
-      _ => None
-    }
-    None => None
+  let (project, pin_folder) = match pending_ask_of(pj) {
+    Some(ask) => (
+      match j_opt_str(ask, "project") {
+        Some(proj) if proj.length() > 0 => Some(proj)
+        _ => None
+      },
+      match j_opt_str(ask, "folder") {
+        Some(fid) if fid.length() > 0 => Some(fid)
+        _ => None
+      },
+    )
+    None => (None, None)
   }
   let base = core_bus::TypedChatItem::empty(row_id, row_id, st_brief.address, st_brief.name, p_title, false)
   let row = core_bus::TypedChatItem::{
@@ -82,6 +88,8 @@ fn pending_list_row(
     pending: if is_pending { Some(true) } else { None },
     swipe_archive: if is_pending { None } else { Some(true) },
     project,
+    pin_folder,
+    pin_folder_at: if pin_folder.is_some() { Some(p_at) } else { None },
     station_emoji: if multi_station { st_brief.emoji } else { None },
     station_icon: if multi_station { st_brief.icon } else { None },
   }

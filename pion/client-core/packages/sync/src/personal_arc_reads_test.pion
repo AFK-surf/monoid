@@ -486,3 +486,117 @@ test "personal Arc: collapsed unclassified read work stays O(1) as unclassified 
   let (s3, _) = build(300)
   gp_must(s3 <= s1, "SQL statement count grew at 3x: 1x=" + s1.to_string() + ", 3x=" + s3.to_string())
 }
+
+fn pa_find_group(view : base_codec::Json, key : String) -> base_codec::Json {
+  for g in present::cj_arr(view, "groups") {
+    if present::cj_string(g, "key") == Some(key) { return g }
+  }
+  base_codec::Json::Null
+}
+
+fn pa_group_has_id(view : base_codec::Json, key : String, want : String) -> Bool {
+  let g = pa_find_group(view, key)
+  for it in present::cj_arr(g, "items") {
+    if present::cj_string(it, "id") == Some(want) { return true }
+  }
+  false
+}
+
+test "personal Arc: pending chat in collapsed folder or unclassified stays visible across chat-shared without second focus" {
+  let rt = effect::Runtime::new()
+  let now = 1790000000000L
+  let rows : Array[base_codec::Json] = [
+    personal_row(gp_chat("old-f0", 1, "f0", now - 50000L)),
+    personal_row(gp_chat("old-u0", 2, "", now - 60000L)),
+  ]
+  let (core, _) = ok_core(rt, rows)
+  let st0 = DL_ST
+  let _ = gp_call(core, 1, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f0\",\"name\":\"F0\"}")
+  pa_collapse(core, 2, "\\\"folder:f0\\\",\\\"unclassified\\\"")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+
+  // (a) Create new chat in collapsed personal folder f0.
+  let pk = "new:pf-1"
+  let ask = base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("folder", base_codec::json_str("f0"))])
+  match core.local_outbox.ask_new_chat(rt, pk, ask, now, st0, dispatch=false) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat f0: " + e)
+  }
+  match core.local_outbox.pending_queue(pk, base_codec::json_obj([("idem", base_codec::json_str("m-pf")), ("text", base_codec::json_str("hi f0"))]), now + 1L) {
+    Ok(Some(_)) => ()
+    _ => panic("pending_queue f0")
+  }
+  let _ = core.handle_wire("{\"id\":10,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"" + pk + "\"}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let prefs_after_new = match core.current_prefs_doc() { sql::SqlResult::Ok(p) => base_codec::json_stringify(p); _ => "" }
+  gp_must(!prefs_after_new.contains("new:"), "prefs.openChat must never persist new: key: " + prefs_after_new)
+  let v1 = arc_groups_of(core, 11, 30)
+  gp_must(pa_group_has_id(v1, "folder:f0", pk), "pending chat with ask.folder must show in collapsed folder:f0: " + base_codec::json_stringify(v1))
+  gp_must(!pa_group_has_id(v1, "unclassified", pk), "pending chat with ask.folder must not show in unclassified: " + base_codec::json_stringify(v1))
+
+  // Land chat-shared (with pinFolder f0 and NO clientKey) + reconcile pending BEFORE any second client.focus!
+  match core.local_outbox.pending_of(pk) {
+    Some(op) => { op.made = Some(("c-pf-1", 900)); op.making = false }
+    None => panic("missing pending pf-1")
+  }
+  let shared_f0 = present::cj_with(personal_row(gp_chat("c-pf-1", 900, "f0", now + 2L)), "session", base_codec::json_str("c-pf-1"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(shared_f0) }]) }
+    None => panic("no stream")
+  }
+  let burst = sql::Burst::new(core.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    core.local_outbox.reconcile_pending_chat_in_burst(b, "c-pf-1", pk, station=Some(st0))
+  }) {
+    sql::SqlResult::Ok(_) => core.local_outbox.commit_staged_pending(rt=Some(rt))
+    sql::SqlResult::Err(e) => panic("reconcile f0: " + e.to_string())
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let v2 = arc_groups_of(core, 12, 30)
+  gp_must(pa_group_has_id(v2, "folder:f0", "c-pf-1"), "made chat must stay visible in collapsed folder:f0 before second focus: " + base_codec::json_stringify(v2))
+  let prefs_after_made = match core.current_prefs_doc() { sql::SqlResult::Ok(p) => base_codec::json_stringify(p); _ => "" }
+  gp_must(!prefs_after_made.contains("new:"), "prefs.openChat must still not persist new: key")
+
+  // (b) Create new chat in collapsed unclassified.
+  let uk = "new:lu-1"
+  let ask_u = base_codec::json_obj([("runtime", base_codec::json_str("codex"))])
+  match core.local_outbox.ask_new_chat(rt, uk, ask_u, now + 10L, st0, dispatch=false) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat u: " + e)
+  }
+  match core.local_outbox.pending_queue(uk, base_codec::json_obj([("idem", base_codec::json_str("m-lu")), ("text", base_codec::json_str("hi u"))]), now + 11L) {
+    Ok(Some(_)) => ()
+    _ => panic("pending_queue u")
+  }
+  let _ = core.handle_wire("{\"id\":20,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"" + uk + "\"}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let v3 = arc_groups_of(core, 21, 30)
+  gp_must(pa_group_has_id(v3, "unclassified", uk), "pending chat must show in collapsed unclassified: " + base_codec::json_stringify(v3))
+  match core.local_outbox.pending_of(uk) {
+    Some(op) => { op.made = Some(("c-lu-1", 901)); op.making = false }
+    None => panic("missing pending lu-1")
+  }
+  let shared_u = present::cj_with(personal_row(gp_chat("c-lu-1", 901, "", now + 12L)), "session", base_codec::json_str("c-lu-1"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(shared_u) }]) }
+    None => panic("no stream")
+  }
+  let burst2 = sql::Burst::new(core.db)
+  match burst2.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    core.local_outbox.reconcile_pending_chat_in_burst(b, "c-lu-1", uk, station=Some(st0))
+  }) {
+    sql::SqlResult::Ok(_) => core.local_outbox.commit_staged_pending(rt=Some(rt))
+    sql::SqlResult::Err(e) => panic("reconcile u: " + e.to_string())
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let v4 = arc_groups_of(core, 22, 30)
+  gp_must(pa_group_has_id(v4, "unclassified", "c-lu-1"), "made chat must stay visible in collapsed unclassified before second focus: " + base_codec::json_stringify(v4))
+  let prefs_final = match core.current_prefs_doc() { sql::SqlResult::Ok(p) => base_codec::json_stringify(p); _ => "" }
+  gp_must(!prefs_final.contains("new:"), "prefs.openChat must never persist new: key at end")
+}

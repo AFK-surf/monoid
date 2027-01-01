@@ -440,3 +440,64 @@ test "sidebar hover: a failed tag removal restores the matching row in a filtere
   if acted_hover(key, tagged) != [("今天", ["a", "b"])] { panic("the tag rollback was held") }
   sfbase::acted_here_done(remove, false)
 }
+
+///|
+fn held_new_item(station : String, id : String, client_key : String) -> sfbase::ChatItem {
+  let row = held_view([id]).days[0].items[0]
+  sfbase::ChatItem::{ ..row, station, id, session: id, client_key, title: id }
+}
+
+///|
+test "sidebar hover: auto-station rebind of a new chat updates it in place (grouped and ungrouped)" {
+  fresh_app()
+  // Ungrouped time list
+  let tk = "held/rebind-time"
+  let t0 = [sfbase::ChatDay::{ ..held_view(["a"]).days[0], items: [held_new_item("ws/s1", "new:k1", "new:k1"), held_new_item("ws/s1", "a", "")] }]
+  ignore(sfbase::held_order(tk, t0, false))
+  let t1 = [sfbase::ChatDay::{ ..held_view(["a"]).days[0], items: [held_new_item("ws/s1", "brand_new", ""), held_new_item("ws/s2", "new:k1", "new:k1"), held_new_item("ws/s1", "a", "")] }]
+  let got_t = sfbase::held_order(tk, t1, true, hover=true)
+  if held_ids(got_t) != ["new:k1", "a"] || got_t[0].items[0].station != "ws/s2" {
+    panic("time list dropped or failed to rebind new:k1")
+  }
+  // Grouped list with day_breaks
+  let gk = "held/rebind-group"
+  let g0 = [sfbase::ChatDay::{ ..held_group("one", ["a"]), chat_count: 2, day_breaks: [(0, "今天"), (1, "昨天")], items: [held_new_item("ws/s1", "new:k1", "new:k1"), held_new_item("ws/s1", "a", "")] }]
+  ignore(sfbase::held_order(gk, g0, false))
+  let g1 = [sfbase::ChatDay::{ ..held_group("one", ["a"]), chat_count: 3, day_breaks: [(0, "今天")], items: [held_new_item("ws/s1", "brand_new", ""), held_new_item("ws/s2", "new:k1", "new:k1"), held_new_item("ws/s1", "a", "")] }]
+  let got_g = sfbase::held_order(gk, g1, true, hover=true)
+  if held_ids(got_g) != ["new:k1", "a"] || got_g[0].items[0].station != "ws/s2" || got_g[0].day_breaks != g0[0].day_breaks {
+    panic("grouped list dropped new:k1 or lost day_breaks on station rebind")
+  }
+  // Real archive coinciding with station rebind still drops the archived row
+  let ak = "held/rebind-archive"
+  let a0 = [sfbase::ChatDay::{ ..held_group("one", ["a"]), chat_count: 3, items: [held_new_item("ws/s1", "new:k1", "new:k1"), held_new_item("ws/s1", "a", ""), held_new_item("ws/s1", "gone", "")] }]
+  ignore(sfbase::held_order(ak, a0, false))
+  let a1 = [sfbase::ChatDay::{ ..held_group("one", ["a"]), chat_count: 2, items: [held_new_item("ws/s2", "new:k1", "new:k1"), held_new_item("ws/s1", "a", "")] }]
+  let got_a = sfbase::held_order(ak, a1, true, hover=true)
+  if held_ids(got_a) != ["new:k1", "a"] || got_a[0].items[0].station != "ws/s2" {
+    panic("archive with station rebind failed")
+  }
+}
+
+///|
+test "sidebar hover: a made new chat losing clientKey keeps its row in place (grouped and ungrouped)" {
+  fresh_app()
+  // Ungrouped time list
+  let tk = "held/ck-drop-time"
+  let t0 = [sfbase::ChatDay::{ ..held_view(["a"]).days[0], items: [held_new_item("ws/s1", "chat:c-1", "new:k1"), held_new_item("ws/s1", "a", "")] }]
+  ignore(sfbase::held_order(tk, t0, false))
+  let t1 = [sfbase::ChatDay::{ ..held_view(["a"]).days[0], items: [held_new_item("ws/s1", "brand_new", ""), held_new_item("ws/s1", "chat:c-1", ""), held_new_item("ws/s1", "a", "")] }]
+  let got_t = sfbase::held_order(tk, t1, true, hover=true)
+  if held_ids(got_t) != ["chat:c-1", "a"] || got_t[0].items[0].client_key != "" {
+    panic("time list dropped chat:c-1 when client_key cleared")
+  }
+  // Grouped list with day_breaks
+  let gk = "held/ck-drop-group"
+  let g0 = [sfbase::ChatDay::{ ..held_group("one", ["a"]), chat_count: 2, day_breaks: [(0, "今天"), (1, "昨天")], items: [held_new_item("ws/s1", "chat:c-1", "new:k1"), held_new_item("ws/s1", "a", "")] }]
+  ignore(sfbase::held_order(gk, g0, false))
+  let g1 = [sfbase::ChatDay::{ ..held_group("one", ["a"]), chat_count: 3, day_breaks: [(0, "今天")], items: [held_new_item("ws/s1", "brand_new", ""), held_new_item("ws/s1", "chat:c-1", ""), held_new_item("ws/s1", "a", "")] }]
+  let got_g = sfbase::held_order(gk, g1, true, hover=true)
+  if held_ids(got_g) != ["chat:c-1", "a"] || got_g[0].items[0].client_key != "" || got_g[0].day_breaks != g0[0].day_breaks {
+    panic("grouped list dropped chat:c-1 or lost day_breaks when client_key cleared")
+  }
+}

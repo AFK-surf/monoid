@@ -1198,6 +1198,13 @@ fn ClientCore::rebind_pending_station(self : ClientCore, op : PendingChatOp, the
   let _ = self.local_outbox.remove_queued_pending(old_st, key)
   self.local_outbox.queue_pending(next_op)
   self.local_outbox.rebind_pending_trace(old_st, there, key)
+  for ws in self.chats_windows.pending_open_chat.keys() {
+    if self.chats_windows.pending_open_chat.get(ws) == Some((old_st, key)) {
+      self.chats_windows.pending_open_chat.set(ws, (there, key))
+      self.chats_windows.last_group = None
+      self.chats_grouped_said_again(ws, open_only=true)
+    }
+  }
   let _ = self.composers.move_draft(old_st, there, key)
   self.folder_order_station_moved(old_st, there, key)
   self.rows_memo.invalidate_station(old_st, keep_row_span=true, archived=false)
