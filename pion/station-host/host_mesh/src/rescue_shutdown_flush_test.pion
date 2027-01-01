@@ -12,7 +12,7 @@ fn rsf_plane(fs : FaultFs, cloud_json : String, self_key : station_cloud::Statio
     hub: HubRuntime::new("", "", "", store.fs, 0L),
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
-    rescue: RescueSide::new(), membership_token: None, disk_writer: None,
+    rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),

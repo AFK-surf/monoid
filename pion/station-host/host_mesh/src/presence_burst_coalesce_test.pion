@@ -1,0 +1,287 @@
+// Zero-sleep deterministic tests for coalescing `cloud.json` saves and the 6 frame-change hooks
+// across a burst of cloud presence WS completions, plus barrier and immediate-flush invariants.
+import "base_codec"
+import "station_cloud"
+import "station_mesh"
+import "station_sys"
+
+struct PbcCounters {
+  cloud_writes : AtomicInt
+  cfg_reads : AtomicInt
+}
+
+fn pbc_counters() -> PbcCounters {
+  PbcCounters::{
+    cloud_writes: AtomicInt::new(0),
+    cfg_reads: AtomicInt::new(0),
+  }
+}
+
+fn pbc_drain_count(q : ReplyQueue) -> Int {
+  let mut n = 0
+  while true {
+    match q.try_recv() {
+      Ok(Some(_)) => n += 1
+      _ => break
+    }
+  }
+  n
+}
+
+fn pbc_cloud_doc(station_id : String, name : String, peers_json : String) -> String {
+  "{\"origin\":\"https://app.still.fail\",\"station\":\"" + station_id +
+  "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"" + name +
+  "\",\"relay_url\":\"\",\"relay_urls\":[],\"stillfail_relays\":[],\"grant_keys\":{\"keys\":[]},\"peers\":" +
+  peers_json + ",\"revocations\":[]}"
+}
+
+fn pbc_state_frame(name : String, peers_json : String) -> String {
+  "{\"type\":\"state\",\"origin\":\"https://app.still.fail\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"" +
+  name + "\",\"peers\":" + peers_json + ",\"revocations\":[]}"
+}
+
+fn pbc_revoke_frame(id : String) -> String {
+  "{\"type\":\"revoke\",\"kind\":\"device\",\"id\":\"" + id + "\",\"at\":1000}"
+}
+
+fn pbc_ws_text_json(frame : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(frame))]))
+}
+
+fn pbc_make_plane(data : String) -> (Plane, PbcCounters, ReplyQueue, station_cloud::CloudFs) {
+  let key = match station_cloud::StationKey::from_seed(Bytes::new(32)) {
+    Ok(k) => k
+    Err(e) => panic(e)
+  }
+  let cloud_path = station_cloud::state_path(data)
+  let cfg_path = data + "/config.json"
+  let base_fs = FaultFs::new()
+  base_fs.files.set(cloud_path, pbc_cloud_doc(key.id, "init", "[]"))
+  base_fs.files.set(cfg_path, "{}")
+  let raw_fs = base_fs.as_fs()
+  let counts = pbc_counters()
+  let counted_fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if path == cfg_path {
+        let _ = counts.cfg_reads.fetch_add(1)
+      }
+      (raw_fs.read_text)(path)
+    },
+    write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
+      if path == cloud_path {
+        let _ = counts.cloud_writes.fetch_add(1)
+      }
+      (raw_fs.write_private_text)(path, text)
+    },
+  }
+  let store = station_cloud::CloudStore::open(data, counted_fs)
+  let roster_q = ReplyQueue::new(64)
+  let p = Plane::{
+    hub: HubRuntime::new(data, cfg_path, "", counted_fs, 0L),
+    mesh_ops: MeshOps::new(),
+    mesh_watch: None,
+    rescue: RescueSide::new(),
+    membership_token: None,
+    disk_writer: None,
+    in_burst: false,
+    presence_frame_dirty: false,
+    presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, key),
+    version: "0.1.0",
+    serial: -10L,
+    dark_wake_paused: false,
+    stale_open: false,
+    opening: 0L,
+    reading: -10L,
+    sending: 0L,
+    queued: station_common::FifoQueue::new(),
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [Reply::{ queue: roster_q, token: 1L, wake: 0L }],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(data),
+    cloud_entry: CloudEntryWatch::new(cfg_path),
+  }
+  p.client.ws_handle = Some(1)
+  p.client.phase = station_cloud::PresencePhase::Open
+  (p, counts, roster_q, counted_fs)
+}
+
+fn pbc_persisted_state(data : String, fs : station_cloud::CloudFs) -> station_cloud::CloudState {
+  match station_cloud::read_state(data, fs) {
+    Ok(Some(st)) => st
+    _ => panic("expected persisted cloud.json")
+  }
+}
+
+test "presence burst: 10 cloud state/revoke completions coalesce into 1 write and 1 hook pass matching uncoalesced state" (w : World) {
+  station_sys::set_world(w)
+  let frames : Array[String] = []
+  for i in 0..<8 {
+    frames.push(pbc_state_frame("node-" + i.to_string(), "[{\"id\":\"p" + i.to_string() + "\",\"name\":\"peer-" + i.to_string() + "\"}]"))
+  }
+  frames.push(pbc_revoke_frame("dev-1"))
+  frames.push(pbc_revoke_frame("dev-2"))
+
+  // Coalesced burst execution
+  let (pc, cc, qc, fsc) = pbc_make_plane("/pbc-coalesced")
+  let idx = [0]
+  let burst_ready = fn() -> Result[Option[PlaneMessage], Unit] {
+    if idx[0] >= frames.length() {
+      return Err(())
+    }
+    let frame = frames[idx[0]]
+    idx[0] += 1
+    Ok(Some(PlaneMessage::Completion(pc.reading, "", pbc_ws_text_json(frame), None)))
+  }
+  pc.in_burst = true
+  let (ended, looked) = take_burst(burst_ready(), burst_ready, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+    let (lm, _) = pc.take_message_kind(w, pc.client.store, msg, 1000L, 1700000000L, proc_scope=procs)
+    debug_assert(cc.cloud_writes.load() == 0, "cloud.json must not write mid-burst")
+    debug_assert(cc.cfg_reads.load() == 0, "hub_on_change must not read config.json mid-burst")
+    debug_assert(pbc_drain_count(qc) == 0, "rosters_changed must not fire mid-burst")
+    lm
+  })
+  pc.in_burst = false
+  pc.flush_presence_frame_dirty(1000L, 1700000000L)
+  debug_assert(ended is BurstEnd::Drained && !looked && idx[0] == 10, "all 10 frames consumed")
+  debug_assert(cc.cloud_writes.load() == 1, "expected 1 coalesced cloud.json write, got " + cc.cloud_writes.load().to_string())
+  debug_assert(cc.cfg_reads.load() == 1, "expected 1 coalesced config.json read, got " + cc.cfg_reads.load().to_string())
+  debug_assert(pbc_drain_count(qc) == 1, "expected 1 coalesced rosters_changed notification")
+
+  // Uncoalesced frame-by-frame reference execution
+  let (pr, cr, qr, fsr) = pbc_make_plane("/pbc-ref")
+  for i in 0..<frames.length() {
+    let d = host_shim::ShellDone::{ id: pr.reading, error: "", json: pbc_ws_text_json(frames[i]), bytes: None }
+    let _ = pr.completed_kind(Some(w), d, 1000L, 1700000000L)
+  }
+  debug_assert(cr.cloud_writes.load() == 10, "non-burst writes every frame")
+  debug_assert(cr.cfg_reads.load() == 10, "non-burst reads config.json every frame")
+  debug_assert(pbc_drain_count(qr) == 10, "non-burst notifies rosters every frame")
+
+  let sc = pbc_persisted_state("/pbc-coalesced", fsc)
+  let sr = pbc_persisted_state("/pbc-ref", fsr)
+  debug_assert(sc.name == sr.name && sc.name == "node-7", "final name matches reference")
+  debug_assert(sc.revocations.length() == sr.revocations.length() && sc.revocations.length() == 2, "revocations match reference")
+  debug_assert(sc.revocations[0].id == "dev-1" && sc.revocations[1].id == "dev-2", "revocation ids preserved")
+  debug_assert(station_cloud::serialize_cloud_state(sc) == station_cloud::serialize_cloud_state(sr), "persisted cloud.json matches uncoalesced execution byte-for-byte")
+}
+
+test "presence burst: non-cloud message and non-reading completion act as flush barriers" (w : World) {
+  station_sys::set_world(w)
+  let (p, c, rq, fs) = pbc_make_plane("/pbc-barrier")
+  let ask_q = ReplyQueue::new(4)
+  let step = [0]
+  let ready = fn() -> Result[Option[PlaneMessage], Unit] {
+    let s = step[0]
+    step[0] += 1
+    if s < 5 {
+      let frame = pbc_state_frame("node-" + s.to_string(), "[{\"id\":\"peer-" + s.to_string() + "\",\"name\":\"P" + s.to_string() + "\"}]")
+      Ok(Some(PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(frame), None)))
+    } else if s == 5 {
+      Ok(Some(PlaneMessage::Roster(None, Reply::{ queue: ask_q, token: 7L, wake: 0L })))
+    } else if s < 11 {
+      let i = s - 1
+      let frame = pbc_state_frame("node-" + i.to_string(), "[{\"id\":\"peer-" + i.to_string() + "\",\"name\":\"P" + i.to_string() + "\"}]")
+      Ok(Some(PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(frame), None)))
+    } else {
+      Err(())
+    }
+  }
+  p.in_burst = true
+  let (ended, _) = take_burst(ready(), ready, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+    let cur_step = step[0] - 1
+    let (lm, _) = p.take_message_kind(w, p.client.store, msg, 1000L, 1700000000L, proc_scope=procs)
+    if cur_step == 5 {
+      debug_assert(c.cloud_writes.load() == 1, "barrier flushed cloud.json before Roster")
+      debug_assert(c.cfg_reads.load() == 1, "barrier ran hub_on_change before Roster")
+      debug_assert(pbc_drain_count(rq) == 1, "barrier ran rosters_changed before Roster")
+      debug_assert(pbc_persisted_state("/pbc-barrier", fs).name == "node-4", "disk holds node-4 at Roster barrier")
+      match ask_q.try_recv() {
+        Ok(Some(rep)) => match rep.result {
+          Ok(ans) => debug_assert(ans.result.contains("peer-4"), "Roster saw latest peer-4: " + ans.result)
+          Err(e) => panic("Roster error: " + e)
+        }
+        _ => panic("expected Roster reply")
+      }
+    }
+    lm
+  })
+  p.in_burst = false
+  p.flush_presence_frame_dirty(1000L, 1700000000L)
+  debug_assert(ended is BurstEnd::Drained, "barrier burst drained")
+  debug_assert(c.cloud_writes.load() == 2, "expected 2 total cloud.json writes across barrier, got " + c.cloud_writes.load().to_string())
+  debug_assert(c.cfg_reads.load() == 2, "expected 2 total config.json reads across barrier, got " + c.cfg_reads.load().to_string())
+  debug_assert(pbc_drain_count(rq) == 1, "expected 1 more rosters_changed on burst end")
+  debug_assert(pbc_persisted_state("/pbc-barrier", fs).name == "node-9", "final persisted state is node-9")
+
+  // Non-reading Completion (id != self.reading) also flushes immediately before dispatch.
+  let (p2, c2, rq2, fs2) = pbc_make_plane("/pbc-other-completion")
+  p2.in_burst = true
+  let _ = p2.take_message_kind(w, p2.client.store, PlaneMessage::Completion(p2.reading, "", pbc_ws_text_json(pbc_state_frame("before-other", "[]")), None), 1000L, 1700000000L)
+  debug_assert(c2.cloud_writes.load() == 0, "state frame still deferred before unrelated completion")
+  let _ = p2.take_message_kind(w, p2.client.store, PlaneMessage::Completion(999999L, "", "{}", None), 1000L, 1700000000L)
+  debug_assert(c2.cloud_writes.load() == 1, "unrelated completion flushed cloud.json")
+  debug_assert(c2.cfg_reads.load() == 1, "unrelated completion ran hub_on_change")
+  debug_assert(pbc_drain_count(rq2) == 1, "unrelated completion ran rosters_changed")
+  debug_assert(pbc_persisted_state("/pbc-other-completion", fs2).name == "before-other", "persisted state before unrelated completion")
+  p2.in_burst = false
+  p2.flush_presence_frame_dirty(1000L, 1700000000L)
+}
+
+test "presence burst: tool_call frame flushes prior deferred state immediately before replying" (w : World) {
+  station_sys::set_world(w)
+  let (p, c, rq, fs) = pbc_make_plane("/pbc-tool")
+  match p.client.store.state {
+    Some(st) => st.provider = Some(station_cloud::Provider::Comma)
+    None => panic("expected state")
+  }
+  let frames = [
+    pbc_state_frame("before-tool", "[]"),
+    "{\"type\":\"tool\",\"id\":\"t-1\",\"request\":{\"op\":\"unknown.op\"}}",
+    pbc_state_frame("after-tool", "[]"),
+  ]
+  p.in_burst = true
+  let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(frames[0]), None), 1000L, 1700000000L)
+  debug_assert(c.cloud_writes.load() == 0 && c.cfg_reads.load() == 0 && pbc_drain_count(rq) == 0, "first state frame deferred")
+  let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(frames[1]), None), 1000L, 1700000000L)
+  debug_assert(c.cloud_writes.load() == 1, "tool_call flushed cloud.json before answering")
+  debug_assert(c.cfg_reads.load() == 1, "tool_call ran hub_on_change before answering")
+  debug_assert(pbc_drain_count(rq) == 1, "tool_call ran rosters_changed before answering")
+  debug_assert(pbc_persisted_state("/pbc-tool", fs).name == "before-tool", "disk holds before-tool after tool_call flush")
+  debug_assert(p.sending != 0L, "tool_result sent immediately after flush")
+  p.sending = 0L
+  let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(frames[2]), None), 1000L, 1700000000L)
+  debug_assert(c.cloud_writes.load() == 1, "state frame after tool_call is deferred again")
+  p.in_burst = false
+  p.flush_presence_frame_dirty(1000L, 1700000000L)
+  debug_assert(c.cloud_writes.load() == 2 && c.cfg_reads.load() == 2 && pbc_drain_count(rq) == 1, "burst end flushed after-tool")
+  debug_assert(pbc_persisted_state("/pbc-tool", fs).name == "after-tool", "disk holds after-tool")
+}
+
+test "presence burst: direct non-burst completed_kind flushes immediately with zero coalescing" (w : World) {
+  station_sys::set_world(w)
+  let (p, c, rq, fs) = pbc_make_plane("/pbc-nonburst")
+  for i in 0..<3 {
+    let d = host_shim::ShellDone::{ id: p.reading, error: "", json: pbc_ws_text_json(pbc_state_frame("nb-" + i.to_string(), "[]")), bytes: None }
+    let _ = p.completed_kind(Some(w), d, 1000L, 1700000000L)
+    debug_assert(c.cloud_writes.load() == i + 1, "direct call writes immediately")
+    debug_assert(c.cfg_reads.load() == i + 1, "direct call runs hub_on_change immediately")
+    debug_assert(pbc_drain_count(rq) == 1, "direct call fires rosters_changed immediately")
+  }
+  debug_assert(pbc_persisted_state("/pbc-nonburst", fs).name == "nb-2", "final persisted state matches last direct frame")
+}
