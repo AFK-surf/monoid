@@ -522,6 +522,27 @@ test "forget_stations_in_burst SQL gate: sparse, dense, moved, and bulk chunking
   membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station LIKE 'ws/b%'") == 0, "bulk chats gone")
   membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = 'ws/keep'") == 1, "ws/keep survives bulk")
 
+  // 6) P1 regression: empty `said` with `entry` message + edit must not leave rows inserted by `said_drop`.
+  let _ = pcb_ok(db.run("INSERT INTO entry VALUES('ws/said-trig', 1, 1, '{\"kind\":\"message\",\"text\":\"original\"}')"))
+  let _ = pcb_ok(db.run("INSERT INTO entry VALUES('ws/said-trig', 1, 2, '{\"kind\":\"edit\",\"target\":1.0,\"text\":\"edited\"}')"))
+  let _ = pcb_ok(db.run("DELETE FROM said WHERE station = 'ws/said-trig'"))
+  membership_must(prb_count(db, "SELECT count(*) FROM entry WHERE station = 'ws/said-trig'") == 2, "precondition: 2 entry rows")
+  membership_must(prb_count(db, "SELECT count(*) FROM said WHERE station = 'ws/said-trig'") == 0, "precondition: empty said")
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/said-trig"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM entry WHERE station = 'ws/said-trig'") == 0, "said-trig entry cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM said WHERE station = 'ws/said-trig'") == 0, "said_drop edit row cleared")
+
+  // 7) P2-1 regression: forgetting empty station "" cleans station='' and legacy read-asked entry.
+  let _ = pcb_ok(db.run("INSERT INTO station(address,kind,json) VALUES('','overview','{}')"))
+  let _ = pcb_ok(db.run("INSERT OR REPLACE INTO meta VALUES('read-asked', ?)", params=[base_codec::json_str("[[\"\",1],[\"ws/keep\",2]]")]))
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, [""], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM station WHERE address = ''") == 0, "empty station cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM meta WHERE key = 'read-asked' AND value = '[[\"ws/keep\",2]]'") == 1, "legacy read-asked cleared empty station")
+
   db.close()
   irt_wal_end(s, path)
 }

@@ -302,7 +302,7 @@ fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station 
   }
 }
 
-/// Maximum stations processed per batched forget chunk. Keeps `2 * chunk` bind parameters
+/// Maximum stations processed per batched forget chunk. Keeps `3 * chunk` bind parameters
 /// well below SQLite's historical 999 variable limit and OR-chain depth well below 1,000.
 let FORGET_STATION_CHUNK_SIZE : Int = 100
 
@@ -454,7 +454,10 @@ fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_t
   let unique : Array[String] = []
   let unique_set : Map[String, Bool] = Map::new()
   for station in stations {
-    push_unique_str(unique, unique_set, station)
+    if !unique_set.contains(station) {
+      unique_set.set(station, true)
+      unique.push(station)
+    }
   }
   if unique.length() == 0 {
     return sql::SqlResult::Ok(())
@@ -551,7 +554,8 @@ fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_t
       plan.push((RM_DELETE_JSON_PREFIX + "(" + RM_JSON_SS + " IN (" + in_ph + ") OR " + RM_JSON_DS + " IN (" + in_ph + "))", rm_json_params))
     }
     for table in tables {
-      if present.contains("t:" + table) {
+      // `DELETE FROM entry` fires `said_drop`, which can insert an edit back into an initially empty `said`.
+      if present.contains("t:" + table) || (table == "said" && present.contains("t:entry")) {
         plan.push(("DELETE FROM " + table + " WHERE station IN (" + in_ph + ")", chunk_params))
       }
     }
