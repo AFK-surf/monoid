@@ -10,8 +10,12 @@ pub fn grok_base_model_id(model : String) -> String { station_sessions::grok_bas
 pub fn is_grok_first_party_model(model : String) -> Bool { station_sessions::grok_first_party_base(grok_base_model_id(model)) }
 pub fn is_grok_third_party_model(model : String) -> Bool { !is_grok_first_party_model(model) }
 
+fn grok_allows_third_party(subscription : Bool, enabled : Bool) -> Bool {
+  !subscription || enabled
+}
+
 pub fn grok_third_party_blocked(subscription : Bool, runs_grok : Bool, third_party_models : Bool, model : String) -> Bool {
-  subscription && runs_grok && !third_party_models && is_grok_third_party_model(model)
+  runs_grok && !grok_allows_third_party(subscription, third_party_models) && is_grok_third_party_model(model)
 }
 
 pub fn grok_scope_for_model(model : Option[String]) -> String {

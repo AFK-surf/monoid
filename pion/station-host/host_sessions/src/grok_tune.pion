@@ -1,4 +1,36 @@
 import "base_codec"
+import "station_drivers"
+
+let GROK_THIRD_PARTY_ERR : String = "Enable third-party models on this Grok subscription first"
+
+// Older launches carried only the Fast flag. New turns carry the account permission even when Fast is absent.
+fn grok_turn_setup(raw : Option[String]) -> (String, Bool) {
+  match raw {
+    None | Some("true") | Some("false") => (raw.unwrap_or(""), true)
+    Some(text) => match base_codec::json_parse(text) {
+      Ok(j) => (field(j, "fast"), prop(j, "thirdPartyModels") is Bool(true))
+      Err(_) => ("", false)
+    }
+  }
+}
+
+fn grok_handover_known(said : String) -> Bool {
+  match base_codec::json_parse(said) {
+    Ok(j) if j is Obj(_) => grok_option(prop(j, "configOptions"), "model").is_some() || field(j, "model").trim() != ""
+    _ => false
+  }
+}
+
+fn grok_prompt_model_allowed(run : AcpRun, warm_model : String) -> Bool {
+  if station_drivers::is_grok_third_party_model(run.asked) { return false }
+  match grok_option(run.options, "model") {
+    Some(picker) => {
+      let current = field(picker, "currentValue").trim()
+      current != "" && !station_drivers::is_grok_third_party_model(current)
+    }
+    None => !station_drivers::is_grok_third_party_model(run.model) && !station_drivers::is_grok_third_party_model(warm_model)
+  }
+}
 
 // A model may include the selected options, for example g5[fast=true].
 fn grok_base_model(id : String) -> String {
@@ -12,8 +44,29 @@ fn grok_model_matches(current : String, asked : String) -> Bool {
 
 // A model change replaces the other pickers. Send one request at a time and read the next picker from its reply.
 fn grok_tune(run : AcpRun, sid : String) -> Result[Array[AcpAsk], String] {
-  let picker = match grok_option(run.options, "model") { Some(o) => o; None => return Ok([]) }
-  if run.asked != "" && !grok_model_matches(field(picker, "currentValue"), run.asked) {
+  if !run.grok_allow_third_party && station_drivers::is_grok_third_party_model(run.asked) { return Err(GROK_THIRD_PARTY_ERR) }
+  let picker = match grok_option(run.options, "model") {
+    Some(o) => o
+    None => {
+      if !run.grok_allow_third_party && station_drivers::is_grok_third_party_model(run.model) { return Err(GROK_THIRD_PARTY_ERR) }
+      return Ok([])
+    }
+  }
+  if !run.grok_allow_third_party && run.asked == "" {
+    let current = optional(field(picker, "currentValue").trim()).unwrap_or(run.model.trim())
+    if current == "" || station_drivers::is_grok_third_party_model(current) {
+      let mut fallback = ""
+      for raw in grok_choices(picker) {
+        let choice = raw.trim()
+        if choice == "" || station_drivers::is_grok_third_party_model(choice) { continue }
+        fallback = choice
+        if grok_base_model(choice) != "default" { break }
+      }
+      if fallback == "" { return Err(GROK_THIRD_PARTY_ERR) }
+      return Ok([acp_set_option(sid, field(picker, "id"), fallback, sets_model=true)])
+    }
+  }
+  if run.asked != "" && !grok_model_matches(field(picker, "currentValue").trim(), run.asked) {
     if !grok_choices(picker).contains(run.asked) { return Err("model_unsupported") }
     return Ok([acp_set_option(sid, field(picker, "id"), run.asked, sets_model=true)])
   }
@@ -35,9 +88,10 @@ fn grok_next_option(run : AcpRun, sid : String, set_effort : Bool) -> Array[AcpA
 }
 
 // Never send a prompt on the strength of a request alone. A refusal can also be a successful reply with stale options.
-fn grok_confirmed(ask : AcpAsk, options : base_codec::Json, asked : String) -> Bool {
+fn grok_confirmed(ask : AcpAsk, options : base_codec::Json, asked : String, allow_third_party : Bool) -> Bool {
   let picker = match grok_option(options, "model") { Some(o) => o; None => return false }
-  let current = field(picker, "currentValue")
+  let current = field(picker, "currentValue").trim()
+  if !allow_third_party && (current == "" || station_drivers::is_grok_third_party_model(current)) { return false }
   if asked != "" && !grok_model_matches(current, asked) { return false }
   if ask.sets_model { return grok_model_matches(current, field(ask.params, "value")) }
   let id = field(ask.params, "configId")
@@ -51,7 +105,7 @@ fn grok_confirmed(ask : AcpAsk, options : base_codec::Json, asked : String) -> B
 fn AcpWarmMeta::grok_options(self : AcpWarmMeta, options : base_codec::Json) -> Unit {
   let picker = match grok_option(options, "model") { Some(o) => o; None => return }
   self.config_options = options
-  self.current_model = grok_base_model(field(picker, "currentValue"))
+  self.current_model = grok_base_model(field(picker, "currentValue").trim())
   self.current_effort = match grok_option(options, "thought_level") { Some(o) => field(o, "currentValue"); None => "" }
 }
 
