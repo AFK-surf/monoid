@@ -28,7 +28,7 @@ pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json, d
     if !found { touched.push(target) }
   }
   self.focus_chats_told(touched)
-  if self.attend_shown() != was_shown || base_codec::json_get(params, "visible").is_some() {
+  if self.attend_shown() != was_shown {
     self.resources_tune()
   }
   let now_ws = self.focus_workspaces()
@@ -118,9 +118,19 @@ pub fn ClientCore::history_focus_moved(self : ClientCore) -> Unit {
       Some(l) => l
       None => continue
     }
+    let has_idle = link.first_done == link.sweep &&
+    !link.probing &&
+    !link.each_busy &&
+    ((link.each_sweep == link.sweep && link.rest.length() > 0) ||
+      (link.each_sweep != link.sweep && link.rest.length() > 0 && link.idle_queued == 0) ||
+      link.hole_probes.length() > 0 ||
+      link.rest_owed)
+    if !has_idle && link.idle_cut.is_none() {
+      continue
+    }
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     if self.workspace_is_in_view(ws, active, fallback) {
-      if self.station_read_open(st) && self.station_sync(st).is_some() {
+      if has_idle && self.station_read_open(st) && self.station_sync(st).is_some() {
         self.history_idle_on(st, known_shown=true)
       }
     } else {
@@ -826,7 +836,10 @@ fn ClientCore::marks_follow_focus(
     match self.station_sync(st) {
       Some(sync) => {
         let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-        sync.marks_shown(self.workspace_is_in_view(ws, active, fb))
+        let want = self.workspace_is_in_view(ws, active, fb)
+        if sync.marks_raised() != want {
+          sync.marks_shown(want)
+        }
       }
       None => ()
     }
