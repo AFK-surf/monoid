@@ -555,7 +555,8 @@ pub fn js_blank(s : String) -> Bool {
   jscase::trim(s) == ""
 }
 
-/// `notices.ts` `turnNotice`: what a turn's end is worth telling its chat, `(kind, text)`.
+/// `notices.ts` `turnNotice`: what a turn's end is worth telling its chat, `(kind, text)`. One that asks may ask what a turn
+/// before it said: a turn that ended with no state is asked for it in another.
 pub fn turn_notice(
   turn : base_codec::Json,
   last : base_codec::Json,
@@ -563,11 +564,10 @@ pub fn turn_notice(
   file : String,
   fresh : Bool,
 ) -> Option[(String, String)] {
-  let theirs : Option[base_codec::Json] = match last {
+  let own : Option[base_codec::Json] = match last {
     base_codec::Json::Obj(_) => {
       if base_codec::json_eq(readops_core::json_val_or_null(last, "authorKind"), base_codec::json_str("agent")) &&
-      base_codec::json_eq(readops_core::json_val_or_null(last, "author"), base_codec::json_str(key)) &&
-      readops_core::num(readops_core::json_val_or_null(last, "createdAt")) >= readops_core::num(readops_core::json_val_or_null(turn, "startedAt")) {
+      base_codec::json_eq(readops_core::json_val_or_null(last, "author"), base_codec::json_str(key)) {
         Some(last)
       } else {
         None
@@ -575,7 +575,7 @@ pub fn turn_notice(
     }
     _ => None
   }
-  let text : Option[String] = match theirs {
+  let text : Option[String] = match own {
     Some(m) => {
       match readops_core::json_val(m, "text") {
         Some(base_codec::Json::Str(t)) => if !js_blank(t) { Some(t) } else { None }
@@ -604,15 +604,15 @@ pub fn turn_notice(
   }
   if base_codec::json_eq(declared, base_codec::json_str("final")) ||
   base_codec::json_eq(declared, base_codec::json_str("block")) {
-    return match theirs {
-      Some(_) => {
+    return match own {
+      Some(m) if readops_core::num(readops_core::json_val_or_null(m, "createdAt")) >= readops_core::num(readops_core::json_val_or_null(turn, "startedAt")) => {
         let body = match text {
           Some(t) => t
           None => file
         }
         Some(("done", body))
       }
-      None => None
+      _ => None
     }
   }
   None

@@ -119,11 +119,14 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
   let mut choice : Option[OpenChoice] = None
   if text_column(row,"declared") == "" {
     let (asked,since) = match owner.nudging.get(key) { Some(n) if !matches_null(n.since) => (n.count,n.since); _ => (0,sql_db::row_val(row,"started_at")) }
+    let up = cards_up(db,key)
     // (one that said all_done owes the words it did not post, and nothing of a card from a turn before)
-    let cards = cards_up(db,key,entry_no(since),told=!unposted_all_done)
-    match choice_up(db,key,run.turn,"choice",cards,0L) { Ok(Some(open)) if asked < most && (asked == 0 || !open.told) => choice = Some(open); _ => () }
-    if choice is None && cards.length() > 0 {
-      let card = cards[0]
+    let held = cards_held(db,key,up,entry_no(since),told=!unposted_all_done)
+    match choice_up(db,key,run.turn,"choice",held,0L) { Ok(Some(open)) if asked < most && (asked == 0 || !open.told) => choice = Some(open); _ => () }
+    if choice is None && held.length() > 0 {
+      // (the last of all that wait, as where it says that it needs a person and names no message: the one it was told of is one
+      // that it can do without)
+      let card = up[0]
       match db.run_outflow_session("UPDATE turns SET declared='need_help',about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",[sql_db::row_val(card,"thread"),sql_db::row_val(card,"n"),sql_db::row_val(card,"ts"),id,k], key) {
         Ok(changed) if changed > 0 => { let _ = owner.nudging.remove(key); return None }
         Ok(_) => ()

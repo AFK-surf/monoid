@@ -179,6 +179,19 @@ test "notices turn_notice went_wrong and js_blank" {
     }
     None => assert(false)
   }
+
+  // (asked again for its state, a turn asks what the one before it said: that is no result of its own)
+  let asked_before = base_codec::json_obj([
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("s1")),
+    ("createdAt", base_codec::json_num(50.0)),
+    ("text", base_codec::json_str("Which key?")),
+  ])
+  let silent = base_codec::json_obj([("declared", base_codec::json_str("block")), ("outcome", base_codec::json_str("ok")), ("startedAt", base_codec::json_num(100.0))])
+  assert(turn_notice(silent, asked_before, "s1", "[file]", true) == Some(("block", "Which key?")))
+  assert(turn_notice(silent, asked_before, "s2", "[file]", true) == Some(("block", "")))
+  assert(turn_notice(silent, asked_before, "s1", "[file]", false) is None)
+  assert(turn_notice(turn_done, asked_before, "s1", "[file]", false) is None)
 }
 
 test "shared take_chars utf8_less unique_keys sees given_title mb_json_eq" {
