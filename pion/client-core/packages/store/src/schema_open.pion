@@ -789,17 +789,11 @@ fn is_transient_cache_upgrade_err(msg : String) -> Bool {
 }
 
 fn sql_ensure_chat_opened_named_parked() -> String {
-  sql_ensure_chat_opened_named()
-  .replace("DELETE FROM chat_opened_named;\n", "")
-  .replace("CREATE INDEX IF NOT EXISTS chat_opened_named_id ON", "CREATE INDEX IF NOT EXISTS chat_opened_named_id_v2 ON")
+  sql_ensure_chat_opened_named_with(false, "_v2")
 }
 
 fn sql_ensure_chat_opened_pack_parked() -> String {
-  sql_ensure_chat_opened_pack()
-  .replace("DELETE FROM chat_opened_pack; DELETE FROM chat_opened_edge;\n", "")
-  .replace("CREATE INDEX IF NOT EXISTS chat_opened_pack_at ON", "CREATE INDEX IF NOT EXISTS chat_opened_pack_at_v2 ON")
-  .replace("CREATE INDEX IF NOT EXISTS chat_opened_edge_parent ON", "CREATE INDEX IF NOT EXISTS chat_opened_edge_parent_v2 ON")
-  .replace("CREATE INDEX IF NOT EXISTS chat_opened_edge_dirty ON", "CREATE INDEX IF NOT EXISTS chat_opened_edge_dirty_v2 ON")
+  sql_ensure_chat_opened_pack_with(false, "_v2")
 }
 
 fn sql_create_chat_opened_edge_parked() -> String {
