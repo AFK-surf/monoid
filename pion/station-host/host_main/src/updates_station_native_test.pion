@@ -681,3 +681,94 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
   debug_assert(fs_read(w, u7.data + "/run/update.started").unwrap_or("").contains("\"run\":\"" + at7b.to_string() + "\""), "winner B run intact (case 7)")
   close_native_test_fixture(u7)
 }
+
+test "fallback_log_why extracts last fallback(75) line, falls back to tail line, and truncates" {
+  debug_assert(fallback_log_why("") == "", "empty log")
+  debug_assert(fallback_log_why("  \r\n\n  ") == "", "blank log")
+  let log = "line one\r\nfallback(75): first reason\r\ninfo after\nfallback(75): self-upgrade copy failed: access denied\n\n"
+  debug_assert(fallback_log_why(log) == "fallback(75): self-upgrade copy failed: access denied", "picks last fallback(75) line")
+  debug_assert(fallback_log_why("first\nsecond non-empty\r\n\r\n") == "second non-empty", "falls back to last non-empty line")
+  let mut long_line = "fallback(75): "
+  for _ in 0..<300 { long_line = long_line + "x" }
+  let truncated = fallback_log_why(long_line)
+  debug_assert(truncated.length() == 240 && truncated.starts_with("fallback(75): "), "truncates to 240 code points")
+}
+
+test "detect_update_rollback catches pion-prev fallback and handoff version mismatch without false positives" {
+  let prev_station = Some("{\"pid\":42,\"startedAt\":200,\"version\":\"0.1.20553\",\"engine\":\"pion-prev\"}")
+  match detect_update_rollback(prev_station, None, Some("0.1.20567"), "0.1.20567", "handoff") {
+    Some(rb) => debug_assert(rb.actual == "0.1.20553" && rb.target == "0.1.20567", "pion-prev without breaker detected")
+    None => panic("expected rollback on pion-prev without breaker")
+  }
+  let breaker_match = Some("{\"trippedAtMs\":1,\"reason\":\"three crashes\",\"pionVersion\":\"0.1.20567\",\"fallbackEngine\":\"pion-prev\",\"fallbackPionVersion\":\"0.1.20553\"}")
+  match detect_update_rollback(None, breaker_match, Some("0.1.20567"), "0.1.20567", "restart") {
+    Some(rb) => debug_assert(rb.actual == "0.1.20553" && rb.target == "0.1.20567", "breaker rollback detected")
+    None => panic("expected rollback from matching breaker")
+  }
+  let ok_station = Some("{\"pid\":42,\"startedAt\":200,\"version\":\"0.1.20567\",\"engine\":\"pion\"}")
+  let breaker_stale = Some("{\"trippedAtMs\":1,\"reason\":\"old\",\"pionVersion\":\"0.1.20553\",\"fallbackEngine\":\"pion-prev\",\"fallbackPionVersion\":\"0.1.20550\"}")
+  debug_assert(detect_update_rollback(ok_station, breaker_stale, Some("0.1.20567"), "0.1.20567", "handoff") is None, "normal handover with stale breaker is ok")
+  let mismatch_station = Some("{\"pid\":42,\"startedAt\":200,\"version\":\"0.1.20553\",\"engine\":\"pion\"}")
+  match detect_update_rollback(mismatch_station, None, Some("0.1.20567"), "0.1.20567", "handoff") {
+    Some(rb) => debug_assert(rb.actual == "0.1.20553" && rb.target == "0.1.20567", "handoff version mismatch detected")
+    None => panic("expected rollback on handoff version mismatch")
+  }
+  debug_assert(detect_update_rollback(mismatch_station, None, Some("0.1.20567"), "0.1.20567", "restart") is None, "restart step does not false-positive before station.json updates")
+  debug_assert(detect_update_rollback(None, None, Some("0.1.20567"), "0.1.20567", "handoff") is None, "missing station.json does not false-positive")
+}
+
+test "look_follow_with records failure and backoff when exit 0 ends on pion-prev, clears backoff on success" (w : World) {
+  let at = clock_now_ms(w)
+  let run = at.to_string()
+  let active_backoff = "{\"version\":\"0.1.20567\",\"failures\":1,\"nextRetryAt\":" + (at + 300000L).to_string() + "}"
+
+  // Rollback via launcher --version timeout (no breaker file): exit 0 must not show done or clear backoff.
+  let u_rb = native_test_fixture(w, at)
+  let rb_started = update_started_json(at, Some("0.1.20553"), Some("boot-1"), to=Some("0.1.20567"), run=Some(at))
+  debug_assert(station_sys::write_file_atomic(u_rb.app + "/BUILD", "20567\n".to_bytes()), "write app BUILD")
+  debug_assert(station_sys::write_file_atomic(u_rb.data + "/run/update.started", base_codec::json_stringify(rb_started).to_bytes()), "write rb update.started")
+  debug_assert(station_sys::write_file_atomic(u_rb.data + "/run/update.step", "handoff\n".to_bytes()), "write rb update.step")
+  debug_assert(station_sys::write_file_atomic(u_rb.data + "/run/station.json", "{\"pid\":99,\"startedAt\":500,\"version\":\"0.1.20553\",\"engine\":\"pion-prev\"}\n".to_bytes()), "write pion-prev station.json")
+  debug_assert(station_sys::write_file_atomic(u_rb.data + UPDATE_BACKOFF_FILE, active_backoff.to_bytes()), "seed backoff")
+  u_rb.follow_started(w, current_boot_id=Some("boot-1"))
+  debug_assert(station_sys::write_file_atomic(u_rb.data + "/run/update.exit." + run, "0\n".to_bytes()), "write exit 0")
+  u_rb.look_follow(w)
+  let item_rb = u_rb.items["station"]
+  debug_assert(item_rb.done is None && item_rb.failed is Some(_), "rollback must fail instead of done")
+  match read_update_backoff(w, u_rb.data) {
+    Some(b) => debug_assert(b.version == "0.1.20567" && b.failures == 2, "rollback escalates backoff instead of clearing")
+    None => panic("expected backoff to remain persisted after rollback")
+  }
+  close_native_test_fixture(u_rb)
+
+  // Normal handover (station.json already reports new pion version): exit 0 succeeds and clears backoff.
+  let at2 = at + 1L
+  let run2 = at2.to_string()
+  let u_ok = native_test_fixture(w, at2)
+  let ok_started = update_started_json(at2, Some("0.1.20553"), Some("boot-1"), to=Some("0.1.20567"), run=Some(at2))
+  debug_assert(station_sys::write_file_atomic(u_ok.app + "/BUILD", "20567\n".to_bytes()), "write ok app BUILD")
+  debug_assert(station_sys::write_file_atomic(u_ok.data + "/run/update.started", base_codec::json_stringify(ok_started).to_bytes()), "write ok update.started")
+  debug_assert(station_sys::write_file_atomic(u_ok.data + "/run/update.step", "handoff\n".to_bytes()), "write ok update.step")
+  debug_assert(station_sys::write_file_atomic(u_ok.data + "/run/station.json", "{\"pid\":99,\"startedAt\":500,\"version\":\"0.1.20567\",\"engine\":\"pion\"}\n".to_bytes()), "write ok station.json")
+  debug_assert(station_sys::write_file_atomic(u_ok.data + UPDATE_BACKOFF_FILE, active_backoff.to_bytes()), "seed ok backoff")
+  u_ok.follow_started(w, current_boot_id=Some("boot-1"))
+  debug_assert(station_sys::write_file_atomic(u_ok.data + "/run/update.exit." + run2, "0\n".to_bytes()), "write ok exit 0")
+  u_ok.look_follow(w)
+  debug_assert(u_ok.items["station"].done is Some(_) && u_ok.items["station"].failed is None, "normal handover succeeds")
+  debug_assert(read_update_backoff(w, u_ok.data) is None, "normal handover clears backoff")
+  close_native_test_fixture(u_ok)
+
+  // Superseded stays silent even when station.json still reports pion-prev.
+  let at3 = at + 2L
+  let run3 = at3.to_string()
+  let u_sup = native_test_fixture(w, at3)
+  let sup_started = update_started_json(at3, Some("0.1.20553"), Some("boot-1"), to=Some("0.1.20567"), run=Some(at3))
+  debug_assert(station_sys::write_file_atomic(u_sup.data + "/run/update.started", base_codec::json_stringify(sup_started).to_bytes()), "write sup update.started")
+  debug_assert(station_sys::write_file_atomic(u_sup.data + "/run/update.step", "superseded\n".to_bytes()), "write sup step")
+  debug_assert(station_sys::write_file_atomic(u_sup.data + "/run/station.json", "{\"pid\":99,\"startedAt\":500,\"version\":\"0.1.20553\",\"engine\":\"pion-prev\"}\n".to_bytes()), "write sup station.json")
+  u_sup.follow_started(w, current_boot_id=Some("boot-1"))
+  debug_assert(station_sys::write_file_atomic(u_sup.data + "/run/update.exit." + run3, "0\n".to_bytes()), "write sup exit 0")
+  u_sup.look_follow(w)
+  debug_assert(u_sup.items["station"].done is None && u_sup.items["station"].failed is None && u_sup.tried is None, "superseded unaffected")
+  close_native_test_fixture(u_sup)
+}

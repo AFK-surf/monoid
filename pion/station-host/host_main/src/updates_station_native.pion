@@ -708,3 +708,89 @@ fn try_start_native_updater(
     },
   )
 }
+
+struct UpdateRollback {
+  actual : String
+  target : String
+  why : String
+}
+
+/// Extract the last `fallback(75):` line (or the last non-empty line) from `update.log`, truncated
+/// to 240 code points, before launching the legacy installer that overwrites `update.log`.
+fn fallback_log_why(log_text : String) -> String {
+  let lines = log_text.replace("\r", "\n").split("\n")
+  let mut last_non_empty = ""
+  let mut picked = ""
+  let mut i = lines.length() - 1
+  while i >= 0 {
+    let line = lines[i].trim()
+    i -= 1
+    if line == "" { continue }
+    if last_non_empty == "" { last_non_empty = line }
+    if line.contains("fallback(75):") {
+      picked = line
+      break
+    }
+  }
+  let chosen = if picked != "" { picked } else { last_non_empty }
+  if chosen == "" { return "" }
+  let points = js_points(chosen)
+  if points.length() <= 240 { return chosen }
+  let sb = StringBuilder()
+  for k in 0..<240 { sb.write_string(points[k]) }
+  sb.to_string()
+}
+
+/// Checks whether an update whose installer exited 0 actually ended up on a fallback/older station.
+/// Uses `<data>/run/station.json` (published atomically by the launcher before handoff installers
+/// write `update.exit = 0`) and `<data>/run/engine-circuit-breaker.json`, rather than the current
+/// process's own version, so a retiring old process winning the 100 ms `look_follow` race cannot
+/// trigger a false positive.
+fn detect_update_rollback(
+  station_json_text : Option[String],
+  breaker_json_text : Option[String],
+  app_version : Option[String],
+  target_version : String,
+  step : String,
+) -> Option[UpdateRollback] {
+  let target = if target_version != "" { target_version } else { app_version.unwrap_or("") }
+  let mut station_engine = ""
+  let mut station_ver = ""
+  let mut station_started = 0L
+  match station_json_text {
+    Some(text) => match base_codec::json_parse(text) {
+      Ok(j) => {
+        match base_codec::json_get(j, "engine") { Some(Str(e)) => station_engine = e; _ => () }
+        match base_codec::json_get(j, "version") { Some(Str(v)) => station_ver = v; _ => () }
+        match base_codec::json_get(j, "startedAt") { Some(Num(n, _)) => station_started = n.to_int64(); _ => () }
+      }
+      Err(_) => ()
+    }
+    None => ()
+  }
+  let mut breaker_fallback = ""
+  let mut breaker_pion_ver = ""
+  let mut breaker_prev_ver = ""
+  match breaker_json_text {
+    Some(text) => match base_codec::json_parse(text) {
+      Ok(j) => {
+        match base_codec::json_get(j, "fallbackEngine") { Some(Str(e)) => breaker_fallback = e; _ => () }
+        match base_codec::json_get(j, "pionVersion") { Some(Str(v)) => breaker_pion_ver = v; _ => () }
+        match base_codec::json_get(j, "fallbackPionVersion") { Some(Str(v)) => breaker_prev_ver = v; _ => () }
+      }
+      Err(_) => ()
+    }
+    None => ()
+  }
+  if breaker_fallback == "pion-prev" && target != "" && breaker_pion_ver == target {
+    let actual = if station_ver != "" { station_ver } else { breaker_prev_ver }
+    return Some(UpdateRollback::{ actual: actual, target: target, why: "circuit breaker rolled back to pion-prev" })
+  }
+  if station_started > 0L && station_engine == "pion-prev" {
+    return Some(UpdateRollback::{ actual: station_ver, target: target, why: "launcher fell back to pion-prev" })
+  }
+  if step == "handoff" && station_started > 0L && station_engine == "pion" && target != "" && station_ver != "" && station_ver != target {
+    return Some(UpdateRollback::{ actual: station_ver, target: target, why: "running station version does not match target" })
+  }
+  None
+}
