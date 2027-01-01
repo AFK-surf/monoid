@@ -825,6 +825,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   }
   let fresh : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
   let fresh_ck : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let fresh_ck_dup : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let fresh_id : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
   let meta : collections::OrderedMap[String, ChatDay] = collections::ordered_map_new()
   let row_day : collections::OrderedMap[String, String] = collections::ordered_map_new()
@@ -856,7 +857,13 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
     index_day_breaks(d, false)
     for item in d.items {
       fresh.set(row_name(item), item)
-      if item.client_key.starts_with("new:") { fresh_ck.set(item.client_key, item) }
+      if item.client_key.starts_with("new:") {
+        if collections::ordered_map_contains_mapkey(fresh_ck, item.client_key) {
+          fresh_ck_dup.set(item.client_key, true)
+        } else {
+          fresh_ck.set(item.client_key, item)
+        }
+      }
       if item.id != "" && !item.id.starts_with("new:") { fresh_id.set(item.station + "/" + item.id, item) }
     }
   }
@@ -864,25 +871,13 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   let out : Array[(ChatDay, Array[ChatItem])] = []
   let here_set : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for name in here { here_set.set(name, true) }
-  let exact_claimed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for sd in shown { for si in sd.items {
-    let srk = row_name(si)
-    if !collections::ordered_map_contains_mapkey(here_set, srk) && collections::ordered_map_contains_mapkey(fresh, srk) { exact_claimed.set(srk, true) }
-  } }
   // A group that was, is, or flipped to collapsed is a person's act on the list's shape: the core's rows for it are
   // taken as they come, never held back nor kept (its heading breaks stay the core's too).
   let fresh_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let mut kept_absent = 0
   // A row a collapsed (or just collapsed or opened) group takes from the core is shown there alone, whichever group
   // came first or still holds it: no other group keeps it by `fresh`.
-  let fresh_claimed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for d in shown {
-    if d.group_kind != "" && collections::ordered_map_get_mapkey(meta, d.key) is Some(m) && (d.collapsed || m.collapsed) {
-      for mi in m.items {
-        fresh_claimed.set(row_name(mi), true)
-      }
-    }
-  }
+  let (fresh_claimed, matched_fresh) = held_match_rows(shown, meta, here_set, fresh, fresh_id, fresh_ck, fresh_ck_dup)
   for d in shown {
     if d.group_kind != "" && collections::ordered_map_get_mapkey(meta, d.key) is Some(m) && (d.collapsed || m.collapsed) {
       fresh_keys.set(d.key, true)
@@ -896,23 +891,19 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
       out.push((m, items))
       continue
     }
-    let shown_names : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-    let shown_cks : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-    let shown_ids : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    let kept_fresh : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
     for item in d.items {
-      shown_names.set(row_name(item), true)
-      if item.client_key.starts_with("new:") { shown_cks.set(item.client_key, true) }
-      if item.id != "" && !item.id.starts_with("new:") { shown_ids.set(item.station + "/" + item.id, true) }
+      let rk = row_name(item)
+      kept_fresh.set(rk, true)
+      if collections::ordered_map_get_mapkey(matched_fresh, rk) is Some(now) {
+        kept_fresh.set(row_name(now), true)
+      }
     }
     let added_in_group = match collections::ordered_map_get_mapkey(meta, d.key) {
       Some(m) => {
         let mut added = 0
         for mi in m.items {
-          let mrk = row_name(mi)
-          let sec_hit = !collections::ordered_map_contains_mapkey(exact_claimed, mrk) &&
-            ((mi.client_key.starts_with("new:") && collections::ordered_map_contains_mapkey(shown_cks, mi.client_key)) ||
-              (mi.id != "" && !mi.id.starts_with("new:") && collections::ordered_map_contains_mapkey(shown_ids, mi.station + "/" + mi.id)))
-          if !collections::ordered_map_contains_mapkey(shown_names, mrk) && !sec_hit { added += 1 }
+          if !collections::ordered_map_contains_mapkey(kept_fresh, row_name(mi)) { added += 1 }
         }
         added
       }
@@ -926,16 +917,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
       collections::ordered_map_contains_mapkey(held, rk) {
         continue
       }
-      let free = fn(c : Option[ChatItem]) -> Option[ChatItem] {
-        match c { Some(x) if !collections::ordered_map_contains_mapkey(exact_claimed, row_name(x)) => Some(x); _ => Option::None }
-      }
-      let matched = match collections::ordered_map_get_mapkey(fresh, rk) {
-        Some(now) => Some(now)
-        Option::None => match (if item.client_key.starts_with("new:") { free(collections::ordered_map_get_mapkey(fresh_ck, item.client_key)) } else { Option::None }) {
-          Some(now) => Some(now)
-          Option::None => if item.id != "" && !item.id.starts_with("new:") { free(collections::ordered_map_get_mapkey(fresh_id, item.station + "/" + item.id)) } else { Option::None }
-        }
-      }
+      let matched = collections::ordered_map_get_mapkey(matched_fresh, rk)
       match matched {
         Some(now) => {
           let now_rk = row_name(now)

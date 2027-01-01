@@ -202,9 +202,9 @@ test "overlay scope: pending_queue refreshes chats list only for new: keys" {
     match r {
       ChatRefresh::Chats(None) => saw_chats = true
       ChatRefresh::All(n) | ChatRefresh::Topic(n, _) =>
-        if n == "chatSubchats" || n == "projects" || n == "tags" || n == "chatSearch" || n == "search" || n == "chatListPluginData" {
-          panic("new: pending_queue must not refresh unrelated topic: " + n)
-        }
+      if n == "chatSubchats" || n == "projects" || n == "tags" || n == "chatSearch" || n == "search" || n == "chatListPluginData" {
+        panic("new: pending_queue must not refresh unrelated topic: " + n)
+      }
       _ => ()
     }
   }

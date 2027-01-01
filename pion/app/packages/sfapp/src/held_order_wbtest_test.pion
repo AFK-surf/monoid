@@ -529,3 +529,57 @@ test "sidebar hover: archiving one row with a shared non-new clientKey does not 
     panic("expected [x, id-b@ws/s2], got " + held_ids(got).join(","))
   }
 }
+
+///|
+test "sidebar hover: same-station formal id beats cross-station new: clientKey and added_in_group stays exact" {
+  fresh_app()
+  // (a) A/a kept in place and not stolen by B/b sharing new:k
+  let k1 = "held/formal-id-beats-new-ck"
+  let d0 = [sfbase::ChatDay::{
+    ..held_group("one", ["a"]),
+    chat_count: 2,
+    items: [
+      held_new_item("ws/s1", "a", "new:k-tie"),
+      held_new_item("ws/s1", "x", ""),
+    ],
+  }]
+  ignore(sfbase::held_order(k1, d0, false))
+  let d1 = [sfbase::ChatDay::{
+    ..held_group("one", ["a"]),
+    chat_count: 3,
+    items: [
+      held_new_item("ws/s2", "b", "new:k-tie"),
+      held_new_item("ws/s1", "a", ""),
+      held_new_item("ws/s1", "x", ""),
+    ],
+  }]
+  let got1 = sfbase::held_order(k1, d1, true, hover=true)
+  if held_ids(got1) != ["a", "x"] || got1[0].items[0].station != "ws/s1" {
+    panic("expected [a@ws/s1, x], got " + held_ids(got1).join(","))
+  }
+  // (b) Same frame archives z and inserts B/b(ck=new:k): added_in_group must be 1 so z is dropped.
+  let k2 = "held/formal-id-beats-new-ck-archive"
+  let a0 = [sfbase::ChatDay::{
+    ..held_group("one", ["a"]),
+    chat_count: 3,
+    items: [
+      held_new_item("ws/s1", "a", "new:k-tie2"),
+      held_new_item("ws/s1", "x", ""),
+      held_new_item("ws/s1", "z", ""),
+    ],
+  }]
+  ignore(sfbase::held_order(k2, a0, false))
+  let a1 = [sfbase::ChatDay::{
+    ..held_group("one", ["a"]),
+    chat_count: 3,
+    items: [
+      held_new_item("ws/s2", "b", "new:k-tie2"),
+      held_new_item("ws/s1", "a", ""),
+      held_new_item("ws/s1", "x", ""),
+    ],
+  }]
+  let got2 = sfbase::held_order(k2, a1, true, hover=true)
+  if held_ids(got2) != ["a", "x"] || got2[0].items[0].station != "ws/s1" {
+    panic("expected [a@ws/s1, x] with z dropped, got " + held_ids(got2).join(","))
+  }
+}

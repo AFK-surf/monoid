@@ -906,3 +906,144 @@ test "grouped sidebar: auto-station rebind keeps row visible and highlighted in 
   }
   cleanup()
 }
+
+///|
+test "grouped sidebar: split-frame station handoff and chatRow-only arrival keep 1 row visible and selected" {
+  sfbase::reset()
+  reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fx_projects_on.v = true
+  let base = sffixture::fixture("projects-arc")
+  let st_a = rig_workspace.id + "/st-a"
+  let st_b = rig_workspace.id + "/st-b"
+  let pk = "new:split-1"
+  let make_chats = fn(station : String, id : String, session : String, ck : String, title : String, ver : Int) -> sfbase::Topic {
+    let item_pairs : Array[(String, codec::Json)] = [
+      ("station", codec::Json::String(station)),
+      ("id", codec::Json::String(id)),
+      ("session", codec::Json::String(session)),
+      ("title", codec::Json::String(title)),
+      ("ago", codec::Json::String("刚刚")),
+      ("last", codec::Json::String("hi")),
+    ]
+    if ck != "" { item_pairs.push(("clientKey", codec::Json::String(ck))) }
+    let grp_f = codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("folder:f0")),
+      ("label", codec::Json::String("F0")),
+      ("kind", codec::Json::String("folder")),
+      ("folder", codec::Json::String("f0")),
+      ("chatCount", codec::Json::Number(2.0, Option::None)),
+      ("collapsed", codec::Json::True),
+      ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(item_pairs))])),
+    ]))
+    let grp_u = codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("unclassified")),
+      ("label", codec::Json::String("未分类")),
+      ("kind", codec::Json::String("unclassified")),
+      ("chatCount", codec::Json::Number(0.0, Option::None)),
+      ("items", codec::Json::Array([])),
+    ]))
+    let root = codec::Json::Object(collections::ordered_map_from_array([
+      ("grouped", codec::Json::True),
+      ("groups", codec::Json::Array([grp_f, grp_u])),
+    ]))
+    sfbase::Topic::{ value: Some(root), error: Option::None, version: ver }
+  }
+  let make_head = fn(station : String, key : String, title : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String(key)),
+      ("threadStation", codec::Json::String(station)),
+      ("title", codec::Json::String(title)),
+      ("messages", codec::Json::Array([])),
+    ]))
+  }
+  let chats_sig : signals::Signal[sfbase::Topic] = signals::signal(make_chats(st_a, pk, pk, pk, "Split A0", 1))
+  let head_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(make_head(st_a, pk, "Split A0")))
+  let row_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" { return chats_sig.get() }
+      if name == "chat" { return sfbase::Topic::{ value: head_sig.get(), error: Option::None, version: 1 } }
+      if name == "chatRow" { return sfbase::Topic::{ value: row_sig.get(), error: Option::None, version: 1 } }
+      (base.topic_read)(name, params)
+    },
+  }
+  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: st_a, session: pk, title: "Split A0", station_name: "A", chat_id: "" }))
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 }, under: fn() { 0.0 }, foot: fn() { 0.0 }, ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] }, after: fn(_, _) { [] }, others: [], shown: fn() { 0 }, at: .Side, watched: fn() { true },
+    }
+    root.box(fn(col) {
+      col.grow(.Is(1.0), loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(col, src, fn() { Some(rig_workspace) }, frame, tips, fn() { 0 })
+    }, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail") |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail")
+  }, w=692.0, h=763.0, platform=0, scale=2.0, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail")
+  sfbase::set_group_collapsed(src, rig_workspace.id, "folder:f0", true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let sel_color = if !sf::theme().dark { sf::alpha(sf::theme().p.text, 0.10) } else { sf::theme().p.selected }
+  let ink = sel_color & 0xFFFFFF00L
+  let lit = fn() {
+    collections::arr_filter(t.drawn_rects(), fn(r) { r.2 > 100.0 && r.3 > 30.0 && (r.4 & 0xFFFFFF00L) == ink && (r.4 & 0xFFL) > 0L }).length()
+  }
+  let cleanup = fn() {
+    sffixture::fx_projects_reset()
+    sfbase::app.nav.pop() |> ignore
+  }
+  let check = fn(label : String, title : String) {
+    if !(t.find(title) is Some(_)) || lit() != 1 {
+      let n = lit()
+      cleanup()
+      panic(label + ": visible=" + (t.find(title) is Some(_)).to_string() + " lit=" + n.to_string())
+    }
+  }
+  check("initial", "Split A0")
+  // Direction 1: chat head switches to B first while chats list still holds A/new:split-1.
+  head_sig.set(Some(make_head(st_b, pk, "Split A0")))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  check("dir1-head-first", "Split A0")
+  chats_sig.set(make_chats(st_b, pk, pk, pk, "Split B1", 2))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  check("dir1-list-catches-up", "Split B1")
+
+  // Direction 2: chats list switches back to A first while chat head still holds B.
+  chats_sig.set(make_chats(st_a, pk, pk, pk, "Split A2", 3))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  check("dir2-list-first", "Split A2")
+  head_sig.set(Some(make_head(st_a, pk, "Split A2")))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  check("dir2-head-catches-up", "Split A2")
+
+  // Case 3: chatRow-only arrival (no chat_head) + landed row without clientKey.
+  let row_b_made = codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String(st_b)),
+    ("stationName", codec::Json::String("B")),
+    ("id", codec::Json::String("c-r1")),
+    ("session", codec::Json::String("chat:c-r1")),
+    ("title", codec::Json::String("Row Only Made")),
+    ("agents", codec::Json::Array([])),
+    ("unread", codec::Json::False),
+  ]))
+  signals::start_batch()
+  head_sig.set(Option::None)
+  row_sig.set(Some(row_b_made))
+  chats_sig.set(make_chats(st_b, "c-r1", "chat:c-r1", "", "Row Only Made", 4))
+  signals::end_batch()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  check("chatRow-only-made", "Row Only Made")
+  cleanup()
+}

@@ -329,19 +329,29 @@ fn open_row_is(item : sfbase::ChatItem, resolved : sfbase::ChatRef, orig : Optio
 
 ///|
 fn active_row_key_in(cur_days : Array[sfbase::ChatDay], cur_open : Option[sfbase::ChatRef], orig_open : Option[sfbase::ChatRef]) -> String {
-  match cur_open {
-    Some(r) => {
+  guard cur_open is Some(r) else { return "" }
+  // Pass 1: exact match on resolved station/session/id (or resolved station + pending clientKey).
+  for d in cur_days {
+    for it in d.items {
+      if open_row_is(it, r, orig_open) {
+        return "r/" + sfbase::row_name(it)
+      }
+    }
+  }
+  // Pass 2: split-frame handoff fallback — match pending new: clientKey regardless of station.
+  match orig_open {
+    Some(o) if o.session.starts_with("new:") => {
       for d in cur_days {
         for it in d.items {
-          if open_row_is(it, r, orig_open) {
+          if it.client_key == o.session {
             return "r/" + sfbase::row_name(it)
           }
         }
       }
-      ""
     }
-    Option::None => ""
+    _ => ()
   }
+  ""
 }
 
 ///|
@@ -417,16 +427,20 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   // its days in the order shown, and its rows by their names: worked out once as what is read, or the hand on it,
   // changes (held_order), what its lines and rows read
   let ordered : signals::Signal[Array[sfbase::ChatDay]] = signals::signal([])
+  let active_highlight_key = signals::computed(fn(_) {
+    active_row_key_in(ordered.get(), resolved_open_chat(src), open_chat())
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.pion@stillfail")
   let group_is_collapsed = fn(ds : Array[sfbase::ChatDay], gk : String) -> Bool {
     !loose_bare_alone(ds, gk) && sfbase::group_collapsed(src, id, gk)
   }
   let chat_in_collapsed = fn(ref_opt : Option[sfbase::ChatRef]) -> Bool {
-    guard ref_opt is Some(chat_ref) else { return false }
     let ds = ordered.untracked()
+    let rk = active_row_key_in(ds, ref_opt, signals::untracked(open_chat))
+    if rk == "" { return false }
     for d in ds {
       if group_is_collapsed(ds, d.key) {
         for it in d.items {
-          if open_row_is(it, chat_ref, signals::untracked(open_chat)) {
+          if "r/" + sfbase::row_name(it) == rk {
             return true
           }
         }
@@ -1140,20 +1154,17 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       let orig_open = signals::untracked(open_chat)
       let vis : Array[sfbase::ChatItem] = []
       let ds = signals::untracked(days)
+      let active_rk = active_row_key_in(ds, cur_open, orig_open)
       for d in ds {
         if !grp || !signals::untracked(fn() { group_is_collapsed(ds, d.key) }) {
           vis.extend(d.items)
 
-        } else {
-          match cur_open {
-            Some(r) =>
-            { for it in d.items {
-              if open_row_is(it, r, orig_open) {
-                vis.push(it)
-                break
-              }
-            } }
-            None => ()
+        } else if active_rk != "" {
+          for it in d.items {
+            if "r/" + sfbase::row_name(it) == active_rk {
+              vis.push(it)
+              break
+            }
           }
         }
       }
@@ -1228,21 +1239,18 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       let orig_open = open_chat()
       let rows_in : Array[(String, sfbase::ChatItem)] = []
       let ds = days()
+      let active_rk = active_row_key_in(ds, cur_open, orig_open)
       for d in ds {
         if !grp || !group_is_collapsed(ds, d.key) {
           for item in d.items {
             rows_in.push((d.label, item))
           }
-        } else {
-          match cur_open {
-            Some(r) =>
-            { for item in d.items {
-              if open_row_is(item, r, orig_open) {
-                rows_in.push((d.label, item))
-                break
-              }
-            } }
-            None => ()
+        } else if active_rk != "" {
+          for item in d.items {
+            if "r/" + sfbase::row_name(item) == active_rk {
+              rows_in.push((d.label, item))
+              break
+            }
           }
         }
       }
@@ -1434,12 +1442,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       }
     }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/sidebar_node.mbt:984:15-992:6@stillfail")
     let item = fn() { now.get() }
-    let on = fn() {
-      match resolved_open_chat(src) {
-        Some(r) => open_row_is(item(), r, open_chat())
-        Option::None => false
-      }
-    }
+    let on = fn() { active_highlight_key.get() == key() }
     // (gone from the list: its line closing its room where it was (the list's `goes`), drawn as it was; archived from
     // it, its line kept, the row's own node showing its tray there, till that is over and its room closes so)
     // (a mouse's row dragged into a folder: folder_drag's)
