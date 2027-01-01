@@ -401,13 +401,15 @@ fn ClientCore::hub_trail(self : ClientCore, topic : protocol::Topic, st : String
       if at < began { continue }
       if until is Some(end) && at > end.to_double() { continue }
     }
-    // (the chat it reports in is none of its sources)
-    if look.kind != "canvas" && look.channel != "" && look.channel == o.report_channel_id { continue }
+    // (the chat it reports in is none of its sources, unless it is also a chosen signal channel, where only the report thread itself is excluded)
+    if look.kind != "canvas" && look.channel != "" && look.channel == o.report_channel_id {
+      if !names.contains(look.channel) || (look.kind == "thread" && o.report_thread_ts != "" && look.thread == o.report_thread_ts) { continue }
+    }
     match look.kind {
       "doc" => docs.set(look.thread, true)
       "canvas" => if posted is Some(link) && look.wrote(link) { canvas = look.text }
       _ => {
-        if look.channel == "" { continue }
+        if look.channel == "" || !names.contains(look.channel) { continue }
         let of = match threads.get(look.channel) {
           Some(of) => of
           None => {

@@ -22,12 +22,12 @@ struct HfrPage {
 }
 
 /// The page of a colleague put to work, its thread with its first post, and its brief, `said`, where `written`.
-fn hfr_page(name : String, mode~ : String = "single-session", said~ : String = "Summary", written~ : Bool = true, at~ : Int64 = hfr_began + 60000L, rows~ : Array[(Int, String)] = []) -> HfrPage {
-  let r = hcc_rig(name, mode, settings=",\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\",\"mode\":\"public_channel\",\"triggeredAt\":" + hfr_began.to_string() + ",\"reportChannelId\":\"C9\",\"reportThreadTs\":\"1796997600.000001\",\"signalChannels\":[{\"id\":\"C1\",\"name\":\"product\"},{\"id\":\"C2\",\"name\":\"support\"}]}")
+fn hfr_page(name : String, mode~ : String = "single-session", said~ : String = "Summary", written~ : Bool = true, at~ : Int64 = hfr_began + 60000L, report_channel~ : String = "C9", restricted~ : Int = 0, rows~ : Array[(Int, String)] = []) -> HfrPage {
+  let r = hcc_rig(name, mode, settings=",\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\",\"mode\":\"public_channel\",\"triggeredAt\":" + hfr_began.to_string() + ",\"reportChannelId\":\"" + report_channel + "\",\"reportThreadTs\":\"1796997600.000001\",\"restrictedChannelCount\":" + restricted.to_string() + ",\"signalChannels\":[{\"id\":\"C1\",\"name\":\"product\"},{\"id\":\"C2\",\"name\":\"support\"}]}")
   r.lists("st1", [("main", HCC_ID, 50, ",\"scope\":\"all\"")])
   let st = base_codec::json_str(ch_st("st1"))
   let last = if written { 2 } else { 1 }
-  let thread = "{\"id\":7,\"channel\":\"C9\",\"threadTs\":\"1796997600.000001\",\"surface\":\"slack\",\"last\":" + last.to_string() + "}"
+  let thread = "{\"id\":7,\"channel\":\"" + report_channel + "\",\"threadTs\":\"1796997600.000001\",\"surface\":\"slack\",\"last\":" + last.to_string() + "}"
   mt_run(r.core.db, "INSERT INTO thread (station, id, last, read, unread, surface, json) VALUES (?, 7, ?, 0, 0, 'slack', ?)", params=[st, base_codec::json_int(last), base_codec::json_str(thread)])
   mt_run(r.core.db, "INSERT INTO thread_member (station, session, thread) VALUES (?, 'main', 7)", params=[st])
   for row in rows { mt_run(r.core.db, "INSERT INTO transcript (station, session, i, json) VALUES (?, 'main', ?, ?)", params=[st, base_codec::json_int(row.0), base_codec::json_str(row.1)]) }
@@ -282,32 +282,33 @@ test "hub report: what its session looked at is told as it goes, by the channels
     (4, hfr_call(5, "call_mcp_tool", "{\"ServerName\":\"stillfail\",\"ToolName\":\"slack_api\",\"Arguments\":{\"method\":\"conversations.replies\",\"params\":\"{\\\"channel\\\":\\\"C1\\\",\\\"ts\\\":\\\"1.2\\\"}\"}}")),
     (5, hfr_slack(6, "pins.list", "{\"channel\":\"C1\"}")),
     (6, hfr_slack(7, "conversations.history", "{\"channel\":\"C7\"}")),
-    (7, hfr_slack(8, "conversations.replies", "{\"channel\":\"C9\",\"ts\":\"1796997600.000001\"}")),
-    (8, hfr_slack(9, "canvases.create", canvas)),
+    (7, hfr_slack(8, "conversations.history", "{\"channel\":\"D1\"}")),
+    (8, hfr_slack(9, "conversations.replies", "{\"channel\":\"C9\",\"ts\":\"1796997600.000001\"}")),
+    (9, hfr_slack(10, "canvases.create", canvas)),
   ]
   let live = hfr_page("acct-trail", written=false, rows~)
   let none = live.brief()
   let trail = present::cj_at(none, "trail")
-  hub_must(j_str(none, "state") == "none" && base_codec::json_stringify(present::cj_at(trail, "channels")) == "[{\"id\":\"C1\",\"name\":\"product\",\"threads\":2,\"pins\":true},{\"id\":\"C7\",\"name\":\"\",\"threads\":0,\"pins\":false}]", base_codec::json_stringify(trail))
-  let steps = "[{\"kind\":\"history\",\"name\":\"product\",\"count\":2},{\"kind\":\"thread\",\"name\":\"product\",\"count\":2},{\"kind\":\"pins\",\"name\":\"product\",\"count\":1},{\"kind\":\"history\",\"name\":\"\",\"count\":1},{\"kind\":\"canvas\",\"name\":\"\",\"count\":1}]"
+  hub_must(j_str(none, "state") == "none" && base_codec::json_stringify(present::cj_at(trail, "channels")) == "[{\"id\":\"C1\",\"name\":\"product\",\"threads\":2,\"pins\":true}]", base_codec::json_stringify(trail))
+  let steps = "[{\"kind\":\"history\",\"name\":\"product\",\"count\":2},{\"kind\":\"thread\",\"name\":\"product\",\"count\":2},{\"kind\":\"pins\",\"name\":\"product\",\"count\":1},{\"kind\":\"canvas\",\"name\":\"\",\"count\":1}]"
   hub_must(base_codec::json_stringify(present::cj_at(trail, "steps")) == steps && !(present::cj_at(trail, "canvas") is base_codec::Json::Arr(_)), base_codec::json_stringify(trail))
   hub_must(live.r.core.transcript_open_keys(ch_st("st1")) == ["main"], "its session is followed")
   // The next look comes on the stream: the page is told, and by what came alone.
   let _ = live.r.core.take_transcripts_touched()
-  live.r.core.transcript_live_told(ch_st("st1"), cst_parse("{\"key\":\"main\",\"type\":\"timeline\",\"start\":9,\"end\":10,\"entries\":[" + hfr_slack(10, "conversations.history", "{\"channel\":\"C2\"}") + "]}"))
+  live.r.core.transcript_live_told(ch_st("st1"), cst_parse("{\"key\":\"main\",\"type\":\"timeline\",\"start\":10,\"end\":11,\"entries\":[" + hfr_slack(11, "conversations.history", "{\"channel\":\"C2\"}") + "]}"))
   live.r.h.rt.advance(1000)
   live.r.h.drain()
   let (touched, _, _) = live.r.core.take_transcripts_touched()
   let on = protocol::Topic::{ name: "connect", params: [("scope", base_codec::json_str(CH_WS)), ("station", base_codec::json_str("hub")), ("id", base_codec::json_str("bot"))] }
   hub_must(live.r.core.chat_watch_live_touched(on, touched), "the page is told")
-  hub_must(present::cj_arr(present::cj_at(live.brief(), "trail"), "channels").length() == 3, "a look more")
+  hub_must(present::cj_arr(present::cj_at(live.brief(), "trail"), "channels").length() == 2, "a look more")
   live.r.over()
 
   // (each answered in the row after it: as one that says no call's name)
   let answered : Array[(Int, String)] = []
   for row in rows {
     answered.push((row.0 * 2, row.1))
-    answered.push((row.0 * 2 + 1, hfr_answer("", if row.0 == 8 { "{\"ok\":true,\"canvas_id\":\"F1\"}" } else { "{\"ok\":true}" })))
+    answered.push((row.0 * 2 + 1, hfr_answer("", if row.0 == 9 { "{\"ok\":true,\"canvas_id\":\"F1\"}" } else { "{\"ok\":true}" })))
   }
   let done = hfr_page("acct-trail-done", said="Summary: https://acme.slack.com/docs/T1/F1", rows=answered)
   done.opened(404, "{}")
@@ -315,6 +316,39 @@ test "hub report: what its session looked at is told as it goes, by the channels
   hub_must(base_codec::json_stringify(present::cj_at(trail, "steps")) == steps, base_codec::json_stringify(trail))
   hub_must(j_str(trail, "canvasText") == "## Support\nSee #support and , ask ." && present::cj_arr(trail, "canvas").length() == 2, base_codec::json_stringify(trail))
   done.r.over()
+}
+
+test "hub report: unselected channels, private channels, DMs, and report channel stay out of the trail even when restrictedChannelCount is positive" {
+  let rows = [
+    (0, hfr_slack(1, "conversations.history", "{\"channel\":\"C1\"}")),
+    (1, hfr_slack(2, "conversations.history", "{\"channel\":\"C7\"}")),
+    (2, hfr_slack(3, "conversations.history", "{\"channel\":\"G1\"}")),
+    (3, hfr_slack(4, "conversations.replies", "{\"channel\":\"G1\",\"ts\":\"2.1\"}")),
+    (4, hfr_slack(5, "pins.list", "{\"channel\":\"G1\"}")),
+    (5, hfr_slack(6, "conversations.history", "{\"channel\":\"D1\"}")),
+    (6, hfr_slack(7, "conversations.history", "{\"channel\":\"C9\"}")),
+  ]
+  let p = hfr_page("acct-trail-restricted", written=false, restricted=1, rows~)
+  let trail = present::cj_at(p.brief(), "trail")
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "channels")) == "[{\"id\":\"C1\",\"name\":\"product\",\"threads\":0,\"pins\":false}]", base_codec::json_stringify(trail))
+  let steps = "[{\"kind\":\"history\",\"name\":\"product\",\"count\":1}]"
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "steps")) == steps, base_codec::json_stringify(trail))
+  p.r.over()
+}
+
+test "hub report: a signal channel that is also the report channel keeps its own reads and excludes only the report thread" {
+  let rows = [
+    (0, hfr_slack(1, "conversations.history", "{\"channel\":\"C1\"}")),
+    (1, hfr_slack(2, "pins.list", "{\"channel\":\"C1\"}")),
+    (2, hfr_slack(3, "conversations.replies", "{\"channel\":\"C1\",\"ts\":\"1.1\"}")),
+    (3, hfr_slack(4, "conversations.replies", "{\"channel\":\"C1\",\"ts\":\"1796997600.000001\"}")),
+  ]
+  let p = hfr_page("acct-trail-same-channel", written=false, report_channel="C1", rows~)
+  let trail = present::cj_at(p.brief(), "trail")
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "channels")) == "[{\"id\":\"C1\",\"name\":\"product\",\"threads\":1,\"pins\":true}]", base_codec::json_stringify(trail))
+  let steps = "[{\"kind\":\"history\",\"name\":\"product\",\"count\":1},{\"kind\":\"pins\",\"name\":\"product\",\"count\":1},{\"kind\":\"thread\",\"name\":\"product\",\"count\":1}]"
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "steps")) == steps, base_codec::json_stringify(trail))
+  p.r.over()
 }
 
 test "hub report: a report past what its contract says is held to what the page shows, and one that is not it is none" {
