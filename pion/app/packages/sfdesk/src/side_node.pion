@@ -264,7 +264,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     }
     true
   }
-  let foot_restart_items_c = signals::computed_by(fn(was : Option[Array[(String, Int)]]) {
+  let foot_restart_raw_c = signals::computed_by(fn(was : Option[Array[(String, Int)]]) {
     if paused_fn() {
       if was is Some(prev) {
         match workspace() {
@@ -275,9 +275,16 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }
     match workspace() {
-      Some(w) => collections::arr_map(sfpages::restart_interrupted_left(sfbase::chats_of(src, w.id, sfbase::filter_of(src, w.id)).0), fn(item) { (item.station, item.count) })
+      Some(w) =>
+      match sfbase::chats_of(src, w.id, sfbase::filter_of(src, w.id)).0 {
+        Some(v) => collections::arr_map(v.interrupted, fn(item) { (item.station, item.count) })
+        Option::None => []
+      }
       Option::None => []
     }
+  }, same=same_restart_items, loc="src/sfdesk/side_node.pion@stillfail")
+  let foot_restart_items_c = signals::computed(fn(_) {
+    collections::arr_filter(foot_restart_raw_c.get(), fn(item) { !sfbase::restart_interrupted_gone.contains(item.0) })
   }, same=same_restart_items, loc="src/sfdesk/side_node.pion@stillfail")
   let foot_restart_count_c = signals::computed(fn(_) {
     let mut n = 0
@@ -316,6 +323,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     watched_c.dispose()
     paused_c.dispose()
     band_has_stations_c.dispose()
+    foot_restart_raw_c.dispose()
     foot_restart_items_c.dispose()
     foot_restart_count_c.dispose()
     foot_trouble_on_c.dispose()

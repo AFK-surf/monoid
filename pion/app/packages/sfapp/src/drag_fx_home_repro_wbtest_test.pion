@@ -1229,6 +1229,91 @@ test "drag_fx repro: folded foot restart popup auto-closes when interrupted clea
 }
 
 ///|
+test "drag_fx repro: folded foot resume-all unmounts stale left_here so new restart shows fresh count" {
+  new_run()
+  let p = dfx_make_probe(2, 5)
+  let make_3 = fn(prefix : String) {
+    let chats = collections::arr_makei(3, fn(i) {
+      settings::obj([
+        ("key", codec::Json::String(prefix + (i + 1).to_string())),
+        ("thread", codec::Json::Number((200 + i).to_double(), Option::None)),
+        ("title", codec::Json::String("中断测试对话 " + (i + 1).to_string())),
+        ("last", codec::Json::String("正在跑测试")),
+      ])
+    })
+    codec::Json::Array([
+      settings::obj([
+        ("station", codec::Json::String("ws1/st-alpha")),
+        ("stationName", codec::Json::String("Node-Alpha")),
+        ("count", codec::Json::Number(3.0, Option::None)),
+        ("chats", codec::Json::Array(chats)),
+      ]),
+    ])
+  }
+  p.interrupted.set(Some(make_3("s-cut-old-")))
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1254@stillfail",
+  )
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let hdr = match t.find("意外重启，3 个对话中断") {
+    Some(h) => h
+    Option::None => panic("expected initial foot restart chip for 3 interrupted chats")
+  }
+  t.tap(hdr.0, hdr.1)
+  t.run_for(ui::move_most_ms)
+  // Resume 1 chat so foot_restart_node caches left_here=(ws1/st-alpha, 2, 3)
+  let one = match t.query(.Button, label="继续「中断测试对话 1」") {
+    Some(b) => b
+    Option::None => panic("expected per-chat resume button in restart popup")
+  }
+  t.tap(one.rect.0 + one.rect.2 / 2.0, one.rect.1 + one.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("意外重启，2 个对话中断") is None {
+    panic("expected chip to show 2 after resuming 1 of 3 chats")
+  }
+  // Fold sidebar (pauses foot_restart_raw_c), then click 全部继续 in the still-open popup.
+  sfdesk::wide.folded.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let all_btn = match t.query(.Button, label="全部继续") {
+    Some(b) => b
+    Option::None => panic("expected 全部继续 button still open after folding")
+  }
+  t.tap(all_btn.rect.0 + all_btn.rect.2 / 2.0, all_btn.rect.1 + all_btn.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  // Core clears interrupted (prunes restart_interrupted_gone), then same station reports 3 new interrupted chats before unfold.
+  signals::start_batch()
+  p.interrupted.set(Option::None)
+  dfx_push(p)
+  signals::end_batch()
+  t.run_for(ui::move_most_ms)
+  signals::start_batch()
+  p.interrupted.set(Some(make_3("s-cut-new-")))
+  dfx_push(p)
+  signals::end_batch()
+  t.run_for(ui::move_most_ms)
+  // Unfold sidebar: must show fresh count 3, NOT stale left_here count 2.
+  sfdesk::wide.folded.set(false)
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let got_3 = t.find("意外重启，3 个对话中断") is Some(_)
+  let got_2 = t.find("意外重启，2 个对话中断") is Some(_)
+  t.dispose()
+  if !got_3 || got_2 {
+    panic("expected unfolded chip to show fresh 3 (got_3=\{got_3}, got_2=\{got_2})")
+  }
+}
+
+///|
 test "drag_fx repro: plain Tester after projects-arc cases starts on Home" {
   let src = sffixture::fixture("home")
   let t = ui::Tester::new(
@@ -1549,7 +1634,7 @@ test "drag_fx memo: pure single-line chats text update bindings on Small Home an
     native=.Finger,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1626@stillfail",
   )
   t_s.set_frame_period(1000.0 / 120.0)
   t_s.run_for(first_page_ms + ui::move_most_ms + 50.0)
@@ -1572,7 +1657,7 @@ test "drag_fx memo: pure single-line chats text update bindings on Small Home an
     native=.Finger,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1649@stillfail",
   )
   t_p.set_frame_period(1000.0 / 120.0)
   t_p.run_for(first_page_ms + ui::move_most_ms + 50.0)
@@ -1601,7 +1686,7 @@ test "drag_fx memo: pure single-line chats text update bindings on Small Home an
     native=.Finger,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1678@stillfail",
   )
   t_d.set_frame_period(1000.0 / 120.0)
   t_d.run_for(first_page_ms + ui::move_most_ms + 50.0)
@@ -1629,7 +1714,7 @@ test "drag_fx memo: pure single-line chats text update bindings on Small Home an
     native=.Finger,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1706@stillfail",
   )
   t_pi.set_frame_period(1000.0 / 120.0)
   t_pi.run_for(first_page_ms + ui::move_most_ms + 50.0)
@@ -1638,8 +1723,12 @@ test "drag_fx memo: pure single-line chats text update bindings on Small Home an
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
   t_pi.draw()
   t_pi.run_for(ui::move_most_ms + 100.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page { panic("expected TapePane::Page for page_int") }
+  if t_pi.find("意外重启，2 个对话中断") is None { panic("expected page_int restart chip for 2 interrupted chats") }
   let mpi = dfx_run_text_only(t_pi, p_pi, 100)
+  let ok_pi = t_pi.find("Chat 0.0 b") is Some(_) && t_pi.find("意外重启，2 个对话中断") is Some(_)
   t_pi.dispose()
+  if !ok_pi { panic("medium TapePane::Page (interrupted=2) missing final title or chip") }
 
   new_run()
   let p_di = dfx_make_probe(5, 20)
@@ -1655,15 +1744,19 @@ test "drag_fx memo: pure single-line chats text update bindings on Small Home an
     native=.Finger,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1736@stillfail",
   )
   t_di.set_frame_period(1000.0 / 120.0)
   t_di.run_for(first_page_ms + ui::move_most_ms + 50.0)
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
   t_di.draw()
   t_di.run_for(ui::move_most_ms + 100.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side { panic("expected TapePane::Side for side_int") }
+  if t_di.find("意外重启，2 个对话中断") is None { panic("expected side_int restart chip for 2 interrupted chats") }
   let mdi = dfx_run_text_only(t_di, p_di, 100)
+  let ok_di = t_di.query(.Link, label="Chat 0.0 b") is Some(_) && t_di.find("意外重启，2 个对话中断") is Some(_)
   t_di.dispose()
+  if !ok_di { panic("medium TapePane::Side (interrupted=2) missing final title or chip") }
 
   let line = "DFX_MEMO_TEXT100 small=(run=\{ms.0} fb=\{ms.1} comp=\{ms.2} eff=\{ms.3} wn=\{ms.4} laid=\{ms.5}) page=(run=\{mp.0} fb=\{mp.1} comp=\{mp.2} eff=\{mp.3} wn=\{mp.4} laid=\{mp.5}) side=(run=\{md.0} fb=\{md.1} comp=\{md.2} eff=\{md.3} wn=\{md.4} laid=\{md.5}) page_int=(run=\{mpi.0} fb=\{mpi.1} laid=\{mpi.5}) side_int=(run=\{mdi.0} fb=\{mdi.1} laid=\{mdi.5})"
   ui::log(line)
@@ -1677,7 +1770,35 @@ test "home_top_bar_node memo: scalar-identical ChatsView churn runs zero downstr
   new_run()
   sf::set_words(sfbase::fill)
   let ws = sfbase::Workspace::{ id: "ws1", name: "Acme", emoji: "", icon: "", email: "lin@example.com" }
-  let base_src = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let base_raw = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let base_src = sfbase::Source::{
+    ..base_raw,
+    topic_read: fn(name, params) {
+      if name == "workspaces" {
+        let j = codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String(ws.email))]))),
+            ("loaded", codec::Json::True),
+            ("invitations", codec::Json::Array([])),
+            ("workspaces", codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("id", codec::Json::String(ws.id)),
+                ("name", codec::Json::String(ws.name)),
+                ("role", codec::Json::String("owner")),
+                ("stations", codec::Json::Number(1.0, Option::None)),
+              ])),
+            ])),
+          ])),
+        ])
+        return sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
+      }
+      base_raw.topic(name, params).get().snapshot()
+    },
+  }
+  sfbase::workspace_in_view(base_src) |> ignore
+  if sfbase::workspace_stations_hint(ws.id) <= 0 {
+    panic("expected positive workspace_stations_hint for ws1")
+  }
   let base_view = sfbase::ChatsView::{
     stations: 1,
     days: [],
@@ -1725,7 +1846,7 @@ test "home_top_bar_node memo: scalar-identical ChatsView churn runs zero downstr
     native=.Finger,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1823@stillfail",
   )
   t.motion_unjudged(true)
   t.set_frame_period(1000.0 / 120.0)
@@ -1782,16 +1903,32 @@ test "home_top_bar_node memo: scalar-identical ChatsView churn runs zero downstr
   t.run_for(ui::move_most_ms)
   check_state("stations=2", true, true, false)
 
-  // view=None falls back to chats_err and workspace_stations_hint (0 when unset)
-  err_sig.set(Some("network down"))
+  // view=None falls back to chats_err and positive workspace_stations_hint (> 0): filter shows -> hides -> shows
+  err_sig.set(Option::None)
   view_sig.set(Option::None)
   t.run_for(ui::move_most_ms)
-  check_state("view=None err=Some", false, false, false)
+  check_state("view=None err=None hint>0", true, true, false)
+
+  err_sig.set(Some("network down"))
+  t.run_for(ui::move_most_ms)
+  check_state("view=None err=Some hint>0", false, false, false)
 
   err_sig.set(Option::None)
+  t.run_for(ui::move_most_ms)
+  check_state("view=None err=None restored hint>0", true, true, false)
+
+  // Restore valid view=Some(...), then toggle err_sig: err_calls must not grow (short-circuit).
   view_sig.set(Some(sfbase::ChatsView::{ ..base_view, stations: 1, syncing: Some("同步中") }))
   t.run_for(sf::later_ms + ui::move_most_ms)
   check_state("syncing=Some", true, true, true)
+  let ec_live = err_calls.v
+  err_sig.set(Some("ignored while view is Some"))
+  t.frame()
+  err_sig.set(Option::None)
+  t.frame()
+  if err_calls.v != ec_live {
+    panic("chats_err should not be evaluated while view is Some (before=\{ec_live}, after=\{err_calls.v})")
+  }
 
   // Fresh ChatsView with equal syncing string keeps sync key shown
   view_sig.set(Some(sfbase::ChatsView::{ ..base_view, stations: 1, syncing: Some("同" + "步中") }))

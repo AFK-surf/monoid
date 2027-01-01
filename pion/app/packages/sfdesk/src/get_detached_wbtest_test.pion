@@ -238,7 +238,7 @@ test "lists_side_node memo: pure single-line chats text update stops band/foot f
     h=480.0,
     platform=0,
     pointing=.Mouse,
-    loc="src/sfdesk/get_detached_wbtest_test.pion@stillfail",
+    loc="src/sfdesk/get_detached_wbtest_test.pion:205@stillfail",
   )
   t.motion_unjudged(true)
   t.draw()
@@ -262,19 +262,30 @@ test "lists_side_node memo: pure single-line chats text update stops band/foot f
   let measure = "LISTS_SIDE_CHURN20 run=\{w1.bindings_run - w0.bindings_run} comp=\{w1.computes - w0.computes} wn=\{wn} en=\{en} an=\{an} made=\{w1.made - w0.made} laid=\{w1.laid - w0.laid}"
   ui::log(measure)
 
-  // Verify stations 1 -> 0 -> 1 and interrupted 0 -> 2 -> 3 -> 0 transitions stay exact
-  ver.v += 1
-  chats_sig.set(sfbase::TopicState::{ value: Some(make_chats("Row b", 1, 2)), error: Option::None, version: ver.v, waiting: false })
-  t.run_for(ui::move_most_ms)
+  // Verify updated title rendered and separately drive stations 1 -> 0 -> 1 and interrupted 0 -> 2 -> 3 -> 0
+  let filter_label = sf::t("web-main.filter.chats.named", args=[("named", sf::t("web-main.filter.all"))])
+  let has_filter = fn() { t.query(.Button, label=filter_label) is Some(_) }
+  let push_state = fn(title : String, stations_n : Int, interrupted_n : Int) {
+    ver.v += 1
+    chats_sig.set(sfbase::TopicState::{ value: Some(make_chats(title, stations_n, interrupted_n)), error: Option::None, version: ver.v, waiting: false })
+    t.run_for(ui::move_most_ms)
+  }
+  if t.find("Row a") is None && t.find("Row b") is None { panic("expected chat row title visible | " + measure) }
+  if !has_filter() { panic("expected filter button visible when stations=1 | " + measure) }
+  if t.find("2 个对话中断") is None { panic("expected interrupted=2 visible after churn | " + measure) }
+  push_state("Row c", 1, 0)
+  if t.find("Row c") is None { panic("expected updated title Row c visible | " + measure) }
+  if t.find("2 个对话中断") is Some(_) || t.find("个对话中断") is Some(_) { panic("expected interrupted=0 cleared | " + measure) }
+  push_state("Row c", 0, 0)
+  if has_filter() { panic("expected filter button hidden when stations=0 | " + measure) }
+  push_state("Row c", 1, 0)
+  if !has_filter() { panic("expected filter button visible again when stations=1 | " + measure) }
+  push_state("Row c", 1, 2)
   if t.find("2 个对话中断") is None { panic("expected interrupted=2 visible | " + measure) }
-  ver.v += 1
-  chats_sig.set(sfbase::TopicState::{ value: Some(make_chats("Row b", 1, 3)), error: Option::None, version: ver.v, waiting: false })
-  t.run_for(ui::move_most_ms)
-  if t.find("3 个对话中断") is None { panic("expected interrupted=3 visible | " + measure) }
-  ver.v += 1
-  chats_sig.set(sfbase::TopicState::{ value: Some(make_chats("Row b", 0, 0)), error: Option::None, version: ver.v, waiting: false })
-  t.run_for(ui::move_most_ms)
-  if t.find("3 个对话中断") is Some(_) { panic("expected interrupted cleared | " + measure) }
+  push_state("Row c", 1, 3)
+  if t.find("3 个对话中断") is None || t.find("2 个对话中断") is Some(_) { panic("expected interrupted=3 visible | " + measure) }
+  push_state("Row c", 1, 0)
+  if t.find("个对话中断") is Some(_) { panic("expected interrupted=0 cleared again | " + measure) }
   t.dispose()
   if w1.bindings_run - w0.bindings_run > 60 || w1.made - w0.made != 0 {
     panic("unexpected lists_side_node churn | " + measure)
