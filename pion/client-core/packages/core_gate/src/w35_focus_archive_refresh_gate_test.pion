@@ -109,7 +109,7 @@ fn w35_item_line(prefix : String, item : base_codec::Json) -> String {
   let id = opt_str(item, "id")
   let sess = opt_str(item, "session")
   let th = match base_codec::json_get(item, "thread") {
-    Some(base_codec::Json::Num(_, raw)) => raw
+    Some(base_codec::Json::Num(n, raw)) => base_codec::json_num_repr(n, raw)
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
@@ -136,6 +136,28 @@ fn w35_list_digest(v : base_codec::Json) -> String {
     }
   }
   out.join("\n")
+}
+
+fn w35_is_digits(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+fn w35_has_int_threads(digest : String) -> Bool {
+  let mut count = 0
+  for line in digest.split("\n") {
+    let parts : Array[String] = []
+    for p in line.split("|") { parts.push(p) }
+    if parts.length() >= 4 && w35_is_digits(parts[3]) {
+      count += 1
+    }
+  }
+  count > 0
 }
 
 fn w35_cold_digest(core : sync::ClientCore, use_arc : Bool) -> String {
@@ -188,8 +210,12 @@ fn w35_measure_archive(path : String, st_ids : Array[String], label : String, us
   }
   let pre_flat = w35_list_digest(wire.current(1))
   opt_must(pre_flat.length() > 0, label + " pre_flat must be non-empty")
+  opt_must(pre_flat.contains("|c-0-2|c-0-2|1002|"), label + " pre_flat must carry non-empty integer thread id 1002 for c-0-2")
+  opt_must(w35_has_int_threads(pre_flat), label + " pre_flat must contain non-empty integer thread numbers")
   if use_arc {
-    opt_must(w35_list_digest(wire.current(2)).length() > 0, label + " pre_arc must be non-empty")
+    let pre_arc = w35_list_digest(wire.current(2))
+    opt_must(pre_arc.length() > 0, label + " pre_arc must be non-empty")
+    opt_must(pre_arc.contains("|c-0-2|c-0-2|1002|"), label + " pre_arc must carry non-empty integer thread id 1002 for c-0-2")
   }
   let sql_n = [0]
   let ov_sql_n = [0]
@@ -239,7 +265,9 @@ fn w35_measure_archive(path : String, st_ids : Array[String], label : String, us
       None => opt_must(false, label + " " + ext_id + " missing after 403 rollback")
     }
   }
-  opt_must(w35_list_digest(wire.current(1)) == w35_cold_digest(core, false), label + " rollback flat list must match cold recomputation exactly")
+  let rb_flat = w35_list_digest(wire.current(1))
+  opt_must(rb_flat.contains("|c-0-2|c-0-2|1002|"), label + " rollback flat digest must keep integer thread id 1002 for c-0-2")
+  opt_must(rb_flat == w35_cold_digest(core, false), label + " rollback flat list must match cold recomputation exactly")
   if use_arc {
     opt_must(w35_list_digest(wire.current(2)) == w35_cold_digest(core, true), label + " rollback arc list must match cold recomputation exactly")
   }

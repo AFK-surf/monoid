@@ -640,13 +640,16 @@ pub fn sql_job_upsert() -> String {
 }
 
 /// An open job said anew: its text alone, in place, so no index of `job` moves.
+/// Guards `open = 1`, `session`, `ord`, and `chat` so a stale `held` never overwrites a closed/moved/changed row
+/// or populates `CACHE_JOB_ROW` with stale metadata.
 pub fn sql_job_open_text() -> String {
-  "UPDATE job SET json = ?3 WHERE station = ?1 AND id = ?2 AND json IS NOT ?3"
+  "UPDATE job SET json = ?3 WHERE station = ?1 AND id = ?2 AND open = 1 AND session IS ?4 AND ord IS ?5 AND chat IS ?6 AND json IS NOT ?3"
 }
 
 /// An open job said anew in another place or chat.
+/// Guards `open = 1` and `session` so a stale `held` never overwrites a closed or reassigned row.
 pub fn sql_job_open_put() -> String {
-  "UPDATE job SET json = ?3, ord = ?4, chat = ?5 WHERE station = ?1 AND id = ?2"
+  "UPDATE job SET json = ?3, ord = ?4, chat = ?5 WHERE station = ?1 AND id = ?2 AND open = 1 AND session IS ?6"
 }
 
 /// Job `id` of `station` as its station says it, over its row `held`. One open and staying open in its session is
@@ -683,15 +686,18 @@ pub fn job_put_in_burst(
       if h.ord == ord && h.chat == chat {
         if h.json == text { return sql::SqlResult::Ok(()) }
         kept_ord = h.ord
+        let h_ord = if h.ord == 0.0 { 0.0 } else { h.ord }
         table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, fn() -> sql::SqlResult[Int] {
           b.run_typed(sql_job_open_text(), params=[
             sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text),
+            opt_text(h.session), sql::SqlParam::Double(h_ord), opt_text(h.chat),
           ])
         })
       } else {
         table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, fn() -> sql::SqlResult[Int] {
           b.run_typed(sql_job_open_put(), params=[
-            sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text), sql::SqlParam::Double(ord), opt_text(chat),
+            sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text),
+            sql::SqlParam::Double(ord), opt_text(chat), opt_text(h.session),
           ])
         })
       }
