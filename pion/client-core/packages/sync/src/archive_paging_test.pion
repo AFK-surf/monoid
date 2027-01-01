@@ -789,17 +789,18 @@ test "archive backoff: archive_changed and muted SSE during 503 retry preserve b
   let addr = OPS_WS + "/st1"
   let slot = archive_test_slot(core, addr)
 
-  // Repeated 503 responses interleaved with muted SSE and archive_changed must keep backoff timing and stop after 5 retries.
+  // Repeated 503 responses interleaved with alternating muted SSE (and one SSE-only round) must keep backoff timing and stop after 5 retries.
   let expected_waits = [2000, 4000, 8000, 16000, 32000]
   for attempt in 0..<expected_waits.length() {
     let before = st.seen.length()
     st.answer(503, "{}")
     let _ = rt.run_ready()
     archive_test_assert(slot.reading && slot.request.is_none() && slot.retry.is_some(), "attempt " + attempt.to_string() + " sleeping on retry")
-    let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "muted", data: "{\"thread\":1,\"muted\":true}" }])
-    core.archive_changed(addr)
+    let muted_val = if attempt % 2 == 0 { "true" } else { "false" }
+    let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "muted", data: "{\"thread\":1,\"muted\":" + muted_val + "}" }])
+    if attempt != 1 { core.archive_changed(addr) }
     let _ = rt.run_ready()
-    archive_test_assert(st.seen.length() == before && slot.dirty, "attempt " + attempt.to_string() + " does not cancel retry or dispatch early")
+    archive_test_assert(st.seen.length() == before && (attempt == 1 || slot.dirty), "attempt " + attempt.to_string() + " does not cancel retry or dispatch early")
     let wait = expected_waits[attempt]
     rt.advance(wait - 1)
     let _ = rt.run_ready()
@@ -871,7 +872,8 @@ test "archive backoff: opening workspace B archive leaves workspace A bad_respon
   let slot_a = archive_test_slot(core, addr_a)
   archive_test_assert(!slot_a.dirty && slot_a.blocked_until > rt.now(), "workspace A bad_response leaves dirty=false")
 
-  // Opening unrelated workspace B archive must not dirty workspace A or schedule an extra retry.
+  // Opening unrelated workspace B archive must not dirty workspace A or schedule an extra retry,
+  // either during cooldown or after cooldown expires.
   let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + ws_b + "\"}}")
   let _ = rt.run_ready()
   archive_test_assert(st_b.seen.length() == 1, "workspace B starts reading")
@@ -879,4 +881,152 @@ test "archive backoff: opening workspace B archive leaves workspace A bad_respon
   rt.advance(2000)
   let _ = rt.run_ready()
   archive_test_assert(!slot_a.dirty && st_a.seen.length() == 1, "workspace A issues zero extra GETs after cooldown")
+  let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + ws_b + "\"}}")
+  let _ = rt.run_ready()
+  archive_test_assert(!slot_a.dirty && st_a.seen.length() == 1, "opening B after A cooldown expires leaves stopped A untouched")
+}
+
+test "archive backoff: queued retry in archive_waiting keeps attempt and cap across uncached removal" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-waiting-cap")
+  let addr = OPS_WS + "/st1"
+  let busy = OPS_WS + "/busy"
+  let slot = archive_test_slot(core, addr)
+
+  // Page 2 fails with 503 -> waits 2000ms for attempt=1.
+  st.answer(503, "{}")
+  let _ = rt.run_ready()
+  archive_test_assert(slot.request.is_none() && slot.retry.is_some(), "waiting on 2s retry timer")
+
+  // Occupy the entire archive_slots budget with another station before the timer wakes.
+  core.archive_slots.heard(addr, ARCHIVE_BUDGET)
+  core.archive_slots.heard(busy, ARCHIVE_BUDGET)
+  archive_test_assert(core.archive_slots.take(busy, front=false), "busy station holds archive slot")
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2 && core.archive_waiting.contains(addr), "retry queued in archive_waiting")
+  let pending_before = match core.archive_waiting.get(addr) {
+    Some(p) => p.attempt
+    None => panic("missing queued retry before removal")
+  }
+  archive_test_assert(pending_before == 1, "queued retry has attempt=1")
+
+  // Uncached session-removed must preserve queue order, dirty flag, and attempt=1.
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "session-removed", data: "{\"key\":\"uncached\"}" }])
+  let _ = rt.run_ready()
+  let pending_after = match core.archive_waiting.get(addr) {
+    Some(p) => p.attempt
+    None => panic("queued retry dropped by removal")
+  }
+  archive_test_assert(pending_after == 1 && slot.dirty && st.seen.length() == 2, "removal preserves queued attempt=1 and dirty")
+
+  // Release busy slot -> attempt=1 dispatches, fails with 503 -> must wait 4000ms (not 2000ms).
+  core.archive_slots.release(busy)
+  core.archive_pump()
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 3 && st.seen[2] == st.seen[1], "queued retry dispatched once slot freed")
+
+  let remaining_waits = [4000, 8000, 16000, 32000]
+  for i in 0..<remaining_waits.length() {
+    let before = st.seen.length()
+    st.answer(503, "{}")
+    let _ = rt.run_ready()
+    let wait = remaining_waits[i]
+    rt.advance(wait - 1)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before, "queued retry wait " + wait.to_string() + " does not fire early")
+    rt.advance(1)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before + 1, "queued retry wait " + wait.to_string() + " fires on time")
+  }
+  let capped = st.seen.length()
+  st.answer(503, "{}")
+  let _ = rt.run_ready()
+  archive_test_assert(!slot.reading && slot.retry.is_none() && slot.failure.is_some(), "stops at 5-retry cap after queued wait")
+  rt.advance(120000)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == capped, "no retry after cap")
+}
+
+test "archive backoff: in-flight retry replacement preserves attempt and 5-attempt cap" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-inflight-cap")
+  let addr = OPS_WS + "/st1"
+  let slot = archive_test_slot(core, addr)
+
+  // Page 2 fails with 503 -> advance 2000ms so retry GET (attempt=1) is in flight.
+  st.answer(503, "{}")
+  let _ = rt.run_ready()
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 3 && slot.request.is_some(), "attempt=1 retry in flight")
+
+  // Uncached session-removed cancels stale snapshot and replaces same cursor keeping attempt=1.
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "session-removed", data: "{\"key\":\"uncached\"}" }])
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 4 && st.seen[3] == st.seen[1], "replacement sent for same cursor")
+  let pos_attempt = match slot.position {
+    Some(p) => p.attempt
+    None => panic("missing position after replacement")
+  }
+  archive_test_assert(pos_attempt == 1, "replacement preserved attempt=1")
+
+  // Cancelled reply is ignored; replacement 503 backs off 4000ms (not 2000ms).
+  st.answer(200, "{}")
+  let _ = rt.run_ready()
+  let remaining_waits = [4000, 8000, 16000, 32000]
+  for i in 0..<remaining_waits.length() {
+    let before = st.seen.length()
+    st.answer(503, "{}")
+    let _ = rt.run_ready()
+    let wait = remaining_waits[i]
+    rt.advance(wait - 1)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before, "inflight replacement wait " + wait.to_string() + " does not fire early")
+    rt.advance(1)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before + 1, "inflight replacement wait " + wait.to_string() + " fires on time")
+  }
+  let capped = st.seen.length()
+  st.answer(503, "{}")
+  let _ = rt.run_ready()
+  archive_test_assert(!slot.reading && slot.retry.is_none() && slot.failure.is_some(), "stops at 5-retry cap after inflight replacement")
+  rt.advance(120000)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == capped, "no retry after cap")
+}
+
+test "archive paging: mixed cached removal, uncached session-removed, and thread-removed invalidate once per batch" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-batch-dedup")
+  let addr = OPS_WS + "/st1"
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  st.answer(200, archive_test_rows())
+  archive_tick(rt)
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  let slot = archive_test_slot(core, addr)
+  let before_sweep = slot.sweep
+
+  // Single batch mixes cached removal + uncached session-removed + thread-removed -> sweep increments by exactly 1.
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "session-removed", data: "{\"key\":\"archived\"}" },
+    wire::Event::{ id: None, name: "session-removed", data: "{\"key\":\"never-cached\"}" },
+    wire::Event::{ id: None, name: "thread-removed", data: "{\"id\":999}" },
+  ])
+  let _ = rt.run_ready()
+  archive_test_assert(slot.sweep == before_sweep + 1, "mixed removals bump sweep once: " + (slot.sweep - before_sweep).to_string())
+
+  // Next batch with uncached session-removed must bump sweep again (per-batch flag reset).
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "session-removed", data: "{\"key\":\"never-cached-2\"}" },
+  ])
+  let _ = rt.run_ready()
+  archive_test_assert(slot.sweep == before_sweep + 2, "next batch resets dedup flag and bumps sweep again")
 }

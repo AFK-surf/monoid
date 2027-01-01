@@ -16,6 +16,7 @@ enum ArchiveDemand {
 // Only the committed prefix survives replacement. Keep no reference from this state back to the slot.
 struct ArchivePosition {
   cursor : String
+  attempt : Int
   seen : Map[String, Bool]
   cursors : Map[String, Bool]
   ord : Option[Double]
@@ -216,6 +217,7 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
     Some(t) => self.archive_names_station(t, st)
     None => true
   }
+  if !mark_dirty && !slot.dirty && slot.failure.is_some() { return }
   let reopen_bypass = match opening {
     Some(t) => names_opening && t.name != "fleet" && !(self.archive_demand(st) is ArchiveDemand::Whole)
     None => false
@@ -287,8 +289,8 @@ fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool 
         match retry { Some(f) => f.interrupt(); None => () }
       }
       if slot.reading {
-        // Waiting on a same-page retry timer (no request in flight): preserve backoff and attempt cap unless reconnecting.
-        if !reconnect && slot.request.is_none() && slot.retry.is_some() {
+        // Waiting on a same-page retry timer or queued slot (no request in flight): preserve timer, queue order, and attempt cap unless reconnecting.
+        if !reconnect && slot.request.is_none() && (slot.retry.is_some() || self.archive_waiting.contains(st)) {
           if !self.station_read_open(st) || self.archive_demand(st) is ArchiveDemand::Hidden {
             slot.cancel()
             self.archive_waiting.remove(st)
@@ -321,7 +323,7 @@ fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool 
               station: st, sweep: slot.sweep, gen: self.station_gen(st), slot, seen: p.seen,
               cursors: p.cursors, ord: p.ord, upper: p.upper,
             }
-            self.archive_next(read, p.cursor, 0)
+            self.archive_next(read, p.cursor, if reconnect { 0 } else { p.attempt })
             return
           }
           None => ()
@@ -440,7 +442,7 @@ fn archive_cursor_time(cursor : String) -> Option[Int64] {
 
 fn ClientCore::archive_next(self : ClientCore, r : ArchiveRead, cursor : String, attempt : Int) -> Unit {
   if !self.archive_stands(r) { return }
-  r.slot.position = Some(ArchivePosition::{ cursor, seen: r.seen, cursors: r.cursors, ord: r.ord, upper: r.upper })
+  r.slot.position = Some(ArchivePosition::{ cursor, attempt, seen: r.seen, cursors: r.cursors, ord: r.ord, upper: r.upper })
   let sy = match self.station_sync(r.station) {
     Some(s) => s
     None => {
