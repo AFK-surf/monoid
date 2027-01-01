@@ -855,6 +855,113 @@ static void test_side_lane(void) {
     stub_wait_all_workers_done();
 }
 
+static void *side_waiter_5s_thread(void *arg) {
+    wake_waiter_t *w = (wake_waiter_t *)arg;
+    int64_t len = -1;
+    void *ev = sth_wait_side(5000, &len);
+    pthread_mutex_lock(&w->mu);
+    w->ev = ev;
+    w->len = len;
+    w->done = 1;
+    pthread_cond_signal(&w->cv);
+    pthread_mutex_unlock(&w->mu);
+    return NULL;
+}
+
+static void *main_waiter_5s_thread(void *arg) {
+    wake_waiter_t *w = (wake_waiter_t *)arg;
+    int64_t len = -1;
+    void *ev = sth_wait(5000, &len);
+    pthread_mutex_lock(&w->mu);
+    w->ev = ev;
+    w->len = len;
+    w->done = 1;
+    pthread_cond_signal(&w->cv);
+    pthread_mutex_unlock(&w->mu);
+    return NULL;
+}
+
+static void test_wake_side(void) {
+    assert(sth_start("/tmp/fake-shell-wake-side", 0) == 1);
+    sth_set_side_range(-1000, -1);
+
+    // 1. Empty side lane: sth_wake_side() wakes sth_wait_side(5000) immediately without calling sth_stop().
+    wake_waiter_t w;
+    memset(&w, 0, sizeof(w));
+    w.len = -1;
+    assert(pthread_mutex_init(&w.mu, NULL) == 0);
+    assert(pthread_cond_init(&w.cv, NULL) == 0);
+    pthread_t waiter;
+    assert(pthread_create(&waiter, NULL, side_waiter_5s_thread, &w) == 0);
+    assert(sth_wait_for_side_waiter_for_test(5000) == 1);
+    int64_t t0 = sth_now_ms();
+    sth_wake_side();
+    pthread_mutex_lock(&w.mu);
+    struct timespec dl;
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += 5;
+    while (!w.done) {
+        if (pthread_cond_timedwait(&w.cv, &w.mu, &dl) != 0) {
+            break;
+        }
+    }
+    int64_t elapsed = sth_now_ms() - t0;
+    int finished = w.done;
+    void *ev = w.ev;
+    int64_t len = w.len;
+    pthread_mutex_unlock(&w.mu);
+    pthread_join(waiter, NULL);
+    pthread_cond_destroy(&w.cv);
+    pthread_mutex_destroy(&w.mu);
+    assert(finished == 1);
+    assert(ev == NULL && len == 0);
+    assert(elapsed < 200);
+    assert(sth_shell_active() == 1);
+
+    // 2. Non-empty side lane: queued event is returned first (never lost) even after sth_wake_side().
+    sth_shell_call(-42, "echo", (const uint8_t *)"{}", 2, NULL, 0, 0);
+    stub_wait_all_workers_done();
+    sth_wake_side();
+    int64_t qlen = 0;
+    uint8_t *qev = (uint8_t *)sth_wait_side(2000, &qlen);
+    assert(qev != NULL && qev[0] == STH_EV_SHELL_DONE);
+    assert((int64_t)read_u64_le(qev + 1) == -42);
+    sth_free(qev);
+
+    // 3. Main lane waiter is not aborted with NULL by sth_wake_side().
+    wake_waiter_t mw;
+    memset(&mw, 0, sizeof(mw));
+    mw.len = -1;
+    assert(pthread_mutex_init(&mw.mu, NULL) == 0);
+    assert(pthread_cond_init(&mw.cv, NULL) == 0);
+    pthread_t mwaiter;
+    assert(pthread_create(&mwaiter, NULL, main_waiter_5s_thread, &mw) == 0);
+    assert(sth_wait_for_queue_waiter_for_test(5000) == 1);
+    sth_wake_side();
+    sth_shell_call(99, "echo", (const uint8_t *)"{}", 2, NULL, 0, 0);
+    pthread_mutex_lock(&mw.mu);
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += 5;
+    while (!mw.done) {
+        if (pthread_cond_timedwait(&mw.cv, &mw.mu, &dl) != 0) {
+            break;
+        }
+    }
+    int mfinished = mw.done;
+    uint8_t *mev = (uint8_t *)mw.ev;
+    pthread_mutex_unlock(&mw.mu);
+    pthread_join(mwaiter, NULL);
+    pthread_cond_destroy(&mw.cv);
+    pthread_mutex_destroy(&mw.mu);
+    assert(mfinished == 1 && mev != NULL && mev[0] == STH_EV_SHELL_DONE);
+    assert((int64_t)read_u64_le(mev + 1) == 99);
+    sth_free(mev);
+
+    sth_set_side_range(1, 0);
+    sth_stop();
+    stub_wait_all_workers_done();
+}
+
 // The same cases as the standalone runner (pion/runner/packages/stillfail_runner/src/job_memory.pion): both fence a
 // job alike.
 static void test_job_memory_limit(void) {
@@ -1049,6 +1156,7 @@ int main(void) {
     test_shell_lifecycle_and_foreign_thread_race();
     test_private_replies();
     test_side_lane();
+    test_wake_side();
     test_mt_sys_queue();
     test_event_enqueue_time();
     test_process_utils();

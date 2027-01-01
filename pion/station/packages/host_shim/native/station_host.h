@@ -50,6 +50,9 @@ void *sth_wait(int64_t ms, int64_t *out_len);
 // `sth_wait`'s); lo > hi closes it, what it held moved to the main queue.
 void sth_set_side_range(int64_t lo, int64_t hi);
 void *sth_wait_side(int64_t ms, int64_t *out_len);
+// Wake any waiter blocked in `sth_wait_side` on an empty side lane so it returns NULL immediately
+// (queued side-lane events are still delivered first).
+void sth_wake_side(void);
 
 // Push a control system event (unbounded) or bounded data system event (blocks at STH_SYS_DATA_MOST).
 void sth_push_sys(uint64_t id, const uint8_t *data, size_t len);
@@ -60,6 +63,7 @@ void sth_set_stdin_limit_for_test(size_t limit_bytes);
 size_t sth_stdin_queued_peak_for_test(void);
 int32_t sth_wait_for_stdin_blocked_for_test(int64_t timeout_ms);
 int32_t sth_wait_for_queue_waiter_for_test(int64_t timeout_ms);
+int32_t sth_wait_for_side_waiter_for_test(int64_t timeout_ms);
 void sth_push_stdin_chunk(const uint8_t *data, size_t len);
 void sth_push_stdin_eof(void);
 

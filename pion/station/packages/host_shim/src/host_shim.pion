@@ -19,6 +19,7 @@ extern "C" fn sth_stop() -> Unit
 extern "C" fn sth_shell_active() -> Int
 extern "C" fn sth_wait(ms : Int64, out_len : Ptr) -> Ptr
 extern "C" fn sth_wait_side(ms : Int64, out_len : Ptr) -> Ptr
+extern "C" fn sth_wake_side() -> Unit
 extern "C" fn sth_set_side_range(lo : Int64, hi : Int64) -> Unit
 extern "C" fn sth_write_stdout(data : Ptr, len : Int64) -> Int
 extern "C" fn sth_write_stderr(data : Ptr, len : Int64) -> Int
@@ -217,6 +218,12 @@ pub fn wait(ms : Int64) -> Option[HostEvent] {
 // The side lane's next event (`set_side_range`), waiting `ms` at most (-1: until one comes or the shell stops).
 pub fn wait_side(ms : Int64) -> Option[HostEvent] {
   next_event(true, ms)
+}
+
+// Wakes a waiter blocked in `wait_side` on an empty side lane so it returns `None` immediately
+// (queued side-lane events are still delivered first).
+pub fn wake_side() -> Unit {
+  unsafe { sth_wake_side() }
 }
 
 // Shell completions whose id is in [lo, hi] go to a lane of their own, taken by `wait_side` on a thread of its own,

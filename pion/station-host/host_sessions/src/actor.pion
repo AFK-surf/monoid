@@ -364,6 +364,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         signal_ready(false)
         host_runtime::cancel(side)
+        host_shim::wake_side()
         dedup.stop()
         watch.stop()
         engine_failed = engine.app.host.flags.failed
@@ -2870,10 +2871,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
     host_runtime::cancel(side)
+    host_shim::wake_side()
     dedup.stop()
     watch.stop()
-    // Release the shell before joining outer scope so `run_shell_side` wakes from
-    // `host_shim::wait_side` immediately via `sth_stop` instead of waiting out `SIDE_LOOK_MS`.
+    // Wake `run_shell_side` immediately via `host_shim::wake_side()` (other subsystems may still hold
+    // shell refcounts, so `engine.close()` alone does not guarantee `sth_stop()` fires here).
     engine_failed = engine.app.host.flags.failed
     set_active_read_cancel(None)
     engine.close()
