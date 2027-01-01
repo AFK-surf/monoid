@@ -880,6 +880,8 @@ pub fn project_chat(
   out_handoff : Option[Array[base_codec::Json]] = None,
   out_quota_superseded : Option[Array[String]] = None,
   apart~ : Option[Int64] = None,
+  outbox_override : Option[Option[String]] = None,
+  changing_override : Option[Array[store::ChangingRow]] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
   let stepper = match PublishProjectStepper::new(
     db, md_store, station, thread, viewer_email, now_ms,
@@ -890,6 +892,7 @@ pub fn project_chat(
     notices=notices, reads=reads, given=given, out_thread_read=out_thread_read,
     out_chat_row=out_chat_row, held_thread=held_thread, out_thread=out_thread,
     answered=answered, out_handoff=out_handoff, out_quota_superseded=out_quota_superseded, apart~,
+    outbox_override~, changing_override~,
   ) {
     sql::SqlResult::Ok(s) => s
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

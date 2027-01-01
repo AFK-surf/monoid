@@ -77,6 +77,8 @@ fn ClientCore::wire_station_hooks(
         p.tail_changed = true
         p.has_wide_tail = true
         p.edits_past = None
+        p.older_raw = None
+        p.mark_older_pending_miss("miss_db_guard")
       }
       self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
       self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" && self.chat_topic_at(t, station) })
