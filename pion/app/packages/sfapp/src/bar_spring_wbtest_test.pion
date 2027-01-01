@@ -460,3 +460,484 @@ test "perf86: bar_ball_shown_at matches bar_ball_at -> bar_ball_frame across tra
   bar.ball_held_up.put(prev_held, loc="src/sfapp/bar_spring_wbtest.mbt:462:3-462:34@stillfail")
   bar.collapse.put(prev_collapse, loc="src/sfapp/bar_spring_wbtest.mbt:463:3-463:34@stillfail")
 }
+
+///|
+test "bar: back-to-home notch return skips idle lens/menu/scale/tint/saturated-notch bindings before and after drag" {
+  let run = fn(arm_drag : Bool) -> (Int, Int, Int) {
+    new_run()
+    let t = tape_chat(2, 351.0, 805.0)
+    let period = 1000.0 / 120.0
+    t.set_frame_period(period)
+    // First return to Home and mount the bar in Liquid mode so bar_lens_on.v is freshly evaluated (not stale from
+    // any preceding Frosted/Solid test), then re-open the chat before measuring back-to-home.
+    let chat_page = sfbase::app.nav.top()
+    if !on_first_chat() {
+      panic("expected to start on chat page before Liquid warm-up")
+    }
+    ui::set_glass_material(.Liquid)
+    ui::set_glass_solid(Some(false))
+    ui::set_glass_edge_blurs(true)
+    t.back()
+    t.run_for(ui::move_most_ms * 2.0 + 400.0)
+    if ui::glass_material() != ui::GlassMaterial::Liquid || !bar_lens_on.v {
+      panic("expected Liquid glass material with bar_lens_on == true")
+    }
+    if arm_drag {
+      let mut at = t.time()
+      let w_bar = 351.0 - 2.0 * bar_inset_edge
+      let n_items = bar_laid_now().items.length()
+      let x0 = bar_centres(w_bar, bar.k.to, n_items)[0] + bar_inset_edge
+      let y = 805.0 - bar_inset_edge - bar_track_at(351.0) / 2.0
+      t.touch_at(0, x0, y, at)
+      for i in 1..<8 {
+        at = at + period
+        t.touch_at(1, x0 + i.to_double() * 8.0, y, at)
+        t.frame_at(at)
+      }
+      at = at + period
+      t.touch_at(2, x0 + 56.0, y, at)
+      t.run_for(ui::move_most_ms * 2.0 + 400.0)
+      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place("chats", kept=true) |> ignore })
+      t.run_for(ui::move_most_ms * 2.0 + 400.0)
+      if !bar_mirror_armed.untracked() {
+        panic("expected bar_mirror_armed to be true after drag in Liquid mode")
+      }
+    }
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(chat_page) })
+    t.run_for(ui::move_most_ms * 2.0 + 400.0)
+    if !on_first_chat() {
+      panic("expected to be on chat page before measuring t.back()")
+    }
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let w0 = tree.work()
+    let mut at = t.time()
+    t.back()
+    let want_all_end = bar_all_until()
+    let mut post_slide_max = 0
+    for i in 0..<100 {
+      at = at + period
+      let b0 = tree.work().bindings_run
+      t.frame_at(at)
+      if i == 0 {
+        // R3 P1 parity: restored moved_by deadlines keep tree.ways_end() aligned with bar_all_until().
+        let we = tree.ways_end()
+        if we < want_all_end - 0.01 {
+          panic("tree.ways_end() shortened ahead of bar_all_until(): ways_end=\{we} want=\{want_all_end}")
+        }
+      }
+      let b = tree.work().bindings_run - b0
+      if i >= 50 && i < 85 && b > post_slide_max {
+        post_slide_max = b
+      }
+    }
+    let back_on_home = sfbase::app.nav.top() == sfbase::Page::Home && bar.k.to == 1.0 && match bar.told { Some(told) => told.shown, Option::None => false }
+    let w1 = tree.work()
+    ui::set_glass_solid(Option::None)
+    ui::set_glass_material(.Liquid)
+    sf::set_comma_look(false)
+    ui::set_glass_edge_blurs(false)
+    ui::run_let_go()
+    if !back_on_home {
+      panic("expected to settle back on Home with shown bar and bar.k.to == 1.0")
+    }
+    (w1.bindings_run - w0.bindings_run, w1.same - w0.same, post_slide_max)
+  }
+  let (total0, same0, max0) = run(false)
+  let (total1, same1, max1) = run(true)
+  // Baseline on origin/main was ~4,336 total / ~2,777 same / 38 post-slide bindings/frame on Home.
+  // R3 restores all moved_by deadlines to bar_all_until() (exact ways_end() parity):
+  // - pre-drag Liquid: ~1,783 total / ~393 same (<= 28 on the i=84 settle wake)
+  // - post-drag Liquid (4 extra mirror slots mounted with bar_all_moved): ~2,221 total / ~468 same (<= 36 on i=84)
+  if !(total0 <= 2000 && same0 <= 500 && max0 <= 30) {
+    panic("liquid pre-drag back-to-home bindings regressed: total=\{total0} same=\{same0} post_slide_max=\{max0}")
+  }
+  if !(total1 <= 2400 && same1 <= 600 && max1 <= 38) {
+    panic("liquid post-drag back-to-home bindings regressed: total=\{total1} same=\{same1} post_slide_max=\{max1}")
+  }
+}
+
+///|
+test "bar: Comma/Solid back-to-home notch return skips idle bindings" {
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      kept.push(sffixture::fixture("home"))
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(
+    fn(c) { view(c, made()) },
+    tree=fn(root) { app_tree(made())(root) },
+    w=351.0,
+    h=805.0,
+    platform=2,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/bar_spring_wbtest_test.pion:569@stillfail",
+  )
+  let period = 1000.0 / 120.0
+  t.set_frame_period(period)
+  t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  if !sf::comma_look_now() || ui::glass_material() != ui::GlassMaterial::Solid {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("expected Comma/Solid look: comma=\{sf::comma_look_now()} solid=\{ui::glass_material() == ui::GlassMaterial::Solid}")
+  }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  tree.event(t.time(), fn() {
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
+  })
+  t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  if !on_first_chat() {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("expected to be on chat page before measuring t.back() in Comma/Solid test")
+  }
+  let w0 = tree.work()
+  let mut at = t.time()
+  t.back()
+  let mut post_slide_max = 0
+  for i in 0..<100 {
+    at = at + period
+    let b0 = tree.work().bindings_run
+    t.frame_at(at)
+    let b = tree.work().bindings_run - b0
+    if i >= 50 && i < 85 && b > post_slide_max {
+      post_slide_max = b
+    }
+  }
+  let w1 = tree.work()
+  let total_s = w1.bindings_run - w0.bindings_run
+  let same_s = w1.same - w0.same
+  let lens_off = !bar_lens_on.v
+  let back_on_home = sfbase::app.nav.top() == sfbase::Page::Home && bar.k.to == 1.0 && match bar.told { Some(told) => told.shown, Option::None => false }
+  sf::set_comma_look(false)
+  ui::set_glass_material(.Liquid)
+  ui::run_let_go()
+  if !back_on_home {
+    panic("expected Comma/Solid test to settle back on Home with shown bar and bar.k.to == 1.0")
+  }
+  if !lens_off {
+    panic("expected bar_lens_on == false in Comma/Solid mode")
+  }
+  if !(total_s <= 2200 && same_s <= 600 && post_slide_max <= 30) {
+    panic("comma/solid back-to-home bindings regressed: total=\{total_s} same=\{same_s} post_slide_max=\{post_slide_max}")
+  }
+}
+
+///|
+test "bar: bar_k_sat_until bounds notch saturation cleanly and stays conservative on reversal" {
+  new_run()
+  let t = tape_chat(2, 351.0, 805.0)
+  let period = 1000.0 / 120.0
+  t.set_frame_period(period)
+  if !(bar.k.to == 0.0) { panic("expected notch closed on chat") }
+  t.back()
+  let end_full = bar.k.end()
+  let end_alpha = bar_k_sat_until(bar_disc_k_start, bar_disc_k_start + 0.15)
+  let end_dx = bar_k_sat_until(0.0, bar_disc_k_full)
+  let end_icon = bar_k_sat_until(0.55, 0.90)
+  if !(end_alpha > t.time() && end_alpha < end_dx && end_dx < end_icon && end_icon < end_full) {
+    panic("expected strictly ordered saturation bounds: alpha=\{end_alpha} dx=\{end_dx} icon=\{end_icon} full=\{end_full}")
+  }
+  // Check each positive-stroke saturation bound independently AND verify tightness (-0.1ms is still unsaturated).
+  if !(bar_disc_look_at(end_alpha - 0.1).0 < 1.0 && bar_disc_look_at(end_alpha).0 == 1.0) {
+    panic("end_alpha bound not tight: before=\{bar_disc_look_at(end_alpha - 0.1).0} at=\{bar_disc_look_at(end_alpha).0} end=\{end_alpha}")
+  }
+  if !(bar_disc_dx_at(end_dx - 0.1) != 0.0 && bar_disc_dx_at(end_dx) == 0.0) {
+    panic("end_dx bound not tight: before=\{bar_disc_dx_at(end_dx - 0.1)} at=\{bar_disc_dx_at(end_dx)} end=\{end_dx}")
+  }
+  if !(bar.k_at(end_icon - 0.1) < 0.90 && bar.k_at(end_icon) >= 0.90) {
+    panic("end_icon bound not tight: before=\{bar.k_at(end_icon - 0.1)} at=\{bar.k_at(end_icon)} end=\{end_icon}")
+  }
+  let mut sa = end_alpha
+  while sa <= end_full {
+    if !(bar_disc_look_at(sa).0 == 1.0) { panic("disc alpha != 1 after end_alpha at \{sa}") }
+    sa = sa + 12.0
+  }
+  let mut sd = end_dx
+  while sd <= end_full {
+    if !(bar_disc_dx_at(sd) == 0.0) { panic("disc dx non-zero after end_dx at \{sd}") }
+    sd = sd + 12.0
+  }
+  let mut si = end_icon
+  while si <= end_full {
+    if !(bar.k_at(si) >= 0.90) { panic("k dipped below 0.90 after end_icon at \{si}") }
+    si = si + 12.0
+  }
+  for track_i in 48..<63 {
+    let track = track_i.to_double()
+    let k_break = (track + bar_bond_break_gap) / (track + act_gap)
+    let kb_end = bar_k_sat_until(0.001, k_break)
+    if !(kb_end > end_icon && kb_end < end_full) {
+      panic("expected k_break bound between end_icon and end_full for track=\{track_i}: kb_end=\{kb_end} icon=\{end_icon} full=\{end_full}")
+    }
+    if !(bar.k_at(kb_end - 0.1) < k_break && bar.k_at(kb_end) >= k_break) {
+      panic("k_break bound not tight for track=\{track_i}: before=\{bar.k_at(kb_end - 0.1)} at=\{bar.k_at(kb_end)} k_break=\{k_break}")
+    }
+  }
+  // Verify closing-stroke saturation bounds (0.55, 0.05, 0.001) are tight and never stop early.
+  t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  tree.event(t.time(), fn() { sfbase::go_place("remote") |> ignore })
+  let c_full = bar.k.end()
+  let c_icon = bar_k_sat_until(0.55, 0.90)
+  let c_disc = bar_k_sat_until(bar_disc_k_start, bar_disc_k_full)
+  let c_bond = bar_k_sat_until(0.001, (bar_laid_now().track + bar_bond_break_gap) / (bar_laid_now().track + act_gap))
+  if !(bar.k_at(c_icon - 0.1) > 0.55 && bar.k_at(c_icon) <= 0.55) {
+    panic("close icon bound not tight: before=\{bar.k_at(c_icon - 0.1)} at=\{bar.k_at(c_icon)}")
+  }
+  if !(bar.k_at(c_disc - 0.1) > bar_disc_k_start && bar.k_at(c_disc) <= bar_disc_k_start) {
+    panic("close disc bound not tight: before=\{bar.k_at(c_disc - 0.1)} at=\{bar.k_at(c_disc)}")
+  }
+  if !(bar.k_at(c_bond - 0.1) > 0.001 && bar.k_at(c_bond) <= 0.001) {
+    panic("close bond bound not tight: before=\{bar.k_at(c_bond - 0.1)} at=\{bar.k_at(c_bond)}")
+  }
+  if !(c_icon < c_disc && c_disc < c_bond && c_bond < c_full) {
+    panic("expected strictly ordered close bounds: icon=\{c_icon} disc=\{c_disc} bond=\{c_bond} full=\{c_full}")
+  }
+  // P1-2 / P2-2 regression: mid-flight reversal (chats -> remote -> chats at exact 145ms) has non-zero v0,
+  // so bar_k_sat_until must return bar.k.end() conservatively and the live disc node tracks the exact +13ms dip.
+  t.run_for_exact(145.0)
+  let rev_t = t.time()
+  tree.event(rev_t, fn() { sfbase::go_place("chats") |> ignore })
+  let rev_end = bar.k.end()
+  let rev_alpha_end = bar_k_sat_until(bar_disc_k_start, bar_disc_k_start + 0.15)
+  let rev_dx_end = bar_k_sat_until(0.0, bar_disc_k_full)
+  let rev_icon_end = bar_k_sat_until(0.55, 0.90)
+  if !(rev_alpha_end == rev_end && rev_dx_end == rev_end && rev_icon_end == rev_end) {
+    panic("mid-flight reversal must return bar.k.end() conservatively: end=\{rev_end} got=(\{rev_alpha_end}, \{rev_dx_end}, \{rev_icon_end})")
+  }
+  t.run_for_exact(13.0)
+  if !((t.time() - bar.k.set_at - 13.0).abs() < 0.01) {
+    panic("expected exact +13ms after reversal: rev_t=\{rev_t} set_at=\{bar.k.set_at} now=\{t.time()} dt=\{t.time() - bar.k.set_at}")
+  }
+  let dip_k = bar.k_at(t.time())
+  let want_alpha = bar_disc_look_at(t.time()).0
+  let disc_alpha = tree.alpha_own(collections::opt_unwrap(bar_action_anchor.v).id())
+  if !((disc_alpha - want_alpha).abs() <= 0.001 && disc_alpha < 1.0) {
+    panic("live disc alpha mismatch at exact +13ms reversal dip: rev_t=\{rev_t} set_at=\{bar.k.set_at} now=\{t.time()} dt=\{t.time() - bar.k.set_at} k=\{dip_k} got=\{disc_alpha} want=\{want_alpha}")
+  }
+  ui::run_let_go()
+}
+
+///|
+test "bar: bond_bonded tracks in Notch part and bond_until covers collapse while bonded" {
+  new_run()
+  let t = tape_chat(2, 351.0, 805.0)
+  let period = 1000.0 / 120.0
+  t.set_frame_period(period)
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  let prev_bonded = bar.bond_bonded
+  let prev_told = bar_part_told(.Notch)
+  bar.bond_bonded = false
+  let told_false = bar_part_told(.Notch)
+  bar.bond_bonded = true
+  let told_true = bar_part_told(.Notch)
+  if !(told_false != told_true) {
+    panic("bar_part_told(.Notch) must include bond_bonded")
+  }
+  let now = t.time()
+  bar_set_collapsed(true, now)
+  // Re-assert bonded state after schedule_bond so we test the active-bond branch of bar_bond_until().
+  bar.bond_bonded = true
+  let c_end = bar.collapse.ends_at()
+  if !(c_end > now) {
+    panic("expected finite collapse.ends_at() after bar_set_collapsed(true): c_end=\{c_end} now=\{now}")
+  }
+  let bond_end_bonded = bar_bond_until()
+  if !(bond_end_bonded >= c_end) {
+    panic("bar_bond_until() must cover collapse.ends_at() while bonded: bond=\{bond_end_bonded} collapse=\{c_end}")
+  }
+  bar.bond_bonded = false
+  bar.bond_merge.put(0.0, loc="src/sfapp/bar_spring_wbtest_test.pion@stillfail")
+  let bond_end_free = bar_bond_until()
+  if !(bond_end_free < c_end) {
+    panic("bar_bond_until() should not include collapse when unbonded and bond_merge target == 0: bond=\{bond_end_free} collapse=\{c_end}")
+  }
+  bar.bond_bonded = prev_bonded
+  bar_set_collapsed(false, now)
+  if prev_told == "" { panic("unreachable") }
+  ui::run_let_go()
+}
+
+///|
+test "bar: collapsed bar opening and closing menu restores non-active slot scale" {
+  new_run()
+  let t = tester("home")
+  // Synthetic test forces collapse.put(1.0) behind an open menu, so width steps abruptly when morph_ends() passes.
+  t.frames_unjudged(true)
+  let period = 1000.0 / 120.0
+  t.set_frame_period(period)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  tree.event(t.time(), fn() { bar_set_collapsed(true, t.time()) })
+  t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  let l = bar_laid_now()
+  let collapsed_scale = bar_slot_scale_at(l, 1, false, t.time())
+  if !((collapsed_scale - 0.88).abs() < 0.005) {
+    panic("expected collapsed non-active slot scale ~0.88, got \{collapsed_scale}")
+  }
+  // Capture the real non-active slot node ID whose own rendered scale is ~0.88 in the collapsed bar.
+  let mut slot_id_opt : Option[view::NodeId] = Option::None
+  for e in tree.drawn_held() {
+    let d = e.0
+    if d.y >= 750.0 && (tree.scale_own(d.id) - 0.88).abs() < 0.01 {
+      slot_id_opt = Some(d.id)
+      break
+    }
+  }
+  let slot_id = match slot_id_opt {
+    Some(id) => id
+    Option::None => panic("could not find real collapsed non-active slot node in drawn_held()")
+  }
+  if !((tree.drawn_scale(slot_id) - 0.88).abs() < 0.01) {
+    panic("expected live tree.drawn_scale(slot_id) ~0.88 while collapsed, got \{tree.drawn_scale(slot_id)}")
+  }
+  // Open and close menu while keeping collapse settled at 1.0 (so collapse.ends_at() is already in the past
+  // and only bar_menu.morph_ends() keeps collapse_at(t) == 0.0 until the menu finishes closing).
+  tree.event(t.time(), fn() {
+    bar.open_menu(false, 0.0, t.time())
+    bar.collapsed = true
+    bar.collapse.put(1.0, loc="src/sfapp/bar_spring_wbtest_test.pion@stillfail")
+    bar_retell(t.time())
+  })
+  t.run_for(ui::move_most_ms * 2.0 + 200.0)
+  if !((tree.drawn_scale(slot_id) - 1.0).abs() < 0.01) {
+    panic("expected live tree.drawn_scale(slot_id) ~1.0 while menu open, got \{tree.drawn_scale(slot_id)}")
+  }
+  tree.event(t.time(), fn() {
+    bar.close_menu(t.time())
+    bar_retell(t.time())
+  })
+  let mut at = t.time()
+  let morph_end = bar_menu.morph_ends()
+  if !(morph_end > at) {
+    panic("expected finite morph_ends() while menu closes")
+  }
+  while at <= morph_end + 80.0 {
+    at = at + period
+    t.frame_at(at)
+  }
+  let mut still_alive = false
+  for e in tree.drawn_held() {
+    if e.0.id == slot_id {
+      still_alive = true
+      break
+    }
+  }
+  if !still_alive {
+    panic("non-active slot node disappeared after menu close")
+  }
+  if !((tree.drawn_scale(slot_id) - 0.88).abs() < 0.01) {
+    panic("expected live tree.drawn_scale(slot_id) back at ~0.88 after menu close, got \{tree.drawn_scale(slot_id)}")
+  }
+  ui::run_let_go()
+}
+
+///|
+test "bar: collapsed bar opening menu registers collapse end in clock_brought" {
+  new_run()
+  let t = tester("home")
+  t.set_frame_period(1000.0 / 120.0)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  tree.event(t.time(), fn() { bar_set_collapsed(true, t.time()) })
+  t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  tree.event(t.time(), fn() { bar.open_menu(false, 0.0, t.time()) })
+  let c_end = bar.collapse.ends_at()
+  let dt = c_end - t.time()
+  if !(dt > 0.0) {
+    panic("expected finite future collapse.ends_at() after open_menu on collapsed bar: c_end=\{c_end} now=\{t.time()}")
+  }
+  t.run_for_exact(dt)
+  let cb = tree.clock_brought()
+  if !((cb - c_end).abs() < 0.01) {
+    panic("expected tree.clock_brought() to hit collapse.ends_at(): got=\{cb} want=\{c_end}")
+  }
+  ui::run_let_go()
+}
+
+///|
+test "bar: P1-1 holding tab steady past bar_rest keeps lifted lens visible and full-sized" {
+  new_run()
+  let (t, _) = bar_at_rest()
+  ui::set_glass_material(.Liquid)
+  ui::set_glass_solid(Some(false))
+  t.draw()
+  let (xs, y) = bar_places_at()
+  t.press_at(xs[0], y)
+  // Run well past bar_rest() while finger stays down (springs settled so bar_all_moment returns +inf).
+  t.run_for(bar_hold_ms + ui::move_most_ms * 3.0 + 400.0)
+  if !bar.ball_held_active {
+    panic("expected finger still holding bar.ball_held_active == true")
+  }
+  match menu_lens(t) {
+    Some((_, _, w, h, _)) =>
+    if !(w > 50.0 && h > 50.0) {
+      panic("held steady lens collapsed to degenerate size: w=\{w} h=\{h}")
+    }
+    Option::None => panic("P1-1: lifted lens vanished once held steady past bar_rest()")
+  }
+  let mut saw_opaque = false
+  for inst in t.drawn_instances() {
+    if inst[5] == 6.0 && (inst[7] - -64.0).abs() < 0.01 && inst[15] > 0.5 {
+      saw_opaque = true
+    }
+  }
+  if !saw_opaque {
+    panic("P1-1: lifted lens alpha dropped to <= 0.5 while held steady past bar_rest()")
+  }
+  t.release(xs[0], y)
+  t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  ui::set_glass_solid(Option::None)
+  ui::run_let_go()
+}
+
+///|
+test "bar: P1-3 toggling reduced transparency off back to Liquid mid-lift restores clip_out and lens" {
+  new_run()
+  let (t, t0) = bar_at_rest()
+  ui::set_glass_material(.Liquid)
+  ui::set_glass_solid(Some(false))
+  t.draw()
+  let (xs, y) = bar_places_at()
+  t.advance(between_frames_ms)
+  t.touch_at(0, xs[0], y, t0 + between_frames_ms)
+  let mid_x = (xs[0] + xs[1]) / 2.0
+  for i in 1..=10 {
+    let at = t0 + 120.0 + i.to_double() * 16.0
+    t.advance(at - t.time())
+    t.touch_at(1, xs[0] + (mid_x - xs[0]) * i.to_double() / 10.0, y, at)
+  }
+  t.run_shown(200.0)
+  let count_clip_out = fn() -> Int {
+    let mut n = 0
+    for inst in t.drawn_instances() {
+      let kind = inst[5]
+      if (kind == 1.0 || kind == 3.0 || kind == 7.0) && inst[44] < 0.0 {
+        n = n + 1
+      }
+    }
+    n
+  }
+  if !(count_clip_out() > 0 && menu_lens(t) is Some(_)) {
+    panic("expected active clip_out and lens before toggling glass_solid")
+  }
+  // Toggle reduced transparency ON mid-lift -> lens & clip_out must clear.
+  ui::set_glass_solid(Some(true))
+  t.draw()
+  if !(count_clip_out() == 0 && menu_lens(t) is Option::None) {
+    panic("expected clip_out and lens cleared while glass_solid == true: excl=\{count_clip_out()}")
+  }
+  // Toggle back to Liquid mid-lift -> clip_out & lens must immediately recover.
+  ui::set_glass_solid(Some(false))
+  t.draw()
+  if !(count_clip_out() > 0 && menu_lens(t) is Some(_)) {
+    panic("P1-3: clip_out and lens did not recover after returning to Liquid: excl=\{count_clip_out()}")
+  }
+  t.release(mid_x, y)
+  t.run_shown(ui::move_most_ms * 2.0)
+  ui::set_glass_solid(Option::None)
+  ui::run_let_go()
+}

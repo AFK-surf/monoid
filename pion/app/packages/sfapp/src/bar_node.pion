@@ -92,8 +92,7 @@ fn bar_part_told(p : BarPart) -> String {
     .Vis => glide_told(m.vis)
     .Notch =>
     spr_told(m.k) +
-    "\{dmath::format_double_shortest(m.bond_merge.target())} \{dmath::format_double_shortest(m.bond_merge.ends_at())} \{dmath::format_double_shortest(m.bond_recoil.ends_at())} " +
-    "\{dmath::format_double_shortest(m.collapse.target())} \{dmath::format_double_shortest(m.collapse.ends_at())} "
+    "\{dmath::format_double_shortest(m.bond_merge.target())} \{dmath::format_double_shortest(m.bond_merge.ends_at())} \{dmath::format_double_shortest(m.bond_recoil.ends_at())} \{m.bond_bonded}"
     .Ball =>
     spr_told(m.ball_x) +
     way_told(m.ball_held_up) +
@@ -176,15 +175,243 @@ fn bar_moved(n : view::View, p : BarPart, until : () -> Double, f : (Double) -> 
 }
 
 ///|
+/// Exact relative crossing offset (ms) for clean rest-to-rest `300/30` notch strokes (`zeta=sqrt(3)/2`), rounded up by
+/// 0.01ms so `bar.k_at(set_at + dt)` is always strictly past the threshold with zero spring evaluations per frame.
+fn bar_k_sat_const_dt(clean_open : Bool, lo : Double, hi : Double) -> Option[Double] {
+  if clean_open {
+    if (hi - (bar_disc_k_start + 0.15)).abs() < 1.0e-9 {
+      Some(45.90)
+    } else if (hi - bar_disc_k_full).abs() < 1.0e-9 {
+      Some(151.19)
+    } else if (hi - 0.90).abs() < 1.0e-9 {
+      Some(187.84)
+    } else if (hi - (48.0 + bar_bond_break_gap) / (48.0 + act_gap)).abs() < 1.0e-9 {
+      Some(232.79)
+    } else if (hi - (49.0 + bar_bond_break_gap) / (49.0 + act_gap)).abs() < 1.0e-9 {
+      Some(233.41)
+    } else if (hi - (50.0 + bar_bond_break_gap) / (50.0 + act_gap)).abs() < 1.0e-9 {
+      Some(234.01)
+    } else if (hi - (51.0 + bar_bond_break_gap) / (51.0 + act_gap)).abs() < 1.0e-9 {
+      Some(234.60)
+    } else if (hi - (52.0 + bar_bond_break_gap) / (52.0 + act_gap)).abs() < 1.0e-9 {
+      Some(235.18)
+    } else if (hi - (53.0 + bar_bond_break_gap) / (53.0 + act_gap)).abs() < 1.0e-9 {
+      Some(235.75)
+    } else if (hi - (54.0 + bar_bond_break_gap) / (54.0 + act_gap)).abs() < 1.0e-9 {
+      Some(236.30)
+    } else if (hi - (55.0 + bar_bond_break_gap) / (55.0 + act_gap)).abs() < 1.0e-9 {
+      Some(236.85)
+    } else if (hi - (56.0 + bar_bond_break_gap) / (56.0 + act_gap)).abs() < 1.0e-9 {
+      Some(237.38)
+    } else if (hi - (57.0 + bar_bond_break_gap) / (57.0 + act_gap)).abs() < 1.0e-9 {
+      Some(237.90)
+    } else if (hi - (58.0 + bar_bond_break_gap) / (58.0 + act_gap)).abs() < 1.0e-9 {
+      Some(238.41)
+    } else if (hi - (59.0 + bar_bond_break_gap) / (59.0 + act_gap)).abs() < 1.0e-9 {
+      Some(238.92)
+    } else if (hi - (60.0 + bar_bond_break_gap) / (60.0 + act_gap)).abs() < 1.0e-9 {
+      Some(239.41)
+    } else if (hi - (61.0 + bar_bond_break_gap) / (61.0 + act_gap)).abs() < 1.0e-9 {
+      Some(239.89)
+    } else if (hi - (62.0 + bar_bond_break_gap) / (62.0 + act_gap)).abs() < 1.0e-9 {
+      Some(240.36)
+    } else {
+      Option::None
+    }
+  } else if (lo - 0.001).abs() < 1.0e-9 {
+    Some(297.31)
+  } else if (lo - bar_disc_k_start).abs() < 1.0e-9 {
+    Some(218.56)
+  } else if (lo - 0.55).abs() < 1.0e-9 {
+    Some(82.26)
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Last moment (ms) before `bar.k` settles strictly past its saturation band (`k <= lo` when closing, `k >= hi` when
+/// opening), or `-1.0` when `bar.k` is already saturated for its entire remaining path.
+/// Only truncates clean rest-to-rest full strokes (`0->1` or `1->0`, `v0 == 0`, `300/30` spring); any interrupted or
+/// non-zero-velocity reversal returns `bar.k.end()` conservatively.
+fn bar_k_sat_until(lo : Double, hi : Double) -> Double {
+  let end = bar.k.end()
+  let start = bar.k.set_at
+  if end <= start {
+    return -1.0
+  }
+  let clean_open = bar.k.v == 0.0 && bar.k.x == 0.0 && bar.k.to == 1.0 && bar.k.tension == 300.0 && bar.k.friction == 30.0 && hi <= 0.99
+  let clean_close = bar.k.v == 0.0 && bar.k.x == 1.0 && bar.k.to == 0.0 && bar.k.tension == 300.0 && bar.k.friction == 30.0 && lo >= 0.001
+  if !clean_open && !clean_close {
+    return end
+  }
+  match bar_k_sat_const_dt(clean_open, lo, hi) {
+    Some(dt) => return sf::dmin(end, start + dt)
+    Option::None => ()
+  }
+  let sat = fn(t : Double) -> Bool {
+    let k = bar.k.value_at(t)
+    if clean_open { k >= hi } else { k <= lo }
+  }
+  // For tension=300, friction=30 (zeta=sqrt(3)/2≈0.866, wd=sqrt(75)≈8.660 rad/s), the first overshoot peak is at
+  // pi/wd≈362.76ms (1.00433) and the subsequent valley stays >=0.99998 (symmetric <=0.00002 on 1->0). Restricting
+  // the binary search to [start, start+362.0] keeps it strictly monotone with <0.002ms error in 18 samples.
+  let hi_t = sf::dmin(end, start + 362.0)
+  if !sat(hi_t) {
+    return end
+  }
+  if sat(start) {
+    return -1.0
+  }
+  let mut a = start
+  let mut b = hi_t
+  for _ in 0..<18 {
+    let mid = 0.5 * (a + b)
+    if sat(mid) {
+      b = mid
+    } else {
+      a = mid
+    }
+  }
+  sf::dmin(end, b)
+}
+
+///|
+/// Where the capillary bond between capsule and `＋` circle ends (`bar_merge_at` is identically 0 after this).
+fn bar_bond_until() -> Double {
+  if bar.bond_bonded || bar.bond_merge.target() > 0.0 {
+    sf::dmax(sf::dmax(bar.k.end(), bar.collapse.ends_at()), bar.bond_merge.ends_at())
+  } else {
+    bar.bond_merge.ends_at()
+  }
+}
+
+///|
+/// Where the notch spring and its capillary recoil end (saturated once `k` crosses `bar_disc_k_full` and recoil settles).
+fn bar_notch_recoil_until() -> Double {
+  let recoil_end = bar.bond_recoil.ends_at()
+  if recoil_end >= bar.k.end() {
+    recoil_end
+  } else {
+    sf::dmax(bar_k_sat_until(bar_disc_k_start, bar_disc_k_full), recoil_end)
+  }
+}
+
+///|
 /// Where the notch as drawn ends (BarModel::k_at: its spring's, its liquid bridge's, and scroll-to-collapse).
 fn bar_k_until() -> Double {
   sf::dmax(sf::dmax(bar.k.end(), bar.collapse.ends_at()), sf::dmax(bar.bond_merge.ends_at(), bar.bond_recoil.ends_at()))
 }
 
 ///|
+/// Where the notch spring and scroll-to-collapse end (capsule width / slot positions, no bond).
+fn bar_k_collapse_until() -> Double {
+  sf::dmax(bar.k.end(), bar.collapse.ends_at())
+}
+
+///|
+/// Whether the liquid tab lens is enabled on `n` (reactive on both `glass_solid` and `ui::glass_material()`).
+/// Keeps `bar_lens_on.v` synchronized immediately so `bar.lift_at` / `bar_lens_active_at` never see a stale flag
+/// during the same reactive flush that switches back to Liquid Glass.
+fn bar_lens_enabled_on(n : view::View) -> Bool {
+  let on = !n.glass_solid() && ui::glass_material() == ui::GlassMaterial::Liquid
+  bar_lens_on.v = on
+  on
+}
+
+///|
+/// Where the lifted lens ends on `n` (-1 when lens is disabled).
+fn bar_lift_until(n : view::View) -> Double {
+  if bar_lens_enabled_on(n) {
+    sf::dmax(bar.ball_held_ends_at(), bar.tap_lens_ends_at())
+  } else {
+    -1.0
+  }
+}
+
+///|
+/// Whether the lifted lens is animating or held steady above zero at rest on `n` (reactive on `.Ball` and material).
+fn bar_lift_live(n : view::View) -> Bool {
+  let on = bar_lens_enabled_on(n)
+  let end = if on { sf::dmax(bar.ball_held_ends_at(), bar.tap_lens_ends_at()) } else { -1.0 }
+  bar_moment(n, .Ball, end) != dmath::inf() ||
+  (on && (bar.ball_held_active || bar.held_at(dmath::inf()) > 0.001))
+}
+
+///|
+/// Whether the lens backdrop capsule is animating, held steady above zero, or carried by the menu indicator.
+fn bar_lens_node_live(n : view::View) -> Bool {
+  bar_part_said(BarPart::Menu)
+  if bar_menu.carry >= 0.0 {
+    bar_moment(n, BarPart::Menu, bar_menu_until()) != dmath::inf()
+  } else {
+    bar_lift_live(n)
+  }
+}
+
+///|
+/// Where the whole-bar press growth ends on `n` (bar.grown_at).
+fn bar_grown_until(n : view::View) -> Double {
+  sf::dmax(bar_lift_until(n), bar_menu.press_down.ends_at())
+}
+
+///|
 /// Where the menu as drawn ends (its glass, its rows, its indicator's easing, the bar's press let go).
 fn bar_menu_until() -> Double {
   bar_menu.rest()
+}
+
+///|
+/// Where the outer capsule geometry and slot positions end on `n` (no ball_x, ball_alpha, ball_scale, flex, or bond).
+fn bar_geom_until(n : view::View) -> Double {
+  sf::dmax(bar_k_collapse_until(), sf::dmax(bar_grown_until(n), bar_menu_until()))
+}
+
+///|
+/// Moment for outer capsule geometry / slot positions.
+fn bar_geom_moment(n : view::View) -> Double {
+  bar_part_said(.Notch)
+  bar_part_said(BarPart::Collapse)
+  bar_part_said(.Ball)
+  bar_moment(n, BarPart::Menu, bar_geom_until(n))
+}
+
+///|
+/// Where the capsule glass merge/tab-morph decoration ends (bond, menu morph; no idle collapse/k tail).
+fn bar_glass_deco_until() -> Double {
+  sf::dmax(bar_bond_until(), bar_menu.morph_ends())
+}
+
+///|
+/// Moment for capsule/disc glass decoration (merge radius & tab-morph blur/opacity).
+fn bar_glass_deco_moment(n : view::View) -> Double {
+  if bar.bond_bonded || bar.bond_merge.target() > 0.0 {
+    bar_part_said(BarPart::Collapse)
+  }
+  bar_part_said(BarPart::Menu)
+  bar_moment(n, .Notch, bar_glass_deco_until())
+}
+
+///|
+/// Where the selection pill's opacity ends on `n` (ball_alpha, collapse, lift/pill fade, menu morph).
+fn bar_ball_alpha_until(n : view::View) -> Double {
+  sf::dmax(sf::dmax(bar.ball_alpha.end(), bar.collapse.ends_at()), sf::dmax(sf::dmax(bar_lift_until(n), bar_menu.morph_ends()), sf::dmax(bar.ball_pill_dn.ends_at(), bar.tap_pill_dn.ends_at())))
+}
+
+///|
+/// Where the selection pill's frame ends on `n` (ball_x, ball_scale, flex, k, collapse, grown, menu).
+fn bar_ball_frame_until(n : view::View) -> Double {
+  let flex_end = if bar_lens_enabled_on(n) { bar.flex_ends_at() } else { -1.0 }
+  sf::dmax(bar_k_collapse_until(), sf::dmax(sf::dmax(bar.ball_x.end(), bar.ball_scale.end()), sf::dmax(flex_end, sf::dmax(bar_grown_until(n), bar_menu_until()))))
+}
+
+///|
+/// Moment for the selection pill's frame.
+fn bar_ball_frame_moment(n : view::View) -> Double {
+  bar_part_said(.Notch)
+  bar_part_said(BarPart::Collapse)
+  bar_part_said(.Ball)
+  bar_moment(n, BarPart::Menu, bar_ball_frame_until(n))
 }
 
 ///|
@@ -206,22 +433,25 @@ fn bar_all_until() -> Double {
 /// glass has turned into the menu.
 fn bar_all_moment(n : view::View) -> Double {
   bar_part_said(.Notch)
+  bar_part_said(BarPart::Collapse)
   bar_part_said(.Ball)
   bar_moment(n, BarPart::Menu, bar_all_until())
 }
 
 ///|
 /// Node `n` moved off where it is laid out by what `f` gives at the moment it is drawn at (bar_moved's), by the
-/// notch's, the ball's and the menu's ways.
+/// notch's, the ball's and the menu's ways (keeping the baseline `bar_all_until()` timer deadline).
 fn bar_all_moved(n : view::View, f : (Double) -> (Double, Double)) -> Unit {
   n
   .moved_by(fn(_, _, t) {
     bar_part_said(.Notch)
+    bar_part_said(BarPart::Collapse)
     bar_part_said(.Ball)
     bar_part_said(BarPart::Menu)
     f(t)
   }, fn(_, _) {
     bar_part_said(.Notch)
+    bar_part_said(BarPart::Collapse)
     bar_part_said(.Ball)
     bar_part_said(BarPart::Menu)
     bar_all_until()
@@ -499,8 +729,7 @@ fn bar_holder_node(holder : view::View, src : sfbase::Source, ws : () -> Option[
   let disc_y = fn() { row_top() }
   let disc = bar_at(holder, disc_x, disc_y, disc_size, disc_size, fn(d) {
     sf::tab_bar_menu_surface_decorate(d.radius(.By(fn() { bar_rad(disc_size()) }), loc="src/sfapp/bar_node.pion@stillfail"), fn() {
-      bar_part_said(BarPart::Menu)
-      let t = bar_moment(d, .Notch, sf::dmax(bar_k_until(), bar_menu.morph_ends()))
+      let t = bar_glass_deco_moment(d)
       let half = disc_size() / 2.0
       let spot = if d.press_shown() { Some((half, half)) } else { None }
       let merge = bar_merge_at(t)
@@ -579,7 +808,7 @@ fn bar_action_icons(d : view::View) -> Unit {
       .over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfapp/bar_node.pion@stillfail")
       .lies_along(.Is(.Middle), loc="src/sfapp/bar_node.pion@stillfail")
-      .alpha(.By(fn() { sf::dclamp((bar.k_at(bar_moment(c, .Notch, bar_k_until())) - 0.55) / 0.35, 0.0, 1.0) }), loc="src/sfapp/bar_node.pion@stillfail")
+      .alpha(.By(fn() { sf::dclamp((bar.k_at(bar_moment(c, .Notch, bar_k_sat_until(0.55, 0.90))) - 0.55) / 0.35, 0.0, 1.0) }), loc="src/sfapp/bar_node.pion@stillfail")
       |> ignore
       let shown = fn() { look(c, face) }
       let i = sf::icon_node(c, face, 26.0, .By(bar_action_ink), name_now=fn() {
@@ -633,9 +862,11 @@ fn bar_disc_dx_at(t : Double) -> Double {
 
 ///|
 fn bar_disc_look(d : view::View) -> Unit {
-  let look = fn() { bar_disc_look_at(bar_moment(d, .Notch, bar_k_until())) }
-  d.alpha(.By(fn() { look().0 }), loc="src/sfapp/bar_node.pion@stillfail").scale(.By(fn() { look().1 }), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
-  bar_moved(d, .Notch, bar_k_until, fn(t) { (bar_disc_dx_at(t), 0.0) })
+  d
+  .alpha(.By(fn() { bar_disc_look_at(bar_moment(d, .Notch, bar_k_sat_until(bar_disc_k_start, bar_disc_k_start + 0.15))).0 }), loc="src/sfapp/bar_node.pion@stillfail")
+  .scale(.By(fn() { bar_disc_look_at(bar_moment(d, .Notch, bar_notch_recoil_until())).1 }), loc="src/sfapp/bar_node.pion@stillfail")
+  |> ignore
+  bar_moved(d, .Notch, fn() { bar_part_said(BarPart::Collapse); bar_k_until() }, fn(t) { (bar_disc_dx_at(t), 0.0) })
 }
 
 ///|
@@ -686,18 +917,23 @@ fn bar_shadows_node(holder : view::View, w : () -> Double, row_top : () -> Doubl
       .radius(.By(r), loc="src/sfapp/bar_node.pion@stillfail")
       .shadow(.By(bar_shadow), loc="src/sfapp/bar_node.pion@stillfail")
       .shadow_outside(.Is(true), loc="src/sfapp/bar_node.pion@stillfail")
-      .ground_drawn(.By(fn() { bar_glass_shape(bar_laid_now(), bar_all_moment(cs)) }), loc="src/sfapp/bar_node.pion@stillfail")
+      .ground_drawn(.By(fn() { bar_glass_shape(bar_laid_now(), bar_geom_moment(cs)) }), loc="src/sfapp/bar_node.pion@stillfail")
       |> ignore
     })
     |> ignore
     bar_at(shadows, fn() { w() - track() }, row_top, track, track, fn(ds) {
-      let at = fn() { bar_moment(ds, .Notch, bar_k_until()) }
+      let at_k = fn() {
+        let act = track()
+        let k_break = (act + bar_bond_break_gap) / (act + act_gap)
+        bar_moment(ds, .Notch, bar_k_sat_until(0.001, k_break))
+      }
+      let at_recoil = fn() { bar_moment(ds, .Notch, bar_notch_recoil_until()) }
       ds
       .radius(.By(r), loc="src/sfapp/bar_node.pion@stillfail")
       .shadow(.By(bar_shadow), loc="src/sfapp/bar_node.pion@stillfail")
       .shadow_outside(.Is(true), loc="src/sfapp/bar_node.pion@stillfail")
       .alpha(.By(fn() {
-        let t = at()
+        let t = at_k()
         let k = bar.k_at(t)
         if k <= 0.001 {
           0.0
@@ -708,7 +944,7 @@ fn bar_shadows_node(holder : view::View, w : () -> Double, row_top : () -> Doubl
           u * u * (3.0 - 2.0 * u)
         }
       }), loc="src/sfapp/bar_node.pion@stillfail")
-      .scale(.By(fn() { bar_disc_look_at(at()).1 }), loc="src/sfapp/bar_node.pion@stillfail")
+      .scale(.By(fn() { bar_disc_look_at(at_recoil()).1 }), loc="src/sfapp/bar_node.pion@stillfail")
       |> ignore
     })
     |> ignore
@@ -739,10 +975,10 @@ fn bar_glass_capsule(holder : view::View, w : () -> Double, row_top : () -> Doub
   let track = fn() { bar_laid_now().track }
   bar_at(holder, fn() { 0.0 }, row_top, w, track, fn(g) {
     sf::tab_bar_menu_surface_decorate(g.radius(.By(fn() { bar_rad(track()) }), loc="src/sfapp/bar_node.pion@stillfail"), fn() {
-      let t = bar_all_moment(g)
+      let t = bar_glass_deco_moment(g)
       (Option::None, bar_merge_at(t), 1.0 - bar_menu.tabs_shown_at(t))
     })
-    .ground_drawn(.By(fn() { bar_glass_shape(bar_laid_now(), bar_all_moment(g)) }), loc="src/sfapp/bar_node.pion@stillfail")
+    .ground_drawn(.By(fn() { bar_glass_shape(bar_laid_now(), bar_geom_moment(g)) }), loc="src/sfapp/bar_node.pion@stillfail")
     |> ignore
   })
   |> ignore
@@ -903,7 +1139,10 @@ fn bar_ball_shown_at(l : BarLaid, t : Double) -> (Double, Double, Double, Double
 /// A capsule in `parent` drawn where `frame` has it at the moment each frame is drawn (its middle, how wide, how high:
 /// the bar's node's terms), as round as the shorter, as faint as `alpha` has it then; made by `f`. Laid out round where
 /// the ball rests, drawn where it is.
-fn bar_ball_capsule(parent : view::View, frame : (Double) -> (Double, Double, Double, Double), alpha : (Double) -> Double, f : (view::View) -> Unit) -> Unit {
+fn bar_ball_capsule(parent : view::View, frame : (Double) -> (Double, Double, Double, Double), alpha : (Double) -> Double, f : (view::View) -> Unit, live? : (view::View) -> Bool, alpha_moment? : (view::View) -> Double, frame_moment? : (view::View) -> Double) -> Unit {
+  let live = match live { Some(x) => x, None => fn(_) { true } }
+  let alpha_moment = match alpha_moment { Some(x) => x, None => bar_all_moment }
+  let frame_moment = match frame_moment { Some(x) => x, None => bar_all_moment }
   let rest_y = fn() {
     let l = bar_laid_now()
     l.row_top + l.track / 2.0
@@ -919,7 +1158,7 @@ fn bar_ball_capsule(parent : view::View, frame : (Double) -> (Double, Double, Do
         bar_part_said(.Ball) |> ignore
         (bar.ball_x.to - ball_box_w / 2.0, rest_y() - ball_box_h / 2.0)
       }), loc="src/sfapp/bar_node.pion@stillfail")
-      .alpha(.By(fn() { alpha(bar_all_moment(b)) }), loc="src/sfapp/bar_node.pion@stillfail")
+      .alpha(.By(fn() { if !live(b) { 0.0 } else { alpha(alpha_moment(b)) } }), loc="src/sfapp/bar_node.pion@stillfail")
       |> ignore
       bar_all_moved(b, fn(t) {
         let (cx, cy, _, _) = frame(t)
@@ -930,7 +1169,16 @@ fn bar_ball_capsule(parent : view::View, frame : (Double) -> (Double, Double, Do
         // (as wide and as high as it is drawn about its middle, as round as the shorter)
         s
         .ground_drawn(.By(fn() {
-          let (_, _, sw, sh) = frame(bar_all_moment(s))
+          if !live(s) {
+            return view::GroundShape::{
+              dx: ball_box_w / 2.0,
+              dy: ball_box_h / 2.0,
+              dw: -ball_box_w,
+              dh: -ball_box_h,
+              corners: Option::None,
+            }
+          }
+          let (_, _, sw, sh) = frame(frame_moment(s))
           let r = sf::dmin(sw, sh) / 2.0
           view::GroundShape::{
             dx: (ball_box_w - sw) / 2.0,
@@ -959,7 +1207,11 @@ fn bar_ball_capsule(parent : view::View, frame : (Double) -> (Double, Double, Do
 fn bar_ball_node(holder : view::View) -> Unit {
   bar_ball_capsule(holder, fn(t) { bar_ball_shown_at(bar_laid_now(), t) }, fn(t) {
     bar.ball_alpha.value_at(t) * bar.pill_alpha_at(t) * sf::dclamp(1.0 - bar.collapse_at(t) / 0.25, 0.0, 1.0)
-  }, fn(g) { g.ground(.By(sf::tab_selection), loc="src/sfapp/bar_node.pion@stillfail") |> ignore })
+  }, fn(g) { g.ground(.By(sf::tab_selection), loc="src/sfapp/bar_node.pion@stillfail") |> ignore }, alpha_moment=fn(n) {
+    bar_part_said(BarPart::Collapse)
+    bar_part_said(BarPart::Menu)
+    bar_moment(n, .Ball, bar_ball_alpha_until(n))
+  }, frame_moment=bar_ball_frame_moment)
 }
 
 ///|
@@ -989,13 +1241,20 @@ fn bar_lens_node(holder : view::View) -> Unit {
   holder.box(fn(b) {
     b.over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
     b.show(at_once=true, fn() {
-      let on = !b.glass_solid() && ui::glass_material() == ui::GlassMaterial::Liquid
-      bar_lens_on.v = on
+      let on = bar_lens_enabled_on(b)
       on
     }, fn(on) {
       on.over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
-      // (how far it is a glass at `t`: its own lift, or what it had as the indicator took it)
-      let press_at = fn(t : Double) { if bar_menu.carry >= 0.0 { bar_menu.carry } else { bar.lift_at(t) } }
+      // (keep the lens capsule mounted for zero relayout on tap/lift, while skipping all clock bindings when flat;
+      // never reuse t == +inf as an idle sentinel because a held steady lens also reads +inf once springs settle)
+      let press_at = fn(n : view::View) -> Double {
+        if !bar_lens_node_live(n) {
+          0.0
+        } else {
+          let t = bar_all_moment(n)
+          if bar_menu.carry >= 0.0 { bar_menu.carry } else { bar.lift_at(t) }
+        }
+      }
       bar_ball_capsule(on, fn(t) {
         let l = bar_laid_now()
         if bar_menu.carry >= 0.0 {
@@ -1008,18 +1267,16 @@ fn bar_lens_node(holder : view::View) -> Unit {
         if bar_menu.carry >= 0.0 {
           let (_, _, _, _, _, clear) = bar_ind_shown_at(bar_laid_now(), t)
           if clear <= 0.01 { 0.0 } else { clear }
+        } else if bar.lift_at(t) > 0.0 {
+          bar.ball_alpha.value_at(t) * sf::dclamp(1.0 - bar.collapse_at(t) / 0.4, 0.0, 1.0)
         } else {
-          if bar.lift_at(t) > 0.0 {
-            bar.ball_alpha.value_at(t) * sf::dclamp(1.0 - bar.collapse_at(t) / 0.4, 0.0, 1.0)
-          } else {
-            0.0
-          }
+          0.0
         }
       }, fn(g) {
-        sf::tab_lens_still_surface_decorate(g, fn() { press_at(bar_all_moment(g)) }) |> ignore
+        sf::tab_lens_still_surface_decorate(g, fn() { press_at(g) }) |> ignore
         g
         .shadow(.By(fn() {
-          let h = sf::dclamp(press_at(bar_all_moment(g)), 0.0, 1.0)
+          let h = sf::dclamp(press_at(g), 0.0, 1.0)
           if h <= 0.001 {
             (0.0, 0.0, 0L)
           } else {
@@ -1031,7 +1288,7 @@ fn bar_lens_node(holder : view::View) -> Unit {
         }), loc="src/sfapp/bar_node.pion@stillfail")
         .shadow_outside(.Is(true), loc="src/sfapp/bar_node.pion@stillfail")
         |> ignore
-      })
+      }, live=bar_lens_node_live)
     }, loc="src/sfapp/bar_node.pion@stillfail")
   }, loc="src/sfapp/bar_node.pion@stillfail")
   |> ignore
@@ -1048,13 +1305,19 @@ fn bar_indicator_node(holder : view::View) -> Unit {
     b.show(at_once=true, fn() { !bar_laid_now().menu.is_empty() }, fn(on) {
       on.over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
       on.box(fn(i) {
+        let idle = fn() {
+          !bar_menu.open.get() && bar_moment(i, BarPart::Menu, bar_menu_until()) == dmath::inf()
+        }
         let at = fn() { bar_ind_shown_at(bar_laid_now(), bar_all_moment(i)) }
         i
         .over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail")
         .ground(.By(sf::tab_selection), loc="src/sfapp/bar_node.pion@stillfail")
-        .alpha(.By(fn() { at().4 }), loc="src/sfapp/bar_node.pion@stillfail")
+        .alpha(.By(fn() { if idle() { 0.0 } else { at().4 } }), loc="src/sfapp/bar_node.pion@stillfail")
         .ground_drawn(.By(fn() {
           let l = bar_laid_now()
+          if idle() {
+            return view::GroundShape::{ dx: 0.0, dy: 0.0, dw: -l.w, dh: -l.panel, corners: Option::None }
+          }
           let (x, y, w, h, _, _) = at()
           let r = sf::dmin(w, h) / 2.0
           view::GroundShape::{ dx: x, dy: y, dw: w - l.w, dh: h - l.panel, corners: Some((r, r, r, r)) }
@@ -1298,8 +1561,11 @@ fn bar_x_laid(w : Double, i : Int) -> Double {
 ///|
 /// Per-frame opacity of slot `i` during scroll collapse.
 fn bar_slot_alpha_at(at : view::View, i : Int) -> Double {
+  if bar_active_slot_told.get() == i {
+    return 1.0
+  }
   let c = bar.collapse_at(bar_moment(at, BarPart::Collapse, bar.collapse.ends_at()))
-  if c <= 0.0001 || bar_active_slot_told.get() == i {
+  if c <= 0.0001 {
     1.0
   } else {
     sf::dclamp(1.0 - c / 0.30, 0.0, 1.0)
@@ -1431,8 +1697,19 @@ fn bar_places_node(holder : view::View, w : () -> Double, row_top : () -> Double
     .alpha(.By(fn() { bar_slot_alpha_at(at, i()) }), loc="src/sfapp/bar_node.pion@stillfail")
     .scale(.By(fn() {
       let l = bar_laid_now()
-      let t = bar_all_moment(at)
       let active = bar_active_slot_told.get() == i()
+      let lift_live = bar_lift_live(at)
+      let menu_zoom_live = bar_menu.zoom_held > 0.0 && bar_moment(at, BarPart::Menu, bar_menu.morph_ends()) != dmath::inf()
+      let t = if lift_live || menu_zoom_live {
+        bar_all_moment(at)
+      } else if active {
+        bar_part_said(BarPart::Menu)
+        bar_moment(at, .Ball, bar_grown_until(at))
+      } else {
+        bar_part_said(BarPart::Menu)
+        bar_part_said(BarPart::Collapse)
+        bar_moment(at, .Ball, sf::dmax(sf::dmax(bar.collapse.ends_at(), bar_grown_until(at)), bar_menu.morph_ends()))
+      }
       if bar_lens_split_at(t) {
         let (lx, _, lw, _) = bar_ball_shown_at(l, t)
         let cx = bar_slot_cx_at(l, i(), t)
@@ -1462,10 +1739,16 @@ fn bar_places_node(holder : view::View, w : () -> Double, row_top : () -> Double
     .clips(.Is(true), loc="src/sfapp/bar_node.pion@stillfail")
     .ground_drawn(.By(fn() {
       let l = bar_laid_now()
-      let t = bar_all_moment(row)
+      let t = bar_geom_moment(row)
       bar_glass_shape(l, t)
     }), loc="src/sfapp/bar_node.pion@stillfail")
     .clip_out(.By(fn() {
+      if !bar_mirror_armed.get() {
+        return Option::None
+      }
+      if !bar_lift_live(row) {
+        return Option::None
+      }
       let l = bar_laid_now()
       let t = bar_all_moment(row)
       if bar_lens_split_at(t) {
@@ -1484,12 +1767,16 @@ fn bar_places_node(holder : view::View, w : () -> Double, row_top : () -> Double
       let i = fn() { collections::arr_search(bar_laid_now().items, key).unwrap_or(0) }
       bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_laid_now().track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
         slot_look(at, i)
-        bar_face_node(at, key, .Ball, fn(t) {
-          bar_part_said(.Tints)
-          if bar_lens_split_at(t) { 0.0 } else { bar_tint_at("bar:" + key, t) }
+        bar_face_node(at, key, .Tints, fn(t) {
+          if bar_mirror_armed.get() && bar_lens_split_at(t) { 0.0 } else { bar_tint_at("bar:" + key, t) }
         }, fn() {
-          bar_part_said(.Tints)
-          sf::dmax(bar_tint_until("bar:" + key), bar_all_until())
+          if bar_mirror_armed.get() {
+            bar_part_said(.Ball)
+            bar_part_said(BarPart::Menu)
+            sf::dmax(bar_tint_until("bar:" + key), bar_lift_until(at))
+          } else {
+            bar_tint_until("bar:" + key)
+          }
         })
       })
       |> ignore
@@ -1500,13 +1787,14 @@ fn bar_places_node(holder : view::View, w : () -> Double, row_top : () -> Double
       bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_laid_now().track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
         slot_look(at, i)
         sf::bar_more_node(at, fn() { sfbase::place_icon(bar_more_key()) }, fn() { if bar_more_key() == "stations" { Some(bar_place_marks.get().glance) } else { Option::None } }, fn(n) {
-          bar_part_said(.Tints)
-          let t = bar_all_moment(n)
-          if bar_lens_split_at(t) {
-            0.0
+          let id = "bar:" + bar_more_key()
+          if bar_mirror_armed.get() {
+            bar_part_said(.Ball)
+            bar_part_said(BarPart::Menu)
+            let t_lift = bar_moment(n, .Tints, sf::dmax(bar_tint_until(id), bar_lift_until(n)))
+            if bar_lens_split_at(t_lift) { 0.0 } else { bar_tint_at(id, t_lift) }
           } else {
-            let id = "bar:" + bar_more_key()
-            bar_tint_at(id, n.drawn_until(bar_tint_until(id)))
+            bar_tint_at(id, bar_moment(n, .Tints, bar_tint_until(id)))
           }
         }, fn() { sfbase::tr("android-misc.bar.more", args=[("name", bar_said_of(bar_more_key()))]) }, fn() { menu.open.get() }, fn(n) {
           let t = n.cause_at()
@@ -1541,11 +1829,21 @@ fn bar_places_lens_node(holder : view::View, w : () -> Double, row_top : () -> D
   let slot_look = fn(at : view::View, i : () -> Int) {
     at
     .takes(fn(_, _, _) { [] })
-    .alpha(.By(fn() { bar_slot_alpha_at(at, i()) }), loc="src/sfapp/bar_node.pion@stillfail")
+    .alpha(.By(fn() {
+      if !bar_lift_live(at) {
+        1.0
+      } else {
+        bar_slot_alpha_at(at, i())
+      }
+    }), loc="src/sfapp/bar_node.pion@stillfail")
     .scale(.By(fn() {
-      let t = bar_all_moment(at)
-      let active = bar_active_slot_told.get() == i()
-      bar_slot_lens_scale_at(active, t)
+      if !bar_lift_live(at) {
+        1.0
+      } else {
+        let t = bar_all_moment(at)
+        let active = bar_active_slot_told.get() == i()
+        bar_slot_lens_scale_at(active, t)
+      }
     }), loc="src/sfapp/bar_node.pion@stillfail")
     |> ignore
     bar_all_moved(at, fn(t) { (bar_slot_dx_at(w(), i(), t), 0.0) })
@@ -1562,6 +1860,9 @@ fn bar_places_lens_node(holder : view::View, w : () -> Double, row_top : () -> D
       .radius(.By(fn() { bar_rad(bar_laid_now().track) }), loc="src/sfapp/bar_node.pion@stillfail")
       .clips(.Is(true), loc="src/sfapp/bar_node.pion@stillfail")
       .alpha(.By(fn() {
+        if !bar_lift_live(row) {
+          return 0.0
+        }
         let t = bar_all_moment(row)
         if bar_lens_active_at(t) {
           menu.tabs_shown_at(t) * bar_fg_alpha(row)
@@ -1571,6 +1872,9 @@ fn bar_places_lens_node(holder : view::View, w : () -> Double, row_top : () -> D
       }), loc="src/sfapp/bar_node.pion@stillfail")
       .ground_drawn(.By(fn() {
         let l = bar_laid_now()
+        if !bar_lift_live(row) {
+          return view::GroundShape::{ dx: 0.0, dy: 0.0, dw: -l.w, dh: -l.track, corners: Option::None }
+        }
         let t = bar_all_moment(row)
         if !bar_lens_active_at(t) {
           return view::GroundShape::{ dx: 0.0, dy: 0.0, dw: -l.w, dh: -l.track, corners: Option::None }
@@ -1591,6 +1895,9 @@ fn bar_places_lens_node(holder : view::View, w : () -> Double, row_top : () -> D
         }
       }), loc="src/sfapp/bar_node.pion@stillfail")
       .content_lens(.By(fn() {
+        if !bar_lift_live(row) {
+          return sf::bar_lens_content_lens(0.0)
+        }
         let t = bar_all_moment(row)
         if bar_lens_active_at(t) {
           sf::bar_lens_content_lens(bar.lift_at(t))
@@ -1684,9 +1991,14 @@ fn bar_dots_node(holder : view::View) -> Unit {
           .radius(.Is(1.0e6), loc="src/sfapp/bar_node.pion@stillfail")
           .ground(.By(fn() { bar_slot_dot(bar_laid_now(), i) }), loc="src/sfapp/bar_node.pion@stillfail")
           .alpha(.By(fn() {
-            let t = bar_all_moment(d)
-            let c = bar.collapse_at(t)
             let active = bar_active_slot_told.get() == i
+            let t = if active {
+              bar_moment(d, BarPart::Menu, menu.morph_ends())
+            } else {
+              bar_part_said(BarPart::Collapse)
+              bar_moment(d, BarPart::Menu, sf::dmax(menu.morph_ends(), bar.collapse.ends_at()))
+            }
+            let c = bar.collapse_at(t)
             let folded = if c <= 0.0001 || active { 1.0 } else { sf::dclamp(1.0 - c / 0.30, 0.0, 1.0) }
             menu.tabs_shown_at(t) * folded * bar_fg_alpha(d)
           }), loc="src/sfapp/bar_node.pion@stillfail")
@@ -1695,6 +2007,7 @@ fn bar_dots_node(holder : view::View) -> Unit {
         dot
         .moved_by(fn(_, _, t) {
           bar_part_said(.Notch)
+          bar_part_said(BarPart::Collapse)
           bar_part_said(.Ball)
           bar_part_said(BarPart::Menu)
           bar_part_said(.More)
@@ -1708,6 +2021,7 @@ fn bar_dots_node(holder : view::View) -> Unit {
           (cx - 3.5 - laid_x(), cy - 3.5 - laid_y())
         }, fn(_, _) {
           bar_part_said(.Notch)
+          bar_part_said(BarPart::Collapse)
           bar_part_said(.Ball)
           bar_part_said(BarPart::Menu)
           bar_part_said(.More)
