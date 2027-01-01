@@ -377,6 +377,7 @@ test "connect wizard: every kind of step draws and edits what the core says as a
 }
 
 test "connect wizard: ready connect plugin joins platform list, skips station picker when single-station, and hides apiIssue plugins" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
   let make_plugins_with = fn(issue : Option[String], supports_verify : Bool, page : Int, total : Int, id : String, label : String) {
     let connect_obj : Array[(String, codec::Json)] = [
       ("kind", settings::str("discord")),
@@ -423,6 +424,7 @@ test "connect wizard: ready connect plugin joins platform list, skips station pi
       sfbase::Topic::{ ..got, value: Some(make_plugins(Some("api_alpha_disabled"))) }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(bad_t)
   if bad_t.find("Discord").is_some() { panic("plugin with apiIssue must stay hidden: " + cw_words(bad_t)) }
   bad_t.tap_text(sf::t("common.cancel"))
@@ -435,6 +437,7 @@ test "connect wizard: ready connect plugin joins platform list, skips station pi
       sfbase::Topic::{ ..got, value: Some(make_plugins_with(Option::None, false, 0, 1, "monoid.connect.echo", "Echo Demo")) }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(nv_t)
   if nv_t.find("Echo Demo").is_some() { panic("plugin without supportsVerify must stay hidden: " + cw_words(nv_t)) }
   nv_t.tap_text(sf::t("common.cancel"))
@@ -452,6 +455,7 @@ test "connect wizard: ready connect plugin joins platform list, skips station pi
       }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(p2_t)
   if p2_t.find("Page1 Discord").is_none() { panic("connect plugin on page 1 missing: " + cw_words(p2_t)) }
   p2_t.tap_text(sf::t("common.cancel"))
@@ -466,6 +470,7 @@ test "connect wizard: ready connect plugin joins platform list, skips station pi
       sfbase::Topic::{ ..got, value: Option::None, error: Option::None }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(load_t)
   if load_t.find("Discord").is_none() { panic("ready connect plugin missing while st2 loading: " + cw_words(load_t)) }
   load_t.tap_text("Discord")
@@ -498,6 +503,7 @@ test "connect wizard: ready connect plugin joins platform list, skips station pi
       sfbase::Topic::{ ..got, value: Some(empty_plugins("st2")) }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(t)
   if t.find("Discord").is_none() { panic("ready connect plugin missing from platform list: " + cw_words(t)) }
   t.tap_text("Discord")
@@ -537,9 +543,11 @@ test "connect wizard: ready connect plugin joins platform list, skips station pi
     sf::t("web-pages.connect.plugin.verifiedTeam", args=[("bot", "Helper Bot"), ("team", "Example Guild")]),
     sf::t("web-pages.connect.next"),
   ], fn(_) { }, [])
+  sfbase::plugins_feature.set(prev_plugins)
 }
 
 test "connect wizard: member hides plugins, single-station cold start falls back to station wizard, and multi-station re-checks target station" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
   let make_discord = fn(st : String) {
     settings::obj([
       ("station", settings::str(st)),
@@ -605,6 +613,7 @@ test "connect wizard: member hides plugins, single-station cold start falls back
       sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(m_t)
   if m_t.find("Discord").is_some() { panic("member must not see connect plugins: " + cw_words(m_t)) }
   m_t.tap_text(sf::t("common.cancel"))
@@ -622,6 +631,7 @@ test "connect wizard: member hides plugins, single-station cold start falls back
       }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(c_t)
   if cw_calls(c_calls, "connect.flow.open").length() != 0 { panic("cold start must wait before opening station wizard") }
   st1_state.set(1)
@@ -643,6 +653,7 @@ test "connect wizard: member hides plugins, single-station cold start falls back
       } else { got }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(r_t)
   r_t.tap_text("Discord")
   r_t.run_for(ui::move_most_ms)
@@ -668,6 +679,7 @@ test "connect wizard: member hides plugins, single-station cold start falls back
       } else { got }
     } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(a_t)
   a_t.tap_text("Discord")
   a_t.run_for(ui::move_most_ms)
@@ -679,6 +691,7 @@ test "connect wizard: member hides plugins, single-station cold start falls back
   if cw_calls(a_calls, "connect.flow.open").length() != 0 { panic("must not fall through to built-in wizard when all stations lost the plugin") }
   a_t.tap_text(sf::t("common.cancel"))
   a_t.run_for(ui::move_most_ms)
+  sfbase::plugins_feature.set(prev_plugins)
 }
 
 test "connect wizard: pluginCreds keeps snapshot during exit to pluginBind when plugin becomes None" {
@@ -735,7 +748,10 @@ test "connect wizard: pluginCreds keeps snapshot during exit to pluginBind when 
 }
 
 test "connect wizard fixture: creating plugin connect from creds-verified opens detail page showing Helper Bot" {
-  let t = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-plugin-creds-verified")
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let t = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-plugin-creds-verified", ready=fn() {
+    sfbase::plugins_feature.set(true)
+  })
   cw_add(t)
   cw_next(t)
   cw_next(t)
@@ -744,4 +760,102 @@ test "connect wizard fixture: creating plugin connect from creds-verified opens 
   t.run_for(ui::move_most_ms)
   if t.find("Helper Bot").is_none() { panic("expected detail page showing Helper Bot after create: " + cw_words(t)) }
   if t.find(sf::t("web-pages.connect.plugin.credentialsSet")).is_none() { panic("expected plugin credentials status on detail page: " + cw_words(t)) }
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
+test "connect wizard: plugins off or hidden skips plugins topic, hides plugin platforms, and opens single-station wizard immediately" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let make_discord = fn(st : String) {
+    settings::obj([
+      ("station", settings::str(st)),
+      ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::True),
+      ("canWrite", codec::Json::True),
+      ("canSign", codec::Json::True),
+      ("headOk", codec::Json::True),
+      ("total", codec::Json::Number(1.0, Option::None)),
+      ("page", codec::Json::Number(0.0, Option::None)),
+      ("pageSize", codec::Json::Number(64.0, Option::None)),
+      ("plugins", codec::Json::Array([
+        settings::obj([
+          ("id", settings::str("monoid.connect.discord")),
+          ("name", settings::str("Discord")),
+          ("version", settings::str("0.2.0")),
+          ("tier", settings::str("Tier2Networked")),
+          ("enabled", codec::Json::True),
+          ("state", settings::str("ready")),
+          ("views", codec::Json::Array([])),
+          ("connect", settings::obj([
+            ("kind", settings::str("discord")),
+            ("label", settings::str("Discord")),
+            ("summary", settings::str("Discord bridge")),
+            ("identityMode", settings::str("claimed")),
+            ("transports", codec::Json::Array([settings::str("ws")])),
+            ("capabilities", codec::Json::Array([settings::str("verify")])),
+            ("supportsVerify", codec::Json::True),
+            ("secrets", codec::Json::Array([settings::obj([("key", settings::str("bot_token")), ("label", settings::str("Discord bot token"))])])),
+          ])),
+        ]),
+      ])),
+    ])
+  }
+
+  // 1) plugins_on == false: single station skips plugins topic and opens new_connect_dialog at once.
+  let off_reads : signals::Ref[Int] = signals::ref_new(0)
+  let off_calls : Array[(String, codec::Json)] = []
+  let off_t = cw_tester(1280.0, ["ws1/st1"], false, [], off_calls, topics=fn(name, _, got) {
+    if name == "plugins" {
+      off_reads.v += 1
+      sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
+    } else { got }
+  })
+  sfbase::plugins_feature.set(false)
+  cw_add(off_t)
+  if off_reads.v != 0 { panic("plugins topic must not be read when plugins_on is false, got " + off_reads.v.to_string()) }
+  if off_t.find("Discord").is_some() { panic("plugin platform must stay hidden when plugins_on is false: " + cw_words(off_t)) }
+  let off_opened = cw_calls(off_calls, "connect.flow.open")
+  if off_opened.length() != 1 || settings::field(settings::field(Some(off_opened[0]), "input"), "platform") is Some(_) {
+    panic("single station must open new_connect_dialog directly when plugins_on is false: " + off_opened.length().to_string())
+  }
+  off_t.tap_text(sf::t("common.cancel"))
+  off_t.run_for(ui::move_most_ms)
+
+  // 2) plugins_on == false with two stations: opens connect_wizard_dialog without subscribing to plugins or showing Discord.
+  let two_reads : signals::Ref[Int] = signals::ref_new(0)
+  let two_t = cw_tester(1280.0, ["ws1/st1", "ws1/st2"], false, [], [], topics=fn(name, _, got) {
+    if name == "plugins" {
+      two_reads.v += 1
+      sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
+    } else { got }
+  })
+  sfbase::plugins_feature.set(false)
+  cw_add(two_t)
+  if two_reads.v != 0 { panic("multi-station wizard must not read plugins when plugins_on is false, got " + two_reads.v.to_string()) }
+  if two_t.find("Discord").is_some() { panic("multi-station wizard must hide plugin platforms when plugins_on is false: " + cw_words(two_t)) }
+  two_t.tap_text(sf::t("common.cancel"))
+  two_t.run_for(ui::move_most_ms)
+
+  // 3) plugins_feature == true, but org policy hides "plugins": single station skips plugins topic and opens new_connect_dialog at once.
+  let hid_reads : signals::Ref[Int] = signals::ref_new(0)
+  let hid_calls : Array[(String, codec::Json)] = []
+  let hid_t = cw_tester(1280.0, ["ws1/st1"], false, [], hid_calls, topics=fn(name, _, got) {
+    if name == "plugins" {
+      hid_reads.v += 1
+      sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
+    } else { got }
+  })
+  sfbase::plugins_feature.set(true)
+  let hides = codec::parse_json("[{\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"ws1\",\"role\":\"owner\",\"ui_config\":{\"hidden\":[\"plugins\"]}}]}]").unwrap_or(codec::Json::Null)
+  sfbase::workspaces_of(Some(hides)) |> ignore
+  cw_add(hid_t)
+  if hid_reads.v != 0 { panic("plugins topic must not be read when org hides plugins, got " + hid_reads.v.to_string()) }
+  if hid_t.find("Discord").is_some() { panic("plugin platform must stay hidden when org hides plugins: " + cw_words(hid_t)) }
+  let hid_opened = cw_calls(hid_calls, "connect.flow.open")
+  if hid_opened.length() != 1 || settings::field(settings::field(Some(hid_opened[0]), "input"), "platform") is Some(_) {
+    panic("single station must open new_connect_dialog directly when org hides plugins: " + hid_opened.length().to_string())
+  }
+  hid_t.tap_text(sf::t("common.cancel"))
+  hid_t.run_for(ui::move_most_ms)
+
+  sfbase::plugins_feature.set(prev_plugins)
 }

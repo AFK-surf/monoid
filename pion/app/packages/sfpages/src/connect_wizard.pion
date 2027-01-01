@@ -65,7 +65,7 @@ fn cw_plugin_json(row : core_bus::TypedPluginRow, cc : core_bus::TypedPluginConn
 /// Returns `(loaded, rows)` distinguishing loading (`false`) from confirmed empty/error (`true, []`).
 fn cw_station_plugins_pages(core : settings::Core, workspace : String, station_addr : String) -> (Bool, Array[(core_bus::TypedPluginRow, core_bus::TypedPluginConnect)]) {
   let out : Array[(core_bus::TypedPluginRow, core_bus::TypedPluginConnect)] = []
-  if workspace == "" {
+  if workspace == "" || !sfbase::plugins_on(workspace) || !sfbase::workspace_feature_allowed(workspace, "plugins") {
     return (true, out)
   }
   let bare = cd_station_id(station_addr)

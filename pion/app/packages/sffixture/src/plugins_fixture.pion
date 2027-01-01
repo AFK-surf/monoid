@@ -84,7 +84,7 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     collections::arr_insert(all, 0, FixPlugin::{ id: "dev.example.http-runtime", name: w("示例 SSE 运行时", "Example SSE Runtime"), version: "0.2.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("通过 HTTP + SSE 接入远程运行时，无需启动本地子进程。", "Connects to a remote runtime over HTTP + SSE with no local subprocess."), why: "", grants: [("provider", ["runtime"], "Tier2Networked"), ("net.http", ["https://runtime.example.com/*"], "Tier2Networked"), ("secret.inject", ["my_api_key", w("运行时 API 密钥", "Runtime API key"), "runtime.example.com"], "Tier2Networked")], traps: 0, views: [] })
   }
   // (settings-connect*-plugin*: fictional Discord Connect plugin from `pion/plugin_sdk/examples/connect_discord`, aligned to host_main GA v1.0)
-  if mode == "settings-connects-plugin" || mode == "settings-connect-plugin" || mode.starts_with("settings-new-connect-plugin") {
+  if fix_connect_plugin_mode(mode) {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{
       id: "monoid.connect.discord",
@@ -163,11 +163,17 @@ fn fix_plugin_connect(id : String) -> Option[codec::Json] {
 }
 
 ///|
+/// Whether fixture `mode` exercises a Connect plugin page or wizard.
+fn fix_connect_plugin_mode(mode : String) -> Bool {
+  mode == "settings-connects-plugin" || mode == "settings-connect-plugin" || mode.starts_with("settings-new-connect-plugin")
+}
+
+///|
 /// Whether fixture `mode` begins with the workspace's plugins turned on for everyone in it (全员功能): their pages', an
-/// install's ask in a chat (but chat-plugin-off) and the pictures of speech-to-text plugins, not settings-plugins-off's
-/// and Bitwarden's own.
+/// install's ask in a chat (but chat-plugin-off), Connect plugin pages/wizards and the pictures of speech-to-text plugins,
+/// not settings-plugins-off's and Bitwarden's own.
 fn fix_plugins_on(mode : String) -> Bool {
-  fix_speech_plugins() || fix_plugin_views(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") || mode.starts_with("settings-ws-plugins") || (mode.starts_with("settings-plugin") && mode != "settings-plugins-off" && mode != "settings-plugins-off-dark" && !mode.starts_with("settings-plugin-bitwarden"))
+  fix_speech_plugins() || fix_plugin_views(mode) || fix_connect_plugin_mode(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") || mode.starts_with("settings-ws-plugins") || (mode.starts_with("settings-plugin") && mode != "settings-plugins-off" && mode != "settings-plugins-off-dark" && !mode.starts_with("settings-plugin-bitwarden"))
 }
 
 ///|
