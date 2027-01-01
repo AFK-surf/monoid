@@ -1,0 +1,475 @@
+// Non-blocking per-thread-FIFO inbound pool, single-table `envelope_id` deferred ACK gate,
+// lossless raw-frame restoration (full text + all raw attachments incl. >16 + `files.info` hydration),
+// and HTTP Date extraction for the built-in Slack plugin bridge.
+
+import "base_codec"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+
+let SLACK_BUILTIN_EVENT_WORKERS : Int = 4
+let SLACK_BUILTIN_EVENT_HEAD_CAP : Int = 64
+let SLACK_BUILTIN_INFLIGHT_CAP : Int = 512
+let SLACK_BUILTIN_DELIVERED_CAP : Int = 256
+
+fn slack_extract_http_date(headers : Array[proto::Header]) -> String {
+  for h in headers {
+    if proto::ascii_lower(h.name.trim()) == "date" {
+      let v = h.value.trim()
+      if v != "" { return v }
+    }
+  }
+  ""
+}
+
+fn slack_thread_key_from_inbound(ev : host_connects::ConnectInboundEvent) -> String {
+  let root = if ev.thread_ts != "" { ev.thread_ts } else { ev.message_ts }
+  ev.channel + "\n" + root
+}
+
+fn slack_ack_eid_of_payload(payload : String) -> String {
+  if !payload.contains("\"envelope_id\"") { return "" }
+  match base_codec::json_parse(payload) {
+    Ok(Obj(fs)) => {
+      if fs.length() != 1 { return "" }
+      if fs[0].0 == "envelope_id" {
+        match fs[0].1 { Str(s) => s; _ => "" }
+      } else {
+        ""
+      }
+    }
+    _ => ""
+  }
+}
+
+struct SlackInflightEntry {
+  conn : Int64
+  gen : Int64
+  raw : String
+  mut submitted : Bool
+  mut decided : Bool
+  mut allow : Bool
+  mut held : Option[String]
+}
+
+enum SlackWasmAckOutcome {
+  NotDeferred
+  Held
+  AllowNow
+  DropNow
+}
+
+pub enum SlackInboundGateAction {
+  Dispatch
+  AckDelivered
+  DropDuplicateInflight
+}
+
+struct SlackAckGateState {
+  mut live_conn : Int64
+  mut live_gen : Int64
+  inflight_order : Array[String]
+  inflight : Map[String, SlackInflightEntry]
+  delivered_order : Array[String]
+  delivered_eids : Map[String, Bool]
+}
+
+/// Single-authority deferred Socket Mode ACK & `envelope_id` dedupe gate for the built-in
+/// Slack plugin (`host_ack_dedupe: true`).
+///
+/// Lifecycle:
+/// 1. WS reader calls `begin_inbound(conn, conn_gen, eid, raw)`:
+///    - If `eid` is in `delivered_eids`: ACK immediately on the current live WS and skip Wasm.
+///    - If `eid` is in `inflight`: worker is still processing; drop duplicate without touching `held`/`raw`.
+///    - Otherwise record `inflight[eid] = (conn, conn_gen, raw)` and dispatch to Wasm.
+/// 2. `close_conn(conn, conn_gen)` clears only `live_conn`/`live_gen` and keeps `inflight` entries so
+///    queued frames still restore lossless >48 KB bodies and >16 attachments after a socket drop.
+/// 3. `on_event` claims the entry via `take_raw_for_submit(eid)` and submits to `SlackBuiltinPool`.
+///    If the pool refuses, `remove_inflight(eid)` cleans up and `on_event` returns `Err("delivery_failed")`.
+/// 4. Ignored events (`ev_id == 0L`) hit `on_wasm_ack` while `!submitted`, removing `eid` and ACKing immediately.
+/// 5. Worker calls `resolve_inflight(conn, gen, eid, allow)`:
+///    - `Taken`/`Dropped` (`allow == true`): record `eid` in `delivered_eids`, remove from `inflight`,
+///      and send WS ACK only if `(conn, gen)` is still live.
+///    - `Refused`/timeout (`allow == false`): remove from `inflight` only (never enters `delivered_eids`,
+///      no ACK), so Slack retries re-enter Wasm cleanly.
+pub struct SlackAckGate {
+  wake : Int
+  st : Mutex[SlackAckGateState]
+}
+
+pub fn SlackAckGate::new(wake : Int) -> SlackAckGate {
+  SlackAckGate::{
+    wake,
+    st: Mutex::new(SlackAckGateState::{
+      live_conn: 0L,
+      live_gen: 0L,
+      inflight_order: [],
+      inflight: Map::new(),
+      delivered_order: [],
+      delivered_eids: Map::new(),
+    }),
+  }
+}
+
+pub fn SlackAckGate::set_live_conn(self : SlackAckGate, conn : Int64, gen : Int64) -> Unit {
+  self.st.with_lock(fn(s) {
+    s.live_conn = conn
+    s.live_gen = gen
+  })
+}
+
+pub fn SlackAckGate::close_conn(self : SlackAckGate, conn : Int64, gen : Int64) -> Unit {
+  self.st.with_lock(fn(s) {
+    if s.live_conn == conn && s.live_gen == gen {
+      s.live_conn = 0L
+      s.live_gen = 0L
+    }
+    // Preserve `inflight` raw frames until `take_raw_for_submit`/`resolve_inflight`/`on_wasm_ack`
+    // or ring eviction so frames queued right before disconnect never lose >48 KB text or >16 files.
+  })
+}
+
+fn slack_record_delivered_locked(s : SlackAckGateState, eid : String) -> Unit {
+  if eid == "" || s.delivered_eids.contains(eid) { return }
+  if s.delivered_order.length() >= SLACK_BUILTIN_DELIVERED_CAP {
+    let old = s.delivered_order.remove(0)
+    let _ = s.delivered_eids.remove(old)
+  }
+  s.delivered_order.push(eid)
+  s.delivered_eids.set(eid, true)
+}
+
+pub fn SlackAckGate::begin_inbound(
+  self : SlackAckGate,
+  conn : Int64,
+  gen : Int64,
+  eid : String,
+  raw : String,
+) -> SlackInboundGateAction {
+  if eid == "" { return SlackInboundGateAction::Dispatch }
+  self.st.with_lock(fn(s) {
+    if s.delivered_eids.contains(eid) {
+      return SlackInboundGateAction::AckDelivered
+    }
+    if s.inflight.contains(eid) {
+      return SlackInboundGateAction::DropDuplicateInflight
+    }
+    if s.inflight_order.length() >= SLACK_BUILTIN_INFLIGHT_CAP {
+      let old = s.inflight_order.remove(0)
+      let _ = s.inflight.remove(old)
+    }
+    s.inflight_order.push(eid)
+    s.inflight.set(eid, SlackInflightEntry::{
+      conn,
+      gen,
+      raw,
+      submitted: false,
+      decided: false,
+      allow: false,
+      held: None,
+    })
+    SlackInboundGateAction::Dispatch
+  })
+}
+
+pub fn SlackAckGate::take_raw_for_submit(self : SlackAckGate, eid : String) -> Option[(Int64, Int64, String)] {
+  if eid == "" { return None }
+  self.st.with_lock(fn(s) {
+    match s.inflight.get(eid) {
+      Some(e) if !e.submitted => {
+        e.submitted = true
+        Some((e.conn, e.gen, e.raw))
+      }
+      _ => None
+    }
+  })
+}
+
+pub fn SlackAckGate::remove_inflight(self : SlackAckGate, eid : String) -> Unit {
+  if eid == "" { return }
+  self.st.with_lock(fn(s) { let _ = s.inflight.remove(eid) })
+}
+
+pub fn SlackAckGate::on_wasm_ack(self : SlackAckGate, conn : Int64, payload : String) -> SlackWasmAckOutcome {
+  let eid = slack_ack_eid_of_payload(payload)
+  if eid == "" { return SlackWasmAckOutcome::NotDeferred }
+  self.st.with_lock(fn(s) {
+    match s.inflight.get(eid) {
+      None => SlackWasmAckOutcome::NotDeferred
+      Some(e) => {
+        if e.conn != conn {
+          // Do not remove a newer connection's entry on a mismatched old ACK.
+          return SlackWasmAckOutcome::DropNow
+        }
+        if !e.submitted {
+          // Ignored event or `seen_envelopes` duplicate: ACK immediately.
+          let _ = s.inflight.remove(eid)
+          return if s.live_conn == e.conn && s.live_gen == e.gen {
+            SlackWasmAckOutcome::AllowNow
+          } else {
+            SlackWasmAckOutcome::DropNow
+          }
+        }
+        if e.decided {
+          let allow = e.allow && s.live_conn == e.conn && s.live_gen == e.gen
+          let _ = s.inflight.remove(eid)
+          return if allow {
+            SlackWasmAckOutcome::AllowNow
+          } else {
+            SlackWasmAckOutcome::DropNow
+          }
+        }
+        e.held = Some(payload)
+        SlackWasmAckOutcome::Held
+      }
+    }
+  })
+}
+
+pub fn SlackAckGate::resolve_inflight(
+  self : SlackAckGate,
+  conn : Int64,
+  gen : Int64,
+  eid : String,
+  allow : Bool,
+) -> Unit {
+  if eid == "" { return }
+  let to_send : Option[(Int64, String)] = self.st.with_lock(fn(s) {
+    if allow {
+      slack_record_delivered_locked(s, eid)
+    }
+    match s.inflight.get(eid) {
+      None => None
+      Some(e) => {
+        if e.conn != conn || e.gen != gen {
+          // Stale connection generation: leave any newer entry alone; never ACK old socket.
+          return None
+        }
+        let live = s.live_conn == conn && s.live_gen == gen
+        match e.held {
+          Some(frame) => {
+            let _ = s.inflight.remove(eid)
+            if allow && live { Some((conn, frame)) } else { None }
+          }
+          None => {
+            if !live || !allow {
+              let _ = s.inflight.remove(eid)
+            } else {
+              e.decided = true
+              e.allow = allow
+            }
+            None
+          }
+        }
+      }
+    }
+  })
+  match to_send {
+    Some((c, frame)) => builtin_slack_send_conn_text(c, frame, self.wake)
+    None => ()
+  }
+}
+
+fn slack_raw_event_obj(raw : String, kind : String) -> Option[(base_codec::Json, base_codec::Json)] {
+  if raw == "" { return None }
+  match base_codec::json_parse(raw) {
+    Ok(msg) => {
+      let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
+      let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
+      let src = if kind == "slack-edit" {
+        base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
+      } else {
+        ev
+      }
+      Some((payload, src))
+    }
+    Err(_) => None
+  }
+}
+
+/// Restores lossless full message/edit text, full raw attachment list (including >16 files),
+/// and native `ext_shared` flags from the original Socket Mode `events_api` frame `raw`.
+pub fn slack_restore_lossless_event(
+  raw : String,
+  in_ev : host_connects::ConnectInboundEvent,
+  fallback_team_id~ : String = "",
+) -> host_connects::ConnectInboundEvent {
+  if raw == "" || (in_ev.kind != "slack" && in_ev.kind != "slack-edit") {
+    return in_ev
+  }
+  match slack_raw_event_obj(raw, in_ev.kind) {
+    Some((payload, src)) => {
+      let full_text = host_connects::slack_message_text(src)
+      let next_text = if full_text.length() > in_ev.text.length() { full_text } else { in_ev.text }
+      let next_files = if in_ev.kind == "slack" {
+        let fs = host_connects::slack_message_files(src)
+        if fs.length() > 0 {
+          base_codec::json_stringify(base_codec::json_arr(fs))
+        } else {
+          in_ev.files_json
+        }
+      } else {
+        in_ev.files_json
+      }
+      let next_ext = in_ev.ext_shared || if in_ev.kind == "slack" {
+        let ev_team = match base_codec::json_get(payload, "team_id") { Some(Str(s)) => s.trim(); _ => "" }
+        let tid = if ev_team != "" { ev_team } else { fallback_team_id.trim() }
+        host_connects::slack_classify_ext_shared(in_ev.connect_id, tid, payload, src, in_ev.channel, in_ev.message_ts)
+      } else {
+        false
+      }
+      host_connects::ConnectInboundEvent::{ ..in_ev, text: next_text, files_json: next_files, ext_shared: next_ext }
+    }
+    None => in_ev
+  }
+}
+
+/// Hydrates `file_access == "check_file_info"` entries via `files.info` directly onto the FULL
+/// raw `files[]` list from `raw_frame` (never truncating at Wasm's 16-attachment cap).
+pub fn slack_hydrate_raw_event_files(
+  w : World,
+  stop : host_runtime::CancelToken,
+  api_base : String,
+  bot_token : String,
+  connect_id : String,
+  raw_frame : String,
+) -> Option[String] {
+  if raw_frame == "" || bot_token == "" { return None }
+  match slack_raw_event_obj(raw_frame, "slack") {
+    Some((_, src)) => {
+      let raw_files = match base_codec::json_get(src, "files") {
+        Some(Arr(fs)) => fs
+        _ => return None
+      }
+      if raw_files.length() == 0 { return None }
+      let lookup : Array[String] = []
+      for f in raw_files {
+        let id = match base_codec::json_get(f, "id") { Some(Str(s)) => s; _ => "" }
+        let access = match base_codec::json_get(f, "file_access") { Some(Str(s)) => s; _ => "" }
+        if id != "" && access == "check_file_info" && !lookup.contains(id) {
+          lookup.push(id)
+        }
+      }
+      if lookup.length() == 0 { return None }
+      let hydrated = host_connects::slack_hydrate_files_json(w, stop, api_base, bot_token, connect_id, lookup)
+      let out : Array[base_codec::Json] = []
+      for f in raw_files {
+        let id = match base_codec::json_get(f, "id") { Some(Str(s)) => s; _ => "" }
+        match hydrated.get(id) {
+          Some(hj) => out.push(hj)
+          None => {
+            let wrap = base_codec::json_obj([("files", base_codec::json_arr([f]))])
+            let mapped = host_connects::slack_message_files(wrap)
+            if mapped.length() > 0 { out.push(mapped[0]) }
+          }
+        }
+      }
+      Some(base_codec::json_stringify(base_codec::json_arr(out)))
+    }
+    None => None
+  }
+}
+
+pub struct SlackPoolJob {
+  pub conn : Int64
+  pub gen : Int64
+  pub eid : String
+  pub raw : String
+  pub ev : host_connects::ConnectInboundEvent
+  pub payload_json : String
+  pub ev_team : String
+}
+
+struct SlackPoolThreadQueue {
+  mut head : Int
+  items : Array[SlackPoolJob]
+}
+
+struct SlackPoolState {
+  mut closed : Bool
+  mut pending : Int
+  threads : Map[String, SlackPoolThreadQueue]
+}
+
+/// Bounded 4-worker per-thread-FIFO dispatcher mirroring native `SlackAsyncPool`:
+/// same-thread events stay strictly FIFO without occupying extra worker threads, while
+/// slow `files.info` calls on thread A never block thread B or WS frame reading.
+pub struct SlackBuiltinPool {
+  head_q : host_runtime::BoundedChan[(String, SlackPoolJob)]
+  state : Mutex[SlackPoolState]
+}
+
+pub fn SlackBuiltinPool::new() -> SlackBuiltinPool {
+  SlackBuiltinPool::{
+    head_q: host_runtime::BoundedChan::new(SLACK_BUILTIN_EVENT_HEAD_CAP),
+    state: Mutex::new(SlackPoolState::{
+      closed: false,
+      pending: 0,
+      threads: Map::new(),
+    }),
+  }
+}
+
+pub fn SlackBuiltinPool::recv_head(self : SlackBuiltinPool) -> Option[(String, SlackPoolJob)] {
+  self.head_q.recv()
+}
+
+pub fn SlackBuiltinPool::next_in_thread(self : SlackBuiltinPool, tkey : String) -> Option[SlackPoolJob] {
+  self.state.with_lock(fn(ms) {
+    ms.pending = ms.pending - 1
+    match ms.threads.get(tkey) {
+      Some(tq) =>
+      if tq.head < tq.items.length() {
+        let nxt = tq.items[tq.head]
+        tq.head = tq.head + 1
+        if tq.head * 2 >= tq.items.length() && tq.head >= 8 {
+          let kept : Array[SlackPoolJob] = []
+          for i in tq.head..<tq.items.length() { kept.push(tq.items[i]) }
+          tq.items.clear()
+          for it in kept { tq.items.push(it) }
+          tq.head = 0
+        }
+        Some(nxt)
+      } else {
+        let _ = ms.threads.remove(tkey)
+        None
+      }
+      None => None
+    }
+  })
+}
+
+pub fn SlackBuiltinPool::submit(self : SlackBuiltinPool, job : SlackPoolJob) -> Bool {
+  let tkey = slack_thread_key_from_inbound(job.ev)
+  self.state.with_lock(fn(ms) {
+    if ms.closed || ms.pending >= SLACK_BUILTIN_EVENT_HEAD_CAP * 4 {
+      return false
+    }
+    match ms.threads.get(tkey) {
+      Some(tq) => {
+        tq.items.push(job)
+        ms.pending = ms.pending + 1
+        true
+      }
+      None => {
+        // Hold `self.state` across non-blocking `try_send` so a same-thread event cannot overtake
+        // or be orphaned when `head_q` is full.
+        if !self.head_q.try_send((tkey, job)) {
+          return false
+        }
+        ms.threads.set(tkey, SlackPoolThreadQueue::{ head: 0, items: [] })
+        ms.pending = ms.pending + 1
+        true
+      }
+    }
+  })
+}
+
+pub fn SlackBuiltinPool::close(self : SlackBuiltinPool) -> Unit {
+  self.state.with_lock(fn(ms) {
+    ms.closed = true
+    ms.threads.clear()
+  })
+  self.head_q.close()
+}

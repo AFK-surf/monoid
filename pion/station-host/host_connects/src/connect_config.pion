@@ -1483,7 +1483,7 @@ pub fn normalize_group_code(raw : String) -> Option[String] {
 }
 
 // Refresh Slack bot identity (team, botName, botImage) in config.json on connect/reconnect, as Node's slack/index.ts `seen`.
-fn sync_slack_identity(w : World, stop : host_runtime::CancelToken, data : String, id : String, base : String, bot_token : String, team_id : String, team_name : String, bot_uid : String, auth_user : String, on_change : host_runtime::BoundedChan[Bool]) -> Unit {
+pub fn sync_slack_identity(w : World, stop : host_runtime::CancelToken, data : String, id : String, base : String, bot_token : String, team_id : String, team_name : String, bot_uid : String, auth_user : String, on_change : host_runtime::BoundedChan[Bool]) -> Unit {
   if team_id == "" { return }
   let mut shown = ""
   let mut image = ""

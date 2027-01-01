@@ -841,9 +841,13 @@ pub fn slack_auth_team_id(w : World, data : String, connect_id : String, want_ws
     Err(_) => return None
   }
   if cfg.slack_bot_token == "" { return None }
+  let base = match resolve_slack_api_base(env_get(w, "STILLFAIL_SLACK_API")) {
+    Ok(b) => b
+    Err(_) => return None
+  }
   match http_request(
     "POST",
-    slack_base_url(w) + "/auth.test",
+    base + "/auth.test",
     [
       ("Authorization", "Bearer " + cfg.slack_bot_token),
       ("Content-Type", "application/x-www-form-urlencoded"),
@@ -862,9 +866,13 @@ pub fn slack_auth_team_id(w : World, data : String, connect_id : String, want_ws
   }
 }
 
-// Where Slack's Web API is: $STILLFAIL_SLACK_API (a stand-in), else Slack itself (web.ts `apiBase`).
+// Where Slack's Web API is: validated loopback $STILLFAIL_SLACK_API (a stand-in), else Slack itself (web.ts `apiBase`).
+// Fails closed (`""`) on non-loopback or invalid overrides so native helpers match the built-in plugin guard.
 pub fn slack_base_url(w : World) -> String {
-  trim_trailing_slash(env_get(w, "STILLFAIL_SLACK_API").unwrap_or("https://slack.com/api"))
+  match resolve_slack_api_base(env_get(w, "STILLFAIL_SLACK_API")) {
+    Ok(b) => b
+    Err(_) => ""
+  }
 }
 
 /// Validates and normalizes `STILLFAIL_FEISHU_API` to a loopback HTTP(S) origin with no trailing slash.
@@ -963,7 +971,7 @@ pub fn slack_api_call(
   }
   let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
-  let url = slack_base_url(w) + "/" + m
+  let url = resolve_slack_api_base(env_get(w, "STILLFAIL_SLACK_API"))? + "/" + m
   let body = form_encode_json(params)
   let (status, resp_bytes, date_hdr) = match http_request_bytes_hdr(
     "POST",
@@ -1029,6 +1037,7 @@ pub fn slack_download_private(
   home_ws : String,
   raw_url : String,
 ) -> Result[String, String] {
+  let base = resolve_slack_api_base(env_get(w, "STILLFAIL_SLACK_API"))?
   slack_download_private_bounded(
     w,
     data,
@@ -1036,7 +1045,7 @@ pub fn slack_download_private(
     want_ws,
     home_ws,
     raw_url,
-    slack_base_url(w),
+    base,
     CONNECT_DOWNLOAD_MAX_BYTES,
     CONNECT_DOWNLOAD_TIMEOUT_MS,
   )
@@ -1071,7 +1080,7 @@ pub fn slack_post_message(
     }
     None => ()
   }
-  let url = slack_base_url(w) + "/chat.postMessage"
+  let url = resolve_slack_api_base(env_get(w, "STILLFAIL_SLACK_API"))? + "/chat.postMessage"
   let (status, resp, _) = match http_request(
     "POST",
     url,
