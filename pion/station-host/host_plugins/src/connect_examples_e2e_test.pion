@@ -53,7 +53,7 @@ test "connect e2e (discord): resident WS, zero KV heartbeat, MESSAGE_CREATE, POS
   let m_text = e2e_manifest_text("connect_discord")
   let m = e2e_manifest("connect_discord")
   ck(m.wasm.sha256 == sha, "testdata/connect_discord.wasm is stale: copy the example's build")
-  ck(proto::connect_v2(m), "connect_discord must be v1alpha2")
+  ck(proto::connect_v2(m), "connect_discord must be connect v2 (v1alpha2 or v1.0)")
   ck(!m.capabilities.kv.is_some(), "connect_discord manifest must not declare KV")
 
   let wire = FakeWire::new()
@@ -188,7 +188,7 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
   let m_text = e2e_manifest_text("connect_telegram")
   let m = e2e_manifest("connect_telegram")
   ck(m.wasm.sha256 == sha, "testdata/connect_telegram.wasm is stale: copy the example's build")
-  ck(proto::connect_v2(m), "connect_telegram must be v1alpha2")
+  ck(proto::connect_v2(m), "connect_telegram must be connect v2 (v1alpha2 or v1.0)")
 
   let data = temp_data("e2e-telegram")
   let hooks = disk_media_hooks(data)

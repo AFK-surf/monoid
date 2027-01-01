@@ -66,7 +66,7 @@ let BUILTIN_WX_PLUGIN_ID : String = "monoid.connect.weixin"
 let BUILTIN_WX_MANIFEST : String =
 "{\"schema\":1,\"id\":\"monoid.connect.weixin\",\"version\":\"0.1.0\",\"name\":\"Weixin connect\"," +
 "\"summary\":\"Built-in Weixin iLink long-polling bridge.\",\"abi\":\"monoid-plugin-v1\"," +
-"\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+"\"apiVersions\":{\"connect\":\"v1.0\"}," +
 "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_WX_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
 "\"contributes\":{\"connect\":{\"kind\":\"weixin\",\"identityMode\":\"claimed\",\"label\":\"Weixin\"," +
 "\"transports\":[\"http_poll\"],\"capabilities\":[\"cards.options\",\"cards.text\",\"attachments_in\",\"attachments_out\",\"typing\"]}}," +

@@ -53,7 +53,7 @@ let BUILTIN_SLACK_PLUGIN_ID : String = "monoid.connect.slack"
 let BUILTIN_SLACK_MANIFEST : String =
 "{\"schema\":1,\"id\":\"monoid.connect.slack\",\"version\":\"0.1.0\",\"name\":\"Slack connect\"," +
 "\"summary\":\"Built-in Slack Socket Mode WebSocket and Web API bridge.\",\"abi\":\"monoid-plugin-v1\"," +
-"\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+"\"apiVersions\":{\"connect\":\"v1.0\"}," +
 "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_SLACK_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
 "\"contributes\":{\"connect\":{\"kind\":\"slack\",\"identityMode\":\"claimed\",\"label\":\"Slack\"," +
 "\"transports\":[\"ws\"],\"capabilities\":[\"threads\",\"reply_to\",\"edit\",\"delete\",\"typing\",\"attachments_in\",\"attachments_out\",\"cards.options\",\"cards.multiple\",\"cards.text\",\"cards.close\",\"verify\"]}}," +

@@ -257,7 +257,7 @@ pub fn PluginTools::connect_verify(
           return Err(id + " cannot run here: " + (if why != "" { why } else { "no connect granted" }))
         }
         if !proto::connect_v2(m) {
-          return Err("unsupported_surface: " + id + " does not use connect v1alpha2")
+          return Err("unsupported_surface: " + id + " does not use connect v1alpha2 or v1.0")
         }
         if !proto::connect_has_capability(m, "verify") {
           return Err("capability_missing: " + id + " does not declare `verify`")

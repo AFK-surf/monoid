@@ -244,6 +244,61 @@ test "plugin ask: the manifest worked out here, as an app would show it whole" {
 }
 
 ///|
+test "plugin ask: secret.inject shows json_body path and jsonField on install and reapprove while keeping 3-tuple params" {
+  let base_id = "monoid.example.jb-ask"
+  let card_inst = settings::PluginCard::{ ..pa_weather_card, plugin_id: base_id, kind: "install" }
+  let card_reapp = settings::PluginCard::{ ..card_inst, kind: "reapprove" }
+  let mk_manifest = fn(inject : String) -> String {
+    "{\"schema\":1,\"id\":\"" + base_id + "\",\"version\":\"0.1.0\",\"name\":\"JB\",\"summary\":\"s\",\"abi\":\"monoid-plugin-v1\"," +
+    "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9\",\"profile\":\"core1+bulk+signext\"}," +
+    "\"contributes\":{\"tools\":[{\"name\":\"ping\",\"description\":\"d\"}]}," +
+    "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+    "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":" + inject + "}]}}"
+  }
+  let hdr_m = mk_manifest("{\"hosts\":[\"api.example.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}")
+  let jb1_m = mk_manifest("{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"app_secret\"}")
+  let jb_path_m = mk_manifest("{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/other\",\"jsonField\":\"app_secret\"}")
+  let jb_field_m = mk_manifest("{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"other_secret\"}")
+  let granted3 = "[{\"key\":\"secret.inject\",\"params\":[\"app_secret\",\"App Secret\",\"api.example.com\"]}]"
+  let secret_grant = fn(card : settings::PluginCard, m_text : String) -> settings::PluginGrant {
+    let extra = if card.kind == "reapprove" {
+      [("pluginId", settings::str(base_id)), ("manifest", settings::str(m_text)), ("kind", settings::str("reapprove")), ("grantedCaps", settings::str(granted3)), ("tier", settings::str("Tier2Networked"))]
+    } else {
+      [("pluginId", settings::str(base_id)), ("manifest", settings::str(m_text))]
+    }
+    match settings::plugin_inspected_of(pa_weather_read(extra), card) {
+      Ok(ins) => {
+        for g in ins.grants {
+          if g.key == "secret.inject" {
+            return g
+          }
+        }
+        panic("missing secret.inject grant")
+      }
+      Err(e) => panic("plugin ask " + card.kind + ": " + e)
+    }
+  }
+  for card in [card_inst, card_reapp] {
+    let g_hdr = secret_grant(card, hdr_m)
+    let g_jb1 = secret_grant(card, jb1_m)
+    let g_path = secret_grant(card, jb_path_m)
+    let g_field = secret_grant(card, jb_field_m)
+    // Frozen 3-tuple params preserved across all variants.
+    for g in [g_hdr, g_jb1, g_path, g_field] {
+      pa_ck(g.params == ["app_secret", "App Secret", "api.example.com"], card.kind + " keeps frozen 3-tuple params")
+    }
+    // Pure header words stay unchanged (no path/field suffix).
+    pa_ck(g_hdr.words == settings::plugin_grant_words(g_hdr.key, g_hdr.params), card.kind + " header words unchanged: " + g_hdr.words)
+    pa_ck(!g_hdr.words.contains("/auth/token") && !g_hdr.words.contains(" ("), card.kind + " header has no suffix: " + g_hdr.words)
+    // json_body words show both path and jsonField.
+    pa_ck(g_jb1.words.contains("/auth/token") && g_jb1.words.contains("app_secret"), card.kind + " json_body words: " + g_jb1.words)
+    // Pairwise distinct across header, path change, and jsonField change.
+    pa_ck(g_hdr.words != g_jb1.words && g_hdr.words != g_path.words && g_hdr.words != g_field.words, card.kind + " header distinct from json_body")
+    pa_ck(g_jb1.words != g_path.words && g_jb1.words != g_field.words && g_path.words != g_field.words, card.kind + " path/jsonField variants distinct")
+  }
+}
+
+///|
 test "plugin ask: an answer naming another version than its card is refused, nothing approved" {
   settings::reset()
   let t = sfapptest::chat_tester("chat-plugin-mismatch")

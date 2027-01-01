@@ -729,13 +729,13 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
     }
     Effect::EmitConnectEvent(_, ev) => {
       if c != OpClass::Connect || !connect_v2(m) {
-        return Err(policy_err("effect_forbidden", "connect_event requires a `v1alpha2` connect plugin"))
+        return Err(policy_err("effect_forbidden", "connect_event requires a `v1alpha2` or `v1.0` connect plugin"))
       }
       check_connect_event(m, ev)
     }
     Effect::ConnectHttp(_, req) => {
       if c != OpClass::Connect || !connect_v2(m) {
-        return Err(policy_err("effect_forbidden", "connect_http requires a `v1alpha2` connect plugin"))
+        return Err(policy_err("effect_forbidden", "connect_http requires a `v1alpha2` or `v1.0` connect plugin"))
       }
       if req.timeout_ms < 0L || req.timeout_ms > MAX_CONNECT_HTTP_TIMEOUT_MS {
         return Err(policy_err("http_timeout", "connect_http timeoutMs must be 0.." + MAX_CONNECT_HTTP_TIMEOUT_MS.to_string()))
