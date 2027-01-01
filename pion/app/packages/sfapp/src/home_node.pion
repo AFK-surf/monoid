@@ -198,6 +198,41 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
   })
   // (what 待处理 lists at its most urgent: sfdesk's bell_tone)
   let tone = signals::computed(fn(_) { collections::opt_map(workspace(), fn(w) { sfdesk::bell_tone(src, w) }).unwrap_or("") }, same=fn(a, b) { a == b }, loc="src/sfapp/home_node.pion@stillfail")
+  let view_scalars_c = signals::computed(fn(_) {
+    match view() {
+      Some(pos) => Some((pos.stations > 0, pos.syncing))
+      Option::None => Option::None
+    }
+  }, same=fn(a, b) {
+    match (a, b) {
+      (Some((a0, a1)), Some((b0, b1))) => a0 == b0 && a1 == b1
+      (Option::None, Option::None) => true
+      _ => false
+    }
+  }, loc="src/sfapp/home_node.pion@stillfail")
+  let view_has_stations_c = signals::computed(fn(_) {
+    collections::opt_map(view_scalars_c.get(), fn(p) { p.0 })
+  }, same=fn(a, b) { a == b }, loc="src/sfapp/home_node.pion@stillfail")
+  let chats_has_err_c = signals::computed(fn(_) {
+    chats_err() is Some(_)
+  }, same=fn(a, b) { a == b }, loc="src/sfapp/home_node.pion@stillfail")
+  let view_syncing_c = signals::computed(fn(_) {
+    match view_scalars_c.get() {
+      Some((_, s)) => s
+      Option::None => Option::None
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfapp/home_node.pion@stillfail")
+  let view_is_syncing_c = signals::computed(fn(_) {
+    view_syncing_c.get() is Some(_)
+  }, same=fn(a, b) { a == b }, loc="src/sfapp/home_node.pion@stillfail")
+  v.owns(fn() {
+    tone.dispose()
+    view_scalars_c.dispose()
+    view_has_stations_c.dispose()
+    chats_has_err_c.dispose()
+    view_syncing_c.dispose()
+    view_is_syncing_c.dispose()
+  }) |> ignore
   let lit = fn() { bell() && collections::opt_map(workspace(), fn(w) { sfdesk::bell_lit(src, w) }).unwrap_or(false) }
   v.box(fn(row) {
     row
@@ -216,10 +251,10 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
     let keyed = fn() {
       !collections::opt_map(workspace(), fn(w) { sfbase::workspace_device_out(w.id) }).unwrap_or(false) &&
       (sfbase::board_on_now(src) ||
-        (match view() {
-          Some(v) => v.stations > 0
+        (match view_has_stations_c.get() {
+          Some(has) => has
           Option::None =>
-          chats_err() is Option::None &&
+          !chats_has_err_c.get() &&
           collections::opt_map(workspace(), fn(w) { sfbase::workspace_stations_hint(w.id) > 0 }).unwrap_or(false)
       }))
     }
@@ -233,10 +268,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       bell() ||
       keyed() ||
       stations_said() != "" ||
-      (match view() {
-        Option::Some(pos) if (match pos.syncing { Some(_) => true, _ => false }) => true
-        _ => false
-      })
+      view_is_syncing_c.get()
     }
     let left_pill = sf::nav_pill_group_node(row, gap=2.0, adaptive=true, fn(pill) {
       pill.fits(.Is(true), loc="src/sfapp/home_node.pion@stillfail") |> ignore
@@ -345,10 +377,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         if !first_shown.get() {
           return Option::None
         }
-        match view() {
-          Option::Some(pos) if (match pos.syncing { Some(y) => true, _ => false }) => match pos.syncing { Some(y) => Some(y), _ => panic("unreachable") }
-          _ => Option::None
-        }
+        view_syncing_c.get()
       }, grace_until=fn() {
         if first_was_hidden.untracked() && first_shown_at.v >= 0.0 {
           first_shown_at.v + cold_sync_grace_ms

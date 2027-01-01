@@ -3143,6 +3143,30 @@ test "chat_body_keyed handles cross-block hidden notice key collision and invers
     if (body.keys)().contains("m:t67") { panic("m:t67 should be hidden again after deleting msg 1") }
   })
   check_eq("after delete colliding msg 1")
+  // Directly compare hidden folded notice key "m:t67" against a fresh ref_body before unfolding notice 66.
+  let hidden_ref_items : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let hidden_ks = items.keys()
+  let hidden_vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for k in hidden_ks {
+    hidden_vals.set(k, collections::opt_unwrap(items.peek(k)))
+  }
+  hidden_ref_items.reset(hidden_ks, hidden_vals)
+  let hidden_ref_era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1@stillfail")
+  let hidden_ref_body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, hidden_ref_era, fn() { head }, sfbase::chat_messages_of(hidden_ref_items), sending=fn() { [] })
+  let hw = signals::watch(fn() { })
+  hw.read(fn() {
+    let got_seq = body.read().said_seqs("m:t67")
+    let want_seq = hidden_ref_body.read().said_seqs("m:t67")
+    if got_seq != want_seq || got_seq != Some((67.0, 67.0)) {
+      panic("after delete colliding msg 1: hidden m:t67 said_seqs mismatch")
+    }
+    if (body.row)("m:t67") is Some(_) || (hidden_ref_body.row)("m:t67") is Some(_) {
+      panic("after delete colliding msg 1: hidden m:t67 row should be None")
+    }
+  })
+  hw.stop()
+  (hidden_ref_body.rest_unwatched)()
+  hidden_ref_era.dispose()
   items.drop(keyed_key(keyed_notice_msg(66, "")))
   w.read(fn() {
     guard (body.row)("m:t67") is Some(r) && r.entry is .Said(m) && m.seq == 67.0 else {
