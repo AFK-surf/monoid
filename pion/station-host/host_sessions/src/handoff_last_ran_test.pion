@@ -62,7 +62,7 @@ fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, ol
   for s in among { cands.push((s.id, s.id)) }
   let made = csh_chat_make_job(from.dir, from.db, LR_KEY, tid, cands, now)
   let job = NativeChatHandoffJob::{ ..made, here: from.id, here_name: from.id, reason, explicit_to: if reason == "manual" { among[0].id } else { "" }, resume_unanswered: resume, refused }
-  execute_native_chat_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+  let out = execute_native_chat_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
     let mut to = among[0]
     for s in among { if s.id == dest { to = s } }
     let cloud = base_codec::json_obj([("station", base_codec::json_str(to.id)), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
@@ -84,6 +84,8 @@ fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, ol
     if m == HANDOFF_ABORT { return handoff_handle_abort(to.db, to.owner, to.dir, from.id, "ws-1", req) }
     Err("unexpected " + m)
   })
+  made.box.release(w)
+  out
 }
 
 /// Moves the chat from `from` to `to`, all the way; `meanwhile`: what happens on `from` once its rows went and before it is

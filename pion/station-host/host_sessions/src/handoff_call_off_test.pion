@@ -186,12 +186,13 @@ fn hco_pool_new(w : World, tag : String) -> HcoPool {
   hco_mem_restore(b_db)
   let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let events = match events_res { Ok(m) => m; Err(e) => panic(e) }
-  let engine = match test_mem_attach(a_dir, events, a_db) { Ok(e) => e; Err(e) => panic(e) }
+  let engine = match test_mem_attach(a_dir, events, a_db) { Ok(e) => e; Err(e) => { events.release(w); a_db.close(); b_db.close(); panic(e) } }
   HcoPool::{ w, a_dir, b_dir, a_db, b_db, events, engine, handoff_pool: WaitPool::new(1, 16), uses: 0 }
 }
 
 fn hco_pool_close(pool : HcoPool) -> Unit {
   pool.engine.close()
+  pool.events.release(pool.w)
   pool.a_db.close()
   pool.b_db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(pool.a_dir)
@@ -210,6 +211,7 @@ struct HcoOnItsWay {
   remote : Remoting
   out : NativeChatHandoffOutcome
   pool : Option[HcoPool]
+  parked_input : Option[host_runtime::Mailbox[String]]
 }
 
 fn hco_seed_on_its_way(w : World, a : LrStation, b : LrStation, owner : TurnOwner, engine : SessionEngine, why : String, pool : Option[HcoPool]) -> HcoOnItsWay {
@@ -220,14 +222,18 @@ fn hco_seed_on_its_way(w : World, a : LrStation, b : LrStation, owner : TurnOwne
   owner.failover.handoff_in_flight.set(LR_KEY, 7L)
   owner.failover.handoff_active_jobs.set(LR_KEY, true)
   owner.failover.handoff_cancels.set(LR_KEY, (7L, host_runtime::CancelToken::new()))
-  if why == "rate_limit" || why == "auth" { owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ token: 7L, run: r2_make_run("prof-1", "t-1", ["prof-1"]), leaving_id: "", tried: [], on_start: None }) }
+  let parked_input = if why == "rate_limit" || why == "auth" {
+    let parked = r2_make_run("prof-1", "t-1", ["prof-1"])
+    owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ token: 7L, run: parked, leaving_id: "", tried: [], on_start: None })
+    Some(parked.input)
+  } else { None }
   owner.failover.owed = engine.owed
   let _ = csh_chat_seed_native(a.db, a.dir, "p", "ws-1", 0)
   owner.active.set("p", r2_make_run("prof-1", "p-turn", ["prof-1"]))
   lr_run(a, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('',?1,'','p',?1,'Led chat','',500,1)")
   let remote = rk_remote(w, engine, a.db, owner)
   owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
-  HcoOnItsWay::{ w, a, b, owner, engine, remote, out, pool }
+  HcoOnItsWay::{ w, a, b, owner, engine, remote, out, pool, parked_input }
 }
 
 fn hco_on_its_way(w : World, why : String) -> HcoOnItsWay {
@@ -341,9 +347,17 @@ fn HcoOnItsWay::heard(self : HcoOnItsWay, what~ : String = "was stopped by a per
 /// How its turn ended, and when ("": it has not yet).
 fn HcoOnItsWay::ended(self : HcoOnItsWay) -> String { lr_one(self.a, "SELECT COALESCE(outcome || ', ' || detail || ', at ' || ended_at,'') AS v FROM turns WHERE session_key=?1") }
 
+fn HcoOnItsWay::release(self : HcoOnItsWay) -> Unit {
+  if self.parked_input is Some(mb) { mb.release(self.w) }
+  release_test_owner(self.w, self.owner)
+  release_test_owner(self.w, self.a.owner)
+  release_test_owner(self.w, self.b.owner)
+}
+
 fn HcoOnItsWay::closed(self : HcoOnItsWay, at : String) -> Unit {
   let owner = self.owner
   debug_assert(!owner.failover.turn_ends.stops_told.contains(LR_KEY) && !owner.failover.handoff_stopped_tokens.contains(LR_KEY) && self.engine.owed.by.keys().length() == 0 && self.engine.owed.telling.keys().length() == 0, at + "nothing left of it")
+  self.release()
   if self.pool is None {
     self.engine.close()
     self.a.db.close()
@@ -409,6 +423,7 @@ test "handoff_call_off: a chat stopped on its way to another station is told so 
       let all = it.called_off(s, at)
       debug_assert(now == (if not_said { 0 } else { ends }, ends) && all == (if not_said && !held { 0 } else { ends }, ends), at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
     })
+    it.release()
   } } }
   hco_pool_close(pool)
 }
@@ -435,6 +450,7 @@ test "handoff_call_off: a chat stopped again on its way to another station is to
       let what = if since == "a message" { (if not_said { 1 } else { 2 }, 2) } else if unsaid_first && !held { (0, 1) } else { (1, 1) }
       debug_assert(now == what && all == what, at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
     })
+    it.release()
   } } } }
   hco_pool_close(pool)
 }
@@ -488,6 +504,7 @@ test "handoff_call_off: a chat archived on its way to another station stops ther
       let what = (if untold || first == "button, not said" && why == "its wait" { 0 } else { 1 }, if !untold || !by_agent { 1 } else { 0 })
       debug_assert(now == what && all == what, at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
     })
+    it.release()
   } } }
   hco_pool_close(pool)
 }
@@ -550,6 +567,7 @@ test "handoff_call_off: a wait over that no other station goes on with was stopp
       if owed { it.end_written() }
       debug_assert(it.ended() != "" && !it.ended().contains("stopped") && (it.told(), it.heard()) == (0, 0), at + "its turn: " + it.ended())
     })
+    it.release()
   } } }
   hco_pool_close(pool)
 }
@@ -574,6 +592,7 @@ test "handoff_call_off: a chat stopped or archived on its way to another station
       let all = it.called_off(s, at)
       debug_assert(all == what, at + "in all " + hco_both(all))
     })
+    it.release()
   } } }
   hco_pool_close(pool)
 }
@@ -597,6 +616,7 @@ test "handoff_call_off: a chat stopped or archived on its way to another station
       let what = (if archives { 0 } else { 1 }, if by == "an agent" { 0 } else { 1 })
       debug_assert(now == what && all == what, at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
     })
+    it.release()
   } } }
   hco_pool_close(pool)
 }
