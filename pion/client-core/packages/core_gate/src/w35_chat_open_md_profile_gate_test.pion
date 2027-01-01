@@ -18,7 +18,7 @@ import "sync"
 import "views"
 import "wire"
 
-fn w35_say(line : String) -> Unit {
+fn w35_chat_md_say(line : String) -> Unit {
   let held = line + "\u{0}"
   let _ = unsafe { rt_test_puts(str_data_ptr(held)) }
 }
@@ -259,7 +259,7 @@ fn w35_collect(label : String, tp : TracePhys, wall_us : Int64) -> W35Stats {
       slim_kb += e.read_bytes / 1024L
     }
   }
-  w35_say(
+  w35_chat_md_say(
     "W35|" + label +
     "|wall_us=" + wall_us.to_string() +
     "|sql_n=" + tp.logs.length().to_string() +
@@ -383,7 +383,7 @@ test "w35_chat_open_md_and_slim_profile_gate_4k_wal" {
   }
   let dtp0 = store::md_now_us() - tp0
   tp_p.enabled = false
-  w35_say("W35|prof:cold_split|first_steps=" + slim_steps_first.to_string() + "|rest19_steps=" + slim_steps_rest.to_string())
+  w35_chat_md_say("W35|prof:cold_split|first_steps=" + slim_steps_first.to_string() + "|rest19_steps=" + slim_steps_rest.to_string())
   let s_prof = w35_collect("prof:cold20", tp_p, dtp0)
   w35_must(s_prof.sql_n == 20, "prof:cold20 expected 0 fallback queries, got sql_n=" + s_prof.sql_n.to_string())
   w35_must(s_prof.slim_ops <= 278L, "prof:cold20 slim_ops regressed: " + s_prof.slim_ops.to_string())
@@ -1015,7 +1015,8 @@ test "w35_md_store_read_guard_rollback_savepoint_and_external_write_4k_wal" {
   w35_must(!eb.has(ekb_old) && eb.get(ekb_old, base_ts).is_none(), "station B pending replace must keep ekb_old hidden when A fails")
   ps_err.close()
 
-  // 4f. 520-key cold render without `replaces`: latch stays false (0 scans, 0 allocations, strict O(1)).
+  // 4f. `any_pending_replaces` monotonic latch lifecycle regression (520 plain puts without `replaces`;
+  //     checks latch state transitions rather than benchmarking full render latency).
   let md_cold520 = store::MdStore::new(db, "ws/c520")
   let miss_keys : Array[String] = []
   for i in 0..<520 {
@@ -1028,7 +1029,7 @@ test "w35_md_store_read_guard_rollback_savepoint_and_external_write_4k_wal" {
   for mk in miss_keys {
     w35_must(!md_cold520.has(mk) && md_cold520.get(mk, base_ts).is_none(), "miss key stays absent")
   }
-  w35_must(!md_cold520.pending_replaces_active(), "after 520-key cold render latch must remain false")
+  w35_must(!md_cold520.pending_replaces_active(), "after 520 plain puts and misses latch must remain false")
   let rep_520_old = store::md_key("cold520-old-rep")
   let rep_520_new = store::md_key("cold520-new-rep")
   md_cold520.put_prepared(rep_520_new, tmp_json, "t:520", base_ts, replaces=Some(rep_520_old))
