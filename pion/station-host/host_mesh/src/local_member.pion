@@ -94,7 +94,7 @@ fn Plane::local_asked(self : Plane, method : String, path : String, headers : St
   let came = MemberCame::now("local")
   let (queue, wake) = match self.members.sink {
     Some(s) => s
-    None => { self.message_refused(method, path, headers, came, "starting"); local_whole(reply, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return }
+    None => { if self.try_hold_local_ask(viewer, method, path, headers, body, reply, came, now) { return }; self.message_refused(method, path, headers, came, "starting"); local_whole(reply, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return }
   }
   if queue.full() { self.message_refused(method, path, headers, came, "busy"); self.warn_member_busy("local", path, queue); local_whole(reply, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
@@ -183,6 +183,7 @@ fn Plane::local_tick(self : Plane, now : Int64) -> Unit {
 }
 
 fn Plane::local_stop(self : Plane) -> Unit {
+  self.stop_held_member_asks()
   for token in self.members.local.keys() {
     if let Some(a) = self.members.local.get(token) {
       host_runtime::cancel(a.cancel)

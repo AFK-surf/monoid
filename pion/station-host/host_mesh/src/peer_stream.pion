@@ -524,6 +524,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     | ReachSaid
     | Watch(_)
     | Members(_, _)
+    | MarkServing
     | MemberDuplex(_)
     | DuplexWrite(_, _)
     | DuplexFinish(_)

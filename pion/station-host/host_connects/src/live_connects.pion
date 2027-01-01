@@ -221,14 +221,21 @@ pub fn start_live_connects(
   group_bridge : Option[GroupBridge] = None,
   group_shell : Option[GroupShellTransport] = None,
   plugin_handled_kinds~ : ImmArray[String] = [].to_imm(),
+  wait_started : Bool = true,
 ) -> Unit {
-  let started : Channel[Bool] = Channel::new(1)
+  let started_done = host_runtime::CancelToken::new()
+  let wait_for_start = fn() -> Unit {
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(started_done) { return }
+    let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+    let _ = never.recv_unless(host_runtime::CancelToken::any(stop, started_done))
+  }
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connects", fn(s : Scope) -> Unit {
     let kept : Map[String, Worker] = Map::new()
     let held : Map[String, Bool] = Map::new()
     let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
     run_connects(w, s, data, handle, inbound, on_change, kept, held, Some(comma), plugin_handled_kinds=plugin_handled_kinds)
-    let _ = started.send(true)
+    let _ = on_change.try_send(true)
+    host_runtime::cancel(started_done)
     // (config.json read again: one gone from it or whose identity/config changed stopped and restarted; those paused stay so)
     let reload = fn(s : Scope, wait_removed : Bool) -> Bool {
       let mut all_stopped = true
@@ -361,13 +368,15 @@ pub fn start_live_connects(
       }
     }
   }) })
-  let _ = started.recv()
+  if wait_started { wait_for_start() }
   match comma_bridge {
     Some(bridge) => {
       let sup_h = handle.clone()
       let sup_b = bridge.clone()
       let sup_hi = comma_host.unwrap_or(CommaHostInfo::default())
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "comma_supervisor", fn(s : Scope) -> Unit {
+        wait_for_start()
+        if host_runtime::cancelled(stop) { return }
         let mut seen_ver = sup_b.reconcile_ver.load()
         let mut cfg_err_backoff = 100L
         let mut cfg_err_logged = false

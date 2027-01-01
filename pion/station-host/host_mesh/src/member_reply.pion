@@ -102,6 +102,7 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     match self.members.doors.get(conn) { Some(door) => self.member_close(door, 0, if said != "" { said } else { "closed" }); None => { let _ = self.members.closing_why.remove(conn) } }
   }
   self.members.builds.tick(self.client.store, now, secs)
+  self.tick_held_member_asks(now)
   self.local_tick(now)
   self.phone_beats_tick(now)
   for token in self.members.asked.keys() {
@@ -135,7 +136,7 @@ fn is_member_read(method : String, api : String) -> Bool {
 fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, is_preview : Bool, want_wire_zstd : Bool, now : Int64, passive : Bool = false) -> Unit {
   if !passive { self.inbox.busy.note_activity() }
   let came = MemberCame::now(self.conn_via(door.conn))
-  let (queue, wake) = match self.members.sink { Some(s) => s; None => { self.message_refused(method, api, headers, came, "starting"); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
+  let (queue, wake) = match self.members.sink { Some(s) => s; None => { if self.try_hold_peer_ask(door, sid, viewer, method, api, headers, body, want_zstd, is_preview, want_wire_zstd, passive, came, now) { return }; self.message_refused(method, api, headers, came, "starting"); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
   if queue.full() { self.message_refused(method, api, headers, came, "busy"); self.warn_member_busy(self.conn_via(door.conn), api, queue); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
@@ -169,6 +170,7 @@ fn Plane::member_ask_stopped(self : Plane, token : Int64, code : Option[Int64] =
     Some(asked) => {
       host_runtime::cancel(asked.cancel)
       let _ = self.members.asked.remove(token)
+      self.drop_held_for_token(token)
       let _ = self.issue(mesh_door::direct_istream_reset(asked.stream, 0))
       if let Some(door) = self.members.doors.get(asked.conn) { door.state.finish_request_stream(asked.stream) }
       self.emit_ask_gone(token, asked.gone)

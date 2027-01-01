@@ -219,9 +219,19 @@ fn report_starting_phase(w : World, control_fd : Int, phase : String) -> Unit {
   let _ = tcp_write(w, control_fd, "{\"starting\":\"" + phase + "\"}\n")
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "", store_changes : Option[PendingStoreChanges] = None, handover_flag : Option[AtomicInt] = None, shutdown_began : Option[Int64] = None, mcp_lane : Option[McpLane] = None, garden_chat : Option[host_upkeep::GardenChatSync] = None, cmft_carry : Option[CmftCarry] = None, ready_tok : Option[host_runtime::CancelToken] = None, startup_db_stop : Option[Int64] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "", store_changes : Option[PendingStoreChanges] = None, handover_flag : Option[AtomicInt] = None, shutdown_began : Option[Int64] = None, mcp_lane : Option[McpLane] = None, garden_chat : Option[host_upkeep::GardenChatSync] = None, cmft_carry : Option[CmftCarry] = None, ready_tok : Option[host_runtime::CancelToken] = None, startup_db_stop : Option[Int64] = None, on_serving : Option[host_runtime::WaitChan[Bool]] = None) -> Result[Unit,String] {
+  let serving_closed = AtomicInt::new(0)
+  let signal_serving = fn(ok : Bool) -> Unit {
+    if let Some(ch) = on_serving {
+      if serving_closed.fetch_add(1) == 0 {
+        if ok { let _ = ch.send(true) }
+        ch.close()
+      }
+    }
+  }
   let signal_ready = fn(ok : Bool) -> Unit {
     let _ = ready.send(ok)
+    if !ok { signal_serving(false) }
     if let Some(rt) = ready_tok { host_runtime::cancel(rt) }
   }
   let db_path = data + "/stillfail.db"
@@ -904,7 +914,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       let start_connects = fn(s : Scope) -> Unit {
         match connects {
-          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_handled_kinds)
+          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_handled_kinds, wait_started=false)
           None => ()
         }
       }
@@ -1921,11 +1931,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(AgentsClosing) => { remoting.peer_calls.close(); waits.tool_asks.close_agents() }
               Some(Serving) => {
                 serving = true
+                remoting.start(s)
                 set_legacy_edits_handover_ready(true)
                 release_active_read_index_handover(db_path)
                 link_start_all(owner)
                 drain_link_starts(s)
-                remoting.start(s)
                 lengths.reader.catch_up()
                 // (chats a connect here waited for that came before a stop cut short what was kept for them: delivered
                 // with the rest below)
@@ -1939,6 +1949,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 identity_looks.ask("", None)
                 // (what waits in the store, then the waits that are over, a step a round from here on)
                 catch_up.begin(owner.mono_ms())
+                if let Some(p) = plane { let _ = p.mark_serving() }
+                signal_serving(true)
               }
               // (a pause's end: what the paused connects took before it is in the store now)
               Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => finish_pause_marker(pausing, ev.connect_id, ev.kind == "drained")
@@ -2930,6 +2942,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     engine_closed = true
   })
   unregister_read_status_procs(data, status_gen)
+  signal_serving(false)
   if !engine_closed {
     engine_failed = engine.app.host.flags.failed
     set_active_read_cancel(None)

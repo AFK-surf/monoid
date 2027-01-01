@@ -84,6 +84,7 @@ fn plane_message_name(msg : PlaneMessage) -> String {
     WatchSaid(_) => "WatchSaid"
     Forward(_, _) => "Forward"
     Members(_, _) => "Members"
+    MarkServing => "MarkServing"
     MemberDuplex(_) => "MemberDuplex"
     DuplexWrite(_, _) => "DuplexWrite"
     DuplexPaths(_, _) => "DuplexPaths"
