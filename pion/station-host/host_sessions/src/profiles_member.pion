@@ -1903,7 +1903,9 @@ fn ProfileDoor::made(self : ProfileDoor, w : World, trial : String) -> Result[St
   let mut id = "claude-subscription"
   let mut n = 2
   while taken.contains(id) || fs_exists(w,self.data + "/homes/" + id) { id = "claude-subscription-" + n.to_string(); n = n + 1 }
-  if !station_sys::rename(trial,self.data + "/homes/" + id) { return Err("cannot keep the new profile's home") }
+  if let Err(e) = station_sys::rename_waiting_err(trial, self.data + "/homes/" + id) {
+    return Err("cannot keep the new profile's home: " + e)
+  }
   let made = base_codec::json_obj([
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(host_upkeep::config_lang(w,self.data).tr("station.profile.claudeSubscription",[]))),
     ("runtime",base_codec::json_str("claude")),("access",base_codec::json_obj([("kind",base_codec::json_str("subscription"))])),

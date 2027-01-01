@@ -1279,8 +1279,8 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin,
   let slug = slugify_profile_id(base_raw, 40)
   let profile_id = unique_profile_id(w, self.data, if slug == "" { p.runtime } else { slug })
   let dest = self.data + "/homes/" + profile_id
-  if !station_sys::rename(p.home, dest) {
-    p.create_error = Some("cannot move login home")
+  if let Err(e) = station_sys::rename_waiting_err(p.home, dest) {
+    p.create_error = Some("cannot move login home: " + e)
     // (its home, which no profile has, removed: accounts/index.ts `pendingFailed`)
     self.cleanup_home_async(p.home)
     return
