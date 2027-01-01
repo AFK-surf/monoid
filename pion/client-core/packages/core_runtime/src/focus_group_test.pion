@@ -168,7 +168,7 @@ test "focus groups: natural rows, injection, stronger changes and binding lifeti
   check_focus_group("arc")
 }
 
-test "focus groups: dual flat+arc readers still elide arc refresh via keep_group_on_focus" {
+test "focus groups: dual flat+arc readers elide via keep_group_on_focus and guard shared_mark/entry" {
   let base = Harness::new()
   let s = sqlite_shell::SqliteShell::new(base.rt)
   s.seed_empty_account("account-u-a")
@@ -195,44 +195,80 @@ test "focus groups: dual flat+arc readers still elide arc refresh via keep_group
     let group = if j == 3 { "alpha" } else { "beta" }
     let created = (1790000000000L - j.to_int64() * 1000L).to_string()
     let stamp = ((if j <= 2 { 1799999999999L } else { 1790000000000L }) - j.to_int64() * 1000L).to_string()
-    rows.push(rh_json("{\"id\":\"c-" + t + "\",\"session\":\"" + key + "\",\"thread\":" + t + ",\"title\":\"Task " + t + "\",\"pinFolder\":\"" + group + "\",\"pinFolderAt\":1,\"mine\":true,\"createdAt\":" + created + ",\"lastActiveAt\":" + stamp + ",\"unread\":" + (j == 5 || j <= 2).to_string() + ",\"agents\":[{\"key\":\"" + key + "\",\"process\":\"" + (if j <= 2 { "running" } else { "cold" }) + "\"}]}"))
-    pf_must(ev.put_thread_one(rh_json("{\"id\":" + t + ",\"surface\":\"ember\",\"title\":\"T\",\"home\":\"" + key + "\",\"last\":1,\"read\":" + (if j == 5 { "0" } else { "1" }) + ",\"sessions\":[{\"session\":\"" + key + "\"}]}")), "thread")
+    let unread = if j == 10 { "false" } else { (j == 5 || j <= 2).to_string() }
+    let last_json = if j == 10 { ",\"last\":{\"seq\":3}" } else { "" }
+    let last_seq = if j == 10 { "3" } else { "1" }
+    let read_seq = if j == 5 { "0" } else { "1" }
+    rows.push(rh_json("{\"id\":\"c-" + t + "\",\"session\":\"" + key + "\",\"thread\":" + t + ",\"title\":\"Task " + t + "\",\"pinFolder\":\"" + group + "\",\"pinFolderAt\":1,\"mine\":true,\"createdAt\":" + created + ",\"lastActiveAt\":" + stamp + ",\"unread\":" + unread + last_json + ",\"agents\":[{\"key\":\"" + key + "\",\"process\":\"" + (if j <= 2 { "running" } else { "cold" }) + "\"}]}"))
+    pf_must(ev.put_thread_one(rh_json("{\"id\":" + t + ",\"surface\":\"ember\",\"title\":\"T\",\"home\":\"" + key + "\",\"last\":" + last_seq + ",\"read\":" + read_seq + ",\"sessions\":[{\"session\":\"" + key + "\"}]}")), "thread")
   }
   pf_must(ev.apply_snapshot(base_codec::json_arr(rows)) is sql::SqlResult::Ok(_), "snapshot")
+  // Make c-10 unread depend on shared_mark (chat.unread = NULL, JSON unread = false, thread last=3).
+  pf_must(db.run("UPDATE chat SET unread = NULL WHERE station = ? AND id = 'c-10'", params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(1), "null unread c-10")
   let _ = h.rt.run_ready()
   let _ = drain_and_emit(sess)
-  pf_send(visit_call(IT_WS1, st, "chat:c-1", 1))
+  let sess_focus = fn(key : String) -> String {
+    "{\"id\":90,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st + "\",\"session\":\"" + key + "\"}}}"
+  }
+  pf_send(sess_focus("chat:c-1"))
   fsl_wakes(sess)
   pf_send("{\"id\":98,\"call\":\"folder.create\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"id\":\"alpha\",\"name\":\"alpha\"}}")
   pf_send("{\"id\":98,\"call\":\"folder.create\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"id\":\"beta\",\"name\":\"beta\"}}")
   pf_send("{\"id\":99,\"call\":\"prefs.set\",\"params\":{\"groupCollapsed\":{\"" + IT_WS1 + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"folder:alpha\\\"]}\"}}}")
   pf_send("{\"id\":201,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
   pf_send("{\"id\":202,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\",\"groupBy\":\"arc\"}}")
+  refresh_open(203, "chat", st, "\"session\":\"chat:c-1\",\"compact\":true")
   fsl_wakes(sess)
-  unsafe { pion_rt_test_emitted_clear() }
-  let ran0 = s.ran.length()
-  pf_send(visit_call(IT_WS1, st, "chat:c-2", 2))
-  fsl_wakes(sess)
-  pf_must(emitted("\"id\":90,\"ok\":true") == 1, "dual focus ok")
-  let mut reads = 0
-  for i in ran0..<s.ran.length() {
-    if s.ran[i].contains("SELECT") { reads += 1 }
+  let sub_arc = sess.runtime_subs.named("chats")[1]
+  let arc_val = fn() -> base_codec::Json { match sub_arc.source { Some(v) => v; None => panic("arc source") } }
+  let arc_unread = fn(id : String) -> Bool {
+    for group in ca(arc_val(), "groups") {
+      for item in ca(group, "items") {
+        if cg(item, "id") is base_codec::Json::Str(key) && key == id {
+          return cg(item, "unread") is base_codec::Json::Bool(true)
+        }
+      }
+    }
+    panic("missing row in arc: " + id)
   }
-  pf_must(fus_lines(202L).length() == 0 && reads == 0, "dual flat+arc elides arc refresh with 0 SELECTs: reads=" + reads.to_string())
-  unsafe { pion_rt_test_emitted_clear() }
-  let ran1 = s.ran.length()
-  pf_send(visit_call(IT_WS1, st, "chat:c-1", 1))
+  pf_send(sess_focus("chat:c-2"))
   fsl_wakes(sess)
-  pf_must(emitted("\"id\":90,\"ok\":true") == 1, "dual return focus ok")
-  let mut reads1 = 0
-  for i in ran1..<s.ran.length() {
-    if s.ran[i].contains("SELECT") { reads1 += 1 }
-  }
-  pf_must(fus_lines(202L).length() == 0 && reads1 == 0, "dual flat+arc return visit elides with 0 SELECTs: reads=" + reads1.to_string())
-  unsafe { pion_rt_test_emitted_clear() }
-  pf_send(visit_call(IT_WS1, st, "chat:c-3", 3))
+  pf_send(sess_focus("chat:c-1"))
   fsl_wakes(sess)
-  pf_must(emitted("\"id\":90,\"ok\":true") == 1 && fus_lines(202L).length() == 1, "dual flat+arc still injects hidden focused row")
+  // 1) Pure place change between two naturally visible rows reuses arc wire_from with 0 frames.
+  let prior_wf = sub_arc.wire_from
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send(sess_focus("chat:c-2"))
+  fsl_wakes(sess)
+  pf_must(emitted("\"id\":90,\"ok\":true") == 1, "dual session focus ok")
+  let reused = match (prior_wf, sub_arc.wire_from) { (Some(a), Some(b)) => physical_equal(a, b); _ => false }
+  pf_must(reused && fus_lines(202L).length() == 0, "dual flat+arc must reuse arc wire_from via keep_group_on_focus")
+  // 2) Hidden row c-3 still triggers injection.
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send(sess_focus("chat:c-3"))
+  fsl_wakes(sess)
+  pf_must(emitted("\"id\":90,\"ok\":true") == 1 && fus_lines(202L).length() == 1, "dual flat+arc still injects hidden row")
+  pf_send(sess_focus("chat:c-1"))
+  fsl_wakes(sess)
+  // 3) External shared_mark write must invalidate keep_group_on_focus so c-10 turns unread in arc.
+  pf_must(!arc_unread("c-10"), "c-10 starts read before shared_mark")
+  let wf_before_sm = sub_arc.wire_from
+  pf_must(db.run("INSERT INTO shared_mark(station, kind, k, v) VALUES (?, 'read', '10', '1')", params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(1), "insert shared_mark")
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send(sess_focus("chat:c-2"))
+  fsl_wakes(sess)
+  let rebuilt_sm = match (wf_before_sm, sub_arc.wire_from) { (Some(a), Some(b)) => !physical_equal(a, b); _ => true }
+  pf_must(rebuilt_sm && arc_unread("c-10"), "shared_mark: rebuilt_sm=" + rebuilt_sm.to_string() + " arc_unread=" + arc_unread("c-10").to_string())
+  // 4) External entry write must invalidate keep_group_on_focus as well (answered cards).
+  pf_send(sess_focus("chat:c-1"))
+  fsl_wakes(sess)
+  let wf_before_ent = sub_arc.wire_from
+  pf_must(db.run("INSERT INTO entry(station, thread, n, json) VALUES (?, 1, 2, '{\"thread\":1,\"n\":2,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin\",\"text\":\"reply\",\"at\":1000}')", params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(1), "insert entry")
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send(sess_focus("chat:c-2"))
+  fsl_wakes(sess)
+  let rebuilt_ent = match (wf_before_ent, sub_arc.wire_from) { (Some(a), Some(b)) => !physical_equal(a, b); _ => true }
+  pf_must(rebuilt_ent, "entry write must rebuild arc rather than reusing stale projection")
   stop_runtime_session(sess)
   set_current_session(None)
   s.dispose()

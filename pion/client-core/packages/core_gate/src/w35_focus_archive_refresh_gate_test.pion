@@ -1,12 +1,12 @@
 // Permanent Wave 35 Lane C real 4 KiB WAL gate:
 //   1. `chat.archive` (`refresh:chats:overlay`) on 300 & 900 chats (flat, flat+arc, and after unrelated chat write):
-//      skips redundant `resolve_overlaid_kept_ids` SQLs when read_rows has <= 8 unmarked active rows, and skips
-//      `kept_listed_payloads` (`chat_row` join) when every row in read_rows is already ID-overlaid.
-//      Asserts O(1) SQL count, optimistic hide, 403 rollback, and exact parity with full uncached read.
-//   2. `client.focus` (20 alternating thread+session and session-only switches, multi-slot open chats, and
-//      multi-workspace `history_focus_moved` with 20 stations / 400 chats): verifies zero redundant
-//      `moved` / `prefs` / `me` SQL amplification per slot/station while preserving target switching & unread semantics.
-// Zero test DDL: uses `w34_build_db` / `rt_open_core` / `apply_snapshot` and production APIs only.
+//      in `resolve_overlaid_kept_ids`, skips the two `json_each` session/thread index queries when every active
+//      row on a station with changing entries is already matched by row id (`unmarked == 0`), while keeping
+//      `kept_listed_payloads` unchanged so matched rows bypass `chat_row` in a single query.
+//      Asserts O(1) SQL count, absolute ratchets, external write effect, and full-list optimistic/403 rollback parity.
+//   2. `client.focus` on real 8-slot open detail subscriptions with `moved` targets across two windows, plus
+//      20-station real history links with committed `me`/`prefs` across `ws0`/`ws1`/empty-workspace focus switches.
+// Zero test DDL: uses `w34_build_db` / `rt_open_core` / `apply_snapshot` and production APIs/DML only.
 
 import "base_codec"
 import "sql"
@@ -39,7 +39,7 @@ fn w35_build_multi_ws(path : String, ws_list : Array[String], stations_per_ws : 
   for wi in 0..<ws_list.length() {
     let ws = ws_list[wi]
     for si in 0..<stations_per_ws {
-      let addr = ws + "/s" + si.to_string()
+      let addr = ws + "/" + "s" + si.to_string()
       let sc = sync::ClientCore::new(ws, addr, rt, db, noop_transport(), fn() -> Unit {})
       sc.set_viewer("lin@example.com", sub="u-lin", role="owner")
       let chats : Array[base_codec::Json] = []
@@ -50,44 +50,43 @@ fn w35_build_multi_ws(path : String, ws_list : Array[String], stations_per_ws : 
         let cid = "c-" + wi.to_string() + "-" + si.to_string() + "-" + ci.to_string()
         let proj = projects[(ci + si) % projects.length()]
         let unread = (ci % 4) == 0
-        let mine = (ci % 2) == 0
-        let pinned = ci < 2
-        let archived = ci >= (chats_per_st * 4) / 5
-        let filed = !archived && (ci == 2 || ci == 3)
-        threads.push(base_codec::json_obj([
-          ("id", base_codec::json_int(th)), ("last", base_codec::json_int(5)),
-          ("read", base_codec::json_int(if unread { 3 } else { 5 })),
-          ("unread", base_codec::json_int(if unread { 2 } else { 0 })),
-        ]))
-        let fs : Array[(String, base_codec::Json)] = [
-          ("id", base_codec::json_str(cid)), ("ord", base_codec::json_int(gid)),
-          ("thread", base_codec::json_int(th)), ("session", base_codec::json_str(cid)),
+        let mine = (ci % 3) != 2
+        let stamp = base_ts + gid.to_int64() * 1000L
+        let pairs : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(cid)),
+          ("session", base_codec::json_str(cid)),
+          ("thread", base_codec::json_int(th)),
           ("title", base_codec::json_str("Chat " + cid)),
-          ("lastActiveAt", base_codec::json_int64(base_ts + (chats_per_st - ci).to_int64() * 1000L + (if wi == 0 && si == 0 && ci == 2 { 50000L } else { si.to_int64() }))),
-          ("createdAt", base_codec::json_int64(base_ts - ci.to_int64() * 60000L)),
-          ("mine", base_codec::json_bool(mine)), ("unread", base_codec::json_bool(unread)),
-          ("archived", base_codec::json_bool(archived)),
-          ("note", base_codec::json_str(perf_repeat_char("x", 1500))),
-          ("agents", base_codec::json_arr([])),
-          ("last", base_codec::json_obj([("seq", base_codec::json_int(5)), ("text", base_codec::json_str("hello world"))])),
+          ("project", base_codec::json_str(proj)),
+          ("mine", base_codec::json_bool(mine)),
+          ("unread", base_codec::json_bool(unread)),
+          ("createdAt", base_codec::json_int64(stamp - 500L)),
+          ("lastActiveAt", base_codec::json_int64(stamp)),
+          ("agents", base_codec::json_arr([base_codec::json_obj([
+            ("key", base_codec::json_str(cid)),
+            ("process", base_codec::json_str(if ci % 5 == 0 { "running" } else { "cold" })),
+          ])])),
         ]
-        if proj.length() > 0 { fs.push(("project", base_codec::json_str(proj))) }
-        if pinned { fs.push(("pinned", base_codec::json_int64(base_ts + 900000L - gid.to_int64()))) }
-        if filed { fs.push(("pinFolder", base_codec::json_str(folders[ci % folders.length()]))) }
-        chats.push(base_codec::json_obj(fs))
+        if ci % 2 == 0 {
+          pairs.push(("pinFolder", base_codec::json_str(folders[ci % folders.length()])))
+          pairs.push(("pinFolderAt", base_codec::json_int64(stamp)))
+        }
+        chats.push(base_codec::json_obj(pairs))
+        threads.push(base_codec::json_obj([
+          ("id", base_codec::json_int(th)),
+          ("surface", base_codec::json_str("chat")),
+          ("title", base_codec::json_str("Thread " + cid)),
+          ("last", base_codec::json_int(if unread { 4 } else { 2 })),
+          ("read", base_codec::json_int(2)),
+        ]))
       }
-      let _ = sc.events.put_threads_listed(threads)
-      match sc.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats))])) {
-        sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("apply_snapshot: " + e.to_string()) }
-        _ => ()
+      if let Some(ev) = sc.station_events(addr) {
+        let _ = ev.apply_snapshot(base_codec::json_arr(chats))
+        for tj in threads { let _ = ev.put_thread_one(tj) }
       }
     }
   }
-  rt_flush_all(db)?
-  match store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true }) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("ensure_chat_indexes_later: " + e.to_string()) }
-  }
+  let _ = store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true })
   for ws in ws_list {
     let _ = rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws + "\"}}", "warm flat " + ws)?
     core.rows_memo.flush_listed(db)
@@ -99,6 +98,55 @@ fn w35_build_multi_ws(path : String, ws_list : Array[String], stations_per_ws : 
   core.stop()
   ps.close()
   Ok(all_addrs)
+}
+
+fn w35_push_item_digest(out : Array[String], item : base_codec::Json, skip_id : String) -> Unit {
+  let id = opt_str(item, "id")
+  if skip_id.length() > 0 && id == skip_id { return }
+  let title = opt_str(item, "title")
+  let unread = match opt_bool(item, "unread") { Some(true) => "1"; _ => "0" }
+  let arch = match opt_bool(item, "archived") { Some(true) => "1"; _ => "0" }
+  out.push(id + "|" + title + "|" + unread + "|" + arch)
+}
+
+fn w35_list_digest(v : base_codec::Json, skip_id : String) -> String {
+  let out : Array[String] = []
+  for day in get_arr(v, "days") {
+    let dname = opt_str(day, "key")
+    for item in get_arr(day, "items") {
+      let id = opt_str(item, "id")
+      if skip_id.length() > 0 && id == skip_id { continue }
+      let title = opt_str(item, "title")
+      let unread = match opt_bool(item, "unread") { Some(true) => "1"; _ => "0" }
+      let arch = match opt_bool(item, "archived") { Some(true) => "1"; _ => "0" }
+      out.push("d:" + dname + ":" + id + "|" + title + "|" + unread + "|" + arch)
+    }
+  }
+  for g in get_arr(v, "groups") {
+    let gname = opt_str(g, "key")
+    for item in get_arr(g, "items") {
+      let id = opt_str(item, "id")
+      if skip_id.length() > 0 && id == skip_id { continue }
+      let title = opt_str(item, "title")
+      let unread = match opt_bool(item, "unread") { Some(true) => "1"; _ => "0" }
+      let arch = match opt_bool(item, "archived") { Some(true) => "1"; _ => "0" }
+      out.push("g:" + gname + ":" + id + "|" + title + "|" + unread + "|" + arch)
+    }
+  }
+  out.join("\n")
+}
+
+fn w35_all_in_order(pre_drop : String, cur : String, target_gone : Bool) -> Bool {
+  if !target_gone { return false }
+  if cur == pre_drop || cur.starts_with(pre_drop + "\n") { return true }
+  let mut cur_pos = 0
+  for ln in pre_drop.split("\n") {
+    if ln.length() == 0 { continue }
+    let rest = cur.slice(cur_pos, cur.length())
+    let off = rest.index_of(ln)
+    if off >= 0 { cur_pos += off + ln.length() } else { return false }
+  }
+  true
 }
 
 fn w35_measure_archive(path : String, st_ids : Array[String], label : String, use_arc : Bool, ext_write : Bool) -> Result[(Int, Int, Int64, Int64, Int64), String] {
@@ -114,9 +162,46 @@ fn w35_measure_archive(path : String, st_ids : Array[String], label : String, us
   }
   wire.drain(core)
   let _ = core.rt.run_ready()
+  let mut ext_id = ""
+  let mut ext_want_unread = true
   if ext_write {
-    let _ = core.db.run("UPDATE chat SET unread = 1 WHERE station = ? AND id = ?", params=[base_codec::json_str("ws/s5"), base_codec::json_str("c-5-5")])
+    let pick_ext = fn(xs : Array[base_codec::Json]) -> Unit {
+      if ext_id.length() > 0 { return }
+      for item in xs {
+        let id = opt_str(item, "id")
+        if id.length() > 0 && !id.starts_with("c-0-") {
+          let mut st_hit = ""
+          let _ = core.db.query_each("SELECT station FROM chat WHERE id = ? AND station != 'ws/s0' LIMIT 1", [sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Bool {
+            st_hit = r.col_text(0)
+            false
+          })
+          if st_hit.length() > 0 {
+            ext_id = id
+            let cur_u = opt_bool(item, "unread") is Some(true)
+            ext_want_unread = !cur_u
+            let next_u = if ext_want_unread { "1" } else { "0" }
+            let upd = core.db.run("UPDATE chat SET unread = " + next_u + " WHERE station = ? AND id = ?", params=[base_codec::json_str(st_hit), base_codec::json_str(id)])
+            opt_must(upd is sql::SqlResult::Ok(1), label + " external write must update 1 row on " + st_hit + "/" + id)
+            return
+          }
+        }
+      }
+    }
+    for day in get_arr(wire.current(1), "days") {
+      pick_ext(get_arr(day, "items"))
+    }
+    for gr in get_arr(wire.current(1), "groups") {
+      pick_ext(get_arr(gr, "items"))
+    }
+    let snap_s = base_codec::json_stringify(wire.current(1))
+    opt_must(ext_id.length() > 0, label + " must find non-s0 row in flat list; head=" + snap_s.slice(0, if snap_s.length() > 220 { 220 } else { snap_s.length() }))
   }
+  let pre_flat_all = w35_list_digest(wire.current(1), "")
+  let pre_flat_drop = w35_list_digest(wire.current(1), "c-0-2")
+  let pre_arc_all = if use_arc { w35_list_digest(wire.current(2), "") } else { "" }
+  let pre_arc_drop = if use_arc { w35_list_digest(wire.current(2), "c-0-2") } else { "" }
+  opt_must(pre_flat_all.length() > 0, label + " pre_flat_all must be non-empty")
+  if use_arc { opt_must(pre_arc_all.length() > 0, label + " pre_arc_all must be non-empty") }
   let sql_n = [0]
   let ov_sql_n = [0]
   let chg_sql_n = [0]
@@ -135,18 +220,44 @@ fn w35_measure_archive(path : String, st_ids : Array[String], label : String, us
   let steps = ps.take_vm_steps()
   let ops = ps.read_ops()
   opt_must(chg_sql_n[0] == 0, label + " 0 FROM changing")
-  opt_must(opt_chat_item(wire.current(1), "c-0-2").is_none(), label + " hidden immediately")
-  if use_arc {
-    opt_must(opt_chat_item(wire.current(2), "c-0-2").is_none(), label + " hidden in arc immediately")
+  if ext_write {
+    match opt_chat_item(wire.current(1), ext_id) {
+      Some(item) => opt_must((opt_bool(item, "unread") is Some(true)) == ext_want_unread, label + " external write unread toggle must reflect in flat list")
+      None => opt_must(false, label + " " + ext_id + " must exist in flat list")
+    }
   }
-  // 403 rollback parity
+  if !ext_write {
+    let cur_flat_d = w35_list_digest(wire.current(1), "")
+    opt_must(w35_all_in_order(pre_flat_drop, cur_flat_d, opt_chat_item(wire.current(1), "c-0-2").is_none()), label + " optimistic flat list order/fields mismatch")
+    if use_arc {
+      let cur_arc_d = w35_list_digest(wire.current(2), "")
+      opt_must(w35_all_in_order(pre_arc_drop, cur_arc_d, opt_chat_item(wire.current(2), "c-0-2").is_none()), label + " optimistic arc list order/fields mismatch")
+    }
+  } else {
+    opt_must(opt_chat_item(wire.current(1), "c-0-2").is_none(), label + " hidden immediately")
+    if use_arc {
+      opt_must(opt_chat_item(wire.current(2), "c-0-2").is_none(), label + " hidden in arc immediately")
+    }
+  }
+  // 403 rollback full-list parity (for ext_write, c-5-5 stays unread=true so compare c-0-2 restoration + c-5-5)
   let _ = core.rt.run_ready()
   opt_must(sts[0].answer_next("POST", "/threads/1002/archive", 403, "{\"error\":\"denied\"}"), label + " answer 403")
   let _ = core.rt.run_ready()
   wire.drain(core)
-  opt_must(opt_chat_item(wire.current(1), "c-0-2").is_some(), label + " restored after 403")
-  if use_arc {
-    opt_must(opt_chat_item(wire.current(2), "c-0-2").is_some(), label + " restored in arc after 403")
+  if !ext_write {
+    opt_must(w35_list_digest(wire.current(1), "") == pre_flat_all, label + " rollback flat list order/fields mismatch")
+    if use_arc {
+      opt_must(w35_list_digest(wire.current(2), "") == pre_arc_all, label + " rollback arc list order/fields mismatch")
+    }
+  } else {
+    opt_must(opt_chat_item(wire.current(1), "c-0-2").is_some(), label + " restored after 403")
+    match opt_chat_item(wire.current(1), ext_id) {
+      Some(item) => opt_must((opt_bool(item, "unread") is Some(true)) == ext_want_unread, label + " external write preserved after 403 rollback")
+      None => opt_must(false, label + " " + ext_id + " missing after 403 rollback")
+    }
+    if use_arc {
+      opt_must(opt_chat_item(wire.current(2), "c-0-2").is_some(), label + " restored in arc after 403")
+    }
   }
   w35_say("W35|" + label + "|sql_n=" + sql_n[0].to_string() + "|ov_sql=" + ov_sql_n[0].to_string() + "|chg_sql=" + chg_sql_n[0].to_string() + "|steps=" + steps.to_string() + "|ops=" + ops.to_string() + "|us=" + wall_us.to_string())
   core.stop()
@@ -161,15 +272,18 @@ test "w35_archive_overlay_skips_redundant_resolve_sqls_and_scales_o1" {
   let st1 = match w34_build_db(p1, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
   let st3 = match w34_build_db(p3, 15, 60) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
 
-  let (n1, ov1, s1, _, _) = match w35_measure_archive(p1, st1, "archive_flat_300", false, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
-  let (n3, ov3, s3, _, _) = match w35_measure_archive(p3, st3, "archive_flat_900", false, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
-  let (_, ova1, _, _, _) = match w35_measure_archive(p1, st1, "archive_flat_arc_300", true, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
-  let (_, ova3, _, _, _) = match w35_measure_archive(p3, st3, "archive_flat_arc_900", true, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
-  let _ = match w35_measure_archive(p1, st1, "archive_ext_flat_300", false, true) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
-  let _ = match w35_measure_archive(p1, st1, "archive_ext_flat_arc_300", true, true) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
-  opt_must(n1 == n3 && ov1 == ov3 && ova1 == ova3, "archive sql_n/ov_sql must stay O(1)")
+  let (n1, ov1, s1, o1, _) = match w35_measure_archive(p1, st1, "archive_flat_300", false, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (n3, ov3, s3, o3, _) = match w35_measure_archive(p3, st3, "archive_flat_900", false, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (na1, ova1, _, _, _) = match w35_measure_archive(p1, st1, "archive_flat_arc_300", true, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (na3, ova3, _, _, _) = match w35_measure_archive(p3, st3, "archive_flat_arc_900", true, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (_, ove1, _, _, _) = match w35_measure_archive(p1, st1, "archive_ext_flat_300", false, true) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (_, ovea1, _, _, _) = match w35_measure_archive(p1, st1, "archive_ext_flat_arc_300", true, true) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  opt_must(n1 == n3 && na1 == na3 && ov1 == ov3 && ova1 == ova3, "archive sql_n/ov_sql must stay O(1)")
   opt_must(ov1 == 1 && ova1 == 2, "archive resolve_overlaid_kept_ids skipped (expected ov_sql=1/2, got " + ov1.to_string() + "/" + ova1.to_string() + ")")
+  opt_must(ove1 == 3 && ovea1 == 4, "archive ext_write ov_sql expected 3/4, got " + ove1.to_string() + "/" + ovea1.to_string())
   opt_must(n1 <= 15 && n3 <= 15, "archive_flat sql_n ratchet <=15, got " + n1.to_string() + "/" + n3.to_string())
+  opt_must(na1 <= 20 && na3 <= 20, "archive_flat_arc sql_n ratchet <=20, got " + na1.to_string() + "/" + na3.to_string())
+  opt_must(o1 <= 11L && o3 <= 11L, "archive_flat ops ratchet <=11, got " + o1.to_string() + "/" + o3.to_string())
   opt_must(rt_growth_ok(s1, s3, 10L), "archive vm_steps grew >10%: " + rt_growth_str(s1, s3))
   phys_test_gone(dir)
 }
@@ -185,84 +299,123 @@ test "w35_focus_switches_and_multi_ws_history_focus" {
   let wire = OptWire::new()
   let _ = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
   let _ = wire.sub(core, 2, "{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}", keyed=true)
-  let _ = wire.call(core, 10, "chat.archive", "{\"station\":\"ws/s0\",\"session\":\"c-0-2\",\"thread\":1002,\"archived\":true}")
-  wire.drain(core)
-  // Seed 8 open ChatOpenSlots so per-slot focus_window_matches_chat amplification is exercised realistically.
-  for ci in 0..<8 {
-    let th = 1000 + ci
-    let _ = wire.call(core, 20 + ci, "client.focus", "{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s0\",\"thread\":" + th.to_string() + ",\"session\":\"c-0-" + ci.to_string() + "\"}}")
-    wire.drain(core)
+  // Open 8 real chat detail subscriptions so chat_open_sync.slots has 8 live slots.
+  for i in 0..<8 {
+    let _ = wire.sub(core, 100 + i, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":" + (1000 + i).to_string() + "}", keyed=false)
   }
-
-  let sql_sess = [0]
-  let moved_sess = [0]
+  // Insert real moved rows so resolve_moved_chat_target_i64 runs when moved_target row cache is cold.
+  let m0 = core.db.run("INSERT OR REPLACE INTO moved (station, session, there_station, thread, there, at, came) VALUES ('ws/s0', 'c-0-2', 'ws/s1', 1002, 1102, 1000, 1)")
+  let m1 = core.db.run("INSERT OR REPLACE INTO moved (station, session, there_station, thread, there, at, came) VALUES ('ws/s0', 'c-0-3', 'ws/s1', 1003, 1103, 1000, 1)")
+  opt_must(m0 is sql::SqlResult::Ok(1) && m1 is sql::SqlResult::Ok(1), "seed moved targets")
+  wire.drain(core)
+  // Register 8 real open detail slots via chat_open_note_focus (matching the 8 active chat subs).
+  for i in 0..<8 {
+    let pj = opt_parse("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s0\",\"thread\":" + (1000 + i).to_string() + ",\"session\":\"c-0-" + i.to_string() + "\"}}", "seed slot")
+    core.chat_open_note_focus(pj, true, defer_marks_push=true)
+  }
+  let fp0 = opt_parse("{\"window\":1,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s0\",\"session\":\"c-0-2\"}}", "fp0")
+  let fp1 = opt_parse("{\"window\":2,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s0\",\"session\":\"c-0-3\"}}", "fp1")
+  core.history_focus(fp0, defer_marks_push=true)
+  core.history_focus(fp1, defer_marks_push=true)
+  core.chat_open_note_focus(fp0, true, defer_marks_push=true)
+  core.chat_open_note_focus(fp1, true, defer_marks_push=true)
+  let focus_sql = [0]
+  let moved_sql = [0]
   ps.reset_meter()
   let t0 = store::md_now_us()
   let _ = core.db.with_read_trace(fn(q : String) -> Unit {
-    sql_sess[0] += 1
-    if q.contains("FROM moved") { moved_sess[0] += 1 }
+    focus_sql[0] += 1
+    if q.contains("FROM moved") { moved_sql[0] += 1 }
   }, fn() -> Unit {
     for i in 0..<20 {
-      let s = if (i % 2) == 0 { "c-0-3" } else { "c-0-4" }
-      let _ = wire.call(core, 100 + i, "client.focus", "{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s0\",\"session\":\"" + s + "\"}}")
-      wire.drain(core)
+      core.db.row_caches.remove("moved_target")
+      let pj = if (i % 2) == 0 { fp0 } else { fp1 }
+      core.chat_open_note_focus(pj, true, defer_marks_push=true)
     }
   })
-  let sess_us = store::md_now_us() - t0
-  let sess_st = ps.take_vm_steps()
-  w35_say("W35|focus_20_sess_only|sql_n=" + sql_sess[0].to_string() + "|moved_sql=" + moved_sess[0].to_string() + "|steps=" + sess_st.to_string() + "|us=" + sess_us.to_string())
-
+  let focus_us = store::md_now_us() - t0
+  let focus_st = ps.take_vm_steps()
+  let focus_ops = ps.read_ops()
+  // With per-call moved_cache across 8 slots and 2 windows, each switch executes at most 2 moved lookups
+  // (one per unique window target) instead of scanning per slot (<= 40 across 20 switches vs 160 uncached).
+  opt_must(moved_sql[0] <= 80, "moved_cache across 8 slots must stay <=80 moved SQLs in 20 switches (2 win x 2-hop), got " + moved_sql[0].to_string())
+  w35_say("W35|focus_moved_8slots_2win_20sw|sql_n=" + focus_sql[0].to_string() + "|moved_sql=" + moved_sql[0].to_string() + "|steps=" + focus_st.to_string() + "|ops=" + focus_ops.to_string() + "|us=" + focus_us.to_string())
   core.stop()
   ps.close()
 
-  // Multi-workspace focus switch (20 stations, 400 chats)
-  let pm = dir + "/w35_mws.db"
-  let _ = match w35_build_multi_ws(pm, ["ws0", "ws1"], 10, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  // Multi-workspace 20-station real history links + committed me/prefs across ws0/ws1/empty focus switches
+  let pm = dir + "/w35_m.db"
+  let _ = match w35_build_multi_ws(pm, ["01J00000000000000000000000", "01J00000000000000000000001"], 10, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
   let groups : Array[(String, Array[String])] = []
   let ids0 : Array[String] = []
   let ids1 : Array[String] = []
   for i in 0..<10 { ids0.push("s" + i.to_string()); ids1.push("s" + i.to_string()) }
-  groups.push(("ws0", ids0))
-  groups.push(("ws1", ids1))
-  let (psm, corem) = match rt_open_core(pm, "ws0", "ws0/s0", groups) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  groups.push(("01J00000000000000000000000", ids0))
+  groups.push(("01J00000000000000000000001", ids1))
+  let (psm, corem) = match rt_open_core(pm, "01J00000000000000000000000", "01J00000000000000000000000/s0", groups) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
   let _ = store::ensure_chat_indexes_later(corem.db, fn(_ : String) -> Bool { true })
   corem.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let me_raw = "{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"workspaces\":[{\"id\":\"01J00000000000000000000000\",\"name\":\"ws0\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":10,\"members\":1},{\"id\":\"01J00000000000000000000001\",\"name\":\"ws1\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":10,\"members\":1}]}"
+  match base_codec::json_parse(me_raw) {
+    Ok(mj) => match sync::parse_cloud_me_strict(mj) {
+      Ok(me) => { let _ = corem.commit_cloud_me(me, req_seq=corem.membership.next_cloud_seq()) }
+      Err(e) => { phys_test_gone(dir); panic(e) }
+    }
+    Err(e) => { phys_test_gone(dir); panic(e) }
+  }
   for i in 0..<10 {
-    corem.attach_station_transport("ws0/s" + i.to_string(), noop_transport(), workspace="ws0")
-    corem.attach_station_transport("ws1/s" + i.to_string(), noop_transport(), workspace="ws1")
+    corem.attach_station_transport("01J00000000000000000000000/s" + i.to_string(), noop_transport(), workspace="01J00000000000000000000000")
+    corem.attach_station_transport("01J00000000000000000000001/s" + i.to_string(), noop_transport(), workspace="01J00000000000000000000001")
   }
   corem.set_online(true)
   corem.start()
   let wm = OptWire::new()
-  let _ = wm.sub(corem, 1, "{\"topic\":\"chats\",\"scope\":\"ws0\"}", keyed=true)
-  let _ = wm.sub(corem, 2, "{\"topic\":\"chats\",\"scope\":\"ws0\",\"groupBy\":\"arc\"}", keyed=true)
-  let _ = wm.call(corem, 30, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"ws0\",\"chat\":{\"station\":\"ws0/s0\",\"thread\":1002,\"session\":\"c-0-0-2\"}}")
+  let _ = wm.call(corem, 10, "prefs.set", "{\"workspace\":\"01J00000000000000000000000\"}")
+  wm.drain(corem)
+  for i in 0..<10 {
+    corem.history_start("01J00000000000000000000000/s" + i.to_string())
+    corem.history_start("01J00000000000000000000001/s" + i.to_string())
+  }
+  let _ = corem.rt.run_ready()
+  let _ = wm.sub(corem, 1, "{\"topic\":\"chats\",\"scope\":\"01J00000000000000000000000\"}", keyed=true)
+  let _ = wm.sub(corem, 2, "{\"topic\":\"chats\",\"scope\":\"01J00000000000000000000000\",\"groupBy\":\"arc\"}", keyed=true)
+  let _ = wm.call(corem, 30, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"01J00000000000000000000000\",\"chat\":{\"station\":\"01J00000000000000000000000/s0\",\"thread\":1002,\"session\":\"c-0-0-2\"}}")
   wm.drain(corem)
   let ws_sql = [0]
   psm.reset_meter()
   let tm = store::md_now_us()
   let _ = corem.db.with_read_trace(fn(_q : String) -> Unit { ws_sql[0] += 1 }, fn() -> Unit {
     for i in 0..<6 {
-      let (ws, th, cid) = if (i % 2) == 0 { ("ws1", 101002, "c-1-0-2") } else { ("ws0", 1002, "c-0-0-2") }
+      let (ws, th, cid) = if (i % 2) == 0 { ("01J00000000000000000000001", 101002, "c-1-0-2") } else { ("01J00000000000000000000000", 1002, "c-0-0-2") }
       let _ = wm.call(corem, 40 + i, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws + "\",\"chat\":{\"station\":\"" + ws + "/s0\",\"thread\":" + th.to_string() + ",\"session\":\"" + cid + "\"}}")
       wm.drain(corem)
     }
   })
   let ws_us = store::md_now_us() - tm
   let ws_st = psm.take_vm_steps()
-  w35_say("W35|focus_6_ws_switches_20st_400ch|sql_n=" + ws_sql[0].to_string() + "|steps=" + ws_st.to_string() + "|us=" + ws_us.to_string())
+  let ws_ops = psm.read_ops()
+  w35_say("W35|focus_6_ws_switches_20st_400ch|sql_n=" + ws_sql[0].to_string() + "|steps=" + ws_st.to_string() + "|ops=" + ws_ops.to_string() + "|us=" + ws_us.to_string())
 
-  // Multi-window empty workspace focus calling history_focus_moved (exercises prefs/me fallback hoisting)
-  let _ = wm.call(corem, 60, "client.focus", "{\"visible\":false,\"focused\":false,\"workspace\":\"\",\"chat\":null}")
-  wm.drain(corem)
+  // Empty-workspace focus with 20 real history links (exercises prefs/me fallback hoisting)
+  let empty_f = opt_parse("{\"visible\":false,\"focused\":false,\"workspace\":\"\",\"chat\":null}", "empty focus")
+  corem.history_focus(empty_f, defer_marks_push=true)
+  corem.db.row_caches.clear()
   let mv_sql = [0]
+  let mv_prefs_me = [0]
+  psm.reset_meter()
   let tmv = store::md_now_us()
-  let _ = corem.db.with_read_trace(fn(_q : String) -> Unit { mv_sql[0] += 1 }, fn() -> Unit {
+  let _ = corem.db.with_read_trace(fn(q : String) -> Unit {
+    mv_sql[0] += 1
+    if q.contains("account_doc") { mv_prefs_me[0] += 1 }
+  }, fn() -> Unit {
     corem.history_focus_moved()
   })
   let mv_us = store::md_now_us() - tmv
-  opt_must(mv_sql[0] <= 2, "history_focus_moved empty ws must hoist prefs/me read (<=2 SQL), got " + mv_sql[0].to_string())
-  w35_say("W35|history_focus_moved_empty_ws_20st|sql_n=" + mv_sql[0].to_string() + "|us=" + mv_us.to_string())
+  let mv_st = psm.take_vm_steps()
+  let mv_ops = psm.read_ops()
+  opt_must(mv_prefs_me[0] <= 2, "history_focus_moved empty ws 20st must hoist prefs/me read (<=2 account_doc SQL), got " + mv_prefs_me[0].to_string())
+  w35_say("W35|hf_state|fw=" + corem.focus_workspaces().length().to_string() + "|links=" + corem.history.links.length().to_string() + "|marks=" + corem.marks_wanted.length().to_string())
+  w35_say("W35|history_focus_moved_empty_ws_20st|sql_n=" + mv_sql[0].to_string() + "|doc_sql=" + mv_prefs_me[0].to_string() + "|steps=" + mv_st.to_string() + "|ops=" + mv_ops.to_string() + "|us=" + mv_us.to_string())
 
   corem.stop()
   psm.close()

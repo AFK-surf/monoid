@@ -101,24 +101,27 @@ fn ClientCore::fallback_workspace_in_view(self : ClientCore) -> Option[String] {
   }
 }
 
+fn ClientCore::workspace_is_in_view(self : ClientCore, ws : String, active : Array[String], fallback : Option[String]) -> Bool {
+  if active.length() > 0 { active.contains(ws) } else { match fallback { Some(last) => last == ws; None => true } }
+}
+
 pub fn ClientCore::history_focus_moved(self : ClientCore, in_view : Option[Array[String]] = None) -> Unit {
   // (a link of a workspace switched to, waiting behind the one in view after a wake: no longer, `focusChanged`)
   self.focus_changed()
-  self.marks_follow_focus()
   let links = self.history.links.keys()
-  if links.length() == 0 { return }
+  if links.length() == 0 && self.marks_wanted.length() == 0 { return }
   let active = match in_view { Some(ws) => ws; None => self.focus_workspaces() }
   let fallback = if active.length() == 0 { self.fallback_workspace_in_view() } else { None }
+  self.marks_follow_focus(in_view=Some(active), fallback_known=true, fallback=fallback)
   for st in links {
     let link = match self.history.links.get(st) {
       Some(l) => l
       None => continue
     }
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-    let shown = if active.length() > 0 { active.contains(ws) } else { match fallback { Some(last) => last == ws; None => true } }
-    if shown {
+    if self.workspace_is_in_view(ws, active, fallback) {
       if self.station_read_open(st) && self.station_sync(st).is_some() {
-        self.history_idle_on(st)
+        self.history_idle_on(st, known_shown=true)
       }
     } else {
       match link.idle_cut {
@@ -135,13 +138,13 @@ pub fn ClientCore::history_focus_moved(self : ClientCore, in_view : Option[Array
 /// `#idleOn`: the rest of a station's sweep asked while its lane is idle, its first all asked: where it was left, or,
 /// where it was never looked for (`rest_owed`), looked for first at the same idle, its chats among it (`rest_only`). A
 /// newer sweep meanwhile makes this one's nothing.
-fn ClientCore::history_idle_on(self : ClientCore, st : String) -> Unit {
+fn ClientCore::history_idle_on(self : ClientCore, st : String, known_shown : Bool = false) -> Unit {
   let link = match self.history.links.get(st) {
     Some(l) => l
     None => return
   }
   let sweep = link.sweep
-  if link.first_done != sweep || !self.history_in_view(st) || link.probing || link.each_busy {
+  if link.first_done != sweep || (!known_shown && !self.history_in_view(st)) || link.probing || link.each_busy {
     return
   }
   if link.each_sweep == sweep {
@@ -809,10 +812,22 @@ fn ClientCore::history_unread_k(
 
 /// `focusMoved`: the viewer's marks of each station of the workspace in view now, asked in the background while it was
 /// not, asked as shown (`#marksAsk`); those of the others as they were asked.
-fn ClientCore::marks_follow_focus(self : ClientCore) -> Unit {
-  for st in self.marks_wanted.keys() {
+fn ClientCore::marks_follow_focus(
+  self : ClientCore,
+  in_view : Option[Array[String]] = None,
+  fallback_known : Bool = false,
+  fallback : Option[String] = None,
+) -> Unit {
+  let wanted = self.marks_wanted.keys()
+  if wanted.length() == 0 { return }
+  let active = match in_view { Some(ws) => ws; None => self.focus_workspaces() }
+  let fb = if fallback_known { fallback } else if active.length() == 0 { self.fallback_workspace_in_view() } else { None }
+  for st in wanted {
     match self.station_sync(st) {
-      Some(sync) => sync.marks_shown(self.history_in_view(st))
+      Some(sync) => {
+        let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+        sync.marks_shown(self.workspace_is_in_view(ws, active, fb))
+      }
       None => ()
     }
   }
