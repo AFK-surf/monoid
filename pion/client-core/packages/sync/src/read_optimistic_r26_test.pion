@@ -332,8 +332,12 @@ test "optimistic read persist P1-1 regression: malformed sibling JSON aborts and
     _ => -1
   }
   rop_must(good_unread_after_lo == 1, "good row must remain unread=1 after rolled-back local-only read")
-  let meta_after_lo = rop_meta_val(db, rk_meta).unwrap_or("")
-  rop_must(!meta_after_lo.contains("\"localOnly\""), "meta must not gain localOnly after rolled-back local-only read: " + meta_after_lo)
+  let meta_after_lo = match read_asked_entry_parse(rop_meta_val(db, rk_meta).unwrap_or("")) {
+    Some(e) => e
+    None => panic("meta record must remain present after rolled-back local-only read")
+  }
+  rop_must(meta_after_lo.pending == Some(5L), "meta pending must remain Some(5) after rolled-back local-only read")
+  rop_must(meta_after_lo.local_only.is_none(), "meta local_only must remain None after rolled-back local-only read")
   // (2) Startup replay (`restore_persisted_reads_on_start`) with local_only + clicked_versions MUST fail batch sweep, leave hydrated_db=None, and keep `good` unread=1.
   let lo_entry = ReadAskedEntry::{
     ..ReadAskedEntry::empty(),
