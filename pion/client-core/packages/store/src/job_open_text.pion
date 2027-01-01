@@ -197,10 +197,10 @@ pub fn job_row_read(db : sql::Sql, station : String, id : String) -> sql::SqlRes
   }
   let res = row_typed(
     db,
-    "SELECT ord, json, chat, open = 1, session FROM job WHERE station = ? AND id = ?",
+    "SELECT ord, json, chat, open, session FROM job WHERE station = ? AND id = ?",
     [sql::SqlParam::Text(station), sql::SqlParam::Text(id)],
     fn(r : sql::SqlRow) -> JobRowHeld {
-      JobRowHeld::{ ord: r.col_double(0), json: r.col_text(1), chat: r.col_opt_text(2), open: r.col_int(3) == 1, session: r.col_opt_text(4) }
+      JobRowHeld::{ ord: r.col_double(0), json: r.col_text(1), chat: r.col_opt_text(2), open: r.col_double(3) == 1.0, session: r.col_opt_text(4) }
     },
   )
   match (res, gen_before, job_row_cache_gen(db)) {

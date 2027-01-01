@@ -1120,7 +1120,7 @@ pub fn StationEvents::apply_snapshot(
           sql::SqlParam::Text(self.station),
           sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))),
         ], fn(r : sql::SqlRow) -> Bool {
-          held_rows.set(r.col_text(0), store::JobRowHeld::{ ord: r.col_double(1), json: r.col_text(2), chat: r.col_opt_text(3), open: r.col_int(4) == 1, session: r.col_opt_text(5) })
+          held_rows.set(r.col_text(0), store::JobRowHeld::{ ord: r.col_double(1), json: r.col_text(2), chat: r.col_opt_text(3), open: r.col_double(4) == 1.0, session: r.col_opt_text(5) })
           true
         }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
