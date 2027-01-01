@@ -196,6 +196,22 @@ fn plugin_granted_pairs(granted : String) -> Option[Array[(String, Array[String]
 }
 
 ///|
+/// Appends `json_body` `path` / `jsonField` details for `secret.inject` without changing frozen 3-tuple `params`.
+fn plugin_secret_inject_detail(m : proto::Manifest, key : String) -> String {
+  for s in m.capabilities.secrets {
+    if s.key == key {
+      match s.inject {
+        Some(i) if i.path != "" && i.json_field != "" => return " (" + i.path + " · " + i.json_field + ")"
+        Some(i) if i.path != "" => return " (" + i.path + ")"
+        Some(i) if i.json_field != "" => return " (" + i.json_field + ")"
+        _ => return ""
+      }
+    }
+  }
+  ""
+}
+
+///|
 /// What `plugin.inspectAsk` answered (`r`) for the ask `card` shows, worked out here: what it may do of the manifest
 /// the core read, its tier and the grants an approval names. Refused with the words saying so where the manifest does
 /// not parse, or the answer, the manifest and the card do not name one ask, kind, plugin, version, module size and
@@ -252,7 +268,26 @@ pub fn plugin_inspected_of(r : codec::Json, card : PluginCard) -> Result[PluginI
   } else {
     (proto::full_grants(m), proto::tier_name(proto::classify_tier(m)), asked)
   }
-  let grants = plugin_by_rank(collections::arr_map(kept, fn(p) { PluginGrant::{ key: p.key, params: p.params, rank: proto::tier_rank(p.tier), words: plugin_grant_words(p.key, p.params) } }))
+  let grants = plugin_by_rank(
+    collections::arr_map(
+      kept,
+      fn(p) {
+        let words = if p.key == "secret.inject" {
+          let extra = plugin_secret_inject_detail(m, if p.params.length() > 0 { p.params[0] } else { "" })
+          if extra != "" {
+            let label = if p.params.length() > 1 { p.params[1] } else { "" }
+            let hosts = (if p.params.length() > 2 { p.params[2] } else { "" }).replace(",", tr("web-pages.plugins.ask.sep"))
+            fill("web-pages.plugins.ask.perm.secretInject", [("label", label), ("hosts", hosts + extra)])
+          } else {
+            plugin_grant_words(p.key, p.params)
+          }
+        } else {
+          plugin_grant_words(p.key, p.params)
+        }
+        PluginGrant::{ key: p.key, params: p.params, rank: proto::tier_rank(p.tier), words }
+      },
+    ),
+  )
   Ok(PluginInspected::{
     ask: text(v, "ask"),
     kind,

@@ -74,8 +74,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   connect of another is not listed to run, so this station never claims it from one that runs it), and `GET /plugins`
   says why (`apiIssues`, with each point this build does not know); an agent's package none of
   whose surfaces runs here is not asked, before its module is audited. `connect` `v1.0` is GA (no `STILLFAIL_PLUGIN_ALPHA`);
-  `connect` `v1alpha1`/`v1alpha2`, `chat`, `views.*`, `provider.*` require `STILLFAIL_PLUGIN_ALPHA=1` (`station_alpha_enabled`, off by default), else
-  refused as `api_alpha_disabled`. Each op beginning a surface's work tells the plugin `hostApi` and `capabilities`.
+  station-side experiments (`connect` `v1alpha1`/`v1alpha2`, `chat`, `provider.*`) need `STILLFAIL_PLUGIN_ALPHA=1`
+  (`station_alpha_enabled`, off by default), else `api_alpha_disabled` (`views.*`/device STT use client/workspace toggles).
+  Each op beginning a surface's work tells the plugin `hostApi` and `capabilities`.
 - A hook is dispatched as a tool is called (one reckoning, `load_entry`, its own instance, `Run` of class `Hook`),
   within one deadline for the whole dispatch, and is given no secret: no session's lease stands behind an event. It is
   told the least that names what happened, never a message or an error's detail, and a chat's title only under
