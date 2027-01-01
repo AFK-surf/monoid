@@ -57,11 +57,11 @@ fn nr_pool_run(pool : NrPool, f : (Scope, NrChat) -> Unit, hourly~ : Bool = true
   pool.uses = n + 1
   if n > 0 {
     let db = pool.cr.db
-    db.lock_waits_most(-1L, fn() -> Int64 { 0L })
+    let _ = unsafe { db.lock_waits_most(0, None) }
     let _ = db.set_busy_timeout_ms(5000)
     db.set_timing_hook(None)
     if let Some(own) = pool.cr.engine.app.gen().resources.db {
-      own.lock_waits_most(-1L, fn() -> Int64 { 0L })
+      let _ = unsafe { own.lock_waits_most(0, None) }
       let _ = own.set_busy_timeout_ms(5000)
       own.set_timing_hook(None)
     }

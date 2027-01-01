@@ -161,7 +161,7 @@ fn hco_mem_restore(db : sql_db::Db) -> Unit {
   let _ = db.stop_off()
   db.set_query_observer(None)
   db.set_timing_hook(None)
-  db.lock_waits_most(-1L, fn() -> Int64 { 0L })
+  let _ = unsafe { db.lock_waits_most(0, None) }
   let _ = db.set_busy_timeout_ms(5000)
   let _ = db.exec("PRAGMA query_only=0")
   cr_drop_temp_objects(db)

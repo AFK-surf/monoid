@@ -15,7 +15,7 @@ import "station_sys"
 // receives absolute transcript entry counts (`tail.length()` from `live.pion:2202` / `{"type":"length","n":...}`,
 // `GET /timeline`'s `end`, or authoritative on-disk chain length via off-actor `TranscriptLengthsReader`).
 // Each session's first length in this process is written at once; subsequent updates coalesce into a single
-// non-blocking multi-row `json_each` upsert every `LENGTHS_GATHER_MS` (exact 4 SQLite statements via `try_now_db`).
+// non-blocking multi-row `json_each` upsert every `LENGTHS_GATHER_MS` (exact 2 SQLite statements via `try_now_db`).
 // When another connection holds the SQLite write lock (`SQLITE_BUSY`), deferred entries not superseded by newer
 // updates are re-queued and retried on the next gather tick.
 // Whoever has a chat at work open is told its length as it grows, apart from the store (transcript_looks.pion).

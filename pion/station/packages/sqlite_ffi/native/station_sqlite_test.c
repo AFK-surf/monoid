@@ -698,8 +698,9 @@ sqlite3_stmt *sqlite3_next_stmt(sqlite3 *db, sqlite3_stmt *stmt) {
     return stmt == NULL ? db->beside : NULL;
 }
 
+static _Thread_local int ckpt_waits; // whether the last checkpoint waited for a lock another held
 int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLog, int *pnCkpt) {
-    (void)db;
+    ckpt_waits = db->busy != NULL ? db->busy(db->busy_arg, 0) : db->busy_timeout > 0;
     (void)zDb;
     (void)eMode;
     if (pnLog != NULL) *pnLog = 0;
@@ -1126,6 +1127,9 @@ static void test_budgets(void) {
     REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
     REQUIRE(stq_budget_arm(waits, -1, 60000, 0) == 0);
     REQUIRE(wconn->busy(wconn->busy_arg, 0) == 1);
+    // (another wait set meanwhile: the budget goes on bounding it)
+    REQUIRE(stq_set_busy_timeout(waits, 0) == 0 && wconn->busy != NULL && wconn->busy(wconn->busy_arg, 0) == 0);
+    REQUIRE(stq_set_busy_timeout(waits, 250) == 0 && wconn->busy != NULL && wconn->busy(wconn->busy_arg, 0) == 1);
     REQUIRE(stq_budget_disarm(waits) == 0);
     REQUIRE(stq_budget_arm(waits, 100, -1, 0) == 0);
     REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
@@ -1287,13 +1291,84 @@ static void test_stop_word(void) {
     // (the busy timeout the word read kept through a budget of time: a wait not given up still waits)
     stq_word_store(&word, 0);
     REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 1);
-    // No word: the connection as it was, its own busy timeout back.
+    // Another wait set meanwhile, the word said or not: the word goes on looking at the waits, and it is the wait it has.
+    REQUIRE(stq_set_busy_timeout(db, 0) == 0);
+    REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 0);
+    stq_word_store(&word, 1);
+    REQUIRE(stq_set_busy_timeout(db, 400) == 0);
+    REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 0);
+    stq_word_store(&word, 0);
+    REQUIRE(conn->busy(conn->busy_arg, 0) == 1);
+    // (a `PRAGMA busy_timeout` took its place: the word looks at the next wait set again)
+    REQUIRE(sqlite3_busy_timeout(conn, 120) == 0 && conn->busy == NULL);
+    REQUIRE(stq_set_busy_timeout(db, 400) == 0 && conn->busy != NULL);
+    // No word: the connection as it was, the busy timeout it was given last.
     REQUIRE(stq_stop_on(db, NULL) == 0);
-    REQUIRE(conn->progress == NULL && conn->busy == NULL && conn->busy_timeout == 250);
+    REQUIRE(conn->progress == NULL && conn->busy == NULL && conn->busy_timeout == 400);
+    REQUIRE(stq_set_busy_timeout(db, 250) == 0 && conn->busy == NULL && conn->busy_timeout == 250);
     REQUIRE(run_steps(conn, 100000) == -1);
     // Closed: a stale handle takes no word.
     REQUIRE(stq_close(db) == 0);
-    REQUIRE(stq_stop_on(db, &word) == 21);
+    REQUIRE(stq_stop_on(db, &word) == 21 && stq_set_busy_timeout(db, 1) == 21);
+}
+
+// How many times (a few ms each) a lock that stays is waited for from the `n`th on, before it is given up.
+static int naps(sqlite3 *conn, int n) {
+    int from = n;
+    REQUIRE(conn->busy != NULL);
+    while (conn->busy(conn->busy_arg, n) == 1) n++;
+    return n - from;
+}
+
+// The most a connection waits for others' locks in all from when its word is said on, whatever else looks at its waits
+// and whatever one of them is set to since; before that each waits as ever, its statements looked at for nothing.
+static void test_waits_most(void) {
+    static int64_t word = 0, stop = 0;
+    int64_t db = stq_open("most.db", 2 | 64 | 32768, 20);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(db > 0 && stq_waits_most(db, &word, 10) == 0 && conn->progress == NULL);
+    // Not said: none of them counted.
+    for (int i = 0; i < 3; i++) REQUIRE(naps(conn, 0) >= 1);
+    // Said while one is under way: that one too, from then on (10 ms are 5 of 2 ms, the wait of its own a minute).
+    REQUIRE(stq_set_busy_timeout(db, 60000) == 0 && conn->busy(conn->busy_arg, 0) == 1);
+    stq_word_store(&word, 1);
+    int left = naps(conn, 1);
+    REQUIRE(left >= 1 && left <= 5 && naps(conn, 0) == 0);
+    // Nothing is left whatever comes: a wait set again, a budget, a stop word, a checkpoint that sets its own.
+    REQUIRE(stq_set_busy_timeout(db, 60000) == 0 && naps(conn, 0) == 0);
+    REQUIRE(stq_budget_arm(db, -1, 60000, 0) == 0 && naps(conn, 0) == 0);
+    REQUIRE(stq_waits_most(db, &word, 10) == 21); // (a budget is armed)
+    REQUIRE(stq_budget_disarm(db) == 0 && naps(conn, 0) == 0);
+    REQUIRE(stq_stop_on(db, &stop) == 0 && conn->progress != NULL && naps(conn, 0) == 0);
+    REQUIRE(stq_stop_on(db, NULL) == 0 && conn->progress == NULL && naps(conn, 0) == 0);
+    REQUIRE(stq_wal_checkpoint_hard(db, 3, 500, NULL, NULL) == 0 && ckpt_waits == 0 && naps(conn, 0) == 0);
+    REQUIRE(stq_let_go(db) == 0); // (nobody else's to take over)
+    // Set again it is as long again; what a budget waits is of it.
+    REQUIRE(stq_waits_most(db, &word, 10) == 0 && stq_budget_arm(db, -1, 60000, 0) == 0);
+    left = naps(conn, 0);
+    REQUIRE(left >= 1 && left <= 5 && stq_budget_disarm(db) == 0 && naps(conn, 0) == 0);
+    REQUIRE(stq_waits_most(db, &word, -1) == 0 && naps(conn, 0) == 0);
+    // Taken off: the connection's own wait, as it was set last.
+    REQUIRE(stq_waits_most(db, NULL, 10) == 0 && conn->busy == NULL && conn->busy_timeout == 60000);
+    REQUIRE(stq_close(db) == 0 && stq_waits_most(db, &word, 1) == 21);
+}
+
+// A checkpoint that waits a time of its own puts the connection's wait back, and what looks at it goes on looking.
+static void test_checkpoint_hard(void) {
+    static int64_t stop = 0;
+    int64_t db = stq_open("hard.db", 2 | 64 | 32768, 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(db > 0 && stq_wal_checkpoint_hard(db, 3, 500, NULL, NULL) == 0 && ckpt_waits == 1);
+    REQUIRE(conn->busy == NULL && conn->busy_timeout == 0);
+    REQUIRE(stq_stop_on(db, &stop) == 0);
+    REQUIRE(stq_wal_checkpoint_hard(db, 3, 500, NULL, NULL) == 0 && ckpt_waits == 1 && naps(conn, 0) == 0);
+    REQUIRE(stq_set_busy_timeout(db, 250) == 0);
+    REQUIRE(stq_wal_checkpoint_hard(db, 3, 500, NULL, NULL) == 0 && ckpt_waits == 1);
+    REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 1);
+    stq_word_store(&stop, 1);
+    REQUIRE(stq_wal_checkpoint_hard(db, 3, 500, NULL, NULL) == 0 && ckpt_waits == 0 && naps(conn, 0) == 0);
+    REQUIRE(stq_stop_on(db, NULL) == 0 && conn->busy == NULL && conn->busy_timeout == 250);
+    REQUIRE(stq_close(db) == 0 && stq_wal_checkpoint_hard(db, 3, 500, NULL, NULL) == 21);
 }
 
 // The allocator's bytes and its most, the whole process's, and one connection's clean pages let go on its thread: a
@@ -2080,6 +2155,8 @@ int main(void) {
     test_refresh_cache_mem();
     test_budgets();
     test_stop_word();
+    test_waits_most();
+    test_checkpoint_hard();
     test_unlocked_lookups();
     test_owner_thread();
     // 1. Open failure returns negative rc; errstr works.

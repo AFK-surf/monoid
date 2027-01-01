@@ -49,10 +49,10 @@ fn co_pool_asked(pool : CoPool, w : World, at : String, runtime : String, begins
     let _ = db.exec("PRAGMA query_only=0")
     db.set_query_observer(None)
     db.set_timing_hook(None)
-    db.lock_waits_most(-1L, fn() -> Int64 { 0L })
+    let _ = unsafe { db.lock_waits_most(0, None) }
     let _ = db.set_busy_timeout_ms(5000)
     if let Some(own) = pool.engine.app.gen().resources.db {
-      own.lock_waits_most(-1L, fn() -> Int64 { 0L })
+      let _ = unsafe { own.lock_waits_most(0, None) }
       let _ = own.set_busy_timeout_ms(5000)
       own.set_timing_hook(None)
     }
