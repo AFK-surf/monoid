@@ -95,7 +95,8 @@ test "小屏: a chat's agents of one model are listed by their whole names, and 
     sheet_rested(t, "sf-present")
     for name in names { whole(name) }
     t.click(.Button, label=names[1])
-    sheet_rested(t, "sf-present")
+    // (the press waits for what the card says it did, never answered here: as long as it may)
+    t.run_for(sf::open_hold_ms + ui::move_most_ms)
     whole(names[1])
     if !t.lines_of(names[0]).is_empty() { panic(at + "the card of " + names[1] + " says " + names[0]) }
     t.dispose()
