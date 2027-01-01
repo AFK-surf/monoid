@@ -1286,16 +1286,34 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
   fsdiff_ck(ws_ov.with_lock(fn(o) { match o { Some((h, p)) => h == "127.0.0.1" && p == 41234; None => false } }), "ws_override captured 127.0.0.1:41234")
   let _ = builtin_fs_rewrite_loopback_ws_resp("{\"code\":0,\"data\":{\"URL\":\"wss://open.feishu.cn/ws?service_id=7\"}}", ws_ov)
   fsdiff_ck(ws_ov.with_lock(fn(o) { o.is_none() }), "trusted wss clears ws_override")
-  // P1-2: cold-cache unseen normal group matches post-token routing (both -> om_first).
+  // P1-4: cold-cache unseen group with thread_id returns None (pending token, never guesses flat/topic).
   let d_route = fsdiff_tmpdir("cold-route")
-  let chat_topics : Map[String, Bool] = Map::new()
-  let known_topic_cold = host_connects::feishu_threads_topic_root(d_route, "fs-r", "omt_reply").is_some() ||
-  host_connects::feishu_threads_topic_root(d_route, "fs-r", "om_first").is_some()
-  fsdiff_ck(!known_topic_cold, "cold unseen normal group defaults to flat chat")
-  let t1 = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_norm", "om_first", "omt_reply", "om_first", false, known_topic_cold, false, false, true, false)
-  chat_topics.set("oc_norm", false)
-  let t2 = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_norm", "om_second", "omt_reply", "om_first", false, false, false, false, true, false)
-  fsdiff_ck(t1 == "om_first" && t2 == "om_first", "cold and warm normal group route to same thread om_first: " + t1 + " / " + t2)
+  fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_unknown", "omt_reply", "om_first", false, "", false).is_none(), "P1-4 cold unseen group stays pending")
+  // Once topic root is persisted (or cache warmed), both messages resolve to omt_reply.
+  let _ = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_topic", "om_first", "omt_reply", "om_first", false, true, false, false, true, false)
+  fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_topic", "omt_reply", "om_first", false, "", false) == Some(true), "P1-4 persisted topic root resolves cold cache to topic=true")
+  let t2 = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_topic", "om_second", "omt_reply", "om_first", false, true, false, false, true, false)
+  fsdiff_ck(t2 == "omt_reply", "P1-4 second message routes to omt_reply: " + t2)
+  // P1-5: bare HTTP 401 from resource API counts as expired error for catch-up refresh.
+  fsdiff_ck(host_connects::feishu_is_expired_error("Feishu messages failed (code 401): HTTP 401"), "P1-5 bare HTTP 401 recognized as expired")
+  // P2-2: shared STILLFAIL_FEISHU_API loopback validator.
+  fsdiff_ck(host_connects::feishu_api_override_url("http://127.0.0.1:8080/") == Some("http://127.0.0.1:8080"), "P2-2 loopback ipv4 accepted and trimmed")
+  fsdiff_ck(host_connects::feishu_api_override_url("http://localhost:9000/") == Some("http://localhost:9000"), "P2-2 localhost accepted")
+  fsdiff_ck(host_connects::feishu_api_override_url("http://[::1]:9000/") == Some("http://[::1]:9000"), "P2-2 loopback ipv6 accepted")
+  fsdiff_ck(host_connects::feishu_api_override_url("https://evil.example.com/").is_none(), "P2-2 non-loopback rejected")
+  fsdiff_ck(host_connects::feishu_api_override_url("not-a-url").is_none(), "P2-2 invalid url rejected")
+  // P1-1 catch-up: empty seen skips bot/v3/info HTTP call completely; bot_oid observation works.
+  let seen_empty = host_connects::FeishuSeenTracker::new(d_route, "fs-empty")
+  let reads_empty : Mutex[Map[String, host_connects::FeishuCatchUpAt]] = Mutex::new(Map::new())
+  let cu_stop = host_runtime::CancelToken::new()
+  let cu_ch : Channel[host_connects::ConnectInboundEvent] = Channel::new(2)
+  let cu_ppl = host_connects::PeopleNames::new()
+  let cu_res = host_connects::feishu_catch_up_once(w, d_route, "http://127.0.0.1:1", "tok_dummy", fsdiff_cfg("w1", "fs-empty", "sec"), "", cu_ppl, cu_ch, seen_empty, reads_empty, cu_stop)
+  fsdiff_ck(cu_res.is_ok(), "P1-1 empty catch-up skips bot/v3/info and returns Ok")
+  cu_ch.close()
+  let oid_box : Mutex[String] = Mutex::new("")
+  builtin_fs_observe_bot_info(Some(oid_box), 200, "{\"code\":0,\"bot\":{\"open_id\":\"ou_obs_1\"}}")
+  fsdiff_ck(oid_box.with_lock(fn(s) { s }) == "ou_obs_1", "P1-1 observed bot_open_id cached")
   // Config-read / missing-world failure returns Err directly (no fallback stage-and-send).
   let data = fsdiff_tmpdir("cfg-err")
   let fp = data + "/f.bin"

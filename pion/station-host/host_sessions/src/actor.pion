@@ -855,15 +855,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // It runs on a thread of its own, the actor serving meanwhile (`/overview` never refused for it); the connects start
       // as it says it is done (`ConnectsFenced`), at once where this station has no connect to start.
       let plugin_connects_started = plugin_connects_will_start(plane.is_some(), plugins.is_some())
+      // Latch before spawning `plugin_connects` so `serve_plugin_connects` never races startup toggle resolution.
+      let feishu_plugin_on = host_connects::latch_feishu_plugin_startup(w, plugin_connects_started)
       let start_connects = fn(s : Scope) -> Unit {
-        let fs_active = host_connects::latch_feishu_plugin_startup(w, plugin_connects_started)
         let plugin_kinds = if plugin_connects_started {
           active_plugin_handled_kinds(
             true,
             host_connects::telegram_plugin_active(w),
             host_connects::weixin_plugin_active_with_log(w),
             host_connects::slack_plugin_active(),
-            fs_active,
+            feishu_plugin_on,
           )
         } else {
           [].to_imm()

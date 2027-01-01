@@ -355,6 +355,18 @@ pub fn feishu_catch_up_once(
     for ph in pre_holds { seen.caught_up(ph, ph.since_ms, false) }
     return Ok(())
   }
+  let mut need_catch_up = false
+  for ph in pre_holds { if ph.since_ms > 0L { need_catch_up = true; break } }
+  if !need_catch_up {
+    for cp in seen.conversations() {
+      let (_, since) = cp
+      if since > 0L { need_catch_up = true; break }
+    }
+  }
+  if !need_catch_up {
+    for ph in pre_holds { seen.caught_up(ph, ph.since_ms, true) }
+    return Ok(())
+  }
   let oid = if bot_open_id != "" { bot_open_id } else { feishu_fetch_bot_open_id(w, stop, base, tenant_token) }
   if host_runtime::cancelled(stop) {
     for ph in pre_holds { seen.caught_up(ph, ph.since_ms, false) }

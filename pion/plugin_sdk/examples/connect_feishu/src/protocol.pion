@@ -278,25 +278,46 @@ struct FreshScan {
   mut len : Int
   mut started : Bool
   mut pending_ws : Bool
+  mut pending_ws_single_sp : Bool
   mut in_tok : Bool
   mut in_at : Bool
   mut bad : Bool
 }
 
 fn FreshScan::new() -> FreshScan {
-  FreshScan::{ buf: StringBuilder::new(), len: 0, started: false, pending_ws: false, in_tok: false, in_at: false, bad: false }
+  FreshScan::{ buf: StringBuilder::new(), len: 0, started: false, pending_ws: false, pending_ws_single_sp: false, in_tok: false, in_at: false, bad: false }
+}
+
+fn FreshScan::feed_ws_byte(self : FreshScan, b : Int) -> Unit {
+  if self.started {
+    if !self.pending_ws {
+      self.pending_ws = true
+      self.pending_ws_single_sp = b == 32
+    } else {
+      self.pending_ws_single_sp = false
+    }
+  }
+  self.in_tok = false
+  self.in_at = false
+}
+
+fn FreshScan::feed_ws_run(self : FreshScan) -> Unit {
+  if self.started {
+    self.pending_ws = true
+    self.pending_ws_single_sp = false
+  }
+  self.in_tok = false
+  self.in_at = false
 }
 
 fn FreshScan::feed_ws(self : FreshScan) -> Unit {
-  if self.started { self.pending_ws = true }
-  self.in_tok = false
-  self.in_at = false
+  self.feed_ws_run()
 }
 
 fn FreshScan::feed_byte(self : FreshScan, b : Int) -> Unit {
   if self.bad { return }
   if is_ws_byte(b) {
-    self.feed_ws()
+    self.feed_ws_byte(b)
     return
   }
   if !self.in_tok {
@@ -305,13 +326,16 @@ fn FreshScan::feed_byte(self : FreshScan, b : Int) -> Unit {
   }
   if self.in_at { return }
   if self.pending_ws && self.started {
-    if self.len >= 16 {
+    // Only `"new session"` contains internal whitespace (a single ASCII space).
+    // Reject tabs, CR, LF, or multi-space gaps to match native `strip_at_tokens`.
+    if !self.pending_ws_single_sp || self.len >= 16 {
       self.bad = true
       return
     }
     self.buf.write_byte(32 as Byte)
     self.len = self.len + 1
     self.pending_ws = false
+    self.pending_ws_single_sp = false
   }
   if self.len >= 16 {
     self.bad = true
@@ -334,35 +358,65 @@ fn FreshScan::is_fresh(self : FreshScan) -> Bool {
   if self.bad || !self.started { false } else { is_fresh_cmd(self.buf.to_string()) }
 }
 
-/// Scans full untruncated `text` skipping exact mention placeholder keys without allocating.
+/// Linear-time scanner over full untruncated `text`, skipping exact mention keys without per-byte JSON lookups.
 fn scan_text_ignoring_mentions(raw : String, mentions : Array[proto::Json], cmd : CmdScan, fresh : FreshScan) -> Unit {
+  let keys : Array[String] = []
+  let firsts : Array[Int] = []
+  let mut any_ws_key = false
+  for mn in mentions {
+    let key = proto::jstr_or(mn, "key", "")
+    if key.length() > 0 {
+      let fb = key.code_unit_at(0) & 0xFF
+      if is_ws_byte(fb) { any_ws_key = true }
+      keys.push(key)
+      firsts.push(fb)
+    }
+  }
+  let kcount = keys.length()
   let n = raw.length()
   let mut i = 0
   while i < n && (!cmd.bad || !fresh.bad) {
+    let b = raw.code_unit_at(i) & 0xFF
+    if is_ws_byte(b) && !any_ws_key {
+      let start = i
+      i = i + 1
+      while i < n && is_ws_byte(raw.code_unit_at(i) & 0xFF) {
+        i = i + 1
+      }
+      cmd.feed_ws()
+      if i - start == 1 {
+        fresh.feed_ws_byte(b)
+      } else {
+        fresh.feed_ws_run()
+      }
+      continue
+    }
     let mut skipped = 0
-    for mn in mentions {
-      let key = proto::jstr_or(mn, "key", "")
-      let klen = key.length()
-      if klen > 0 && i + klen <= n {
-        let mut eq = true
-        for j in 0..<klen {
-          if (raw.code_unit_at(i + j) & 0xFF) != (key.code_unit_at(j) & 0xFF) {
-            eq = false
+    if kcount > 0 {
+      for ki in 0..<kcount {
+        if firsts[ki] != b { continue }
+        let key = keys[ki]
+        let klen = key.length()
+        if i + klen <= n {
+          let mut eq = true
+          for j in 1..<klen {
+            if (raw.code_unit_at(i + j) & 0xFF) != (key.code_unit_at(j) & 0xFF) {
+              eq = false
+              break
+            }
+          }
+          if eq {
+            skipped = klen
             break
           }
-        }
-        if eq {
-          skipped = klen
-          break
         }
       }
     }
     if skipped > 0 {
       cmd.feed_ws()
-      fresh.feed_ws()
+      fresh.feed_ws_run()
       i = i + skipped
     } else {
-      let b = raw.code_unit_at(i) & 0xFF
       cmd.feed_byte(b)
       fresh.feed_byte(b)
       i = i + 1
@@ -523,10 +577,11 @@ pub fn fs_parse_im_event(
         if tag == "text" {
           let mut t = proto::jstr_or(el, "text", "")
           cmd_scan.feed_str(t)
-          fresh_scan.feed_str(t)
           if has_style(styles, "bold") { t = "**" + t + "**" }
           if has_style(styles, "italic") { t = "*" + t + "*" }
           if has_style(styles, "lineThrough") { t = "~~" + t + "~~" }
+          // Match native `station_connects/src/feishu.pion`: fresh checks styled text so `**新会话**` is not a command.
+          fresh_scan.feed_str(t)
           push_sb(t)
         } else if tag == "a" {
           let href = proto::jstr_or(el, "href", "")

@@ -3,6 +3,8 @@ import "connects_proto"
 import "host_runtime"
 import "http"
 import "station_connects"
+import "station_sys"
+import "url"
 
 extern "C" fn hc_http_request_hdr_proxy(
   method : Ptr,
@@ -865,12 +867,44 @@ pub fn slack_base_url(w : World) -> String {
   trim_trailing_slash(env_get(w, "STILLFAIL_SLACK_API").unwrap_or("https://slack.com/api"))
 }
 
-// Feishu's open API of `domain` (`feishu`, `lark`), or the stand-in $STILLFAIL_FEISHU_API names (web.ts `openBase`).
+/// Validates and normalizes `STILLFAIL_FEISHU_API` to a loopback HTTP(S) origin with no trailing slash.
+/// Returns `None` when unset, empty, malformed, or pointing at a non-loopback host.
+pub fn feishu_api_override_url(raw : String) -> Option[String] {
+  let s = trim_trailing_slash(raw.trim())
+  if s == "" { return None }
+  match url::Url::parse(s) {
+    Ok(u) => {
+      let scheme = u.scheme()
+      if scheme != "http" && scheme != "https" { return None }
+      if u.username().length() > 0 || u.password_str().length() > 0 { return None }
+      let h = http::ascii_lower(u.hostname())
+      if h == "127.0.0.1" || h == "::1" || h == "[::1]" || h == "localhost" {
+        Some(s)
+      } else {
+        None
+      }
+    }
+    Err(_) => None
+  }
+}
+
+pub fn feishu_api_override_env() -> Option[String] {
+  match station_sys::env_get("STILLFAIL_FEISHU_API") {
+    Some(s) => feishu_api_override_url(s)
+    None => None
+  }
+}
+
+// Feishu's open API of `domain` (`feishu`, `lark`), or the loopback stand-in $STILLFAIL_FEISHU_API names (web.ts `openBase`).
 pub fn feishu_base_url(w : World, domain : String) -> String {
   match env_get(w, "STILLFAIL_FEISHU_API") {
-    Some(s) if s.trim() != "" => trim_trailing_slash(s)
-    _ => if http::ascii_lower(domain) == "lark" { "https://open.larksuite.com" } else { "https://open.feishu.cn" }
+    Some(s) => match feishu_api_override_url(s) {
+      Some(ov) => return ov
+      None => ()
+    }
+    None => ()
   }
+  if http::ascii_lower(domain) == "lark" { "https://open.larksuite.com" } else { "https://open.feishu.cn" }
 }
 
 fn is_valid_slack_method(m : String) -> Bool {
@@ -1095,7 +1129,7 @@ pub fn feishu_token_is_fatal(err : FeishuTokenErr) -> Bool {
 }
 
 pub fn feishu_is_expired_error(err : String) -> Bool {
-  err.contains("code 99991663") || err.contains("code 99991661") || err.contains("code 99991668")
+  err.contains("code 99991663") || err.contains("code 99991661") || err.contains("code 99991668") || err.contains("code 401)") || err.contains("HTTP 401")
 }
 
 fn parse_feishu_json_code(j : base_codec::Json) -> Int64 {

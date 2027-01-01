@@ -57,17 +57,7 @@ pub fn builtin_fs_is_trusted_host(host : String) -> Bool {
 }
 
 pub fn builtin_fs_api_override() -> Option[String] {
-  match station_sys::env_get("STILLFAIL_FEISHU_API") {
-    Some(v) if v.trim() != "" => {
-      let mut s = v.trim()
-      while s.ends_with("/") { s = s.slice(0, s.length() - 1) }
-      match proto::parse_url(s) {
-        Ok(u) if u.host == "127.0.0.1" || u.host == "::1" || u.host == "localhost" => Some(s)
-        _ => None
-      }
-    }
-    _ => None
-  }
+  host_connects::feishu_api_override_env()
 }
 
 fn builtin_fs_rewrite_url(url : String, target_origin : String) -> String {
@@ -165,8 +155,38 @@ pub fn builtin_fs_rewrite_loopback_ws_resp(body : String, ws_override : Mutex[Op
   body
 }
 
+fn builtin_fs_observe_bot_info(bot_oid : Option[Mutex[String]], status : Int, body : String) -> Unit {
+  if status < 200 || status >= 300 { return }
+  let b = match bot_oid { Some(x) => x; None => return }
+  match base_codec::json_parse(body) {
+    Ok(j) => {
+      let code = match base_codec::json_get(j, "code") {
+        Some(Num(n, _)) => n.to_int64()
+        _ => 0L
+      }
+      if code != 0L { return }
+      let bot = match base_codec::json_get(j, "bot") {
+        Some(v) => v
+        None => match base_codec::json_get(j, "data") {
+          Some(d) => base_codec::json_get(d, "bot").unwrap_or(base_codec::json_null())
+          None => base_codec::json_null()
+        }
+      }
+      let oid = match base_codec::json_get(bot, "open_id") {
+        Some(Str(s)) => s.trim()
+        _ => ""
+      }
+      if oid != "" {
+        b.with_lock(fn(_) { b.set(oid) })
+      }
+    }
+    Err(_) => ()
+  }
+}
+
 /// Runs one async HTTP job for built-in Feishu, observing `/tenant_access_token/internal`
 /// responses to seed `cache` (real `expire` and fatal auth stop) with zero extra HTTP calls,
+/// and `/open-apis/bot/v3/info` responses to reuse `bot_open_id` during catch-up,
 /// and—strictly when `override_origin` is a validated loopback URL—rewriting loopback
 /// `ws://127.0.0.1|localhost|::1:<port>` endpoint URLs for fake Feishu servers without touching `plugin_proto`.
 pub fn builtin_fs_run_async_http_job(
@@ -176,6 +196,7 @@ pub fn builtin_fs_run_async_http_job(
   override_origin : Option[String],
   cache : BuiltinFsTokenCache,
   ws_override : Mutex[Option[(String, Int)]],
+  bot_oid~ : Option[Mutex[String]] = None,
 ) -> Unit {
   let wake = host_runtime::subscribe(job.stop)
   if wake < 0 {
@@ -221,6 +242,8 @@ pub fn builtin_fs_run_async_http_job(
       proto::AsyncResult::HttpResponse(id, status, headers, body) => {
         if path == "/open-apis/auth/v3/tenant_access_token/internal" {
           builtin_fs_tok_from_auth_body(cache, status, body, clock_monotonic_us() / 1000L)
+        } else if path == "/open-apis/bot/v3/info" {
+          builtin_fs_observe_bot_info(bot_oid, status, body)
         }
         if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
           proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))

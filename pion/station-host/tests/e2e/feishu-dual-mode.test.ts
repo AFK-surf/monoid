@@ -509,6 +509,36 @@ async function runLongAndFreshCase(mode: PluginMode) {
     assert.ok((await waitForTrue("post @Bot\\n新会话 delivered", () => feishu.ack(fPostFresh) !== undefined && entries().some((e) => e.ts === "om_fresh_post"), s.err, 15_000)) !== null, `${mode}: post @Bot\\n新会话 delivered`);
     const tPostFresh = entries().find((e) => e.ts === "om_fresh_post")!.tid;
     assert.notEqual(tPostFresh, tNew, `${mode}: post @Bot\\n新会话 must start a new thread`);
+
+    // 4. R3 P1-2: 140 KB group text with 1 mention + `\n新会话` + 139,960 spaces + `只是例句`
+    // must NOT exhaust fuel, reconnect WS, or start a fresh thread.
+    const longMentionText = "@_user_1\n新会话" + " ".repeat(139_960) + "只是例句";
+    const fMention140 = feishu.event(
+      "im.message.receive_v1",
+      {
+        sender: { sender_id: { open_id: "ou_ada" }, sender_type: "user", tenant_key: "tk1" },
+        message: {
+          message_id: "om_140mention",
+          chat_id: "oc_fresh",
+          chat_type: "group",
+          message_type: "text",
+          create_time: "1700000006000",
+          content: JSON.stringify({ text: longMentionText }),
+          mentions: [{ key: "@_user_1", id: { open_id: "ou_bot" }, name: "Bot", tenant_key: "tk1" }],
+        },
+      },
+      "ev-140mention",
+    );
+    assert.ok((await waitForTrue("140KB mention text acked", () => feishu.ack(fMention140) !== undefined, s.err, 25_000)) !== null, `${mode}: 140KB mention text acked`);
+    assert.ok((await waitForTrue("140KB mention text stored", () => entries().some((e) => e.ts === "om_140mention"), s.err, 10_000)) !== null, `${mode}: 140KB mention text stored`);
+    assert.equal(feishu.sockets.length, socketsBefore, `${mode}: WS stayed open across 140KB mention text`);
+    const tMention140 = entries().find((e) => e.ts === "om_140mention")!.tid;
+    assert.equal(tMention140, tPostFresh, `${mode}: 140KB mention text must NOT start a fresh thread`);
+    if (on) {
+      const eMention140 = entries().find((e) => e.ts === "om_140mention")!;
+      assert.ok(Buffer.byteLength(eMention140.text, "utf8") <= 65472, `${mode}: 140KB mention text bounded <= 65472 B`);
+      assert.match(eMention140.text, /\[truncated:/, `${mode}: 140KB mention text carries truncation notice`);
+    }
     assert.doesNotMatch(s.said(), /memory grew past the manifest|panic|quarantin/i, `${mode}: no trap/panic/quarantine`);
   } finally {
     await s.stop().catch(() => s.kill());

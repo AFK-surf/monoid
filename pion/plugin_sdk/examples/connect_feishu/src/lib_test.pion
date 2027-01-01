@@ -343,3 +343,137 @@ test "connect_feishu: whitespace @Bot fresh cmds, 140KB short-word strip, trunca
   let fresh_long_text_ev = match fs_parse_im_event(fresh_long_text_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("fresh long text missing") }
   ck(proto::jbool(proto::jget(fresh_long_text_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "P1-1 truncated text must not trigger fresh")
 }
+
+test "connect_feishu: R3 P1-1/P1-2/P1-3/P1-6 (bot_info hold, 140KB mention, bold fresh, tok_refresh req_id)" {
+  // P1-2: 139,990B text with 1 mention + \n新会话 + 139,960 spaces + 只是例句 finishes fast and fresh=false.
+  let sp140 = StringBuilder::new()
+  sp140.write_string("@_user_1\n\u{65B0}\u{4F1A}\u{8BDD}")
+  for _ in 0..<139960 { sp140.write_byte(32 as Byte) }
+  sp140.write_string("只是例句")
+  let p12_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_p12\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_p12\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+    "\"content\":" + proto::json_text(proto::js(proto::json_text(proto::obj([("text", proto::js(sp140.to_string()))])))) + "," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let p12_ev = match fs_parse_im_event(p12_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("p12 missing") }
+  ck(proto::jbool(proto::jget(p12_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "P1-2 140KB mention fresh=false")
+  ck(proto::jstr_or(p12_ev, "text", "").contains("[truncated:"), "P1-2 140KB mention truncated notice")
+
+  // P1-3: bold **新会话** in post must NOT trigger fresh; `new\t\r session` must NOT trigger fresh.
+  let bold_fresh_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_bold_f\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_bold_f\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"post\"," +
+    "\"content\":\"{\\\"title\\\":\\\"\\\",\\\"content\\\":[[{\\\"tag\\\":\\\"at\\\",\\\"user_id\\\":\\\"@_user_1\\\",\\\"user_name\\\":\\\"Bot\\\"}],[{\\\"tag\\\":\\\"text\\\",\\\"text\\\":\\\"\\u65b0\\u4f1a\\u8bdd\\\",\\\"style\\\":[\\\"bold\\\"]}]]}\"," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let bold_ev = match fs_parse_im_event(bold_fresh_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("bold fresh missing") }
+  ck(proto::jbool(proto::jget(bold_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "P1-3 bold 新会话 fresh=false")
+  ck(proto::jstr_or(bold_ev, "text", "").contains("**\u{65B0}\u{4F1A}\u{8BDD}**"), "P1-3 bold markers preserved")
+
+  let tab_new_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_tab_n\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_tab_n\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"text\"," +
+    "\"content\":\"{\\\"text\\\":\\\"new\\\\t\\\\r session\\\"}\"}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let tab_ev = match fs_parse_im_event(tab_new_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("tab new missing") }
+  ck(proto::jbool(proto::jget(tab_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "P1-3 new\\t\\r session fresh=false")
+
+  let ok_new_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_ok_n\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_ok_n\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+    "\"content\":\"{\\\"text\\\":\\\"@_user_1  new session  \\\"}\"," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let ok_new_ev = match fs_parse_im_event(ok_new_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("ok new missing") }
+  ck(proto::jbool(proto::jget(ok_new_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "P1-3 @Bot  new session fresh=true")
+
+  // P1-6: timer() emits ping=1L, ask_tenant_token=2L; tok_refresh reads real request id 2L.
+  let ctx = sdk::Ctx::{
+    now_ms: 10000L,
+    config: proto::obj([("appId", proto::js("cli_t"))]),
+    request: proto::obj([]),
+  }
+  ST.auth_stopped = false
+  ST.stopped = false
+  ST.ws_conn = 9L
+  ST.connected = true
+  ST.last_rx_ms = 10000L
+  ST.tenant_token = "old_tok"
+  ST.token_expire_ms = 100000L // within 300s slack -> triggers refresh
+  ST.tok_req_id = 0L
+  ST.tok_retry_after_ms = 0L
+  ST.base_url = "https://open.feishu.cn"
+  let t_res = timer(ctx, 1L)
+  ck(ST.tok_req_id == 2L, "P1-6 tok_req_id captured as 2L: " + ST.tok_req_id.to_string())
+  ck(match t_res { proto::InvokeResult::Pending(_, "tok_refresh") => true; _ => false }, "P1-6 timer continues to tok_refresh")
+  let ok_refresh = [
+    proto::AsyncResult::Ack(1L),
+    proto::AsyncResult::HttpResponse(2L, 200, [], "{\"code\":0,\"tenant_access_token\":\"tok_7200\",\"expire\":7200}"),
+  ]
+  let _ = resume(ctx, "tok_refresh", ok_refresh)
+  ck(ST.tenant_token == "tok_7200" && ST.token_expire_ms == 7210000L, "P1-6 tok_refresh parsed id 2L and updated expire")
+  let t_res2 = timer(sdk::Ctx::{ ..ctx, now_ms: 25000L }, 2L)
+  ck(ST.tok_req_id == 0L && (match t_res2 { proto::InvokeResult::Pending(_, "") => true; _ => false }), "P1-6 7200s token does not refresh early")
+
+  // Fatal auth error on id 2L stops auth and closes WS.
+  ST.token_expire_ms = 100000L
+  ST.tok_req_id = 0L
+  let _ = timer(ctx, 3L)
+  let fatal_refresh = [
+    proto::AsyncResult::Ack(1L),
+    proto::AsyncResult::HttpResponse(2L, 200, [], "{\"code\":10014,\"msg\":\"app secret invalid\"}"),
+  ]
+  let f_res = resume(ctx, "tok_refresh", fatal_refresh)
+  ck(ST.auth_stopped && ST.ws_conn == 0L, "P1-6 fatal 10014 stops auth and closes WS")
+  ck(match f_res { proto::InvokeResult::Pending(_, "stopped_auth") => true; _ => false }, "P1-6 fatal emits stopped_auth")
+
+  // P1-1: group message with empty ST.bot_open_id holds event, queries bot_info, then parses & emits after resolving.
+  ST.auth_stopped = false
+  ST.stopped = false
+  ST.ws_conn = 11L
+  ST.connected = true
+  ST.tenant_token = "tok_live"
+  ST.bot_open_id = ""
+  ST.bot_info_inflight = false
+  ST.bot_info_req_id = 0L
+  ST.bot_info_retry_ms = 0L
+  ST.held_ims = []
+  ST.pending_ack = None
+  ST.dedup = []
+  let grp_json = "{\"header\":{\"event_id\":\"ev_hold1\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+  "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+  "\"message\":{\"message_id\":\"om_hold1\",\"chat_id\":\"oc_rec\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+  "\"content\":\"{\\\"text\\\":\\\"@_user_1 recover\\\"}\"," +
+  "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot_rec\"},\"name\":\"Bot\"}]}}}"
+  let grp_frame = fs_encode(FsFrame::{
+    seq_id: 30L, log_id: 30L, service: 7, method: FS_DATA,
+    headers: [("type", "event"), ("message_id", "ev_hold1")],
+    payload_encoding: "json", payload_type: "event", payload: grp_json, log_id_new: "",
+  })
+  let hold_res = ws_frame(ctx, 11L, proto::b64_encode(grp_frame), true)
+  ck(ST.bot_info_inflight && ST.held_ims.length() == 1 && !fs_dedup_has(ST.dedup, "ev_hold1"), "P1-1 group msg held un-deduped")
+  ck(match hold_res { proto::InvokeResult::Pending(_, "bot_info_ev") => true; _ => false }, "P1-1 requests bot_info_ev")
+  let bi_id = ST.bot_info_req_id
+  let bi_res = resume(ctx, "bot_info_ev", [
+    proto::AsyncResult::HttpResponse(bi_id, 200, [], "{\"code\":0,\"bot\":{\"open_id\":\"ou_bot_rec\"}}"),
+  ])
+  ck(ST.bot_open_id == "ou_bot_rec" && ST.held_ims.length() == 0 && ST.pending_ack.is_some(), "P1-1 resolved bot_open_id and drained held msg")
+  ck(match bi_res { proto::InvokeResult::Pending(_, "ack_ev") => true; _ => false }, "P1-1 emits held msg waiting ack_ev")
+  let _ = resume(ctx, "ack_ev", [proto::AsyncResult::Ack(1L)])
+  ck(fs_dedup_has(ST.dedup, "ev_hold1"), "P1-1 marks dedup only after ack_ev")
+
+  // Failed bot_info_ev throttles retries and drops held msg un-acked & un-deduped.
+  ST.bot_open_id = ""
+  ST.bot_info_retry_ms = 0L
+  let _ = ws_frame(ctx, 11L, proto::b64_encode(fs_replace_all(grp_frame, "ev_hold1", "ev_hold2")), true)
+  let bi_id2 = ST.bot_info_req_id
+  let _ = resume(ctx, "bot_info_ev", [
+    proto::AsyncResult::HttpResponse(bi_id2, 200, [], "{\"code\":99991,\"msg\":\"temporary\"}"),
+  ])
+  ck(ST.bot_open_id == "" && ST.held_ims.length() == 0 && ST.bot_info_retry_ms > ctx.now_ms && !fs_dedup_has(ST.dedup, "ev_hold2"), "P1-1 failed bot_info throttles and leaves un-deduped")
+}
