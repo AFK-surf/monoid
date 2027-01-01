@@ -365,6 +365,7 @@ pub fn connect_hub_hijack_reason(
   hub_active_fps~ : Array[String] = [],
   hub_active_ids~ : Array[String] = [],
   allow_readd_removed~ : Bool = true,
+  allow_readd_bump~ : Bool = false,
 ) -> Option[String] {
   let id = jstr(e, "id")
   if id == "" { return None }
@@ -403,7 +404,7 @@ pub fn connect_hub_hijack_reason(
         // External hot-reload or stale-epoch backup re-injecting a removed/retired connector must not bump epoch.
         // Origin station API re-add (`allow_readd_removed=true`, `term==0` or `term > had_epoch`) is allowed even
         // if another station held and deleted the connector after a move (A->B move, delete on B, re-add on A).
-        if !allow_readd_removed || (term > 0L && term <= had_epoch) || (origin != "" && here != "" && origin != here) {
+        if !allow_readd_removed || (!allow_readd_bump && ((term > 0L && term <= had_epoch) || (origin != "" && here != "" && origin != here))) {
           return Some("connects-directory.json marks connector removed at epoch " + had_epoch.to_string())
         }
       }
@@ -696,6 +697,7 @@ pub fn directory_refresh(
   let claims : Array[base_codec::Json] = []
   let epochs : Map[String,Int64] = Map::new()
   let yields : Array[(String,base_codec::Json)] = []
+  let prior_claims = claims_kept(data)
   let ids : Array[String] = []
   let ws_ids : Array[String] = []
   for e in entries {
@@ -708,14 +710,26 @@ pub fn directory_refresh(
     let known = known_of(id,here)
     let (cid,origin) = (jstr(known,"id"),jstr(known,"origin"))
     let term = epoch_of(e,"epoch")
-    let added = match before { Some(b) => !b.contains(id); None => false }
     let claim = fn(epoch : Int64) -> Unit {
       claims.push(claim_of_entry(e,cid,origin,ws,here,epoch))
       // (none said is the first term: one first claimed in it keeps its entry as it was)
       if epoch != (if term > 0L { term } else { 1L }) { epochs.set(id,epoch) }
     }
     let had_opt = directory_get(w,data,ws,cid,origin)
-    match connect_hub_hijack_reason(data, here, ws, e, had_opt, added, hub_active_fps~, hub_active_ids~, allow_readd_removed~) {
+    let moved_from_other_ws = here != "" && {
+      let mut found_other = false
+      for pc in prior_claims {
+        let pk = jget(pc,"known")
+        if jstr(pk,"origin") == origin && jstr(pk,"id") == cid && jstr(pc,"workspace") != ws && jstr(pc,"holder") == here && !jtrue(pc,"removed") {
+          found_other = true
+          break
+        }
+      }
+      found_other
+    }
+    let ws_readd = allow_readd_removed && moved_from_other_ws && match had_opt { Some(h) => jtrue(h,"removed"); None => false }
+    let added = match before { Some(b) => !b.contains(id) || ws_readd; None => false }
+    match connect_hub_hijack_reason(data, here, ws, e, had_opt, added, hub_active_fps~, hub_active_ids~, allow_readd_removed~, allow_readd_bump=ws_readd) {
       Some(why) => {
         io_eprintln(w, "connects: WARN skipping local directory claim for " + id + " (ws=" + ws + "): " + why)
         continue

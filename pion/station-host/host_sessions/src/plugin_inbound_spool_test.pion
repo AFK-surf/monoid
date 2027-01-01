@@ -744,6 +744,11 @@ test "plugin inbound spool: due retry advances under continuous 17-lane fresh tr
   let retry_done : Channel[Bool] = Channel::new(1)
   let first_fail_ack : Channel[Channel[host_connects::InboundAck]] = Channel::new(1)
   let fresh_in_flight = AtomicInt::new(0)
+  let fresh_acked = AtomicInt::new(0)
+  let active_fresh_on_retry = AtomicInt::new(0)
+  let t0_ms = clock_monotonic_us() / 1000L
+  let sat_offset_ms = AtomicInt::new(0)
+  let retry_elapsed_ms = AtomicInt::new(-1)
   let fresh_17_active : Channel[Bool] = Channel::new(1)
   let release_fresh = AtomicInt::new(0)
   let fresh_acks : Mutex[Array[Channel[host_connects::InboundAck]]] = Mutex::new([])
@@ -760,7 +765,10 @@ test "plugin inbound spool: due retry advances under continuous 17-lane fresh tr
               // so the retry backoff deterministically starts ONLY after full saturation.
               match ev.ack { Some(ch) => { let _ = first_fail_ack.send(ch) }; None => () }
             } else {
-              c5_ck(fresh_in_flight.load() == 17 && release_fresh.load() == 0, "retry attempt #2 must run while all 17 fresh lanes are active and unreleased")
+              let active_fresh = fresh_in_flight.load() - fresh_acked.load()
+              active_fresh_on_retry.store(active_fresh)
+              retry_elapsed_ms.store((clock_monotonic_us() / 1000L - t0_ms).to_int() - sat_offset_ms.load())
+              c5_ck(active_fresh == 17 && release_fresh.load() == 0, "retry attempt #2 must run while active_fresh == 17 and unreleased, got " + active_fresh.to_string())
               match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
               let _ = retry_done.send(true)
             }
@@ -770,7 +778,7 @@ test "plugin inbound spool: due retry advances under continuous 17-lane fresh tr
             let cnt = fresh_in_flight.fetch_add(1) + 1
             if cnt == 17 { let _ = fresh_17_active.send(true) }
             if release_fresh.load() != 0 {
-              match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+              match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken); let _ = fresh_acked.fetch_add(1) }; None => () }
             } else {
               match ev.ack { Some(ch) => fresh_acks.with_lock(fn(xs) { xs.push(ch) }); None => () }
             }
@@ -795,15 +803,18 @@ test "plugin inbound spool: due retry advances under continuous 17-lane fresh tr
       _ => panic("expected 17 concurrent fresh lanes active, got " + fresh_in_flight.load().to_string())
     }
     // Now fail attempt #1 so retry-lane enters `attempts == 1` while all 17 fresh lanes are held.
+    sat_offset_ms.store((clock_monotonic_us() / 1000L - t0_ms).to_int())
     let _ = held_first.send(host_connects::InboundAck::Refused)
-    // Retry MUST complete BEFORE we release ANY of the 17 fresh lanes!
-    match retry_done.recv_timeout(2000L) {
+    // Retry MUST complete within 1500ms (before the 2000ms ack_wait_ms expires on ANY held fresh lane).
+    match retry_done.recv_timeout(1500L) {
       Ok(Some(true)) => ()
-      _ => panic("due retry starved by 17 active fresh lanes, attempts=" + retry_seen.load().to_string() + " fresh_in_flight=" + fresh_in_flight.load().to_string())
+      _ => panic("due retry starved by 17 active fresh lanes, attempts=" + retry_seen.load().to_string() + " active_fresh=" + (fresh_in_flight.load() - fresh_acked.load()).to_string())
     }
+    c5_ck(active_fresh_on_retry.load() == 17, "expected active_fresh == 17 on retry #2, got " + active_fresh_on_retry.load().to_string())
+    c5_ck(retry_elapsed_ms.load() >= 0 && retry_elapsed_ms.load() < 2000, "retry #2 must finish before fresh ack_wait_ms=2000L expires, got " + retry_elapsed_ms.load().to_string() + "ms")
     release_fresh.store(1)
     fresh_acks.with_lock(fn(xs) {
-      for ch in xs { let _ = ch.send(host_connects::InboundAck::Taken) }
+      for ch in xs { let _ = ch.send(host_connects::InboundAck::Taken); let _ = fresh_acked.fetch_add(1) }
       xs.clear()
     })
     sp.stop()

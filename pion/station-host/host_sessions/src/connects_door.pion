@@ -255,16 +255,17 @@ fn ConnectsDoor::hub_enable_route(self : ConnectsDoor, w : World, method : Strin
   if method != "PUT" || path.split("/").length() != 3 || !path.starts_with("/connects/") { return false }
   let patch = match base_codec::json_parse(body) { Ok(p) => p; Err(_) => return false }
   let id = seg(path.slice(10,path.length()))
-  let entry = hub_move_entry(connects_of(base_codec::json_obj(read_config_obj(w,self.data))),id).unwrap_or(base_codec::json_null())
-  self.hub_enable_entry(entry,patch)
+  let cfg = base_codec::json_obj(read_config_obj(w,self.data))
+  let entry = hub_move_entry(connects_of(cfg),id).unwrap_or(base_codec::json_null())
+  let home = home_workspace(w,self.data).unwrap_or(field(cfg,"workspace").trim())
+  self.hub_enable_entry(entry,patch,home)
 }
 
-fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json, patch : base_codec::Json) -> Bool {
-  let old_kind = optional(field(entry,"kind")).unwrap_or("slack")
-  let next_kind = optional(field(patch,"kind")).unwrap_or(old_kind)
+fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json, patch : base_codec::Json, home : String) -> Bool {
+  let old_kind = optional(field(entry,"kind")).unwrap_or("slack").trim()
+  let next_kind = optional(field(patch,"kind")).unwrap_or(old_kind).trim()
   if old_kind == "plugin" || next_kind == "plugin" {
     if self.plane.is_none() { return false }
-    let home = optional(host_connects::connect_workspace(entry)).unwrap_or("")
     let (_, _, _, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(entry, home, patch)
     return next_enabled || identity_changed || old_kind != next_kind
   }
@@ -298,7 +299,8 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     let at = if existing is Null { optional(viewer.workspace) } else { optional(field(existing,"workspace")) }
     let call = ConnectsCall::{..call,decision_models:decision_model_ids(w,db,self.data,at).join("\n")}
     if existing is Null { return self.on_pool(db,pending,call,asker,true) }
-    if self.hub_enable_entry(existing,input) {
+    let home = home_workspace(w,self.data).unwrap_or(field(cfg,"workspace").trim())
+    if self.hub_enable_entry(existing,input,home) {
       return self.on_pool(db,pending,ConnectsCall::{..call,hub_enable:base_codec::json_stringify(existing)},asker,true)
     }
     match apply_connect_edit(w,s,engine,db,owner,self.data,asker_words,cid,input,existing) {

@@ -279,4 +279,63 @@ test "connect directory: A->B move, delete on B, re-add on A allowed; move-then-
     Some(c) => debug_assert(!jtrue(c, "removed"), "active w1/x claim must remain alive")
     None => panic("missing new w1/x claim")
   }
+
+  // P1-1: round-trip w2 -> w1 -> w2 with `before=Some(["x"])` and `allow_readd_removed=true` MUST bump w2/x past
+  // its epoch 2 tombstone, emit 0 yields, tombstone w1/x, and leave config.json + connect_threads intact.
+  debug_assert(station_sys::write_file_atomic(dir_mv + "/connect-threads.json", "{\"t-1\":\"x\"}".to_bytes(), mode=384), "write connect-threads.json")
+  debug_assert(station_sys::write_file_atomic(dir_mv + "/config.json", "{\"connects\":[{\"id\":\"x\",\"kind\":\"slack\",\"workspace\":\"w2\",\"epoch\":1,\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"}}]}".to_bytes(), mode=384), "write w2/x round-trip config.json")
+  match directory_refresh(w, dir_mv, "B", "w1", Some(["x"]), allow_readd_removed=true) {
+    Ok(r) => debug_assert(r.yields.length() == 0, "round-trip w1->w2 must not yield x"),
+    Err(e) => panic("directory_refresh w1->w2 failed: " + e),
+  }
+  match directory_get(w, dir_mv, "w2", "x", "B") {
+    Some(c) => debug_assert(!jtrue(c, "removed") && epoch_of(c, "epoch") == 3L, "revived w2/x claim must be alive at epoch 3")
+    None => panic("missing revived w2/x claim")
+  }
+  match directory_get(w, dir_mv, "w1", "x", "B") {
+    Some(c) => debug_assert(jtrue(c, "removed") && epoch_of(c, "epoch") == 2L, "old w1/x claim must be tombstoned at epoch 2")
+    None => panic("missing old w1/x claim")
+  }
+  match read_json_disk(dir_mv + "/config.json") {
+    Some(cfg) => match jget(cfg, "connects") {
+      Arr(xs) => debug_assert(xs.length() == 1 && jstr(xs[0], "workspace") == "w2" && epoch_of(xs[0], "epoch") == 3L, "config.json must keep x in w2 at epoch 3")
+      _ => panic("missing connects array")
+    }
+    None => panic("missing config.json")
+  }
+  match read_json_disk(dir_mv + "/connect-threads.json") {
+    Some(t) => debug_assert(jstr(t, "t-1") == "x", "connect-threads.json must stay intact")
+    None => panic("missing connect-threads.json")
+  }
+
+  // P1-1 guard: non-explicit hot-reload (`allow_readd_removed=false`) must still refuse to revive removed w1/x.
+  let dir_stale = station_sys::tmpdir() + "/sf-dir-stale-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir_stale), "mkdir dir_stale")
+  let rm_w1_x = claim_made("x", "B", "w1", "slack", "fp-x", "X", "", "", "multi-session", [], "B", 2L, true)
+  debug_assert(directory_merge(w, dir_stale, [rm_w1_x]).is_ok(), "merge removed w1/x")
+  debug_assert(station_sys::write_file_atomic(dir_stale + "/config.json", "{\"connects\":[{\"id\":\"x\",\"kind\":\"slack\",\"workspace\":\"w1\",\"epoch\":1,\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"}}]}".to_bytes(), mode=384), "write stale w1/x config.json")
+  match directory_refresh(w, dir_stale, "B", "w1", Some(["x"]), allow_readd_removed=false) {
+    Ok(r) => debug_assert(r.won.length() == 0, "allow_readd_removed=false must not revive removed w1/x"),
+    Err(e) => panic("directory_refresh stale guard failed: " + e),
+  }
+  match directory_get(w, dir_stale, "w1", "x", "B") {
+    Some(c) => debug_assert(jtrue(c, "removed") && epoch_of(c, "epoch") == 2L, "w1/x must remain removed at epoch 2")
+    None => panic("missing w1/x claim")
+  }
+
+  // P1-3: legacy `ws:"w2"` with cleared `workspace:""` must stay on `w2` (matching `host_connects::connect_workspace`).
+  let dir_leg = station_sys::tmpdir() + "/sf-dir-legws-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir_leg), "mkdir dir_leg")
+  let leg_w2_x = claim_made("x", "B", "w2", "slack", "fp-x", "X", "", "", "multi-session", [], "B", 1L, false)
+  debug_assert(directory_merge(w, dir_leg, [leg_w2_x]).is_ok(), "merge legacy w2/x")
+  debug_assert(station_sys::write_file_atomic(dir_leg + "/config.json", "{\"connects\":[{\"id\":\"x\",\"kind\":\"slack\",\"workspace\":\"\",\"ws\":\"w2\",\"epoch\":1,\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"}}]}".to_bytes(), mode=384), "write legacy ws config.json")
+  match directory_refresh(w, dir_leg, "B", "w1", Some(["x"])) {
+    Ok(_) => ()
+    Err(e) => panic("directory_refresh legacy ws failed: " + e)
+  }
+  match directory_get(w, dir_leg, "w2", "x", "B") {
+    Some(c) => debug_assert(!jtrue(c, "removed"), "legacy ws=w2 with workspace=\"\" must keep w2/x alive")
+    None => panic("missing legacy ws w2/x claim")
+  }
+  debug_assert(directory_get(w, dir_leg, "w1", "x", "B") is None, "legacy ws=w2 with workspace=\"\" must not register w1/x")
 }

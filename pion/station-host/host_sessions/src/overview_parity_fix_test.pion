@@ -587,6 +587,12 @@ test "P1-3: admin_put_connect rejects duplicate plugin bot with 409 and allows p
   )
   debug_assert(clear_ws_rep.status == 409 && clear_ws_rep.body.contains("b-same"), "clearing workspace to empty falling back to home w1 must return 409, got " + clear_ws_rep.status.to_string() + " " + clear_ws_rep.body)
 
+  // 5) R5 P1-2: whitespace-padded `kind: " plugin "` with cleared `workspace: ""` must still trim `kind` and return 409.
+  let pad_kind_rep = admin_put_connect(
+    w, db, data, "p-w2", "{\"workspace\":\"\",\"kind\":\" plugin \"}", None, owner, admin_box, events_box,
+  )
+  debug_assert(pad_kind_rep.status == 409 && pad_kind_rep.body.contains("b-same"), "padded kind plugin with cleared workspace must return 409, got " + pad_kind_rep.status.to_string() + " " + pad_kind_rep.body)
+
   db.close()
   lw_rm(data)
 }
@@ -626,6 +632,14 @@ test "P1-4 + P2-1: actor PutConnect routes slack->plugin dedup and local admin e
         ("enabled", base_codec::json_bool(true)),
         ("mode", base_codec::json_str("multi-session")),
         ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.other")), ("botId", base_codec::json_str("b-ws2"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-ws2-off")),
+        ("kind", base_codec::json_str("plugin")),
+        ("workspace", base_codec::json_str("w2")),
+        ("enabled", base_codec::json_bool(false)),
+        ("mode", base_codec::json_str("multi-session")),
+        ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.bot")), ("botId", base_codec::json_str("b-peer"))])),
       ]),
     ])),
   ]
@@ -751,6 +765,18 @@ test "P1-4 + P2-1: actor PutConnect routes slack->plugin dedup and local admin e
         debug_assert(asked_ws2.load() > 0, "w2 edit must query peer station with workspace=w2")
       }
       _ => panic("timed out waiting for local owner w2 edit reply")
+    }
+
+    // 4) R5 P2-1: clearing `workspace` to "" while keeping `enabled: false` on a w2 plugin MUST still route through hub_enable_route with home `w1` and query peer -> 409.
+    let before_peer_dup = asked_peer_dup.load()
+    let ch4 : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(a_box.try_send(Request::Http(Command::PutConnect("p-ws2-off", "{\"workspace\":\"\",\"enabled\":false}"), host_http::Pending::waiting(ch4))), "send disabled w2 clear workspace")
+    wake()
+    match ch4.recv_timeout(10000L) {
+      Ok(Some(rep)) => {
+        debug_assert(rep.status == 409 && asked_peer_dup.load() > before_peer_dup, "clearing workspace on disabled w2 plugin must check peer in home w1 and return 409, got " + rep.status.to_string() + " body=" + rep.body)
+      }
+      _ => panic("timed out waiting for disabled w2 clear workspace reply")
     }
 
     host_runtime::cancel(a_stop)
