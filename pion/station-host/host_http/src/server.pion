@@ -20,6 +20,7 @@ struct Client {
   mut unsent : Int
   mut streaming : Bool
   mut status_watch : Bool
+  mut last_status : Option[String]
   mut next_status : String
   mut response : String
   mut offset : Int
@@ -97,7 +98,6 @@ struct Server {
   active_hijacks : AtomicInt
   mut status_dirty : Bool
   mut status_due_us : Int64
-  mut last_status_sent : String
   mut closing : Bool
   // AgentsDoor mirrors Node's `httpAllowHalfOpen: false` so client FIN (`n == 0`) while a `Later`
   // request is held cancels `Pending::cancel_token()`. Admin/LocalStatus keep TCP half-open
@@ -163,8 +163,8 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
         c.answered = true
         c.streaming = true
         c.status_watch = true
+        c.last_status = Some(text)
         c.next_status = ""
-        self.last_status_sent = text
         c.response = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + text + "\n"
       } else {
         write_reply(c, "200 OK", [("Content-Type", "application/json"), ("Cache-Control", "no-store")], text + "\n")
@@ -199,7 +199,7 @@ fn Server::has_status_watchers(self : Server) -> Bool {
   false
 }
 
-fn stage_status_watch(clients : Map[Int, Client], last_status_sent : String, status : () -> String) -> Option[String] {
+fn stage_status_watch(clients : Map[Int, Client], status : () -> String) -> Option[String] {
   let mut has_watcher = false
   for fd in clients.keys() {
     if clients[fd].status_watch {
@@ -209,28 +209,29 @@ fn stage_status_watch(clients : Map[Int, Client], last_status_sent : String, sta
   }
   if !has_watcher { return None }
   let text = status()
-  if text == last_status_sent { return None }
   let line = text + "\n"
+  let mut staged = false
   for fd in clients.keys() {
     let c = clients[fd]
-    if c.status_watch {
-      if c.response == "" {
-        c.response = line
-        c.offset = 0
-      } else {
-        c.next_status = line
-      }
+    if !c.status_watch { continue }
+    if c.last_status == Some(text) { continue }
+    c.last_status = Some(text)
+    if c.response == "" {
+      c.response = line
+      c.offset = 0
+    } else {
+      c.next_status = line
     }
+    staged = true
   }
-  Some(text)
+  if staged { Some(text) } else { None }
 }
 
 fn Server::flush_status_watch(self : Server, w : World, status : () -> String) -> Unit {
   self.status_dirty = false
-  match stage_status_watch(self.clients, self.last_status_sent, status) {
+  match stage_status_watch(self.clients, status) {
     None => ()
-    Some(text) => {
-      self.last_status_sent = text
+    Some(_) => {
       for fd in self.clients.keys() {
         let c = self.clients[fd]
         if c.status_watch { self.update(w, fd, c) }
@@ -328,7 +329,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
 
 fn Server::watch_client(self : Server, w : World, fd : Int, until_us : Int64) -> Bool {
   if !self.reactor.add(w, fd, Client(fd), net::EV_READ) { return false }
-  self.clients.set(fd, Client::{body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: (self.now)() + until_us, unsent: -1, answered: false, json_reply: false, streaming: false, status_watch: false, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None, cancel: None, route: "", asked_us: 0L, named: None})
+  self.clients.set(fd, Client::{body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: (self.now)() + until_us, unsent: -1, answered: false, json_reply: false, streaming: false, status_watch: false, last_status: None, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None, cancel: None, route: "", asked_us: 0L, named: None})
   true
 }
 
@@ -594,7 +595,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   let answers = match opened_answers { Ok(b) => b; Err(e) => { reactor.close(w); let _ = ready.send(false); return Err(e) } }
   let mut result : Result[Unit, String] = Ok(())
   scope(w, fn(workers : Scope) -> Unit {
-    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: door is Agents, now: clock, write_idle_us: client_idle_us, status_at_us: None }
+    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), status_dirty: false, status_due_us: 0L, closing: false, close_on_eof: door is Agents, now: clock, write_idle_us: client_idle_us, status_at_us: None }
     let said = fn() -> String { s.status_at_us = Some(clock()); status() }
     result = s.run(w, workers, listener, inbox, said, on_idle, ready)
     let (grace_us, hard_us) = match drain_deadlines {
