@@ -316,6 +316,19 @@ public final class DeltaBatch {
 }
 `;
 
+/** Kill a worker and any descendants (delta-fast, java) in its POSIX process group. */
+function killProcessTree(c: ReturnType<typeof spawn>) {
+  if (process.platform !== "win32" && c.pid) {
+    try {
+      process.kill(-c.pid, "SIGKILL");
+      return;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "ESRCH") return;
+    }
+  }
+  try { c.kill("SIGKILL"); } catch { /* already gone */ }
+}
+
 /** A persistent JVM running dev.mbui.DeltaBatch so a worker amortizes JVM startup and JZlib JIT across Android bases. */
 class JavaBatch {
   private proc: ReturnType<typeof spawn> | null = null;
@@ -660,7 +673,7 @@ class Run {
     this.timer = o.deadline === null ? null : setTimeout(() => {
       this.warn(`--deadline ${o.deadline} s reached: what is not made yet is left out`);
       this.abort.abort();
-      for (const c of this.children) c.kill("SIGKILL");
+      for (const c of this.children) killProcessTree(c);
     }, o.deadline * 1000);
   }
 
@@ -981,7 +994,11 @@ class Run {
 
       const start = () => {
         if (proc) return proc;
-        const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--worker"], { stdio: ["pipe", "pipe", "pipe"], env });
+        const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--worker"], {
+          stdio: ["pipe", "pipe", "pipe"],
+          env,
+          detached: process.platform !== "win32",
+        });
         proc = child;
         err = "";
         buf = "";
@@ -1039,7 +1056,7 @@ class Run {
           await new Promise<void>((resolve) => {
             child.once("close", () => resolve());
             if (abort.signal.aborted) {
-              try { child.kill("SIGKILL"); } catch { resolve(); }
+              killProcessTree(child);
             } else {
               try { child.stdin!.end(); } catch { resolve(); }
             }
@@ -1171,7 +1188,7 @@ class Run {
   done() {
     if (this.timer) clearTimeout(this.timer);
     for (const c of this.children) {
-      try { c.kill("SIGKILL"); } catch { /* already gone */ }
+      killProcessTree(c);
     }
     this.children.clear();
     this.src.close?.();
