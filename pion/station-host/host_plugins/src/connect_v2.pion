@@ -183,6 +183,7 @@ fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ 
     env: CallEnv::{ ..self.env, secret: self.asking(), now_ms: self.now() },
     given: self.given,
     deadline: self.now() + budget,
+    budget_ms: budget,
     signalled: 0,
     fx: Some(fx),
     chat: seat,

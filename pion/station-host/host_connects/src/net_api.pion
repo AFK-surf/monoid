@@ -3,6 +3,8 @@ import "connects_proto"
 import "host_runtime"
 import "http"
 import "station_connects"
+import "station_sys"
+import "url"
 
 extern "C" fn hc_http_request_hdr_proxy(
   method : Ptr,
@@ -865,12 +867,44 @@ pub fn slack_base_url(w : World) -> String {
   trim_trailing_slash(env_get(w, "STILLFAIL_SLACK_API").unwrap_or("https://slack.com/api"))
 }
 
-// Feishu's open API of `domain` (`feishu`, `lark`), or the stand-in $STILLFAIL_FEISHU_API names (web.ts `openBase`).
+/// Validates and normalizes `STILLFAIL_FEISHU_API` to a loopback HTTP(S) origin with no trailing slash.
+/// Returns `None` when unset, empty, malformed, or pointing at a non-loopback host.
+pub fn feishu_api_override_url(raw : String) -> Option[String] {
+  let s = trim_trailing_slash(raw.trim())
+  if s == "" { return None }
+  match url::Url::parse(s) {
+    Ok(u) => {
+      let scheme = u.scheme()
+      if scheme != "http" && scheme != "https" { return None }
+      if u.username().length() > 0 || u.password_str().length() > 0 { return None }
+      let h = http::ascii_lower(u.hostname())
+      if h == "127.0.0.1" || h == "::1" || h == "[::1]" || h == "localhost" {
+        Some(s)
+      } else {
+        None
+      }
+    }
+    Err(_) => None
+  }
+}
+
+pub fn feishu_api_override_env() -> Option[String] {
+  match station_sys::env_get("STILLFAIL_FEISHU_API") {
+    Some(s) => feishu_api_override_url(s)
+    None => None
+  }
+}
+
+// Feishu's open API of `domain` (`feishu`, `lark`), or the loopback stand-in $STILLFAIL_FEISHU_API names (web.ts `openBase`).
 pub fn feishu_base_url(w : World, domain : String) -> String {
   match env_get(w, "STILLFAIL_FEISHU_API") {
-    Some(s) if s.trim() != "" => trim_trailing_slash(s)
-    _ => if http::ascii_lower(domain) == "lark" { "https://open.larksuite.com" } else { "https://open.feishu.cn" }
+    Some(s) => match feishu_api_override_url(s) {
+      Some(ov) => return ov
+      None => ()
+    }
+    None => ()
   }
+  if http::ascii_lower(domain) == "lark" { "https://open.larksuite.com" } else { "https://open.feishu.cn" }
 }
 
 fn is_valid_slack_method(m : String) -> Bool {
@@ -1077,22 +1111,95 @@ pub fn slack_post_message(
   }
 }
 
-fn parse_feishu_tenant_token(res : Result[(Int, String, String), String]) -> Result[String, String] {
+pub struct FeishuTokenInfo {
+  pub token : String
+  pub expire_secs : Int64
+}
+
+pub struct FeishuTokenErr {
+  pub status : Int
+  pub code : Int64
+  pub message : String
+}
+
+/// True for permanent Feishu auth failures (invalid credentials / forbidden),
+/// distinct from short-lived token expiry codes (`99991663`/`99991661`/`99991668`).
+pub fn feishu_token_is_fatal(err : FeishuTokenErr) -> Bool {
+  err.status == 401 || err.status == 403 || err.code == 10003L || err.code == 10014L || err.code == 10015L || err.code == 20001L
+}
+
+pub fn feishu_is_expired_error(err : String) -> Bool {
+  err.contains("code 99991663") || err.contains("code 99991661") || err.contains("code 99991668") || err.contains("code 401)") || err.contains("HTTP 401")
+}
+
+fn parse_feishu_json_code(j : base_codec::Json) -> Int64 {
+  match base_codec::json_get(j, "code") {
+    Some(Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn parse_feishu_expire_secs(j : base_codec::Json) -> Int64 {
+  match base_codec::json_get(j, "expire") {
+    Some(Num(n, _)) if n >= 1.0 => n.to_int64()
+    _ => 7200L
+  }
+}
+
+pub fn parse_feishu_tenant_token_detail(res : Result[(Int, String, String), String]) -> Result[FeishuTokenInfo, FeishuTokenErr] {
   let (status, resp, _) = match res {
     Ok(r) => r
-    Err(_) => return Err("Feishu auth request failed")
+    Err(e) => return Err(FeishuTokenErr::{ status: 0, code: -1L, message: if e != "" { "Feishu auth request failed: " + e } else { "Feishu auth request failed" } })
+  }
+  let parsed = base_codec::json_parse(resp)
+  let code = match parsed {
+    Ok(j) => parse_feishu_json_code(j)
+    Err(_) => -1L
   }
   if status < 200 || status >= 300 {
-    return Err("Feishu auth returned HTTP " + status.to_string())
+    return Err(FeishuTokenErr::{ status, code, message: "Feishu auth returned HTTP " + status.to_string() + (if code > 0L { " code " + code.to_string() } else { "" }) })
   }
-  match base_codec::json_parse(resp) {
+  match parsed {
     Ok(j) => {
+      if code != 0L {
+        let msg = j_str(j, "msg")
+        return Err(FeishuTokenErr::{ status, code, message: "Feishu auth failed (code " + code.to_string() + ")" + (if msg != "" { ": " + msg } else { "" }) })
+      }
       let tok = j_str(j, "tenant_access_token")
-      if tok == "" { return Err("Feishu auth missing tenant_access_token") }
-      Ok(tok)
+      if tok == "" { return Err(FeishuTokenErr::{ status, code: -1L, message: "Feishu auth missing tenant_access_token" }) }
+      Ok(FeishuTokenInfo::{ token: tok, expire_secs: parse_feishu_expire_secs(j) })
     }
-    Err(_) => Err("invalid Feishu auth response")
+    Err(_) => Err(FeishuTokenErr::{ status, code: -1L, message: "invalid Feishu auth response" })
   }
+}
+
+fn parse_feishu_tenant_token(res : Result[(Int, String, String), String]) -> Result[String, String] {
+  match parse_feishu_tenant_token_detail(res) {
+    Ok(info) => Ok(info.token)
+    Err(err) => Err(err.message)
+  }
+}
+
+pub fn feishu_tenant_token_detail_cancel(
+  w : World,
+  stop : host_runtime::CancelToken,
+  base : String,
+  app_id : String,
+  app_secret : String,
+) -> Result[FeishuTokenInfo, FeishuTokenErr] {
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("app_id", base_codec::json_str(app_id)),
+    ("app_secret", base_codec::json_str(app_secret)),
+  ]))
+  parse_feishu_tenant_token_detail(http_request_cancel(
+    w,
+    stop,
+    "POST",
+    base + "/open-apis/auth/v3/tenant_access_token/internal",
+    [("Content-Type", "application/json; charset=utf-8")],
+    payload,
+    15000,
+  ))
 }
 
 pub fn feishu_tenant_token(base : String, app_id : String, app_secret : String) -> Result[String, String] {
@@ -1116,19 +1223,10 @@ pub fn feishu_tenant_token_cancel(
   app_id : String,
   app_secret : String,
 ) -> Result[String, String] {
-  let payload = base_codec::json_stringify(base_codec::json_obj([
-    ("app_id", base_codec::json_str(app_id)),
-    ("app_secret", base_codec::json_str(app_secret)),
-  ]))
-  parse_feishu_tenant_token(http_request_cancel(
-    w,
-    stop,
-    "POST",
-    base + "/open-apis/auth/v3/tenant_access_token/internal",
-    [("Content-Type", "application/json; charset=utf-8")],
-    payload,
-    15000,
-  ))
+  match feishu_tenant_token_detail_cancel(w, stop, base, app_id, app_secret) {
+    Ok(info) => Ok(info.token)
+    Err(err) => Err(err.message)
+  }
 }
 
 pub fn http_request_head_most_err(

@@ -379,3 +379,16 @@ test "status processes: no process-global mid-turn wait or data_slot registry ke
   }
   debug_assert(found.length() == 0, "global or data_slot registry key found: " + found.join(", "))
 }
+
+// Built-in Feishu startup toggle must be latched before spawning `plugin_connects` so
+// `serve_plugin_connects` never races startup toggle resolution or falls back to env re-read.
+test "builtin feishu: startup toggle latched before plugin_connects thread spawns" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let text = match guard_read_text(w, root + "/pion/station-host/host_sessions/src/actor.pion") {
+    Ok(s) => s
+    Err(_) => panic("read actor.pion")
+  }
+  let latch_at = text.index_of("latch_feishu_plugin_startup(")
+  let spawn_at = text.index_of("serve_plugin_connects(")
+  debug_assert(latch_at >= 0 && spawn_at >= 0 && latch_at < spawn_at, "latch_feishu_plugin_startup must precede serve_plugin_connects")
+}

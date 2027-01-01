@@ -463,7 +463,7 @@ test("a connect bound to a copy of a login the station it goes to hosts is bound
   const feishu = await FakeFeishu.start();
   closers.push(() => void feishu.close());
   const theirs = { id: "p", name: "target", runtime: "claude", access: { kind: "anthropic-api", key: "fixture" }, home: "homes/p" };
-  const f = { id: "f1", kind: "feishu", enabled: true, feishu: { appId: "cli_fixture", appSecret: "fixture", domain: "feishu" } };
+  const f = { id: "f1", kind: "feishu", enabled: true, feishu: { appId: "cli_fixture", appSecret: "sec-whole-move-0001", domain: "feishu" } };
   const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [], connects: [f] }, { language: "en", profiles: [theirs] }], [{ STILLFAIL_FEISHU_API: feishu.base }, { STILLFAIL_FEISHU_API: feishu.base }]);
   const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
   const shared = await http(dest.door, "/admin-api/profiles/p/share", { body: { shared: true } });

@@ -800,14 +800,7 @@ fn execute_connect_call(
             None => host_connects::slack_download_private(w, data, local, workspace, home_str, url)?.to_bytes()
           }
         }
-        (Some(w), "feishu") => if host_connects::feishu_plugin_enabled() {
-          match builtin_fs_download_media(local, url, 30L * 1024L * 1024L) {
-            Some(r) => r?
-            None => host_connects::feishu_download_resource(w, data, local, workspace, home_str, url)?.to_bytes()
-          }
-        } else {
-          host_connects::feishu_download_resource(w, data, local, workspace, home_str, url)?.to_bytes()
-        }
+        (Some(w), "feishu") => host_connects::feishu_download_resource(w, data, local, workspace, home_str, url)?.to_bytes()
         (Some(w), "group") => group_call_download(w, groups, local, workspace, url)?
         (Some(w), "telegram") => telegram_download_file(w, data, local, if args.length() > 0 { field(args[0], "name") } else { "" }, url, peer_stop(stop))?
         (None, "slack") | (None, "feishu") | (None, "group") | (None, "telegram") => return Err("world unavailable")

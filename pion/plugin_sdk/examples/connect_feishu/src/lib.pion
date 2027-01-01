@@ -34,8 +34,15 @@ struct FsRuntime {
   mut parts : Array[FsPartsEntry]
   mut dedup : Array[String]
   mut pending_ack : Option[FsFrame]
+  mut pending_ev_id : Int64
   mut pending_cack_id : String
   mut pending_dedup_id : String
+  mut tok_req_id : Int64
+  mut tok_retry_after_ms : Int64
+  mut bot_info_inflight : Bool
+  mut bot_info_req_id : Int64
+  mut bot_info_retry_ms : Int64
+  mut held_ims : Array[(FsFrame, proto::Json, String)]
 }
 
 let ST : FsRuntime = FsRuntime::{
@@ -56,8 +63,15 @@ let ST : FsRuntime = FsRuntime::{
   parts: [],
   dedup: [],
   pending_ack: None,
+  pending_ev_id: 0L,
   pending_cack_id: "",
   pending_dedup_id: "",
+  tok_req_id: 0L,
+  tok_retry_after_ms: 0L,
+  bot_info_inflight: false,
+  bot_info_req_id: 0L,
+  bot_info_retry_ms: 0L,
+  held_ims: [],
 }
 
 struct FsPost {
@@ -330,8 +344,15 @@ fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
   ST.redial_due_ms = 0L
   ST.parts = []
   ST.pending_ack = None
+  ST.pending_ev_id = 0L
   ST.pending_cack_id = ""
   ST.pending_dedup_id = ""
+  ST.tok_req_id = 0L
+  ST.tok_retry_after_ms = 0L
+  ST.bot_info_inflight = false
+  ST.bot_info_req_id = 0L
+  ST.bot_info_retry_ms = 0L
+  ST.held_ims = []
   if ST.app_id == "" {
     ST.auth_stopped = true
     let fx = sdk::effects()
@@ -353,6 +374,10 @@ fn stop(_ctx : sdk::Ctx) -> proto::InvokeResult {
   }
   ST.connected = false
   ST.pending_ack = None
+  ST.pending_ev_id = 0L
+  ST.bot_info_inflight = false
+  ST.bot_info_req_id = 0L
+  ST.held_ims = []
   fx.finish()
 }
 
@@ -416,12 +441,30 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, payload : String, binary : Bool) -> pr
     let _ = fx.ws_send_binary(conn, fs_ack_b64(frame, ""))
     return fx.finish()
   }
+  let p2p = proto::jstr_or(m, "chat_type", "") == "p2p"
+  if !p2p && ST.bot_open_id == "" {
+    let mut dup_held = false
+    for h in ST.held_ims {
+      if h.2 == dedup_id { dup_held = true; break }
+    }
+    if !dup_held && ST.held_ims.length() < 16 {
+      ST.held_ims.push((frame, env, dedup_id))
+    }
+    if !ST.bot_info_inflight && ST.tenant_token != "" && (ST.bot_info_retry_ms == 0L || ctx.now_ms >= ST.bot_info_retry_ms) {
+      ST.bot_info_inflight = true
+      let fx = sdk::effects()
+      ST.bot_info_req_id = ask_bot_info(fx)
+      return fx.then("bot_info_ev")
+    }
+    // Hold un-acked & un-deduped until bot_open_id resolves (or Feishu redelivers after throttle).
+    return sdk::done(proto::Json::Null)
+  }
   match fs_parse_im_event(env, ST.bot_open_id, ST.app_id) {
     Some(mev) => {
       ST.pending_ack = Some(frame)
       ST.pending_dedup_id = dedup_id
       let fx = sdk::effects()
-      let _ = fx.connect_event(mev)
+      ST.pending_ev_id = fx.connect_event(mev)
       fx.then("ack_ev")
     }
     None => {
@@ -457,8 +500,8 @@ fn timer(ctx : sdk::Ctx, _timer_id : Int64) -> proto::InvokeResult {
     return fx.finish()
   }
   let _ = fx.ws_send_binary(ST.ws_conn, fs_ping_b64(ST.service_id))
-  if ST.token_expire_ms > 0L && ctx.now_ms + FS_TOKEN_REFRESH_SLACK_MS >= ST.token_expire_ms {
-    let _ = ask_tenant_token(fx)
+  if ST.token_expire_ms > 0L && ctx.now_ms + FS_TOKEN_REFRESH_SLACK_MS >= ST.token_expire_ms && ctx.now_ms >= ST.tok_retry_after_ms {
+    ST.tok_req_id = ask_tenant_token(fx)
     return fx.then("tok_refresh")
   }
   let _ = fx.timer(ST.ccfg.ping_ms)
@@ -469,6 +512,9 @@ fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> pro
   if ST.ws_conn == conn {
     ST.ws_conn = 0L
     ST.connected = false
+    ST.bot_info_inflight = false
+    ST.bot_info_req_id = 0L
+    ST.held_ims = []
     if !ST.auth_stopped && !ST.stopped {
       let fx = sdk::effects()
       let detail = if reason != "" { "close " + code.to_string() + ": " + reason } else { "close " + code.to_string() }
@@ -627,12 +673,12 @@ fn media_download(ctx : sdk::Ctx, req : proto::Json, _max_bytes : Int64) -> prot
   run_op_step(fx)
 }
 
-fn parse_tok(results : Array[proto::AsyncResult], now_ms : Int64) -> Result[String, (Int, Int64, String)] {
-  match sdk::failure(results, 1L) {
+fn parse_tok_id(results : Array[proto::AsyncResult], req_id : Int64, now_ms : Int64) -> Result[String, (Int, Int64, String)] {
+  match sdk::failure(results, req_id) {
     Some((code, msg)) => return Err((0, -1L, code + ": " + msg))
     None => ()
   }
-  match sdk::http_result(results, 1L) {
+  match sdk::http_result(results, req_id) {
     Some((st, body)) => {
       let code = fs_json_code(body)
       if st >= 200 && st < 300 && code == 0L {
@@ -649,6 +695,64 @@ fn parse_tok(results : Array[proto::AsyncResult], now_ms : Int64) -> Result[Stri
     }
     None => Err((0, -1L, "no auth response"))
   }
+}
+
+fn parse_tok(results : Array[proto::AsyncResult], now_ms : Int64) -> Result[String, (Int, Int64, String)] {
+  parse_tok_id(results, 1L, now_ms)
+}
+
+fn parse_bot_open_id(results : Array[proto::AsyncResult], req_id : Int64) -> String {
+  match sdk::http_result(results, req_id) {
+    Some((st, body)) if st >= 200 && st < 300 && fs_json_code(body) == 0L =>
+    match proto::parse_json_limited(body, 256) {
+      Ok(j) => {
+        let bot = match proto::jget(j, "bot") {
+          Some(b) => b
+          None => proto::jget(proto::jget(j, "data").unwrap_or(proto::Json::Null), "bot").unwrap_or(proto::Json::Null)
+        }
+        proto::jstr_or(bot, "open_id", "")
+      }
+      Err(_) => ""
+    }
+    _ => ""
+  }
+}
+
+fn has_ack(results : Array[proto::AsyncResult], req_id : Int64) -> Bool {
+  for r in results {
+    match r {
+      proto::AsyncResult::Ack(i) if i == req_id => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn drain_held_im(fx : sdk::Effects) -> proto::InvokeResult {
+  while ST.held_ims.length() > 0 {
+    let item = ST.held_ims.remove(0)
+    let (frame, env, did) = item
+    if fs_dedup_has(ST.dedup, did) {
+      if ST.ws_conn > 0L {
+        let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(frame, ""))
+      }
+      continue
+    }
+    match fs_parse_im_event(env, ST.bot_open_id, ST.app_id) {
+      Some(mev) => {
+        ST.pending_ack = Some(frame)
+        ST.pending_dedup_id = did
+        ST.pending_ev_id = fx.connect_event(mev)
+        return fx.then("ack_ev")
+      }
+      None => {
+        if ST.ws_conn > 0L {
+          let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(frame, ""))
+        }
+      }
+    }
+  }
+  fx.finish()
 }
 
 fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
@@ -677,7 +781,27 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     }
   }
   if state == "tok_refresh" {
-    let _ = parse_tok(results, ctx.now_ms)
+    let req_id = if ST.tok_req_id > 0L { ST.tok_req_id } else { 1L }
+    ST.tok_req_id = 0L
+    match parse_tok_id(results, req_id, ctx.now_ms) {
+      Ok(_) => {
+        ST.tok_retry_after_ms = 0L
+      }
+      Err((st, code, msg)) => {
+        let fx = sdk::effects()
+        if fs_is_fatal_auth(st, code) {
+          ST.auth_stopped = true
+          if ST.ws_conn > 0L {
+            let _ = fx.ws_close(ST.ws_conn)
+            ST.ws_conn = 0L
+          }
+          ST.connected = false
+          emit_status(fx, "stopped_auth", msg)
+          return fx.then("stopped_auth")
+        }
+        ST.tok_retry_after_ms = ctx.now_ms + 30000L
+      }
+    }
     if ST.ws_conn > 0L && !ST.auth_stopped {
       let fx = sdk::effects()
       let _ = fx.timer(ST.ccfg.ping_ms)
@@ -686,24 +810,27 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     return sdk::done(proto::Json::Null)
   }
   if state == "bot_info" {
-    match sdk::http_result(results, 1L) {
-      Some((st, body)) if st >= 200 && st < 300 =>
-      match proto::parse_json_limited(body, 256) {
-        Ok(j) => {
-          let bot = match proto::jget(j, "bot") {
-            Some(b) => b
-            None => proto::jget(proto::jget(j, "data").unwrap_or(proto::Json::Null), "bot").unwrap_or(proto::Json::Null)
-          }
-          let oid = proto::jstr_or(bot, "open_id", "")
-          if oid != "" { ST.bot_open_id = oid }
-        }
-        Err(_) => ()
-      }
-      _ => ()
-    }
+    let oid = parse_bot_open_id(results, 1L)
+    if oid != "" { ST.bot_open_id = oid }
     let fx = sdk::effects()
     let _ = ask_ws_endpoint(fx)
     return fx.then("ep")
+  }
+  if state == "bot_info_ev" {
+    let req_id = if ST.bot_info_req_id > 0L { ST.bot_info_req_id } else { 1L }
+    ST.bot_info_inflight = false
+    ST.bot_info_req_id = 0L
+    let oid = parse_bot_open_id(results, req_id)
+    if oid == "" {
+      ST.bot_info_retry_ms = ctx.now_ms + 5000L
+      // Drop held events without ACK or dedup mark so Feishu redelivers them.
+      ST.held_ims = []
+      return sdk::done(proto::Json::Null)
+    }
+    ST.bot_open_id = oid
+    ST.bot_info_retry_ms = 0L
+    if ST.pending_ack.is_some() { return sdk::done(proto::Json::Null) }
+    return drain_held_im(sdk::effects())
   }
   if state == "ep" {
     match sdk::failure(results, 1L) {
@@ -779,24 +906,29 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     }
   }
   if state == "ack_ev" {
-    let ok = sdk::failure(results, 1L).is_none()
+    let ev_id = if ST.pending_ev_id > 0L { ST.pending_ev_id } else { 1L }
+    ST.pending_ev_id = 0L
+    let ok = sdk::failure(results, ev_id).is_none() && has_ack(results, ev_id)
     let frame = ST.pending_ack
     let did = ST.pending_dedup_id
     ST.pending_ack = None
     ST.pending_dedup_id = ""
+    let fx = sdk::effects()
     if ok {
       fs_dedup_mark(ST.dedup, did)
       if ST.ws_conn > 0L {
         match frame {
           Some(f) => {
-            let fx = sdk::effects()
             let _ = fx.ws_send_binary(ST.ws_conn, fs_ack_b64(f, ""))
-            return fx.finish()
           }
           None => ()
         }
       }
     }
+    if ST.bot_open_id != "" && ST.held_ims.length() > 0 && ST.ws_conn > 0L {
+      return drain_held_im(fx)
+    }
+    if fx.len() > 0 { return fx.finish() }
     return sdk::done(proto::Json::Null)
   }
   if state == "ack_card" {

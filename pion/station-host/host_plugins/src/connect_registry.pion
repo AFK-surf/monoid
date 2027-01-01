@@ -283,6 +283,7 @@ pub fn PluginTools::connect_verify(
     env: CallEnv::{ ..env, now_ms: now },
     given: [],
     deadline: now + CONNECT_OP_MS,
+    budget_ms: CONNECT_OP_MS,
     signalled: 0,
     fx: None,
     chat: None,

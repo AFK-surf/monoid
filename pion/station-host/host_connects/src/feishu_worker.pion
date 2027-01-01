@@ -350,15 +350,39 @@ pub fn feishu_catch_up_once(
   reads : Mutex[Map[String, FeishuCatchUpAt]],
   stop : host_runtime::CancelToken,
   pre_holds~ : Array[station_connects::FeishuCatchUpToken] = [],
-) -> Unit {
+  out_bot_oid~ : Option[Mutex[String]] = None,
+) -> Result[Unit, String] {
   if tenant_token == "" || host_runtime::cancelled(stop) {
     for ph in pre_holds { seen.caught_up(ph, ph.since_ms, false) }
-    return
+    return Ok(())
   }
-  let oid = if bot_open_id != "" { bot_open_id } else { feishu_fetch_bot_open_id(w, stop, base, tenant_token) }
+  let mut need_catch_up = false
+  for ph in pre_holds { if ph.since_ms > 0L { need_catch_up = true; break } }
+  if !need_catch_up {
+    for cp in seen.conversations() {
+      let (_, since) = cp
+      if since > 0L { need_catch_up = true; break }
+    }
+  }
+  if !need_catch_up {
+    for ph in pre_holds { seen.caught_up(ph, ph.since_ms, true) }
+    return Ok(())
+  }
+  let oid = if bot_open_id != "" {
+    bot_open_id
+  } else {
+    let fetched = feishu_fetch_bot_open_id(w, stop, base, tenant_token)
+    if fetched != "" {
+      match out_bot_oid {
+        Some(b) => b.with_lock(fn(_) { b.set(fetched) })
+        None => ()
+      }
+    }
+    fetched
+  }
   if host_runtime::cancelled(stop) {
     for ph in pre_holds { seen.caught_up(ph, ph.since_ms, false) }
-    return
+    return Ok(())
   }
   let link = FeishuLink::{ data_dir, base, tenant_token, people, inbound, seen, stop }
   feishu_catch_up(w, link, cfg, oid, reads, pre_holds=pre_holds)
@@ -368,7 +392,7 @@ pub fn feishu_catch_up_once(
 // heard as if it had come: every chat held before the first request, at most `FEISHU_CATCH_UP_PAGES` pages each,
 // a page's token taken only once all of its messages were kept; one failed or not kept stops the run, which leaves
 // each chat's position where it was safely kept. Ends as `link.stop` does (the connection's), its holds let go.
-fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_open_id : String, reads : Mutex[Map[String, FeishuCatchUpAt]], pre_holds~ : Array[station_connects::FeishuCatchUpToken] = []) -> Unit {
+fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_open_id : String, reads : Mutex[Map[String, FeishuCatchUpAt]], pre_holds~ : Array[station_connects::FeishuCatchUpToken] = []) -> Result[Unit, String] {
   let runs : Array[(String, FeishuCatchUpAt, station_connects::FeishuCatchUpToken)] = []
   let positions = link.seen.conversations()
   reads.with_lock(fn(g) {
@@ -388,6 +412,7 @@ fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_op
   let completes : Array[Bool] = []
   for r in runs { let (_, at, _) = r; throughs.push(at.through); completes.push(false) }
   let mut failed = false
+  let mut first_err = ""
   for i in 0..<runs.length() {
     if failed { break }
     let (chat, first, _) = runs[i]
@@ -402,6 +427,7 @@ fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_op
           // (a page token may have expired meanwhile: the next run reads from the safe position, not from it)
           forget()
           if !host_runtime::cancelled(link.stop) { io_eprintln(w, "feishu: what was said while away not read: " + e) }
+          if first_err == "" { first_err = e }
           failed = true
           break
         }
@@ -442,6 +468,7 @@ fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_op
     })
     link.seen.caught_up(run, throughs[i], completes[i])
   }
+  if first_err != "" { Err(first_err) } else { Ok(()) }
 }
 
 // One frame of an event or a card, its parts put together, handed on; its answer to write, or None to leave it
@@ -571,7 +598,7 @@ pub fn run_feishu_worker(
         let l = link
         let bot_now = FeishuBot::open_id_now(bot)
         spawn(conn_scope, fn() -> Unit {
-          feishu_catch_up(w, move l, c.local(), bot_now, reads)
+          let _ = feishu_catch_up(w, move l, c.local(), bot_now, reads)
         })
       }
       while alive && !host_runtime::cancelled(stop) {
