@@ -559,6 +559,65 @@ fn ref_description(refs : Array[(String, base_codec::Json)]) -> String {
   ""
 }
 
+/// Storage-class-ordered tie-break atom matching SQLite order (`Null < Num < Text < Blob < Other`).
+/// `Num` preserves exact `Int64` keys above `2^53` when either operand carries `Some`.
+pub enum TieAtom {
+  Null
+  Num(Option[Int64], Double)
+  Text(String)
+  Blob(Array[Int])
+  Other(String)
+}
+
+fn tie_atom_rank(a : TieAtom) -> Int {
+  match a {
+    TieAtom::Null => 0
+    TieAtom::Num(_, _) => 1
+    TieAtom::Text(_) => 2
+    TieAtom::Blob(_) => 3
+    TieAtom::Other(_) => 4
+  }
+}
+
+fn compare_tie_atom(a : TieAtom, b : TieAtom) -> Int {
+  let ra = tie_atom_rank(a)
+  let rb = tie_atom_rank(b)
+  if ra != rb {
+    return ra - rb
+  }
+  match (a, b) {
+    (TieAtom::Null, TieAtom::Null) => 0
+    (TieAtom::Num(i1, d1), TieAtom::Num(i2, d2)) => compare_tie_key(i1, d1, i2, d2)
+    (TieAtom::Text(s1), TieAtom::Text(s2)) => compare_bytes_str(s1, s2)
+    (TieAtom::Blob(b1), TieAtom::Blob(b2)) => compare_byte_arrays(b1, b2)
+    (TieAtom::Other(s1), TieAtom::Other(s2)) => compare_bytes_str(s1, s2)
+    _ => 0
+  }
+}
+
+fn compare_i64_f64(i : Int64, d : Double) -> Int {
+  if d != d {
+    return 1
+  }
+  if d >= 9223372036854775808.0 {
+    return -1
+  }
+  if d < -9223372036854775808.0 {
+    return 1
+  }
+  let f = d.floor()
+  let fi = f.to_int64()
+  if i < fi {
+    -1
+  } else if i > fi {
+    1
+  } else if d > f {
+    -1
+  } else {
+    0
+  }
+}
+
 /// What breaks a tie of score, title and time: the order a whole unbounded read adds docs in (`Order`), or, for a
 /// bounded read that scans newest first, that same order named by the docs themselves: a chat by its thread, a message
 /// by its thread and seq, a job by its session key as `jobs_by_session` orders it (storage class, number, bytes) and
@@ -566,12 +625,21 @@ fn ref_description(refs : Array[(String, base_codec::Json)]) -> String {
 pub enum RankTie {
   Order(Int)
   Chat(Double)
-  Message(Double, Double)
+  Message(TieAtom, TieAtom)
   Job(Int, Double, Array[Int], Int64)
 }
 
 fn compare_doubles(a : Double, b : Double) -> Int {
   if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn compare_tie_key(i1 : Option[Int64], d1 : Double, i2 : Option[Int64], d2 : Double) -> Int {
+  match (i1, i2) {
+    (Some(a), Some(b)) => if a < b { -1 } else if a > b { 1 } else { 0 }
+    (Some(a), None) => compare_i64_f64(a, d2)
+    (None, Some(b)) => -compare_i64_f64(b, d1)
+    (None, None) => compare_doubles(d1, d2)
+  }
 }
 
 fn compare_byte_arrays(a : Array[Int], b : Array[Int]) -> Int {
@@ -587,8 +655,8 @@ fn compare_tie(a : RankTie, b : RankTie) -> Int {
   match (a, b) {
     (RankTie::Chat(x), RankTie::Chat(y)) => compare_doubles(x, y)
     (RankTie::Message(t1, n1), RankTie::Message(t2, n2)) => {
-      let c = compare_doubles(t1, t2)
-      if c != 0 { c } else { compare_doubles(n1, n2) }
+      let c = compare_tie_atom(t1, t2)
+      if c != 0 { c } else { compare_tie_atom(n1, n2) }
     }
     (RankTie::Job(r1, v1, b1, s1), RankTie::Job(r2, v2, b2, s2)) => {
       if r1 != r2 { return r1 - r2 }
@@ -743,6 +811,10 @@ fn kind_bucket_add(
   build_hit : () -> Result[String, String],
   tie~ : Option[RankTie] = None,
 ) -> Result[Unit, String] {
+  if want <= 0 {
+    list.count = list.count + 1
+    return Ok(())
+  }
   let probe = Ranked::{ score: score, titled: titled, at: at, order: order, tie: tie.unwrap_or(RankTie::Order(order)), hit_json: "" }
   let heap = list.heap
   if heap.length() >= want && compare_ranked(probe, heap[0]) >= 0 {
@@ -907,6 +979,23 @@ pub fn Pages::has_more_hits(self : Pages) -> Bool {
   false
 }
 
+/// Strict `at` lower bound below which additional `message` hits cannot enter the top `want`
+/// results or change `more: true`. Returns `Some(cut_at)` only when `message` already has strictly
+/// more than `want` hits (`more = true` is locked), the heap holds at least `want` hits, and the
+/// weakest kept hit carries a finite numeric `at`. Callers must only prune `max_at < cut_at` (strict `<`).
+pub fn Pages::message_prunable_cutoff(self : Pages) -> Option[Double] {
+  if self.limit <= 0 || self.want <= 0 {
+    return None
+  }
+  match self.kinds.get("message") {
+    Some(k) if k.count > self.want && k.heap.length() >= self.want => match k.heap[0].at {
+      Some(v) if v == v && v - v == 0.0 => Some(v)
+      _ => None
+    }
+    _ => None
+  }
+}
+
 /// As `result_raw`, each group of a kind `cut` says was left unread at a deadline with `more: true`.
 pub fn Pages::result_raw_truncated(self : Pages, cut : (String) -> Bool) -> Array[String] {
   let names : Array[String] = []
@@ -920,16 +1009,20 @@ pub fn Pages::result_raw_truncated(self : Pages, cut : (String) -> Bool) -> Arra
     match self.kinds.get(name) {
       None => ()
       Some(k) => {
-        sort_by(k.heap, compare_ranked)
+        let sorted : Array[Ranked] = []
+        for j in 0..<k.heap.length() {
+          sorted.push(k.heap[j])
+        }
+        sort_by(sorted, compare_ranked)
         let hits : Array[String] = []
-        let end = if self.offset + self.limit < k.heap.length() {
+        let end = if self.offset + self.limit < sorted.length() {
           self.offset + self.limit
         } else {
-          k.heap.length()
+          sorted.length()
         }
         if self.offset < end {
           for j in self.offset..<end {
-            hits.push(k.heap[j].hit_json)
+            hits.push(sorted[j].hit_json)
           }
         }
         if hits.length() > 0 {
