@@ -1290,3 +1290,97 @@ test "v4: list and timeline stand on the page with no frame; what is selected ha
     }
   }
 }
+
+test "v4: manager top bar, site no-highlight, popover tier trimming, icon=none chip, and 待处理 pill under search" {
+  sf::set_words(fill)
+  // 1) viz_popover_beside_bar across tiers 0/1/2/3
+  let pop = v4_parse(
+    #|{"type":"col","children":[
+    #|  {"type":"col","children":[{"type":"text","text":"焦点"},{"type":"segmented","key":"focus","value":"active","options":[{"id":"active","label":"活跃"},{"id":"waiting","label":"待处理 2"},{"id":"all","label":"全部"}]}]},
+    #|  {"type":"col","children":[{"type":"text","text":"布局"},{"type":"segmented","key":"mode","value":"board","options":[{"id":"board","label":"看板"},{"id":"list","label":"列表"},{"id":"gantt","label":"时间线"}]}]},
+    #|  {"type":"col","children":[{"type":"text","text":"分组"},{"type":"segmented","key":"groupBy","value":"state","options":[{"id":"state","label":"状态"},{"id":"person","label":"成员"},{"id":"tag","label":"话题"},{"id":"site","label":"站点"}]}]},
+    #|  {"type":"col","children":[{"type":"text","text":"排序"},{"type":"segmented","key":"sortBy","value":"active","options":[{"id":"active","label":"最近活跃"},{"id":"oldest","label":"最久未动"},{"id":"created","label":"创建时间"}]}]}
+    #|]}
+  )
+  let bar_opts : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+  bar_opts.set("groupBy", ["state", "person", "tag"])
+  bar_opts.set("focus", ["active", "waiting", "all"])
+  bar_opts.set("mode", ["board", "list", "gantt"])
+  let s_t0 = match viz_popover_beside_bar(pop, bar_opts, 0) { Some(j) => j.stringify(), Option::None => "" }
+  v4_must(!s_t0.contains("\"焦点\"") && !s_t0.contains("\"布局\"") && s_t0.contains("\"site\"") && !s_t0.contains("\"person\"") && s_t0.contains("\"fallback\":\"state\"") && s_t0.contains("\"sortBy\""), "tier 0 trims bar options & leaves site fallback: " + s_t0)
+  let s_t1 = match viz_popover_beside_bar(pop, bar_opts, 1) { Some(j) => j.stringify(), Option::None => "" }
+  v4_must(s_t1 == s_t0, "tier 1 matches tier 0 trimming")
+  let s_t2 = match viz_popover_beside_bar(pop, bar_opts, 2) { Some(j) => j.stringify(), Option::None => "" }
+  v4_must(!s_t2.contains("\"焦点\"") && s_t2.contains("\"布局\"") && s_t2.contains("\"person\""), "tier 2 strips focus only: " + s_t2)
+  let s_t3 = match viz_popover_beside_bar(pop, bar_opts, 3) { Some(j) => j.stringify(), Option::None => "" }
+  v4_must(s_t3.contains("\"焦点\"") && s_t3.contains("\"布局\"") && s_t3.contains("\"person\""), "tier 3 keeps everything: " + s_t3)
+
+  // 2) groupBy="site" leaves all 3 bar tabs unhighlighted; icon="none" chip keeps symmetric text with no close icon
+  let base = chat_item(codec::Json::Null)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("c1", ChatItem::{ ..base, id: "c1", session: "s1", station: "ws1/st1", title: "Release alpha", tone: "wait", state: "idle", state_lead: "need", plugin_state: "need_human", tags: ["release"] })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let tree =
+  #|{"type":"col","gap":8,"children":[
+  #|  {"type":"row","justify":"between","align":"center","children":[
+  #|    {"type":"row","align":"center","gap":8,"children":[
+  #|      {"type":"segmented","key":"groupBy","value":"site","options":[{"id":"state","label":"状态"},{"id":"person","label":"成员"},{"id":"tag","label":"话题"}]},
+  #|      {"type":"segmented","key":"focus","value":"active","options":[{"id":"active","label":"活跃"},{"id":"waiting","label":"待处理 1"},{"id":"all","label":"全部"}]}
+  #|    ]},
+  #|    {"type":"row","align":"center","gap":4,"children":[
+  #|      {"type":"segmented","key":"mode","value":"board","options":[{"id":"board","label":"看板"},{"id":"list","label":"列表"},{"id":"gantt","label":"时间线"}]},
+  #|      {"type":"button","hostToggle":"search","icon":"search","variant":"ghost","label":"搜索"},
+  #|      {"type":"button","popoverId":"display","icon":"sliders","variant":"ghost","label":"显示","popover":{"type":"text","text":"ok"}}
+  #|    ]}
+  #|  ]},
+  #|  {"type":"row","gap":6,"children":[
+  #|    {"type":"button","id":"par_chip","variant":"chip","icon":"none","label":"#release 2 人并行"}
+  #|  ]},
+  #|  {"type":"lanes","layout":"board","hostSearch":true,"columns":[
+  #|    {"id":"site:id:s1","title":"Willow","count":1,"alert":"1 待处理","children":[{"type":"chat_section","variant":"card","keys":["c1"]}]}
+  #|  ]}
+  #|]}
+  let st = v4_store(tree, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=420.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(420.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+      viz_render_host_search_bar(b, st)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Exactly 2 selected grounds in top bar: focus ("活跃") + mode icon ("看板"); zero groupBy tab highlighted!
+  let selected_fill = viz_selected_ground()
+  let mut top_pills = 0
+  for r in t.drawn_rects() {
+    let (_, ry, rw, rh, col) = r
+    if ry <= 60.0 && rh >= 27.0 && rh <= 29.0 && rw >= 26.0 && col == selected_fill {
+      top_pills += 1
+    }
+  }
+  v4_must(top_pills == 2, "expected 2 highlighted top-bar controls (focus + mode, 0 groupBy when site), got \{top_pills}")
+  v4_must(t.find("#release 2 人并行") is Some(_) && t.find("1 待处理") is Some(_), "warning chip and 待处理 pill visible")
+  // Search hides nothing here; 待处理 pill remains visible
+  st.chat_ui.search_text.set("Release")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("1 待处理") is Some(_), "col_alert_live keeps 1 待处理 pill under search")
+  v4_must(t.audit() == [], "manager bar audit: " + t.audit().join(" ; "))
+  // Opening search hides mode icons cleanly and closing restores 搜索
+  st.chat_ui.search_text.set("")
+  t.tap_text("搜索")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.query(.Button, label="时间线") is Option::None, "mode icons hide while search is open")
+  match t.query(.Button, label="关闭") {
+    Some(n) => t.tap(n.rect.0 + n.rect.2 * 0.5, n.rect.1 + n.rect.3 * 0.5)
+    Option::None => panic("close search button missing")
+  }
+  t.run_for(ui::move_most_ms)
+  v4_must(t.query(.Button, label="搜索") is Some(_) && t.query(.Button, label="时间线") is Some(_), "closing search restores 搜索 and mode icons")
+  viz_widget_states_clear()
+  ui::run_let_go()
+}

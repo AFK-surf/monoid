@@ -207,6 +207,8 @@ test "chat_list: Effect::UiQuery validation is fail-closed across v1alpha1 and v
   ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("stations", Json::Arr([js("")]))]))) is Err(_), "empty station refused")
   ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("stations", Json::Arr(too_many))]))) is Err(_), "17 stations refused")
   ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("sinceMs", ji(300L)), ("untilMs", ji(200L))]))) is Err(_), "sinceMs > untilMs refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("sort", js("created_asc"))]))) is Err(_), "v1alpha1 refuses created_asc sort")
+  ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("sort", js("created_asc"))]))) is Ok(_), "v1alpha2 accepts created_asc sort")
   ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("sort", js("alpha"))]))) is Err(_), "bad sort refused")
   ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("limit", ji(0L))]))) is Err(_), "limit 0 refused")
   ck(check_effect(m2, OpClass::Ui, Effect::UiQuery(obj([("limit", ji((CHAT_LIST_WINDOW_MAX_CHATS + 1).to_int64()))]))) is Err(_), "limit > max refused")

@@ -147,34 +147,33 @@ test "plugins built in: Team Views opens full-width chat_list with 3 modes, spli
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   pbv_must(sfbase::app.nav.top() == sfbase::Page::Place("plugin:builtin/monoid.team-views/team_board"), "opened full-width place: " + pbv_said(t))
-  pbv_must(t.find("#release") is Some(_) && t.find("列表") is Some(_) && t.find("时间线") is Some(_) && t.find("待处理 2") is Some(_) && t.find("2 人并行") is Some(_), "board grouped by #tag + list/timeline + alert + waiting toggle: " + pbv_said(t))
+  pbv_must(t.find("状态") is Some(_) && t.find("成员") is Some(_) && t.find("话题") is Some(_) && t.find("活跃") is Some(_) && t.find("全部") is Some(_) && t.query(.Button, label="列表") is Some(_) && t.query(.Button, label="时间线") is Some(_) && t.find("待处理 2") is Some(_) && t.find("#release 2 人并行") is Some(_), "default board grouped by state with top bar group/focus/mode icons + cross-group alert: " + pbv_said(t))
   pbv_must(t.find("周历") is Option::None && t.find("显示") is Some(_) && t.find("筛选") is Some(_) && t.find("搜索") is Some(_), "top bar has search/filter/display and no calendar")
   pbv_must(t.find("monoid.team-views") is Option::None && t.find("切回原生列表") is Option::None, "no dirty built-in chrome: " + pbv_said(t))
   pbv_must(t.audit() == [], "board audit: " + t.audit().join(" ; "))
 
-  // Switch grouping to 成员 via Display popover
+  // Display popover avoids duplicating top-bar controls (no 布局 / 焦点), keeps 排序 / 站点 / switches
   t.tap_text("显示")
   t.run_for(ui::move_most_ms)
-  pbv_must(t.find("显示空组") is Some(_) && t.find("显示摘要") is Some(_) && t.find("最近活跃") is Some(_), "display popover opened: " + pbv_said(t))
+  pbv_must(t.find("显示空组") is Some(_) && t.find("显示摘要") is Some(_) && t.find("最近活跃") is Some(_) && t.find("最久未动") is Some(_) && t.find("站点") is Some(_) && t.find("布局") is Option::None && t.find("焦点") is Option::None, "display popover opened without duplicated bar controls: " + pbv_said(t))
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+
+  // Switch grouping to 成员 directly in top bar (1 click)
   t.tap_text("成员")
   t.run_for(ui::move_most_ms)
-  t.run_for(ui::move_most_ms)
-  // Close Display popover via Escape
-  t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   pbv_must(t.find("Lin") is Some(_) && t.find("Kai") is Some(_), "person board columns: " + pbv_said(t))
   pbv_must(t.audit() == [], "person board audit: " + t.audit().join(" ; "))
 
   // Switch to List view
-  t.tap_text("列表")
-  t.run_for(ui::move_most_ms)
+  pbv_press(t, "列表")
   t.run_for(ui::move_most_ms)
   pbv_must(t.find("整理发布清单") is Some(_), "list view shows real chat title: " + pbv_said(t))
   pbv_must(t.audit() == [], "list audit: " + t.audit().join(" ; "))
 
   // Switch to Timeline (gantt)
-  t.tap_text("时间线")
-  t.run_for(ui::move_most_ms)
+  pbv_press(t, "时间线")
   t.run_for(ui::move_most_ms)
   pbv_must(t.find("整理发布清单") is Some(_) && t.find("今天") is Some(_), "gantt timeline shows real chat title + today nav: " + pbv_said(t))
   pbv_must(t.audit() == [], "gantt audit: " + t.audit().join(" ; "))
@@ -214,7 +213,7 @@ test "plugins built in: Team Views rail entry shows with zero stations/plugins a
   t.draw()
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  pbv_must(t.find("#release") is Some(_) && t.find("时间线") is Some(_), "opened directly from rail with no station: " + pbv_said(t))
+  pbv_must(t.find("#release 2 人并行") is Some(_) && t.find("待处理") is Some(_) && t.query(.Button, label="时间线") is Some(_), "opened directly from rail with no station: " + pbv_said(t))
 
   // Off when workspace plugins feature is disabled
   (no_st.call)("workspaceSettings.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::False)])))])), fn(_) { () })
@@ -353,8 +352,10 @@ test "plugins built in: Team Views compact 390x844 passes audit across board and
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   pbv_must(t.audit() == [], "390x844 board audit: " + t.audit().join(" ; "))
+  pbv_press(t, "显示")
   t.tap_text("时间线")
   t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   pbv_must(t.audit() == [], "390x844 gantt audit: " + t.audit().join(" ; "))
   sfbase::plugin_views_clear()
@@ -429,17 +430,35 @@ test "plugins built in: Team Views passes audit across same-instance 390x844 -> 
     t.resize(pair.1, pair.2)
     t.run_for(ui::move_most_ms)
     t.run_for(ui::move_most_ms)
-    t.tap_text("看板")
-    t.run_for(ui::move_most_ms)
+    if pair.1 < 500.0 {
+      pbv_press(t, "显示")
+      t.tap_text("看板")
+      t.run_for(ui::move_most_ms)
+      t.key(ui::key_escape)
+    } else {
+      pbv_press(t, "看板")
+    }
     t.run_for(ui::move_most_ms)
     pbv_must(t.find("2 人并行") is Some(_), pair.0 + " board rendered parallel alert: " + pbv_said(t))
     pbv_must(t.audit() == [], pair.0 + " board audit: " + t.audit().join(" ; "))
-    t.tap_text("列表")
-    t.run_for(ui::move_most_ms)
+    if pair.1 < 500.0 {
+      pbv_press(t, "显示")
+      t.tap_text("列表")
+      t.run_for(ui::move_most_ms)
+      t.key(ui::key_escape)
+    } else {
+      pbv_press(t, "列表")
+    }
     t.run_for(ui::move_most_ms)
     pbv_must(t.audit() == [], pair.0 + " list audit: " + t.audit().join(" ; "))
-    t.tap_text("时间线")
-    t.run_for(ui::move_most_ms)
+    if pair.1 < 500.0 {
+      pbv_press(t, "显示")
+      t.tap_text("时间线")
+      t.run_for(ui::move_most_ms)
+      t.key(ui::key_escape)
+    } else {
+      pbv_press(t, "时间线")
+    }
     t.run_for(ui::move_most_ms)
     pbv_must(t.audit() == [], pair.0 + " gantt audit: " + t.audit().join(" ; "))
   }
@@ -469,20 +488,24 @@ test "plugins built in: Team Views v4 context menu (pin/tags/archive), parallel 
   t.run_for(ui::move_most_ms)
   pbv_must(t.find("并行: #release") is Option::None, "clear removed parallel chip")
 
-  // 1b) P1 #3: 待处理 -> 清除 -> 待处理 works end-to-end (segmented syncs local sig after clear_filters)
+  // 1b) Focus triage: 待处理 shows 全部待处理 / 等我 / 等他人 sorted oldest-first (42m before 12m); switching back to 活跃 restores all
   t.tap_text("待处理 2")
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  pbv_must(t.find("清除") is Some(_) && t.find("整理发布清单") is Option::None, "first waiting filter active: " + pbv_said(t))
-  t.tap_text("清除")
+  pbv_must(t.find("全部待处理 2") is Some(_) && t.find("等我 1") is Some(_) && t.find("等他人 1") is Some(_) && t.find("整理发布清单") is Option::None, "first waiting filter active: " + pbv_said(t))
+  match (t.find("首页的列表改成按天分组"), t.find("夜里的构建又失败了")) {
+    (Some((_, y_old)), Some((_, y_new))) => pbv_must(y_old < y_new, "oldest waiting (42m) sorts above newer (12m)")
+    _ => panic("expected both waiting cards")
+  }
+  t.tap_text("活跃")
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  pbv_must(t.find("整理发布清单") is Some(_), "clear restored all chats")
+  pbv_must(t.find("整理发布清单") is Some(_), "active restored active chats")
   t.tap_text("待处理 2")
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  pbv_must(t.find("清除") is Some(_) && t.find("整理发布清单") is Option::None, "second waiting filter active after clear: " + pbv_said(t))
-  t.tap_text("清除")
+  pbv_must(t.find("全部待处理 2") is Some(_) && t.find("整理发布清单") is Option::None, "second waiting filter active after return: " + pbv_said(t))
+  t.tap_text("活跃")
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
 
@@ -600,11 +623,11 @@ test "plugins built in: Team Views search opens in the bar's own line, and the l
         Option::None => panic("not shown: " + said + at + ": " + pbv_said(t))
       }
     }
-    let before = y_of("整理发布清单")
+    let before = y_of("夜里的构建又失败了")
     let tool_y = match t.query(.Button, label="搜索") { Some(n) => n.rect.1, Option::None => panic("no search" + at) }
     pbv_press(t, "搜索")
     pbv_must(t.query(.Button, label="搜索") is Option::None, "the button gives its place to the field" + at)
-    pbv_must((y_of("整理发布清单") - before).abs() < 0.5, "nothing under the bar moves as the field opens" + at)
+    pbv_must((y_of("夜里的构建又失败了") - before).abs() < 0.5, "nothing under the bar moves as the field opens" + at)
     let field_y = match t.query(.Button, label="关闭") { Some(n) => n.rect.1 + n.rect.3 * 0.5, Option::None => panic("no way out of the field" + at) }
     let side = if platform == 2 { 44.0 } else { 28.0 }
     pbv_must((field_y - (tool_y + side * 0.5)).abs() < 1.0, "the field is on the button's line" + at + ": \{field_y}, \{tool_y}")
@@ -613,8 +636,11 @@ test "plugins built in: Team Views search opens in the bar's own line, and the l
     pbv_must(t.query(.Button, label="搜索") is Some(_), "closed, the button is back" + at)
     pbv_press(t, "显示")
     let in_panel = collections::arr_iter(t.words()).any(fn(w) { w.0 == "布局" })
-    let in_bar = w >= 390.0
+    let in_bar = w >= 500.0
     pbv_must(in_panel != in_bar, "the layouts in the bar or in its panel, never both" + at + ": " + pbv_said(t))
+    let focus_in_panel = collections::arr_iter(t.words()).any(fn(w) { w.0 == "焦点" })
+    let focus_in_bar = w >= 328.0
+    pbv_must(focus_in_panel != focus_in_bar, "the focus tabs in the bar or in its panel, never both" + at + ": " + pbv_said(t))
     pbv_must(t.audit() == [], "the panel's audit" + at + ": " + t.audit().join(" ; "))
   }
   sfbase::plugin_views_clear()

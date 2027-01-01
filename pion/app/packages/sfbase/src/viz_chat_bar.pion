@@ -16,10 +16,10 @@ import "view"
 // stands in for, so nothing under it moves.
 
 ///|
-/// How much room the bar has: 0 every tool with its words, 1 the tools as icons, 2 the waiting filter as an icon too,
-/// 3 no room for the layouts either (they stay in the popover).
+/// How much room the bar has: 0 every tool with its words, 1 the tools as icons, 2 focus only with tool icons
+/// (group/layout stay in display), 3 no room for focus tabs either (all stay in display).
 fn viz_bar_tier(w : Double) -> Int {
-  if w <= 0.0 || w >= 600.0 { 0 } else if w >= 400.0 { 1 } else if w >= 328.0 { 2 } else { 3 }
+  if w <= 0.0 || w >= 660.0 { 0 } else if w >= 500.0 { 1 } else if w >= 328.0 { 2 } else { 3 }
 }
 
 ///|
@@ -107,36 +107,58 @@ fn viz_render_quiet_btn(
 ) -> Unit {
   let side = fn() -> Double { if small && !(ui::pointing() is .Finger) { 24.0 } else { viz_bar_side() } }
   let square = fn() { words is Option::None || folded() }
-  sf::action_box_node(parent, said, press, fn(btn) {
-    btn
-    .shrink(.Is(0.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .height(.By(fn() { Some(side()) }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .width(.By(fn() { if square() { Some(side()) } else { Option::None } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .padding(.By(fn() {
-      if square() { (0.0, 0.0, 0.0, 0.0) } else if icon != "" { (7.5, 0.0, 10.0, 0.0) } else { (10.0, 0.0, 10.0, 0.0) }
-    }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .radius(.By(fn() { if ui::pointing() is .Finger { 10.0 } else { 7.0 } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .gap(.Is(5.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .lies_along(.Is(.Middle), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    .ground(.By(fn() { if lit() { viz_selected_ground() } else { 0L } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-    |> ignore
-    sf::hover_ground_node(btn, on=fn() { !lit() })
+  let inner_pill = fn() { small && !square() && ui::pointing() is .Finger }
+  let draw_contents = fn(host : view::View) {
     if icon != "" {
-      sf::icon_node(btn, icon, if ui::pointing() is .Finger { 18.0 } else { 14.0 }, .By(fn() {
+      sf::icon_node(host, icon, if ui::pointing() is .Finger { 18.0 } else { 14.0 }, .By(fn() {
         let p = sf::theme().p
         if lit() { p.text } else { p.muted }
       }), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
     }
     match words {
       Some(w) =>
-      btn.show(fn() { !folded() }, fn(ws) {
+      host.show(fn() { !folded() }, fn(ws) {
         sf::read_words_node(ws, w, fn() {
           ui::text_style(size=.Ui, weight=.Medium, color=if lit() || strong { .Fg } else { .Muted }, wrap=false)
         }, loc="src/sfbase/viz_chat_bar.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
       }, along_row=true, loc="src/sfbase/viz_chat_bar.pion@stillfail")
       Option::None => ()
+    }
+  }
+  sf::action_box_node(parent, said, press, fn(btn) {
+    btn
+    .shrink(.Is(0.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .height(.By(fn() { Some(side()) }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .width(.By(fn() { if square() { Some(side()) } else { Option::None } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .padding(.By(fn() {
+      if square() || inner_pill() { (0.0, 0.0, 0.0, 0.0) } else if icon != "" { (7.5, 0.0, 10.0, 0.0) } else { (10.0, 0.0, 10.0, 0.0) }
+    }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .radius(.By(fn() { if inner_pill() { 0.0 } else if ui::pointing() is .Finger { 10.0 } else { 7.0 } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .gap(.Is(5.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    .ground(.By(fn() { if lit() && !inner_pill() { viz_selected_ground() } else { 0L } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+    |> ignore
+    if inner_pill() {
+      btn.box(fn(pill) {
+        pill
+        .height(.Is(Some(32.0)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .padding(.Is((if icon != "" { 8.0 } else { 10.0 }, 0.0, 10.0, 0.0)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .radius(.Is(9.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .gap(.Is(5.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .ground(.By(fn() { if lit() { viz_selected_ground() } else { 0L } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        |> ignore
+        sf::hover_ground_node(pill, by=btn, on=fn() { !lit() })
+        draw_contents(pill)
+      }, loc="src/sfbase/viz_chat_bar.pion@stillfail")
+      |> ignore
+    } else {
+      sf::hover_ground_node(btn, on=fn() { !lit() })
+      draw_contents(btn)
     }
   }, expanded?=expanded, loc="src/sfbase/viz_chat_bar.pion@stillfail")
   |> ignore
@@ -144,33 +166,45 @@ fn viz_render_quiet_btn(
 
 ///|
 /// A few words to choose between, side by side with no track: the one chosen on a soft ground in the main ink. All keep
-/// one weight, so none moves as another is chosen.
-fn viz_render_quiet_tabs(parent : view::View, labels : () -> Array[String], n : Int, chosen : () -> Int, choose : (Int) -> Unit) -> Unit {
+/// one weight, so none moves as another is chosen. When `wait_idx >= 0`, that tab carries the amber status micro-icon.
+fn viz_render_quiet_tabs(parent : view::View, labels : () -> Array[String], n : Int, chosen : () -> Int, choose : (Int) -> Unit, wait_idx~ : Int = -1) -> Unit {
   parent.box(fn(tabs) {
     tabs.row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/viz_chat_bar.pion@stillfail").gap(.Is(2.0), loc="src/sfbase/viz_chat_bar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
     for i in 0..<n {
       let on = fn() { chosen() == i }
+      let has_wait = i == wait_idx
       let words = fn() { collections::arr_get(labels(), i).unwrap_or("") }
       sf::action_box_node(tabs, words, fn(_) { choose(i) }, fn(hit) {
         hit
         .shrink(.Is(0.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
         .height(.By(fn() { Some(viz_bar_side()) }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .min_width(.By(fn() { if ui::pointing() is .Finger { Some(44.0) } else { Option::None } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
         .row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail")
         .radius(.Is(7.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfbase/viz_chat_bar.pion@stillfail")
         |> ignore
         hit.box(fn(pill) {
           pill
           .height(.By(fn() { Some(if ui::pointing() is .Finger { 32.0 } else { 28.0 }) }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-          .min_width(.By(fn() { if ui::pointing() is .Finger { Some(44.0) } else { Option::None } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfbase/viz_chat_bar.pion@stillfail")
-          .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+          .padding(.By(fn() {
+            if ui::pointing() is .Finger {
+              if has_wait { (6.0, 0.0, 8.0, 0.0) } else { (7.0, 0.0, 7.0, 0.0) }
+            } else if has_wait {
+              (7.5, 0.0, 10.0, 0.0)
+            } else {
+              (10.0, 0.0, 10.0, 0.0)
+            }
+          }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
           .radius(.By(fn() { if ui::pointing() is .Finger { 9.0 } else { 7.0 } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
           .row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+          .gap(.Is(4.5), loc="src/sfbase/viz_chat_bar.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
           .ground(.By(fn() { if on() { viz_selected_ground() } else { 0L } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
           |> ignore
           sf::hover_ground_node(pill, by=hit, on=fn() { !on() })
+          if has_wait { viz_chat_status_node(pill, "wait", 12.0) }
           sf::read_words_node(pill, words, fn() {
             ui::text_style(size=.Ui, weight=.Medium, color=if on() { .Fg } else { .Muted }, tabular=true, wrap=false)
           }, loc="src/sfbase/viz_chat_bar.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
@@ -181,6 +215,76 @@ fn viz_render_quiet_tabs(parent : view::View, labels : () -> Array[String], n : 
     }
   }, loc="src/sfbase/viz_chat_bar.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Compact quiet layout icon buttons (`board` / `list` / `gantt`) with filled active icon where available.
+fn viz_render_mode_icons(parent : view::View, ids : Array[String], labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit) -> Unit {
+  parent.box(fn(grp) {
+    grp.row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/viz_chat_bar.pion@stillfail").gap(.Is(2.0), loc="src/sfbase/viz_chat_bar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
+    for i in 0..<ids.length() {
+      let id = ids[i]
+      let on = fn() { chosen() == i }
+      let words = fn() { collections::arr_get(labels(), i).unwrap_or(id) }
+      let ic_base = if id == "list" { "list" } else if id == "gantt" { "chart" } else { "view-columns" }
+      let ic_on = if id == "list" { "list" } else if id == "gantt" { "chart-fill" } else { "view-columns-fill" }
+      sf::action_box_node(grp, words, fn(_) { choose(i) }, fn(btn) {
+        btn
+        .shrink(.Is(0.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .width(.By(fn() { Some(viz_bar_side()) }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .height(.By(fn() { Some(viz_bar_side()) }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .radius(.By(fn() { if ui::pointing() is .Finger { 10.0 } else { 7.0 } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        .ground(.By(fn() { if on() { viz_selected_ground() } else { 0L } }), loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        |> ignore
+        sf::hover_ground_node(btn, on=fn() { !on() })
+        btn.pick(on, fn(slot, lit) {
+          sf::icon_node(slot, if lit { ic_on } else { ic_base }, if ui::pointing() is .Finger { 18.0 } else { 14.0 }, .By(fn() {
+            let p = sf::theme().p
+            if lit { p.text } else { p.muted }
+          }), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
+        }, loc="src/sfbase/viz_chat_bar.pion@stillfail")
+      }, selected=on, loc="src/sfbase/viz_chat_bar.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfbase/viz_chat_bar.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn viz_bar_hair(parent : view::View) -> Unit {
+  parent.box(fn(hair) {
+    hair.shrink(.Is(0.0), loc="src/sfbase/viz_chat_bar.pion@stillfail").width(.Is(Some(1.0)), loc="src/sfbase/viz_chat_bar.pion@stillfail").height(.Is(Some(14.0)), loc="src/sfbase/viz_chat_bar.pion@stillfail").ground(.By(fn() { sf::theme().p.line }), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
+  }, loc="src/sfbase/viz_chat_bar.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn viz_seg_opt_ids(o : collections::OrderedMap[String, codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for item in viz_json_arr(o, "options") {
+    match item {
+      codec::Json::Object(f) => {
+        let id = viz_json_str(f, "id", viz_json_str(f, "value", ""))
+        if id != "" { out.push(id) }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+///|
+fn viz_keep_bar_opts(cu : VizChatUiState, node : codec::Json, depth : Int) -> Unit {
+  guard depth <= 3 && node is codec::Json::Object(o) else { return }
+  if viz_bar_type(node) == "segmented" {
+    let k = viz_json_str(o, "key", "")
+    if k != "" { cu.bar_opt_map.set(k, viz_seg_opt_ids(o)) }
+    return
+  }
+  for c in viz_children_of(o) { viz_keep_bar_opts(cu, c, depth + 1) }
 }
 
 ///|
@@ -256,8 +360,7 @@ fn viz_in_bar(cu : VizChatUiState, tier : () -> Int, make : () -> Unit) -> Unit 
 }
 
 ///|
-/// The top bar, one line: the layouts, a hair, the waiting filter; then the tools. A choice of two whose first is `all`
-/// is the filter; every other `segmented` is a layout's.
+/// The top bar, one line: group tabs, a hair, focus tabs (or legacy waiting toggle); then layout icons and tools.
 fn viz_render_chat_bar(
   parent : view::View,
   store : VizWidgetStore,
@@ -270,23 +373,33 @@ fn viz_render_chat_bar(
 ) -> Unit {
   let cu = store.chat_ui
   let tabs : Array[(codec::Json, String)] = []
+  let focus_tabs : Array[(codec::Json, String)] = []
   let toggles : Array[(codec::Json, String)] = []
   let rest : Array[(codec::Json, String)] = []
   let tools : Array[(codec::Json, String)] = []
   let keys : Array[String] = []
+  let pop_keys : Array[String] = []
+  cu.bar_opt_map.clear()
   let sort_lead = fn(c : codec::Json, p : String) {
     match c {
       codec::Json::Object(o) if viz_bar_type(c) == "segmented" => {
+        let sk = viz_json_str(o, "key", "")
         let opts = viz_json_arr(o, "options")
         let first = match collections::arr_get(opts, 0) {
           Some(codec::Json::Object(f)) => viz_json_str(f, "id", "")
           _ => ""
         }
+        if sk != "" {
+          cu.bar_opt_map.set(sk, viz_seg_opt_ids(o))
+          pop_keys.push(sk)
+        }
         if opts.length() == 2 && first == "all" {
           toggles.push((c, p))
+        } else if sk == "focus" {
+          focus_tabs.push((c, p))
         } else {
           tabs.push((c, p))
-          keys.push(viz_json_str(o, "key", ""))
+          if sk != "" { keys.push(sk) }
         }
       }
       _ => rest.push((c, p))
@@ -297,10 +410,18 @@ fn viz_render_chat_bar(
     let p = path + "/r\{i}"
     if viz_holds_search_toggle(c, 0) {
       tools.push((c, p))
+      viz_keep_bar_opts(cu, c, 0)
       if c is codec::Json::Object(o) {
         let mut seen = false
         for t in viz_children_of(o) {
-          if viz_holds_search_toggle(t, 0) { seen = true } else if seen { after_search += 1 }
+          if viz_holds_search_toggle(t, 0) {
+            seen = true
+          } else if seen {
+            after_search += 1
+          } else if t is codec::Json::Object(to) && viz_bar_type(t) == "segmented" {
+            let tk = viz_json_str(to, "key", "")
+            if tk != "" { pop_keys.push(tk) }
+          }
         }
       }
     } else if c is codec::Json::Object(o) && viz_bar_type(c) == "row" {
@@ -312,7 +433,7 @@ fn viz_render_chat_bar(
   let after = after_search.to_double()
   let mut layout_pop = ""
   for t in tools {
-    if layout_pop == "" { layout_pop = viz_popover_holding(t.0, keys, 0) }
+    if layout_pop == "" { layout_pop = viz_popover_holding(t.0, pop_keys, 0) }
   }
   cu.bar_after = fn() { after * (viz_bar_side() + 4.0) }
   cu.bar_keys = keys
@@ -328,30 +449,35 @@ fn viz_render_chat_bar(
     .gap(.Is(8.0), loc="src/sfbase/viz_chat_bar.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail")
     |> ignore
-    // (the field stands over these where there is room for one of them alone)
-    bar.show(fn() { !(cu.search_open.get() && tier() > 0) }, fn(lead) {
+    // (the field stands over these where there is not room for both)
+    bar.show(fn() { !(cu.search_open.get() && (tier() > 0 || given.width() < 760.0)) }, fn(lead) {
       lead.row(.Is(true), loc="src/sfbase/viz_chat_bar.pion@stillfail").gap(.Is(8.0), loc="src/sfbase/viz_chat_bar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
       viz_in_bar(cu, tier, fn() {
         for t in tabs {
+          lead.show(fn() { tier() < 2 }, fn(slot) {
+            viz_in_bar(cu, tier, fn() {
+              viz_render_node(slot, store, hears, t.0, t.1, depth + 1, chat?=chat, in_row=true, in_card=in_card)
+            })
+          }, along_row=true, loc="src/sfbase/viz_chat_bar.pion@stillfail")
+          // (legacy bars without focus tabs fall back to layout button at tier 3)
+          if focus_tabs.length() == 0 && t.0 is codec::Json::Object(seg) && layout_pop != "" {
+            lead.show(fn() { tier() >= 3 }, fn(slot) { viz_render_layout_btn(slot, store, seg, layout_pop) }, along_row=true, loc="src/sfbase/viz_chat_bar.pion@stillfail")
+          }
+        }
+        if tabs.length() > 0 && (focus_tabs.length() > 0 || toggles.length() > 0) {
+          lead.show(fn() { tier() < 2 }, fn(slot) { viz_bar_hair(slot) }, along_row=true, loc="src/sfbase/viz_chat_bar.pion@stillfail")
+        }
+        for t in focus_tabs {
           lead.show(fn() { tier() < 3 }, fn(slot) {
             viz_in_bar(cu, tier, fn() {
               viz_render_node(slot, store, hears, t.0, t.1, depth + 1, chat?=chat, in_row=true, in_card=in_card)
             })
           }, along_row=true, loc="src/sfbase/viz_chat_bar.pion@stillfail")
-          // (too narrow for them all: the one chosen, opening the panel that holds them)
           if t.0 is codec::Json::Object(seg) && layout_pop != "" {
             lead.show(fn() { tier() >= 3 }, fn(slot) { viz_render_layout_btn(slot, store, seg, layout_pop) }, along_row=true, loc="src/sfbase/viz_chat_bar.pion@stillfail")
           }
         }
         for t in toggles {
-          if tabs.length() > 0 {
-            lead.show(fn() { tier() < 3 }, fn(slot) {
-              slot.box(fn(hair) {
-                hair.shrink(.Is(0.0), loc="src/sfbase/viz_chat_bar.pion@stillfail").width(.Is(Some(1.0)), loc="src/sfbase/viz_chat_bar.pion@stillfail").height(.Is(Some(14.0)), loc="src/sfbase/viz_chat_bar.pion@stillfail").ground(.By(fn() { sf::theme().p.line }), loc="src/sfbase/viz_chat_bar.pion@stillfail") |> ignore
-              }, loc="src/sfbase/viz_chat_bar.pion@stillfail")
-              |> ignore
-            }, along_row=true, loc="src/sfbase/viz_chat_bar.pion@stillfail")
-          }
           viz_render_node(lead, store, hears, t.0, t.1, depth + 1, chat?=chat, in_row=true, in_card=in_card)
         }
         for t in rest {
@@ -370,17 +496,50 @@ fn viz_render_chat_bar(
 }
 
 ///|
-/// What a popover shows, without the choices the bar already offers (each with the words over it).
-fn viz_popover_beside_bar(node : codec::Json, keys : Array[String]) -> Option[codec::Json] {
-  guard keys.length() > 0 && node is codec::Json::Object(o) else { return Some(node) }
+/// What a popover shows at `tier`, without choices already visible in the bar.
+/// If a `segmented` only partially overlaps the bar (e.g. `groupBy` keeps `site`), its remaining options stay.
+fn viz_popover_beside_bar(node : codec::Json, bar_opts : collections::OrderedMap[String, Array[String]], tier : Int) -> Option[codec::Json] {
+  guard tier < 3 && node is codec::Json::Object(o) else { return Some(node) }
   let ty = viz_bar_type(node)
-  if ty == "segmented" && keys.contains(viz_json_str(o, "key", "")) { return Option::None }
+  if ty == "segmented" {
+    let sk = viz_json_str(o, "key", "")
+    // At tier 2 (390pt phone), only `focus` stays in the bar; `mode` and `groupBy` stay in the popover.
+    if tier == 2 && sk != "focus" { return Some(node) }
+    match collections::ordered_map_get_mapkey(bar_opts, sk) {
+      Some(shown_ids) => {
+        let orig_opts = viz_json_arr(o, "options")
+        let kept_opts : Array[codec::Json] = []
+        for item in orig_opts {
+          match item {
+            codec::Json::Object(f) => {
+              let oid = viz_json_str(f, "id", viz_json_str(f, "value", ""))
+              if !shown_ids.contains(oid) { kept_opts.push(item) }
+            }
+            _ => kept_opts.push(item)
+          }
+        }
+        if kept_opts.length() == 0 { return Option::None }
+        if kept_opts.length() == orig_opts.length() { return Some(node) }
+        let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        let it = collections::ordered_map_iter_lazy(o)
+        while true {
+          match (it.next)() {
+            Some((k, v)) => out.set(k, if k == "options" { codec::Json::Array(kept_opts) } else { v })
+            Option::None => break
+          }
+        }
+        if shown_ids.length() > 0 { out.set("fallback", codec::Json::String(shown_ids[0])) }
+        return Some(codec::Json::Object(out))
+      }
+      Option::None => return Some(node)
+    }
+  }
   if ty != "col" { return Some(node) }
   let kept : Array[codec::Json] = []
   let mut took = false
   let mut only_words = true
   for c in viz_children_of(o) {
-    match viz_popover_beside_bar(c, keys) {
+    match viz_popover_beside_bar(c, bar_opts, tier) {
       Some(k) => {
         kept.push(k)
         if viz_bar_type(k) != "text" { only_words = false }
@@ -427,7 +586,10 @@ pub fn viz_render_host_search_bar(parent : view::View, store : VizWidgetStore) -
         let after = (cu.bar_after)()
         sf::dmax(0.0, row_w() - (if after > 0.0 { after + 4.0 } else { 0.0 }))
       }
-      let whole = fn() -> Double { if viz_bar_tier(row_w()) == 0 { sf::dmin(320.0, end()) } else { end() } }
+      let whole = fn() -> Double {
+        let rw = row_w()
+        if viz_bar_tier(rw) == 0 && rw >= 760.0 { sf::dmin(320.0, end()) } else { end() }
+      }
       layer.box(fn(sw) {
         let come = motion::presence_in(sw, motion::tween(140.0, ease=.Out), exit=motion::tween(90.0, ease=.Out))
         // (it opens out of the button it stands in for, its end held where that was)

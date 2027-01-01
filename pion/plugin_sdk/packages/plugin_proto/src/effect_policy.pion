@@ -992,8 +992,8 @@ fn check_ui_query(m : Manifest, query : Json) -> Result[Unit, PolicyError] {
       }
     } else if k == "sort" {
       match fv {
-        Json::Str(s) if s == "active" || s == "created" => ()
-        _ => return Err(policy_err("ui_query", "ui_query `sort` must be active|created"))
+        Json::Str(s) if s == "active" || s == "created" || (s == "created_asc" && chat_list_v1alpha2(m)) => ()
+        _ => return Err(policy_err("ui_query", "ui_query `sort` must be active|created" + (if chat_list_v1alpha2(m) { "|created_asc" } else { "" })))
       }
     } else if k == "limit" {
       match fv {

@@ -14,13 +14,15 @@ pub let MODE : String = "mode"
 pub let Q_MODE : String = "qMode"
 pub let GROUP_BY : String = "groupBy"
 pub let SORT_BY : String = "sortBy"
+pub let SORT_LOCK : String = "sortSet"
 pub let SHOW_EMPTY : String = "showEmpty"
 pub let SHOW_SUMMARY : String = "showSummary"
 pub let FILTER_UNREAD : String = "unreadOnly"
 pub let FILTER_MINE : String = "mineOnly"
 pub let FILTER_MINE_LOCKED : String = "mineLocked"
 pub let FILTER_ARCHIVED : String = "archived"
-pub let FILTER_WAITING : String = "waitingOnly"
+pub let FOCUS : String = "focus"
+pub let WAIT_SUB : String = "waitSub"
 pub let FILTER_TAGS : String = "fTags"
 pub let FILTER_PEOPLE : String = "fPeople"
 pub let FILTER_STATES : String = "fStates"
@@ -54,14 +56,23 @@ pub fn mode_of(state : proto::Json) -> String {
 }
 
 pub fn group_by_of(state : proto::Json) -> String {
-  match proto::jstr_or(state, GROUP_BY, "tag") {
-    "person" | "state" | "site" => proto::jstr_or(state, GROUP_BY, "tag")
-    _ => "tag"
-  }
+  let g = proto::jstr_or(state, GROUP_BY, "state")
+  if g == "person" || g == "tag" || g == "site" { g } else { "state" }
 }
 
 pub fn sort_by_of(state : proto::Json) -> String {
-  if proto::jstr_or(state, SORT_BY, "active") == "created" { "created" } else { "active" }
+  let s = proto::jstr_or(state, SORT_BY, "active")
+  if s == "created" || s == "oldest" { s } else { "active" }
+}
+
+pub fn focus_of(state : proto::Json) -> String {
+  let f = proto::jstr_or(state, FOCUS, "active")
+  if f == "waiting" || f == "all" { f } else { "active" }
+}
+
+pub fn wait_sub_of(state : proto::Json) -> String {
+  let w = proto::jstr_or(state, WAIT_SUB, "")
+  if w == "mine" || w == "others" { w } else { "" }
 }
 
 pub fn tl_zoom_of(state : proto::Json) -> String {
@@ -110,11 +121,8 @@ fn compact_ms_range(start : Int64, end : Int64) -> String {
   let (a, b) = if start <= end { (start, end) } else { (end, start) }
   let (m1, d1, h1, mn1) = utc_parts(a)
   let (m2, d2, _, _) = utc_parts(b)
-  if m1 == m2 && d1 == d2 {
-    two_d(m1) + "/" + two_d(d1) + " " + two_d(h1) + ":" + two_d(mn1)
-  } else {
-    two_d(m1) + "/" + two_d(d1) + "–" + two_d(m2) + "/" + two_d(d2)
-  }
+  if m1 == m2 && d1 == d2 { fmt_md(a) + " " + two_d(h1) + ":" + two_d(mn1) }
+  else { fmt_md(a) + "–" + fmt_md(b) }
 }
 
 /// 0=done/other, 1=working, 2=need_human, 3=waiting, 4=watching.
@@ -139,6 +147,10 @@ fn state_bucket(st : String) -> String {
     3 | 4 => "waiting"
     _ => "done"
   }
+}
+
+fn state_id_at(i : Int) -> String {
+  if i == 0 { "need_human" } else if i == 1 { "working" } else if i == 2 { "waiting" } else { "done" }
 }
 
 fn state_label(bucket : String, zh : Bool) -> String {
@@ -184,6 +196,8 @@ fn alloc_zeros(n : Int) -> Array[Int] {
 struct Stats {
   mut total : Int
   mut need : Int
+  mut need_mine : Int
+  mut need_others : Int
   nt : Int
   np : Int
   nt64 : Int64
@@ -204,7 +218,7 @@ fn Stats::new(nt : Int, np : Int) -> Stats {
   let tag_hi : Array[Array[Int]] = Array::with_capacity(if hi_words > 0 { nt } else { 0 })
   if hi_words > 0 { for _ in 0..<nt { tag_hi.push([]) } }
   Stats::{
-    total: 0, need: 0, nt, np, nt64: nt.to_int64(), np64: np.to_int64(), hi_words,
+    total: 0, need: 0, need_mine: 0, need_others: 0, nt, np, nt64: nt.to_int64(), np64: np.to_int64(), hi_words,
     pm_hi: if hi_words > 0 { alloc_zeros(hi_words) } else { [] },
     tag_w0: if active { alloc_zeros(nt) } else { [] },
     tag_w1: if active && np > 30 { alloc_zeros(nt) } else { [] },
@@ -354,10 +368,9 @@ fn w_sep_chip(sb : StringBuilder, first : Bool, label : String, id : String, war
   false
 }
 
-fn write_btn(sb : StringBuilder, label : String, id : String, variant : String, icon : String, warn : Bool, aria~ : String = "") -> Unit {
+fn write_btn(sb : StringBuilder, label : String, id : String, variant : String, icon : String, warn : Bool) -> Unit {
   sb.write_string("{\"type\":\"button\",\"label\":")
   proto::write_json_str(sb, label)
-  if aria.length() > 0 { wk(sb, "ariaLabel", aria) }
   wk(sb, "id", id)
   wak(sb, "variant", variant)
   if icon.length() > 0 { wak(sb, "icon", icon) }
@@ -365,41 +378,134 @@ fn write_btn(sb : StringBuilder, label : String, id : String, variant : String, 
   sb.write_byte(125 as Byte)
 }
 
-fn w_pop_btn(sb : StringBuilder, id : String, w : String, icon : String, variant : String, label : String, aria~ : String = "") -> Unit {
+fn wb(sb : StringBuilder, label : String, id : String, on : Bool) -> Unit {
+  write_btn(sb, label, id, if on { "secondary" } else { "ghost" }, "", false)
+}
+
+fn write_icon_btn(sb : StringBuilder, id : String, icon : String, aria : String) -> Unit {
+  sb.write_string("{\"type\":\"button\",\"label\":\"\",\"variant\":\"ghost\"")
+  wk(sb, "id", id)
+  wak(sb, "icon", icon)
+  wk(sb, "ariaLabel", aria)
+  sb.write_byte(125 as Byte)
+}
+
+fn w_pop_btn(sb : StringBuilder, id : String, w : String, variant : String, label : String) -> Unit {
   sb.write_string("{\"type\":\"button\",\"popoverId\":\"")
   sb.write_string(id)
   sb.write_string("\",\"popoverWidth\":")
   sb.write_string(w)
-  wak(sb, "icon", icon)
+  wak(sb, "icon", if id == "filter" { "filter" } else { "sliders" })
   wak(sb, "variant", variant)
   wk(sb, "label", label)
-  if aria.length() > 0 { wk(sb, "ariaLabel", aria) }
   sb.write_string(",\"popover\":")
 }
 
-fn write_seg(sb : StringBuilder, key : String, cur : String, opts : Array[(String, String)]) -> Unit {
+fn w_opt(sb : StringBuilder, first : Bool, id : String, lbl : String) -> Bool {
+  if !first { sb.write_byte(44 as Byte) }
+  sb.write_string("{\"id\":\"")
+  sb.write_string(id)
+  sb.write_byte(34 as Byte)
+  wk(sb, "label", lbl)
+  sb.write_byte(125 as Byte)
+  false
+}
+
+fn w_seg_open(sb : StringBuilder, key : String, cur : String) -> Unit {
   sb.write_string("{\"type\":\"segmented\",\"key\":\"")
   sb.write_string(key)
   sb.write_byte(34 as Byte)
   wk(sb, "value", cur)
   sb.write_string(",\"options\":[")
-  for i, o in opts {
-    if i > 0 { sb.write_byte(44 as Byte) }
-    sb.write_string("{\"id\":\"")
-    sb.write_string(o.0)
-    sb.write_byte(34 as Byte)
-    wk(sb, "label", o.1)
-    sb.write_byte(125 as Byte)
-  }
+}
+
+fn w_seg_mode(sb : StringBuilder, cur : String, zh : Bool) -> Unit {
+  w_seg_open(sb, MODE, cur)
+  let mut f = w_opt(sb, true, "board", tr(zh, "看板", "Board"))
+  f = w_opt(sb, f, "list", tr(zh, "列表", "List"))
+  ignore(w_opt(sb, f, "gantt", tr(zh, "时间线", "Time")))
   sb.write_string("]}")
 }
 
-fn w_lseg(sb : StringBuilder, title : String, key : String, cur : String, opts : Array[(String, String)]) -> Unit {
+fn w_seg_group(sb : StringBuilder, cur : String, zh : Bool, with_site : Bool) -> Unit {
+  w_seg_open(sb, GROUP_BY, cur)
+  let mut f = w_opt(sb, true, "state", tr(zh, "状态", "State"))
+  f = w_opt(sb, f, "person", tr(zh, "成员", "Member"))
+  f = w_opt(sb, f, "tag", tr(zh, "话题", "Tag"))
+  if with_site { ignore(w_opt(sb, f, "site", tr(zh, "站点", "Station"))) }
+  sb.write_string("]}")
+}
+
+fn w_seg_sort(sb : StringBuilder, cur : String, zh : Bool) -> Unit {
+  w_seg_open(sb, SORT_BY, cur)
+  let mut f = w_opt(sb, true, "active", tr(zh, "最近活跃", "Active"))
+  f = w_opt(sb, f, "oldest", tr(zh, "最久未动", "Oldest"))
+  ignore(w_opt(sb, f, "created", tr(zh, "创建时间", "Created")))
+  sb.write_string("]}")
+}
+
+fn w_seg_zoom(sb : StringBuilder, cur : String, zh : Bool) -> Unit {
+  w_seg_open(sb, TL_ZOOM, cur)
+  let mut f = w_opt(sb, true, "day", tr(zh, "日", "D"))
+  f = w_opt(sb, f, "week", tr(zh, "周", "W"))
+  ignore(w_opt(sb, f, "month", tr(zh, "月", "M")))
+  sb.write_string("]}")
+}
+
+fn w_seg_focus(sb : StringBuilder, cur : String, wait_lbl : String, zh : Bool) -> Unit {
+  w_seg_open(sb, FOCUS, cur)
+  let mut f = w_opt(sb, true, "active", tr(zh, "活跃", "Active"))
+  f = w_opt(sb, f, "waiting", wait_lbl)
+  ignore(w_opt(sb, f, "all", tr(zh, "全部", "All")))
+  sb.write_string("]}")
+}
+
+fn write_pair_lbl(sb : StringBuilder, pfx : String, n : Int, sfx : String) -> String {
+  sb.write_string(pfx)
+  sb.write_string(n.to_string())
+  sb.write_string(sfx)
+  sb.to_string()
+}
+
+fn w_par_chip(sb : StringBuilder, first : Bool, tag : String, n : Int, zh : Bool) -> Bool {
+  if !first { sb.write_byte(44 as Byte) }
+  let lb = StringBuilder::new()
+  lb.write_byte(35 as Byte)
+  lb.write_string(tag)
+  write_btn(sb, write_pair_lbl(lb, " ", n, tr(zh, " 人并行", " parallel")), "parallel_focus:" + tag, "chip", "none", true)
+  false
+}
+
+fn w_id_chips(sb : StringBuilder, first0 : Bool, xs : Array[String], ids : Array[String], names : Array[String], lbl_pfx : String, ev_pfx : String) -> Bool {
+  let mut first = first0
+  for x in xs {
+    let i = find_str(ids, x)
+    let nm = if i >= 0 && names.length() > i { names[i] } else { x }
+    first = w_sep_chip(sb, first, lbl_pfx + nm, ev_pfx + x, false)
+  }
+  first
+}
+
+fn w_wsub_btn(sb : StringBuilder, first : Bool, lbl : String, n : Int, id : String, on : Bool) -> Bool {
+  if !first { sb.write_byte(44 as Byte) }
+  let lb = StringBuilder::new()
+  wb(sb, write_pair_lbl(lb, lbl, n, ""), id, on)
+  false
+}
+
+fn mk_badge(klen : Int, cnt : Int, act_n : Int, focus : String) -> String {
+  let v = if klen < cnt { klen } else if focus == "all" && act_n < cnt { act_n } else { return "" }
+  v.to_string() + "/" + cnt.to_string()
+}
+
+fn w_l_head(sb : StringBuilder, title : String) -> Unit {
   w_col(sb, "5")
   w_txt(sb, title)
   sb.write_byte(44 as Byte)
-  write_seg(sb, key, cur, opts)
-  sb.write_string("]}")
+}
+
+fn need_txt(focus : String, nn : Int, zh : Bool) -> String {
+  if focus != "waiting" && nn > 0 { nn.to_string() + tr(zh, " 待处理", " needs") } else { "" }
 }
 
 fn write_switch(sb : StringBuilder, key : String, label : String, checked : Bool) -> Unit {
@@ -434,11 +540,17 @@ fn patch_seen(psb : StringBuilder, patch_n : Array[Int], key : String, ids : Arr
   psb.write_byte(93 as Byte)
 }
 
-/// Merge candidate filter options with priority:
-/// 1) currently selected `active` IDs (latest name),
-/// 2) current page `ids`/`names` (latest name),
-/// 3) previous history up to `MAX_SEEN = 32`.
-/// Returns `(merged_ids, merged_names, distinct_total)` and patches `key` when changed.
+fn seen_push(o_ids : Array[String], o_names : Array[String], seen : Map[String, Int], id : String, nm : String) -> Int {
+  if id.length() == 0 || seen.get(id) is Some(_) { return 0 }
+  seen.set(id, 1)
+  if o_ids.length() < MAX_SEEN {
+    o_ids.push(id)
+    o_names.push(if nm.length() > 0 { nm } else { id })
+  }
+  1
+}
+
+/// Merge candidate filter options with priority: active -> current page -> previous history (cap `MAX_SEEN = 32`).
 fn merge_seen(
   state : proto::Json,
   key : String,
@@ -451,19 +563,17 @@ fn merge_seen(
   let prev = proto::jarr(state, key)
   let p_ids : Array[String] = []
   let p_names : Array[String] = []
-  if prev.length() > 0 {
-    for x in prev {
-      guard x is proto::Json::Str(s) && s.length() > 0 else { continue }
-      let mut tab = -1
-      for i in 0..<s.length() {
-        if s.code_unit_at(i) == 9 { tab = i; break }
-      }
-      let id = if tab >= 0 { s.slice(0, tab) } else { s }
-      let nm = if tab >= 0 { s.slice(tab + 1, s.length()) } else { s }
-      if id.length() > 0 && find_str(p_ids, id) < 0 {
-        p_ids.push(id)
-        p_names.push(if nm.length() > 0 { nm } else { id })
-      }
+  for x in prev {
+    guard x is proto::Json::Str(s) && s.length() > 0 else { continue }
+    let mut tab = -1
+    for i in 0..<s.length() {
+      if s.code_unit_at(i) == 9 { tab = i; break }
+    }
+    let id = if tab >= 0 { s.slice(0, tab) } else { s }
+    let nm = if tab >= 0 { s.slice(tab + 1, s.length()) } else { s }
+    if id.length() > 0 && find_str(p_ids, id) < 0 {
+      p_ids.push(id)
+      p_names.push(if nm.length() > 0 { nm } else { id })
     }
   }
   if active.length() == 0 && p_ids.length() == 0 {
@@ -478,24 +588,13 @@ fn merge_seen(
   let o_names : Array[String] = []
   let mut total_n = 0
   let seen : Map[String, Int] = Map([])
-  let push_one = fn(id : String, nm : String) {
-    if id.length() == 0 || seen.get(id) is Some(_) { return }
-    seen.set(id, 1)
-    total_n += 1
-    if o_ids.length() < MAX_SEEN {
-      o_ids.push(id)
-      o_names.push(if nm.length() > 0 { nm } else { id })
-    }
+  for id in active {
+    let ci = find_str(ids, id)
+    let nm = if ci >= 0 { names[ci] } else { let pi = find_str(p_ids, id); if pi >= 0 { p_names[pi] } else { id } }
+    total_n += seen_push(o_ids, o_names, seen, id, nm)
   }
-  if active.length() > 0 {
-    for id in active {
-      let ci = find_str(ids, id)
-      let nm = if ci >= 0 { names[ci] } else { let pi = find_str(p_ids, id); if pi >= 0 { p_names[pi] } else { id } }
-      push_one(id, nm)
-    }
-  }
-  for i in 0..<ids.length() { push_one(ids[i], names[i]) }
-  for i in 0..<p_ids.length() { push_one(p_ids[i], p_names[i]) }
+  for i in 0..<ids.length() { total_n += seen_push(o_ids, o_names, seen, ids[i], names[i]) }
+  for i in 0..<p_ids.length() { total_n += seen_push(o_ids, o_names, seen, p_ids[i], p_names[i]) }
   let mut changed = o_ids.length() != p_ids.length()
   if !changed {
     for i in 0..<o_ids.length() {
@@ -514,6 +613,7 @@ fn write_col_json(
   id : String,
   title : String,
   count : Int,
+  badge : String,
   alert : String,
   alert_val : String,
   add_act : String,
@@ -527,21 +627,13 @@ fn write_col_json(
   wk(sb, "title", title)
   sb.write_string(",\"count\":")
   sb.write_string(count.to_string())
-  if keys.length() < count {
-    wk(sb, "badge", keys.length().to_string() + "/" + count.to_string())
-  }
+  if badge.length() > 0 { wk(sb, "badge", badge) }
   if alert.length() > 0 {
     wk(sb, "alert", alert)
-    if alert_val.length() > 0 {
-      wak(sb, "alertAction", "parallel_focus")
-      wk(sb, "alertValue", alert_val)
-    }
+    if alert_val.length() > 0 { wak(sb, "alertAction", "parallel_focus"); wk(sb, "alertValue", alert_val) }
   }
   if add_act.length() > 0 { wk(sb, "addAction", add_act) }
-  if drop_val.length() > 0 {
-    wak(sb, "dropAction", "move_tag")
-    wk(sb, "dropValue", drop_val)
-  }
+  if drop_val.length() > 0 { wak(sb, "dropAction", "move_tag"); wk(sb, "dropValue", drop_val) }
   if keys.length() == 0 && empty_txt.length() > 0 {
     wk(sb, "emptyText", empty_txt)
     sb.write_string(",\"children\":[]}")
@@ -619,6 +711,18 @@ fn matches_id_arr(idxs : Array[proto::Json], dict_ids : Array[String], want : Ar
   false
 }
 
+fn cmp_chat(by_oldest : Bool, any_pin : Bool, pa : Bool, pb : Bool, ka : Int64, kb : Int64, caa : Int64, cab : Int64, sa : String, sb : String) -> Bool {
+  if by_oldest {
+    if ka != kb { ka < kb } else if caa != cab { caa < cab } else { sa <= sb }
+  } else if any_pin && pa != pb {
+    pa
+  } else if ka != kb {
+    ka > kb
+  } else {
+    sa <= sb
+  }
+}
+
 fn filter_and_sort(
   raw_chats : Array[proto::Json],
   tag_ids : Array[String],
@@ -626,7 +730,10 @@ fn filter_and_sort(
   s_ids : Array[String],
   unread_only : Bool,
   mine_only : Bool,
-  waiting_only : Bool,
+  mine_locked : Bool,
+  focus : String,
+  wait_sub : String,
+  active_mode : Bool,
   f_tags : Array[String],
   f_people : Array[String],
   f_states : Array[String],
@@ -640,6 +747,7 @@ fn filter_and_sort(
   let seen : Map[String, Int] = Map([])
   let mut raw_seen = 0
   let mut any_pin = false
+  let waiting_only = focus == "waiting"
   for c in raw_chats {
     if raw_seen >= MAX_WINDOW_CHATS { break }
     guard parse_chat(c) is Some(r) else { continue }
@@ -648,14 +756,25 @@ fn filter_and_sort(
     seen.set(r.key, 1)
     if unread_only && !r.unread { continue }
     if mine_only && !r.mine { continue }
-    if waiting_only && r.sc != 2 { continue }
+    if waiting_only {
+      if r.sc != 2 { continue }
+    } else if active_mode && (r.sc < 1 || r.sc > 3) {
+      continue
+    }
     if parallel_tag.length() > 0 && (r.sc < 1 || r.sc > 3 || !matches_id_arr(r.ts, tag_ids, [parallel_tag])) { continue }
     if f_tags.length() > 0 && !matches_id_arr(r.ts, tag_ids, f_tags) { continue }
     if f_people.length() > 0 && !matches_id_arr(r.ps, p_ids, f_people) { continue }
     if f_states.length() > 0 && !f_states.contains(state_bucket(r.st)) { continue }
     if f_sites.length() > 0 && (r.site_idx < 0 || r.site_idx >= s_ids.length() || !f_sites.contains(s_ids[r.site_idx])) { continue }
     stats.total += 1
-    if r.sc == 2 { stats.need += 1 }
+    if r.sc == 2 {
+      stats.need += 1
+      if r.mine { stats.need_mine += 1 } else { stats.need_others += 1 }
+    }
+    if waiting_only && !mine_locked {
+      if wait_sub == "mine" && !r.mine { continue }
+      if wait_sub == "others" && r.mine { continue }
+    }
     if need_overlap && r.sc >= 1 && r.sc <= 3 { stats.record_overlap(r.ps, r.ts) }
     if r.pinned { any_pin = true }
     out.push(r)
@@ -663,24 +782,16 @@ fn filter_and_sort(
   let n = out.length()
   if n > 1 {
     let by_created = sort_by == "created"
+    let by_oldest = sort_by == "oldest"
     let ks : Array[Int64] = Array::with_capacity(n)
     let mut sorted = true
-    let mut prev_pin = out[0].pinned
-    let mut prev_k = if by_created { out[0].ca } else { out[0].at }
-    let mut prev_key = out[0].key
-    ks.push(prev_k)
+    ks.push(if by_created { out[0].ca } else { out[0].at })
     for i in 1..<n {
-      let cur_pin = out[i].pinned
-      let cur_k = if by_created { out[i].ca } else { out[i].at }
-      let cur_key = out[i].key
-      if sorted {
-        if any_pin && cur_pin != prev_pin { if cur_pin { sorted = false } }
-        else if cur_k > prev_k || (cur_k == prev_k && cur_key < prev_key) { sorted = false }
+      let k = if by_created { out[i].ca } else { out[i].at }
+      ks.push(k)
+      if sorted && !cmp_chat(by_oldest, any_pin, out[i - 1].pinned, out[i].pinned, ks[i - 1], k, out[i - 1].ca, out[i].ca, out[i - 1].key, out[i].key) {
+        sorted = false
       }
-      prev_pin = cur_pin
-      prev_k = cur_k
-      prev_key = cur_key
-      ks.push(cur_k)
     }
     if !sorted {
       let mut src : Array[Int] = Array::with_capacity(n)
@@ -698,10 +809,11 @@ fn filter_and_sort(
           while a < mid && b < hi {
             let ia = src[a]
             let ib = src[b]
-            let left_first = if any_pin && out[ia].pinned != out[ib].pinned { out[ia].pinned }
-            else if ks[ia] != ks[ib] { ks[ia] > ks[ib] }
-            else { out[ia].key <= out[ib].key }
-            if left_first { dst[k] = ia; a += 1 } else { dst[k] = ib; b += 1 }
+            if cmp_chat(by_oldest, any_pin, out[ia].pinned, out[ib].pinned, ks[ia], ks[ib], out[ia].ca, out[ib].ca, out[ia].key, out[ib].key) {
+              dst[k] = ia; a += 1
+            } else {
+              dst[k] = ib; b += 1
+            }
             k += 1
           }
           while a < mid { dst[k] = src[a]; a += 1; k += 1 }
@@ -781,10 +893,16 @@ fn parse_summary(req : proto::Json) -> (Bool, Bool, Int, Array[(String, Int, Int
   (true, partial, if has_nh { nh } else { -1 }, ptags)
 }
 
+fn col_sep(sb : StringBuilder, n : Int) -> Int {
+  if n > 0 { sb.write_byte(44 as Byte) }
+  n + 1
+}
+
 fn render_lanes_json_into(
   cols_sb : StringBuilder,
   mode : String,
   group_by : String,
+  focus : String,
   recs : Array[ChatRec],
   tag_ids : Array[String],
   tag_names : Array[String],
@@ -819,14 +937,9 @@ fn render_lanes_json_into(
   }
   cols_sb.write_string(",\"columns\":[")
   let mut col_out = 0
-  let emit = fn(id : String, title : String, cnt : Int, alert : String, alert_val : String, add_act : String, drop_val : String, emp : String, keys : Array[String]) {
-    if col_out > 0 { cols_sb.write_byte(44 as Byte) }
-    col_out += 1
-    write_col_json(cols_sb, id, title, cnt, alert, alert_val, if can_write { add_act } else { "" }, if can_write { drop_val } else { "" }, emp, variant, keys)
-  }
+  let pks_empty : Array[String] = []
 
   if group_by == "state" {
-    let buckets : Array[String] = ["need_human", "working", "waiting", "done"]
     let keys : Array[Array[String]] = [[], [], [], []]
     let counts = alloc_zeros(4)
     for r in recs {
@@ -834,8 +947,12 @@ fn render_lanes_json_into(
       counts[bi] += 1
       if keys[bi].length() < MAX_KEYS_PER_COLUMN { keys[bi].push(r.key) }
     }
-    for i, b in buckets {
-      if counts[i] > 0 || show_empty { emit("state:" + b, state_label(b, zh), counts[i], "", "", new_act, "", empty_lbl, keys[i]) }
+    for i in 0..<4 {
+      let b = state_id_at(i)
+      if counts[i] > 0 || show_empty {
+        col_out = col_sep(cols_sb, col_out)
+        write_col_json(cols_sb, "state:" + b, state_label(b, zh), counts[i], mk_badge(keys[i].length(), counts[i], counts[i], focus), "", "", new_act, "", empty_lbl, variant, keys[i])
+      }
     }
   } else {
     let is_site = group_by == "site"
@@ -847,6 +964,7 @@ fn render_lanes_json_into(
     let prefix = if is_tag { "#" } else { "" }
     let un_key = if is_site { "_none" } else if is_tag { "_untagged" } else { "_unassigned" }
     let un_lbl = if is_site { tr(zh, "未知站点", "Other station") } else if is_tag { tr(zh, "无标签", "Untagged") } else { tr(zh, "未分配", "Unassigned") }
+    let other_lbl = if is_site { tr(zh, "其他站点", "Other stations") } else if is_tag { tr(zh, "其他标签", "Other tags") } else { tr(zh, "其他成员", "Other members") }
     let n = d_ids.length()
     let n64 = n.to_int64()
     let has_focus = is_tag && focus_tags.length() > 0
@@ -880,7 +998,6 @@ fn render_lanes_json_into(
         else { raw_ord.push(ord_ids.length()); ord_ids.push(did); ord_titles.push(prefix + d_names[i]) }
       }
     }
-    // Include cross-page parallel tag columns from `summary.parallelTags` so pages 2/3 still surface collisions.
     if is_tag {
       for sp in sum_par {
         if (!has_focus || focus_tags.contains(sp.0)) && find_str(ord_ids, sp.0) < 0 {
@@ -896,6 +1013,8 @@ fn render_lanes_json_into(
     let other_slot = n_slots + 1
     let tot_slots = n_slots + 2
     let counts = alloc_zeros(tot_slots)
+    let slot_need = alloc_zeros(tot_slots)
+    let slot_act = alloc_zeros(tot_slots)
     let keys : Array[Array[String]] = []
     let keys_ci : Array[Array[Int]] = []
     for _ in 0..<tot_slots { keys.push([]); keys_ci.push([]) }
@@ -904,6 +1023,8 @@ fn render_lanes_json_into(
     for ri, r in recs {
       let idxs = if is_tag { r.ts } else if !is_site { r.ps } else if r.site_idx >= 0 && r.site_idx < n { [proto::ji(r.site_idx.to_int64())] } else { [] }
       let rk = r.key
+      let is_n = r.sc == 2
+      let is_a = r.sc >= 1 && r.sc <= 3
       let mut fc = -1
       let mut mask = 0
       let mut matched = false
@@ -918,6 +1039,8 @@ fn render_lanes_json_into(
             mask = mask | bit
             let slot = if tg >= 0 { tg } else { other_slot }
             counts[slot] += 1
+            if is_n { slot_need[slot] += 1 }
+            if is_a { slot_act[slot] += 1 }
             let ks = keys[slot]
             if ks.length() < MAX_KEYS_PER_COLUMN {
               if fc < 0 { fc = slot }
@@ -929,6 +1052,8 @@ fn render_lanes_json_into(
       }
       if !matched {
         counts[un_slot] += 1
+        if is_n { slot_need[un_slot] += 1 }
+        if is_a { slot_act[un_slot] += 1 }
         let ks = keys[un_slot]
         if ks.length() < MAX_KEYS_PER_COLUMN {
           if fc < 0 { fc = un_slot }
@@ -949,19 +1074,6 @@ fn render_lanes_json_into(
       }
       fair_prefix_takes(el, if MAX_TOTAL_KEYS > must_n { MAX_TOTAL_KEYS - must_n } else { 0 })
     } else { [] }
-    let pick_keys = fn(cid : Int) -> Array[String] {
-      let ks = keys[cid]
-      if !overflow { return ks }
-      let out : Array[String] = []
-      let mut ex = 0
-      let lim = extra_takes[cid]
-      let cis = keys_ci[cid]
-      for j in 0..<ks.length() {
-        if first_col[cis[j]] == cid { out.push(ks[j]) }
-        else if ex < lim { out.push(ks[j]); ex += 1 }
-      }
-      out
-    }
     let slot_alert = if is_tag { alloc_zeros(n_slots) } else { [] }
     if is_tag {
       for ti in 0..<n {
@@ -979,22 +1091,35 @@ fn render_lanes_json_into(
         }
       }
     }
-    for sl in 0..<n_slots {
-      let alert_n = if is_tag { slot_alert[sl] } else { 0 }
-      if counts[sl] == 0 && alert_n < 2 && !show_empty { continue }
-      let did = ord_ids[sl]
-      let alert = if alert_n >= 2 { tr(zh, alert_n.to_string() + " 人并行", alert_n.to_string() + " parallel") } else { "" }
-      let emp = if alert_n >= 2 && keys[sl].length() == 0 { tr(zh, "点击上方提醒聚焦全部", "Click alert to view all") } else { empty_lbl }
-      emit(col_pfx + did, ord_titles[sl], counts[sl], alert, if alert_n >= 2 { did } else { "" }, if is_tag { "new_tag:" + did } else { new_act }, if is_tag { did } else { "" }, emp, pick_keys(sl))
-    }
-    if counts[un_slot] > 0 { emit(ns + ":" + un_key, un_lbl, counts[un_slot], "", "", new_act, "", empty_lbl, pick_keys(un_slot)) }
-    if counts[other_slot] > 0 {
-      let suf = " (+" + (ord_ids.length() - n_slots).to_string() + ")"
-      emit(ns + ":_other", if is_site { tr(zh, "其他站点" + suf, "Other stations" + suf) } else if is_tag { tr(zh, "其他标签" + suf, "Other tags" + suf) } else { tr(zh, "其他成员" + suf, "Other members" + suf) }, counts[other_slot], "", "", new_act, "", empty_lbl, pick_keys(other_slot))
+    for sl in 0..<tot_slots {
+      let is_named = sl < n_slots
+      let alert_n = if is_named && is_tag { slot_alert[sl] } else { 0 }
+      if counts[sl] == 0 && alert_n < 2 && !(is_named && show_empty) { continue }
+      let is_par = alert_n >= 2
+      let pks = if !overflow { keys[sl] } else {
+        let out : Array[String] = []
+        let mut ex = 0
+        let ks = keys[sl]
+        let lim = extra_takes[sl]
+        let cis = keys_ci[sl]
+        for j in 0..<ks.length() {
+          if first_col[cis[j]] == sl { out.push(ks[j]) }
+          else if ex < lim { out.push(ks[j]); ex += 1 }
+        }
+        out
+      }
+      let cid = if is_named { col_pfx + ord_ids[sl] } else if sl == un_slot { ns + ":" + un_key } else { ns + ":_other" }
+      let ctitle = if is_named { ord_titles[sl] } else if sl == un_slot { un_lbl } else { other_lbl + " (+" + (ord_ids.length() - n_slots).to_string() + ")" }
+      let add_a = if !can_write { "" } else if is_named && is_tag { "new_tag:" + ord_ids[sl] } else { new_act }
+      let drop_v = if can_write && is_named && is_tag { ord_ids[sl] } else { "" }
+      let alert = if is_par { alert_n.to_string() + tr(zh, " 人并行", " parallel") } else { need_txt(focus, slot_need[sl], zh) }
+      let emp = if is_par && keys[sl].length() == 0 { tr(zh, "点击上方提醒聚焦全部", "Click alert to view all") } else { empty_lbl }
+      col_out = col_sep(cols_sb, col_out)
+      write_col_json(cols_sb, cid, ctitle, counts[sl], mk_badge(pks.length(), counts[sl], slot_act[sl], focus), alert, if is_par { ord_ids[sl] } else { "" }, add_a, drop_v, emp, variant, pks)
     }
   }
   if col_out == 0 {
-    write_col_json(cols_sb, "empty", empty_lbl, 0, "", "", new_act, "", empty_lbl, variant, [])
+    write_col_json(cols_sb, "empty", empty_lbl, 0, "", "", "", new_act, "", empty_lbl, variant, pks_empty)
   }
   cols_sb.write_string("]}")
 }
@@ -1073,32 +1198,30 @@ fn render_gantt_into(
   w_col(sb, "8")
   sb.write_string("{\"type\":\"row\",\"justify\":\"between\",\"align\":\"center\",\"gap\":8,\"wrap\":true,\"children\":[")
   w_row(sb, "8", false)
-  write_seg(sb, TL_ZOOM, zoom, [("day", tr(zh, "日", "D")), ("week", tr(zh, "周", "W")), ("month", tr(zh, "月", "M"))])
+  w_seg_zoom(sb, zoom, zh)
   sb.write_byte(44 as Byte)
   w_txt(sb, fmt_md(win_start) + " – " + fmt_md(win_end))
   sb.write_string("]},")
   w_row(sb, "4", false)
-  write_btn(sb, "", "tl_prev", "ghost", "chevron-left", false, aria=tr(zh, "上一时间窗", "Prev"))
+  write_icon_btn(sb, "tl_prev", "chevron-left", tr(zh, "上一时间窗", "Prev"))
   sb.write_byte(44 as Byte)
-  write_btn(sb, tr(zh, "今天", "Today"), "tl_today", if shift == 0L { "secondary" } else { "ghost" }, "", false)
+  wb(sb, tr(zh, "今天", "Today"), "tl_today", shift == 0L)
   sb.write_byte(44 as Byte)
-  write_btn(sb, "", "tl_next", "ghost", "chevron-right", false, aria=tr(zh, "下一时间窗", "Next"))
+  write_icon_btn(sb, "tl_next", "chevron-right", tr(zh, "下一时间窗", "Next"))
   sb.write_string("]}]},")
   if nr == 0 {
     sb.write_string("{\"type\":\"card\",\"title\":")
     proto::write_json_str(sb, tr(zh, "当前时间窗暂无对话", "No chats in this window"))
     wk(sb, "subtitle", tr(zh, "切换时间窗或调整筛选条件。", "Shift the window or adjust filters."))
     sb.write_string(",\"children\":[")
-    write_btn(sb, tr(zh, "回到今天", "Jump to today"), "tl_today", "secondary", "", false)
+    wb(sb, tr(zh, "回到今天", "Jump to today"), "tl_today", true)
     sb.write_string("]}]}")
     return
   }
-  let gtitle = match group_by {
-    "person" => tr(zh, "成员", "Member")
-    "state" => tr(zh, "状态", "State")
-    "site" => tr(zh, "站点", "Station")
-    _ => tr(zh, "话题", "Tag")
-  }
+  let gtitle = if group_by == "person" { tr(zh, "成员", "Member") }
+  else if group_by == "state" { tr(zh, "状态", "State") }
+  else if group_by == "site" { tr(zh, "站点", "Station") }
+  else { tr(zh, "话题", "Tag") }
   if compact { sb.write_string("{\"type\":\"scroll\",\"axis\":\"x\",\"children\":[") }
   sb.write_string("{\"type\":\"range_bar\",\"axisPosition\":\"top\"")
   wk(sb, "groupTitle", gtitle)
@@ -1140,41 +1263,45 @@ fn write_toggle_row(
   prefix : String,
   active : Array[String],
   ev_prefix : String,
-  cap : Int,
   zh : Bool,
 ) -> Unit {
   let n = if ids.length() > MAX_SEEN { MAX_SEEN } else { ids.length() }
   if n == 0 { return }
-  let hdr0 = if total_n > MAX_SEEN { title + " " + n.to_string() + "/" + total_n.to_string() } else { title }
-  let hdr = if active.length() >= cap {
-    hdr0 + (if zh { "（已达 " + cap.to_string() + " 项上限）" } else { " (max " + cap.to_string() + ")" })
-  } else {
-    hdr0
+  let hb = StringBuilder::new()
+  hb.write_string(title)
+  if total_n > MAX_SEEN {
+    hb.write_byte(32 as Byte)
+    hb.write_string(n.to_string())
+    hb.write_byte(47 as Byte)
+    hb.write_string(total_n.to_string())
   }
-  w_col(sb, "5")
-  w_txt(sb, hdr)
-  sb.write_byte(44 as Byte)
+  if active.length() >= 16 {
+    hb.write_string(if zh { "（已达 16 项上限）" } else { " (max 16)" })
+  }
+  w_l_head(sb, hb.to_string())
   w_row(sb, "5", true)
   for i in 0..<n {
     if i > 0 { sb.write_byte(44 as Byte) }
     let id = ids[i]
-    let on = active.length() > 0 && active.contains(id)
-    sb.write_string("{\"type\":\"button\",\"label\":")
-    proto::write_json_str(sb, if prefix.length() > 0 { prefix + names[i] } else { names[i] })
-    sb.write_string(",\"id\":")
-    proto::write_json_str(sb, ev_prefix + id)
-    sb.write_string(if on { ",\"variant\":\"secondary\"}" } else { ",\"variant\":\"ghost\"}" })
+    wb(sb, if prefix.length() > 0 { prefix + names[i] } else { names[i] }, ev_prefix + id, active.length() > 0 && active.contains(id))
   }
   sb.write_string("]}]}")
 }
 
-fn write_display_popover(sb : StringBuilder, mode : String, group_by : String, sort_by : String, show_empty : Bool, show_summary : Bool, zh : Bool) -> Unit {
+fn w_display_pop(sb : StringBuilder, mode : String, group_by : String, sort_by : String, focus : String, wait_lbl : String, show_empty : Bool, show_summary : Bool, zh : Bool) -> Unit {
   w_col(sb, "10")
-  w_lseg(sb, tr(zh, "布局", "Layout"), MODE, mode, [("board", tr(zh, "看板", "Board")), ("list", tr(zh, "列表", "List")), ("gantt", tr(zh, "时间线", "Timeline"))])
-  sb.write_byte(44 as Byte)
-  w_lseg(sb, tr(zh, "分组", "Group by"), GROUP_BY, group_by, [("tag", tr(zh, "话题", "Tag")), ("person", tr(zh, "成员", "Member")), ("state", tr(zh, "状态", "State")), ("site", tr(zh, "站点", "Station"))])
-  sb.write_byte(44 as Byte)
-  w_lseg(sb, tr(zh, "排序", "Sort"), SORT_BY, sort_by, [("active", tr(zh, "最近活跃", "Active")), ("created", tr(zh, "创建时间", "Created"))])
+  w_l_head(sb, tr(zh, "焦点", "Focus"))
+  w_seg_focus(sb, focus, wait_lbl, zh)
+  sb.write_string("]},")
+  w_l_head(sb, tr(zh, "布局", "Layout"))
+  w_seg_mode(sb, mode, zh)
+  sb.write_string("]},")
+  w_l_head(sb, tr(zh, "分组", "Group by"))
+  w_seg_group(sb, group_by, zh, true)
+  sb.write_string("]},")
+  w_l_head(sb, tr(zh, "排序", "Sort"))
+  w_seg_sort(sb, sort_by, zh)
+  sb.write_string("]}")
   if mode != "gantt" {
     sb.write_string(",{\"type\":\"divider\"},")
     write_switch(sb, SHOW_EMPTY, tr(zh, "显示空组", "Show empty groups"), show_empty)
@@ -1182,34 +1309,6 @@ fn write_display_popover(sb : StringBuilder, mode : String, group_by : String, s
     write_switch(sb, SHOW_SUMMARY, tr(zh, "显示摘要", "Show summary"), show_summary)
   }
   sb.write_string("]}")
-}
-
-fn write_filter_popover(
-  sb : StringBuilder,
-  tag_ids : Array[String], tag_names : Array[String], tag_tot : Int,
-  p_ids : Array[String], p_names : Array[String], p_tot : Int,
-  s_ids : Array[String], s_names : Array[String], s_tot : Int,
-  f_tags : Array[String], f_people : Array[String], f_states : Array[String], f_sites : Array[String],
-  mine_locked : Bool, mine_only : Bool, unread_only : Bool, archived_on : Bool, waiting_only : Bool, zh : Bool,
-) -> Unit {
-  let st_ids : Array[String] = ["need_human", "working", "waiting", "done"]
-  let st_names : Array[String] = if zh { ["待处理", "进行中", "等待中", "已完成"] } else { ["Needs you", "Working", "Waiting", "Done"] }
-  w_col(sb, "10")
-  if tag_ids.length() > 0 { write_toggle_row(sb, tr(zh, "话题", "Tag"), tag_ids, tag_names, tag_tot, "#", f_tags, "tog_tag:", 16, zh); sb.write_byte(44 as Byte) }
-  if p_ids.length() > 0 { write_toggle_row(sb, tr(zh, "成员", "Member"), p_ids, p_names, p_tot, "", f_people, "tog_person:", 16, zh); sb.write_byte(44 as Byte) }
-  write_toggle_row(sb, tr(zh, "状态", "State"), st_ids, st_names, 4, "", f_states, "tog_state:", 8, zh)
-  if s_ids.length() > 0 { sb.write_byte(44 as Byte); write_toggle_row(sb, tr(zh, "站点", "Station"), s_ids, s_names, s_tot, "", f_sites, "tog_site:", 16, zh) }
-  sb.write_string(",{\"type\":\"divider\"},")
-  w_row(sb, "5", true)
-  write_btn(sb, tr(zh, "仅待处理", "Needs you"), "filter_waiting", if waiting_only { "secondary" } else { "ghost" }, "", false)
-  sb.write_byte(44 as Byte)
-  if mine_locked { write_btn(sb, tr(zh, "仅看我的 (锁定)", "Mine (locked)"), "filter_mine_locked", "secondary", "", false) }
-  else { write_btn(sb, tr(zh, "仅看我的", "Mine"), "filter_mine", if mine_only { "secondary" } else { "ghost" }, "", false) }
-  sb.write_byte(44 as Byte)
-  write_btn(sb, tr(zh, "仅未读", "Unread"), "filter_unread", if unread_only { "secondary" } else { "ghost" }, "", false)
-  sb.write_byte(44 as Byte)
-  write_btn(sb, tr(zh, "仅已归档", "Archived only"), "filter_archived", if archived_on { "secondary" } else { "ghost" }, "", false)
-  sb.write_string("]}]}")
 }
 
 fn cand_pairs(req : proto::Json, key : String, kind : String, fallback : (Array[String], Array[String])) -> (Array[String], Array[String]) {
@@ -1236,24 +1335,6 @@ fn render_with_seen(req : proto::Json, patch_sb : Option[StringBuilder], patch_n
   let (ct_ids, ct_names, ct_tot) = merge_seen(state, SEEN_TAGS, kt_ids, kt_names, f_tags, patch_sb, patch_n)
   let (cp_ids, cp_names, cp_tot) = merge_seen(state, SEEN_PEOPLE, kp_ids, kp_names, f_people, patch_sb, patch_n)
   let (cs_ids, cs_names, cs_tot) = merge_seen(state, SEEN_SITES, ks_ids, ks_names, f_sites, patch_sb, patch_n)
-  render_tree_with(req, state, tag_ids, tag_names, p_ids, p_names, s_ids, s_names, ct_ids, ct_names, ct_tot, cp_ids, cp_names, cp_tot, cs_ids, cs_names, cs_tot, f_tags, f_people, f_sites)
-}
-
-pub fn render_tree(req : proto::Json) -> proto::Json {
-  render_with_seen(req, None, [0])
-}
-
-fn render_tree_with(
-  req : proto::Json,
-  state : proto::Json,
-  tag_ids : Array[String], tag_names : Array[String],
-  p_ids : Array[String], p_names : Array[String],
-  s_ids : Array[String], s_names : Array[String],
-  ct_ids : Array[String], ct_names : Array[String], ct_tot : Int,
-  cp_ids : Array[String], cp_names : Array[String], cp_tot : Int,
-  cs_ids : Array[String], cs_names : Array[String], cs_tot : Int,
-  f_tags : Array[String], f_people : Array[String], f_sites : Array[String],
-) -> proto::Json {
   let zh = is_zh_of(proto::jstr_or(state, LOCALE, proto::jstr_or(req, "locale", "en")))
   let mode = mode_of(state)
   let group_by = group_by_of(state)
@@ -1266,24 +1347,28 @@ fn render_tree_with(
   let unread_only = jb(state, FILTER_UNREAD)
   let mine_only = mine_locked || jb(state, FILTER_MINE)
   let archived_on = jb(state, FILTER_ARCHIVED)
-  let waiting_only = jb(state, FILTER_WAITING)
+  let focus = focus_of(state)
+  let waiting_only = focus == "waiting"
+  let wait_sub = wait_sub_of(state)
   let f_states = str_arr_of(state, FILTER_STATES)
+  let active_mode = focus == "active" && !f_states.contains("done") && !archived_on
   let parallel_tag = proto::jstr_or(state, PARALLEL_TAG, "")
   let tl_zoom = tl_zoom_of(state)
   let tl_shift = proto::jint_or(state, TL_SHIFT, 0L)
   let now_ms = proto::jint_or(req, "nowMs", 0L)
   let (sum_has, sum_partial, sum_needs, sum_par_raw) = parse_summary(req)
   let sum_par = if sum_has && !waiting_only { sum_par_raw } else { [] }
-  let need_overlap = mode != "gantt" && group_by == "tag" && (!sum_has || waiting_only)
+  let need_overlap = mode != "gantt" && !waiting_only && (!sum_has || group_by == "tag")
   let stats = Stats::new(if need_overlap { tag_ids.length() } else { 0 }, if need_overlap { p_ids.length() } else { 0 })
   let raw_chats = proto::jarr(req, "chats")
-  let recs = filter_and_sort(raw_chats, tag_ids, p_ids, s_ids, unread_only, mine_only, waiting_only, f_tags, f_people, f_states, f_sites, parallel_tag, sort_by, stats, need_overlap)
+  let recs = filter_and_sort(raw_chats, tag_ids, p_ids, s_ids, unread_only, mine_only, mine_locked, focus, wait_sub, active_mode, f_tags, f_people, f_states, f_sites, parallel_tag, sort_by, stats, need_overlap)
   let n_recs = recs.length()
   let page = proto::jget(req, "page").unwrap_or(proto::Json::Null)
   let total_page = proto::jint(page, "total").unwrap_or(n_recs.to_int64()).to_int()
   let truncated = proto::jbool(page, "truncated").unwrap_or(raw_chats.length() > MAX_WINDOW_CHATS)
   let need_unknown = (sum_has && (sum_needs < 0 || (sum_partial && sum_needs == 0))) || (!sum_has && truncated)
   let need_n = if sum_has && sum_needs >= 0 { sum_needs } else { stats.need }
+  let wait_lbl = if need_unknown { tr(zh, "待处理", "Needs") } else { write_pair_lbl(StringBuilder::new(), tr(zh, "待处理 ", "Needs "), need_n, "") }
   let next_cursor = proto::jstr_or(page, "cursor", "")
   let cur_cursor = proto::jstr_or(state, CURSOR, "")
   let was_reset = proto::jbool(page, "reset").unwrap_or(false)
@@ -1299,74 +1384,107 @@ fn render_tree_with(
   (if parallel_tag.length() > 0 { 1 } else { 0 }) +
   (if unread_only { 1 } else { 0 }) +
   (if archived_on { 1 } else { 0 }) +
-  (if waiting_only && compact { 1 } else { 0 }) +
   (if mine_only && !mine_locked { 1 } else { 0 })
-  let filter_lbl = if filter_n > 0 { tr(zh, "筛选 " + filter_n.to_string(), "Filter " + filter_n.to_string()) } else { tr(zh, "筛选", "Filter") }
+  let filter_lbl = if filter_n > 0 { write_pair_lbl(StringBuilder::new(), tr(zh, "筛选 ", "Filter "), filter_n, "") } else { tr(zh, "筛选", "Filter") }
   let out_sb = StringBuilder::new()
   w_col(out_sb, "10")
   w_col(out_sb, "6")
-  out_sb.write_string("{\"type\":\"row\",\"justify\":\"between\",\"align\":\"center\",\"gap\":8,\"wrap\":")
-  out_sb.write_string(if compact { "false" } else { "true" })
-  out_sb.write_string(",\"children\":[")
+  out_sb.write_string("{\"type\":\"row\",\"justify\":\"between\",\"align\":\"center\",\"gap\":8,\"wrap\":false,\"children\":[")
   w_row(out_sb, "8", false)
-  if !compact {
-    let wait_lbl = if need_unknown { tr(zh, "待处理", "Needs") } else { tr(zh, "待处理 " + need_n.to_string(), "Needs " + need_n.to_string()) }
-    write_seg(out_sb, "focus", if waiting_only { "waiting" } else { "all" }, [("all", tr(zh, "全部", "All")), ("waiting", wait_lbl)])
-    out_sb.write_byte(44 as Byte)
-  }
-  write_seg(out_sb, MODE, mode, [("board", tr(zh, "看板", "Board")), ("list", tr(zh, "列表", "List")), ("gantt", tr(zh, "时间线", "Time"))])
+  w_seg_group(out_sb, group_by, zh, false)
+  out_sb.write_byte(44 as Byte)
+  w_seg_focus(out_sb, focus, wait_lbl, zh)
   out_sb.write_string("]},")
   w_row(out_sb, "4", false)
-  out_sb.write_string("{\"type\":\"button\",\"hostToggle\":\"search\",\"icon\":\"search\",\"variant\":\"ghost\",\"label\":")
-  proto::write_json_str(out_sb, if compact { "" } else { tr(zh, "搜索", "Search") })
-  if compact { wk(out_sb, "ariaLabel", tr(zh, "搜索", "Search")) }
+  w_seg_mode(out_sb, mode, zh)
+  out_sb.write_string(",{\"type\":\"button\",\"hostToggle\":\"search\",\"icon\":\"search\",\"variant\":\"ghost\",\"label\":")
+  proto::write_json_str(out_sb, tr(zh, "搜索", "Search"))
   out_sb.write_string("},")
-  w_pop_btn(out_sb, "filter", "308", "filter", if filter_n > 0 { "secondary" } else { "ghost" }, if compact && filter_n == 0 { "" } else { filter_lbl }, aria=if compact && filter_n == 0 { tr(zh, "筛选", "Filter") } else { "" })
-  write_filter_popover(out_sb, ct_ids, ct_names, ct_tot, cp_ids, cp_names, cp_tot, cs_ids, cs_names, cs_tot, f_tags, f_people, f_states, f_sites, mine_locked, mine_only, unread_only, archived_on, waiting_only, zh)
+  w_pop_btn(out_sb, "filter", "308", if filter_n > 0 { "secondary" } else { "ghost" }, filter_lbl)
+  w_col(out_sb, "10")
+  if ct_ids.length() > 0 { write_toggle_row(out_sb, tr(zh, "话题", "Tag"), ct_ids, ct_names, ct_tot, "#", f_tags, "tog_tag:", zh); out_sb.write_byte(44 as Byte) }
+  if cp_ids.length() > 0 { write_toggle_row(out_sb, tr(zh, "成员", "Member"), cp_ids, cp_names, cp_tot, "", f_people, "tog_person:", zh); out_sb.write_byte(44 as Byte) }
+  w_l_head(out_sb, tr(zh, "状态", "State"))
+  w_row(out_sb, "5", true)
+  for i in 0..<4 {
+    if i > 0 { out_sb.write_byte(44 as Byte) }
+    let sid = state_id_at(i)
+    wb(out_sb, state_label(sid, zh), "tog_state:" + sid, f_states.contains(sid))
+  }
+  out_sb.write_string("]}]}")
+  if cs_ids.length() > 0 { out_sb.write_byte(44 as Byte); write_toggle_row(out_sb, tr(zh, "站点", "Station"), cs_ids, cs_names, cs_tot, "", f_sites, "tog_site:", zh) }
+  out_sb.write_string(",{\"type\":\"divider\"},")
+  w_row(out_sb, "5", true)
+  wb(out_sb, tr(zh, "仅待处理", "Needs you"), "filter_waiting", waiting_only)
+  out_sb.write_byte(44 as Byte)
+  if mine_locked { wb(out_sb, tr(zh, "仅看我的 (锁定)", "Mine (locked)"), "filter_mine_locked", true) }
+  else { wb(out_sb, tr(zh, "仅看我的", "Mine"), "filter_mine", mine_only) }
+  out_sb.write_byte(44 as Byte)
+  wb(out_sb, tr(zh, "仅未读", "Unread"), "filter_unread", unread_only)
+  out_sb.write_byte(44 as Byte)
+  wb(out_sb, tr(zh, "仅已归档", "Archived only"), "filter_archived", archived_on)
+  out_sb.write_string("]}]}")
   out_sb.write_string("},")
-  w_pop_btn(out_sb, "display", "268", "sliders", "ghost", if compact { "" } else { tr(zh, "显示", "Display") }, aria=if compact { tr(zh, "显示", "Display") } else { "" })
-  write_display_popover(out_sb, mode, group_by, sort_by, show_empty, show_summary, zh)
+  w_pop_btn(out_sb, "display", "268", "ghost", tr(zh, "显示", "Display"))
+  w_display_pop(out_sb, mode, group_by, sort_by, focus, wait_lbl, show_empty, show_summary, zh)
   out_sb.write_string("}]}]},{\"type\":\"divider\"}]},{\"type\":\"row\",\"hostSearch\":true,\"gap\":6,\"align\":\"center\",\"children\":[")
   let mut first_c = true
-  if parallel_tag.length() > 0 { first_c = w_sep_chip(out_sb, first_c, tr(zh, "并行: #" + parallel_tag, "Parallel: #" + parallel_tag), "rm_parallel", true) }
-  let w_id_chips = fn(xs : Array[String], ids : Array[String], names : Array[String], lbl_pfx : String, ev_pfx : String) {
-    for x in xs {
-      let i = find_str(ids, x)
-      let nm = if i >= 0 && names.length() > i { names[i] } else { x }
-      first_c = w_sep_chip(out_sb, first_c, lbl_pfx + nm, ev_pfx + x, false)
+  if waiting_only {
+    let wt = if mine_locked { stats.need_mine } else { stats.need_mine + stats.need_others }
+    first_c = w_wsub_btn(out_sb, first_c, tr(zh, "全部待处理 ", "All "), wt, "wsub_all", wait_sub == "")
+    first_c = w_wsub_btn(out_sb, first_c, tr(zh, "等我 ", "Mine "), stats.need_mine, "wsub_mine", wait_sub == "mine")
+    if !mine_locked { first_c = w_wsub_btn(out_sb, first_c, tr(zh, "等他人 ", "Others "), stats.need_others, "wsub_others", wait_sub == "others") }
+  } else if mode != "gantt" && group_by != "tag" && parallel_tag.length() == 0 {
+    let mut pc = 0
+    if sum_has {
+      for sp in sum_par {
+        if pc >= 3 { break }
+        first_c = w_par_chip(out_sb, first_c, sp.0, sp.1, zh)
+        pc += 1
+      }
+    } else {
+      for ti in 0..<tag_ids.length() {
+        if pc >= 3 { break }
+        let mn = stats.tag_parallel_members(ti)
+        if mn >= 2 {
+          first_c = w_par_chip(out_sb, first_c, tag_ids[ti], mn, zh)
+          pc += 1
+        }
+      }
     }
   }
-  w_id_chips(f_tags, [], [], "#", "rm_tag:")
-  w_id_chips(f_people, cp_ids, cp_names, "", "rm_person:")
+  if parallel_tag.length() > 0 { first_c = w_sep_chip(out_sb, first_c, tr(zh, "并行: #", "Parallel: #") + parallel_tag, "rm_parallel", true) }
+  first_c = w_id_chips(out_sb, first_c, f_tags, [], [], "#", "rm_tag:")
+  first_c = w_id_chips(out_sb, first_c, f_people, cp_ids, cp_names, "", "rm_person:")
   for st in f_states { first_c = w_sep_chip(out_sb, first_c, state_label(st, zh), "rm_state:" + st, false) }
-  w_id_chips(f_sites, cs_ids, cs_names, "", "rm_site:")
-  let flags : Array[(Bool, String, String)] = [
-    (mine_only && !mine_locked, tr(zh, "仅我的", "Mine"), "filter_mine"),
-    (unread_only, tr(zh, "仅未读", "Unread"), "filter_unread"),
-    (archived_on, tr(zh, "仅已归档", "Archived only"), "filter_archived"),
-    (waiting_only, tr(zh, "待处理", "Waiting"), "filter_waiting"),
-  ]
-  for fl in flags { if fl.0 { first_c = w_sep_chip(out_sb, first_c, fl.1, fl.2, false) } }
-  if !first_c { out_sb.write_byte(44 as Byte); write_btn(out_sb, tr(zh, "清除", "Clear"), "clear_filters", "ghost", "", false) }
+  first_c = w_id_chips(out_sb, first_c, f_sites, cs_ids, cs_names, "", "rm_site:")
+  if mine_only && !mine_locked { first_c = w_sep_chip(out_sb, first_c, tr(zh, "仅我的", "Mine"), "filter_mine", false) }
+  if unread_only { first_c = w_sep_chip(out_sb, first_c, tr(zh, "仅未读", "Unread"), "filter_unread", false) }
+  if archived_on { first_c = w_sep_chip(out_sb, first_c, tr(zh, "仅已归档", "Archived only"), "filter_archived", false) }
+  if filter_n > 0 { out_sb.write_byte(44 as Byte); wb(out_sb, tr(zh, "清除", "Clear"), "clear_filters", false) }
   out_sb.write_string("]}")
   if truncated || is_paged || slice_off > 0 || has_local_next || next_cursor.length() > 0 {
     let denom = if total_page > n_recs { total_page } else { n_recs }
     out_sb.write_byte(44 as Byte)
     w_row(out_sb, "8", true)
     w_txt(out_sb, tr(zh, "本页 ", "Page ") + page_recs.length().to_string() + "/" + denom.to_string())
-    if is_paged || slice_off > 0 { out_sb.write_byte(44 as Byte); write_btn(out_sb, tr(zh, "回到首页", "First page"), "page_first", "ghost", "", false) }
-    if has_local_next { out_sb.write_byte(44 as Byte); write_btn(out_sb, tr(zh, "下一页", "Next page"), "local_next", "secondary", "", false) }
-    else if next_cursor.length() > 0 { out_sb.write_byte(44 as Byte); write_btn(out_sb, tr(zh, "下一页", "Next page"), "page_next:" + next_cursor, "secondary", "", false) }
+    if is_paged || slice_off > 0 { out_sb.write_byte(44 as Byte); wb(out_sb, tr(zh, "回到首页", "First page"), "page_first", false) }
+    if has_local_next { out_sb.write_byte(44 as Byte); wb(out_sb, tr(zh, "下一页", "Next page"), "local_next", true) }
+    else if next_cursor.length() > 0 { out_sb.write_byte(44 as Byte); wb(out_sb, tr(zh, "下一页", "Next page"), "page_next:" + next_cursor, true) }
     out_sb.write_string("]}")
   }
   out_sb.write_byte(44 as Byte)
   if mode == "gantt" {
     render_gantt_into(out_sb, group_by, page_recs, tag_ids, tag_names, p_ids, p_names, s_ids, s_names, focus_tags, f_people, now_ms, tl_zoom, tl_shift, compact, zh)
   } else {
-    render_lanes_json_into(out_sb, mode, group_by, page_recs, tag_ids, tag_names, p_ids, p_names, s_ids, s_names, focus_tags, show_empty, show_summary, can_write, stats, sum_par, zh)
+    render_lanes_json_into(out_sb, mode, group_by, focus, page_recs, tag_ids, tag_names, p_ids, p_names, s_ids, s_names, focus_tags, show_empty, show_summary, can_write, stats, sum_par, zh)
   }
   out_sb.write_string("]}")
   proto::Json::Kept(out_sb.to_string())
+}
+
+pub fn render_tree(req : proto::Json) -> proto::Json {
+  render_with_seen(req, None, [0])
 }
 
 fn clamp_arr(xs : Array[String], cap : Int) -> Array[String] {
@@ -1385,23 +1503,29 @@ fn build_query(state : proto::Json, cursor : String, now_ms : Int64) -> proto::J
   let locked = jb(state, FILTER_MINE_LOCKED)
   let mine = locked || jb(state, FILTER_MINE)
   let archived = jb(state, FILTER_ARCHIVED)
+  let focus = focus_of(state)
+  let qs = sort_by_of(state)
+  let f_states = str_arr_of(state, FILTER_STATES)
   let fs : Array[(String, proto::Json)] = [
     ("scope", proto::js(if archived { "archived" } else if mine { "mine" } else { "all" })),
     ("limit", proto::ji(QUERY_LIMIT.to_int64())),
-    ("sort", proto::js(sort_by_of(state))),
+    ("sort", proto::js(if qs == "oldest" { "created_asc" } else { qs })),
   ]
   if archived && mine { fs.push(("mine", proto::Json::Bool(true))) }
   if jb(state, FILTER_UNREAD) { fs.push(("unread", proto::Json::Bool(true))) }
-  if jb(state, FILTER_WAITING) { fs.push(("needsHuman", proto::Json::Bool(true))) }
   let p_tag = proto::jstr_or(state, PARALLEL_TAG, "")
-  if p_tag.length() > 0 { fs.push(("activeOnly", proto::Json::Bool(true))) }
+  if focus == "waiting" {
+    fs.push(("needsHuman", proto::Json::Bool(true)))
+  } else if (focus == "active" && !f_states.contains("done") && !archived) || p_tag.length() > 0 {
+    fs.push(("activeOnly", proto::Json::Bool(true)))
+  }
   let q_tags = clamp_arr(if p_tag.length() > 0 { [p_tag] } else { str_arr_of(state, FILTER_TAGS) }, 16)
   if q_tags.length() > 0 {
     fs.push(("tags", str_arr_json(q_tags)))
     fs.push(("tagMode", proto::js("any")))
   }
   push_arr_q(fs, state, FILTER_PEOPLE, "people", 16)
-  push_arr_q(fs, state, FILTER_STATES, "states", 8)
+  if f_states.length() > 0 { fs.push(("states", str_arr_json(clamp_arr(f_states, 8)))) }
   push_arr_q(fs, state, FILTER_SITES, "stations", 16)
   if mode_of(state) == "gantt" {
     let (ws, we) = tl_window_of(now_ms, tl_zoom_of(state), proto::jint_or(state, TL_SHIFT, 0L))
@@ -1475,12 +1599,17 @@ fn non_empty_str_arr(v : proto::Json) -> Option[Array[proto::Json]] {
 
 fn bool_chat_action(fx : sdk::Effects, ev : proto::Json, action : String, field : String) -> proto::InvokeResult {
   let key = proto::jstr_or(ev, "key", "")
-  if key.length() == 0 { return sdk::fail("bad_event", "need key") }
-  guard proto::jget(ev, "value") is Some(proto::Json::Bool(b)) else {
-    return sdk::fail("bad_event", "need bool")
-  }
+  if key.length() == 0 { return bad_ev() }
+  guard proto::jget(ev, "value") is Some(proto::Json::Bool(b)) else { return bad_ev() }
   fx.ui_action(action, proto::obj([("key", proto::js(key)), (field, proto::Json::Bool(b))]))
   fx.finish()
+}
+
+fn set_focus_ev(fx : sdk::Effects, st : proto::Json, nf : String, now_ms : Int64) -> proto::InvokeResult {
+  let cur_s = sort_by_of(st)
+  let locked = jb(st, SORT_LOCK)
+  let next_sort = if locked { cur_s } else if nf == "waiting" { "oldest" } else { "active" }
+  patch_and_query(fx, st, [(FOCUS, proto::js(nf)), (SORT_BY, proto::js(next_sort)), (WAIT_SUB, proto::js(""))], now_ms)
 }
 
 fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
@@ -1489,12 +1618,13 @@ fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
   let policy = proto::jget(ctx.request, "policy").unwrap_or(proto::Json::Null)
   let locked = jb(policy, "mineOnly")
   let m = mode_of(state)
+  let f = focus_of(state)
   let now_ms = proto::jint_or(ctx.request, "nowMs", 0L)
   let fx = sdk::effects()
   let patch_fs : Array[(String, proto::Json)] = [
     (MODE, proto::js(m)), (Q_MODE, proto::js(q_mode_of(m))),
     (GROUP_BY, proto::js(group_by_of(state))), (SORT_BY, proto::js(sort_by_of(state))),
-    (LOCALE, proto::js(locale)),
+    (FOCUS, proto::js(f)), (LOCALE, proto::js(locale)),
   ]
   if locked {
     patch_fs.push((FILTER_MINE, proto::Json::Bool(true)))
@@ -1502,15 +1632,23 @@ fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
   }
   fx.ui_patch(proto::Json::Obj(patch_fs))
   let cur_cursor = proto::jstr_or(state, CURSOR, "")
-  let mut need_q = locked || jb(state, FILTER_UNREAD) || jb(state, FILTER_MINE) || jb(state, FILTER_ARCHIVED) || jb(state, FILTER_WAITING) || cur_cursor.length() > 0 || m == "gantt"
-  for k in [FILTER_TAGS, FILTER_PEOPLE, FILTER_STATES, FILTER_SITES] {
-    if !need_q && str_arr_of(state, k).length() > 0 { need_q = true }
-  }
+  let f_states = str_arr_of(state, FILTER_STATES)
+  let arch = jb(state, FILTER_ARCHIVED)
+  let mut need_q = locked || jb(state, FILTER_UNREAD) || jb(state, FILTER_MINE) || arch || f == "waiting" || (f == "active" && !f_states.contains("done")) || cur_cursor.length() > 0 || m == "gantt" ||
+  str_arr_of(state, FILTER_TAGS).length() > 0 || str_arr_of(state, FILTER_PEOPLE).length() > 0 || f_states.length() > 0 || str_arr_of(state, FILTER_SITES).length() > 0
   if need_q {
     fx.ui_query(build_query(patch_copy(state, patch_fs), cur_cursor, now_ms))
   }
   fx.ui_tree(render_tree(ctx.request))
   fx.finish()
+}
+
+fn bad_ev() -> proto::InvokeResult { sdk::fail("bad_event", "invalid") }
+
+fn patch_add(sb : StringBuilder, n : Array[Int], s : String) -> Unit {
+  if n[0] > 0 { sb.write_byte(44 as Byte) }
+  n[0] += 1
+  sb.write_string(s)
 }
 
 fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
@@ -1525,14 +1663,9 @@ fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   patch_sb.write_byte(123 as Byte)
   let patch_n : Array[Int] = [0]
   let tree = render_with_seen(req, Some(patch_sb), patch_n)
-  let add_raw = fn(s : String) {
-    if patch_n[0] > 0 { patch_sb.write_byte(44 as Byte) }
-    patch_n[0] += 1
-    patch_sb.write_string(s)
-  }
-  if locked != prev_locked { add_raw(if locked { "\"mineLocked\":true,\"mineOnly\":true" } else { "\"mineLocked\":false" }) }
-  if was_reset && proto::jstr_or(state, CURSOR, "").length() > 0 { add_raw("\"cursor\":\"\"") }
-  if was_reset && proto::jint_or(state, SLICE_OFFSET, 0L) != 0L { add_raw("\"sliceOffset\":0") }
+  if locked != prev_locked { patch_add(patch_sb, patch_n, if locked { "\"mineLocked\":true,\"mineOnly\":true" } else { "\"mineLocked\":false" }) }
+  if was_reset && proto::jstr_or(state, CURSOR, "").length() > 0 { patch_add(patch_sb, patch_n, "\"cursor\":\"\"") }
+  if was_reset && proto::jint_or(state, SLICE_OFFSET, 0L) != 0L { patch_add(patch_sb, patch_n, "\"sliceOffset\":0") }
   if patch_n[0] > 0 {
     patch_sb.write_byte(125 as Byte)
     fx.ui_patch(proto::Json::Kept(patch_sb.to_string()))
@@ -1558,16 +1691,17 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
       return set_mode_ev(fx, st, if sv == "list" || sv == "gantt" { sv } else { "board" }, now_ms)
     }
     if k == GROUP_BY {
-      return p1(fx, GROUP_BY, proto::js(if sv == "person" || sv == "state" || sv == "site" { sv } else { "tag" }))
+      return p1(fx, GROUP_BY, proto::js(if sv == "person" || sv == "tag" || sv == "site" { sv } else { "state" }))
     }
     if k == SORT_BY {
-      return pq1(fx, st, SORT_BY, proto::js(if sv == "created" { "created" } else { "active" }), now_ms)
+      let ns = if sv == "created" || sv == "oldest" { sv } else { "active" }
+      return patch_and_query(fx, st, [(SORT_BY, proto::js(ns)), (SORT_LOCK, proto::Json::Bool(true))], now_ms)
     }
     if k == SHOW_EMPTY || k == SHOW_SUMMARY {
       return p1(fx, k, proto::Json::Bool(proto::jbool(ev, "value").unwrap_or(false)))
     }
-    if k == "focus" {
-      return pq1(fx, st, FILTER_WAITING, proto::Json::Bool(sv == "waiting"), now_ms)
+    if k == FOCUS {
+      return set_focus_ev(fx, st, if sv == "waiting" || sv == "all" { sv } else { "active" }, now_ms)
     }
     if k == TL_ZOOM {
       let z = if sv == "day" || sv == "month" { sv } else { "week" }
@@ -1576,28 +1710,46 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
     return fx.finish()
   }
   let id = proto::jstr_or(ev, "id", "")
-  if id == "parallel_focus" {
-    let tag = proto::jstr_or(ev, "value", "")
+  if id == "parallel_focus" || id.starts_with("parallel_focus:") {
+    let tag = if id.length() > 15 { id.slice(15, id.length()) } else { proto::jstr_or(ev, "value", "") }
     let next = if proto::jstr_or(st, PARALLEL_TAG, "") == tag { "" } else { tag }
-    return patch_and_query(fx, st, [(PARALLEL_TAG, proto::js(next)), (FILTER_WAITING, proto::Json::Bool(false))], now_ms)
+    return patch_and_query(fx, st, [(PARALLEL_TAG, proto::js(next)), (FOCUS, proto::js("active")), (WAIT_SUB, proto::js(""))], now_ms)
   }
   if id == "rm_parallel" {
     return pq1(fx, st, PARALLEL_TAG, proto::js(""), now_ms)
   }
-  if id == "clear_filters" {
-    let ov : Array[(String, proto::Json)] = [(PARALLEL_TAG, proto::js("")), (FILTER_MINE, proto::Json::Bool(jb(st, FILTER_MINE_LOCKED)))]
-    for k in [FILTER_TAGS, FILTER_PEOPLE, FILTER_STATES, FILTER_SITES] { ov.push((k, proto::Json::Arr([]))) }
-    for k in [FILTER_UNREAD, FILTER_ARCHIVED, FILTER_WAITING] { ov.push((k, proto::Json::Bool(false))) }
-    return patch_and_query(fx, st, ov, now_ms)
+  if id == "wsub_all" || id == "wsub_mine" || id == "wsub_others" {
+    let wv = if id == "wsub_mine" { "mine" } else if id == "wsub_others" { "others" } else { "" }
+    return p1(fx, WAIT_SUB, proto::js(wv))
   }
-  let arr_evs : Array[(String, String, Bool)] = [
-    ("tog_tag:", FILTER_TAGS, false), ("rm_tag:", FILTER_TAGS, true),
-    ("tog_person:", FILTER_PEOPLE, false), ("rm_person:", FILTER_PEOPLE, true),
-    ("tog_state:", FILTER_STATES, false), ("rm_state:", FILTER_STATES, true),
-    ("tog_site:", FILTER_SITES, false), ("rm_site:", FILTER_SITES, true),
-  ]
-  for e in arr_evs {
-    if id.starts_with(e.0) { return arr_filter_ev(fx, st, id, e.0, e.1, e.2, now_ms) }
+  if id == "clear_filters" {
+    let ml = jb(st, FILTER_MINE_LOCKED)
+    let m = mode_of(st)
+    let qm = q_mode_of(m)
+    let ps = StringBuilder::new()
+    ps.write_string("{\"parallelTag\":\"\",\"mineOnly\":")
+    ps.write_string(if ml { "true" } else { "false" })
+    ps.write_string(",\"focus\":\"active\",\"waitSub\":\"\",\"sortBy\":\"active\",\"sortSet\":false,\"fTags\":[],\"fPeople\":[],\"fStates\":[],\"fSites\":[],\"unreadOnly\":false,\"archived\":false,\"qMode\":\"")
+    ps.write_string(qm)
+    ps.write_string("\",\"cursor\":\"\",\"sliceOffset\":0}")
+    fx.ui_patch(proto::Json::Kept(ps.to_string()))
+    let qst : Array[(String, proto::Json)] = [(MODE, proto::js(m)), (FILTER_MINE_LOCKED, proto::Json::Bool(ml))]
+    if m == "gantt" {
+      qst.push((TL_ZOOM, proto::js(tl_zoom_of(st))))
+      qst.push((TL_SHIFT, proto::ji(proto::jint_or(st, TL_SHIFT, 0L))))
+    }
+    fx.ui_query(build_query(proto::Json::Obj(qst), "", now_ms))
+    return fx.finish()
+  }
+  let is_rm = id.starts_with("rm_")
+  if is_rm || id.starts_with("tog_") {
+    let rest = id.slice(if is_rm { 3 } else { 4 }, id.length())
+    let (pfx, key) = if rest.starts_with("tag:") { ("tag:", FILTER_TAGS) }
+    else if rest.starts_with("person:") { ("person:", FILTER_PEOPLE) }
+    else if rest.starts_with("state:") { ("state:", FILTER_STATES) }
+    else if rest.starts_with("site:") { ("site:", FILTER_SITES) }
+    else { ("", "") }
+    if key.length() > 0 { return arr_filter_ev(fx, st, rest, pfx, key, is_rm, now_ms) }
   }
   if id == "tl_prev" || id == "tl_next" || id == "tl_today" {
     let cur_sh = proto::jint_or(st, TL_SHIFT, 0L)
@@ -1617,20 +1769,16 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
     fx.ui_patch(proto::obj([(FILTER_MINE, proto::Json::Bool(true)), (FILTER_MINE_LOCKED, proto::Json::Bool(true))]))
     return fx.finish()
   }
-  if id == "filter_unread" || id == "filter_mine" || id == "filter_archived" || id == "filter_waiting" {
-    let key = if id == "filter_unread" { FILTER_UNREAD } else if id == "filter_mine" { FILTER_MINE } else if id == "filter_waiting" { FILTER_WAITING } else { FILTER_ARCHIVED }
+  if id == "filter_waiting" {
+    return set_focus_ev(fx, st, if focus_of(st) == "waiting" { "active" } else { "waiting" }, now_ms)
+  }
+  if id == "filter_unread" || id == "filter_mine" || id == "filter_archived" {
+    let key = if id == "filter_unread" { FILTER_UNREAD } else if id == "filter_mine" { FILTER_MINE } else { FILTER_ARCHIVED }
     return pq1(fx, st, key, proto::Json::Bool(!jb(st, key)), now_ms)
   }
   if id == "local_next" {
     let cur_off = proto::jint_or(st, SLICE_OFFSET, 0L).to_int()
     return p1(fx, SLICE_OFFSET, proto::ji((if cur_off > 0 { cur_off } else { 0 } + PAGE_SIZE).to_int64()))
-  }
-  if id.starts_with("page_next:") {
-    let cur = id.slice(10, id.length())
-    if cur.length() == 0 { return sdk::fail("bad_event", "need cursor") }
-    fx.ui_patch(proto::obj([(CURSOR, proto::js(cur)), (SLICE_OFFSET, proto::ji(0L))]))
-    fx.ui_query(build_query(st, cur, now_ms))
-    return fx.finish()
   }
   if id == "page_first" {
     let had_cur = proto::jstr_or(st, CURSOR, "").length() > 0
@@ -1638,36 +1786,43 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
     if had_cur { fx.ui_query(build_query(st, "", now_ms)) }
     return fx.finish()
   }
+  if id == "new_chat" { fx.ui_action("chat.new", proto::obj([])); return fx.finish() }
+  if id == "pin_chat" { return bool_chat_action(fx, ev, "chat.pin", "pinned") }
+  if id == "archive_chat" { return bool_chat_action(fx, ev, "chat.archive", "archived") }
+  if id.starts_with("page_next:") {
+    let cur = id.slice(10, id.length())
+    if cur.length() == 0 { return bad_ev() }
+    fx.ui_patch(proto::obj([(CURSOR, proto::js(cur)), (SLICE_OFFSET, proto::ji(0L))]))
+    fx.ui_query(build_query(st, cur, now_ms))
+    return fx.finish()
+  }
   if id.starts_with("new_tag:") {
     let tag = id.slice(8, id.length())
-    if tag.length() == 0 { return sdk::fail("bad_event", "need tag") }
+    if tag.length() == 0 { return bad_ev() }
     fx.ui_action("chat.new", proto::obj([("tags", proto::Json::Arr([proto::js(tag)]))]))
     return fx.finish()
   }
-  if id == "new_chat" { fx.ui_action("chat.new", proto::obj([])); return fx.finish() }
   if id == "open_chat" {
     let key = proto::jstr_or(ev, "key", "")
-    if key.length() == 0 { return sdk::fail("bad_event", "need key") }
+    if key.length() == 0 { return bad_ev() }
     let beside = match proto::jget(ev, "value") {
       None => false
       Some(proto::Json::Bool(b)) => b
-      Some(_) => return sdk::fail("bad_event", "need bool")
+      Some(_) => return bad_ev()
     }
     fx.ui_action("chat.open", proto::obj([("key", proto::js(key)), ("beside", proto::Json::Bool(beside))]))
     return fx.finish()
   }
-  if id == "pin_chat" { return bool_chat_action(fx, ev, "chat.pin", "pinned") }
-  if id == "archive_chat" { return bool_chat_action(fx, ev, "chat.archive", "archived") }
   if id == "move_tag" {
     let mv = match proto::jget(ev, "value") {
       Some(proto::Json::Obj(fs)) => proto::Json::Obj(fs)
-      Some(proto::Json::Str(raw)) => match proto::parse_json(raw) { Ok(o) => o, Err(_) => return sdk::fail("bad_event", "bad json") }
-      _ => return sdk::fail("bad_event", "bad val")
+      Some(proto::Json::Str(raw)) => match proto::parse_json(raw) { Ok(o) => o, Err(_) => return bad_ev() }
+      _ => return bad_ev()
     }
     let key = proto::jstr_or(mv, "key", proto::jstr_or(ev, "key", ""))
     let from = proto::jstr_or(mv, "from", "")
     let to = proto::jstr_or(mv, "to", "")
-    if key.length() == 0 || to.length() == 0 { return sdk::fail("bad_event", "need key/to") }
+    if key.length() == 0 || to.length() == 0 { return bad_ev() }
     if from == to { return fx.finish() }
     let payload : Array[(String, proto::Json)] = [("key", proto::js(key)), ("add", proto::Json::Arr([proto::js(to)]))]
     if from.length() > 0 { payload.push(("remove", proto::Json::Arr([proto::js(from)]))) }
@@ -1676,19 +1831,19 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
   }
   if id == "set_tags" {
     let key = proto::jstr_or(ev, "key", "")
-    if key.length() == 0 { return sdk::fail("bad_event", "need key") }
-    guard proto::jget(ev, "value") is Some(proto::Json::Obj(fields)) else { return sdk::fail("bad_event", "bad val") }
+    if key.length() == 0 { return bad_ev() }
+    guard proto::jget(ev, "value") is Some(proto::Json::Obj(fields)) else { return bad_ev() }
     let payload : Array[(String, proto::Json)] = [("key", proto::js(key))]
     let mut has_change = false
     for f in fields {
       if f.0 == "add" || f.0 == "remove" {
         match non_empty_str_arr(f.1) {
           Some(xs) => { payload.push((f.0, proto::Json::Arr(xs))); has_change = true }
-          None => return sdk::fail("bad_event", "bad arr")
+          None => return bad_ev()
         }
-      } else { return sdk::fail("bad_event", "bad field") }
+      } else { return bad_ev() }
     }
-    if !has_change { return sdk::fail("bad_event", "empty") }
+    if !has_change { return bad_ev() }
     fx.ui_action("chat.set_tags", proto::Json::Obj(payload))
     return fx.finish()
   }

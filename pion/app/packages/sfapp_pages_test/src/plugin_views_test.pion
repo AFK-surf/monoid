@@ -5423,8 +5423,8 @@ test "plugin views: built-in monoid.team-views inherits shared Side Peek without
   if !sfbase::plugin_place_is_chat_list(src, "ws1", place) {
     panic("built-in team views must be full-width chat_list on desktop")
   }
-  if t.find("#release") is Option::None || t.find("时间线") is Option::None || t.find("待处理 2") is Option::None || t.find("2 人并行") is Option::None {
-    panic("team views board missing tag column, timeline tab, waiting toggle, or parallel alert: " + pvw_said(t))
+  if t.find("状态") is Option::None || t.find("活跃") is Option::None || t.query(.Button, label="时间线") is Option::None || t.find("待处理 2") is Option::None || t.find("#release 2 人并行") is Option::None {
+    panic("team views board missing state column, focus tabs, timeline icon, waiting tab, or parallel alert: " + pvw_said(t))
   }
   if t.find("monoid.team-views") is Some(_) || t.find("切回原生列表") is Some(_) {
     panic("built-in team views must not show third-party attribution bar or native-list switch chrome: " + pvw_said(t))
@@ -5488,10 +5488,10 @@ test "plugin views: Side Peek fits 1-col board (incl. scroll), list, and timelin
     }
   }
 
-  // 1) 1-column board (`2 人并行` -> `#release` capped at 340pt) + Side Peek, before and after horizontal scroll.
+  // 1) 1-column board (`#release 2 人并行` -> `#release` capped at 340pt) + Side Peek, before and after horizontal scroll.
   let (t1, _) = pvw_tester("plugin-view-team-views", 1280.0, [], [])
   let v1 = sfbase::plugin_view_of("ws1", sfbase::speech_builtin_station, "monoid.team-views", "team_board", explicit=true)
-  pvw_tap(t1, "2 人并行")
+  pvw_tap(t1, "#release 2 人并行")
   t1.run_for(ui::move_most_ms)
   if t1.find("并行: #release") is Option::None {
     panic("1-col filter did not activate: " + pvw_said(t1))
@@ -5540,7 +5540,8 @@ test "plugin views: Side Peek fits 1-col board (incl. scroll), list, and timelin
 
   // 2) List view + Side Peek: toolbar buttons and row right-edge metadata stay within left pane.
   let (t2, _) = pvw_tester("plugin-view-team-views", 1280.0, [], [])
-  pvw_tap(t2, "列表")
+  let lbtn = check_btn_in_pane(t2, "列表", 1280.0, "list switch")
+  t2.tap(lbtn.0 + lbtn.2 * 0.5, lbtn.1 + lbtn.3 * 0.5)
   t2.run_for(ui::move_most_ms)
   if t2.find("整理发布清单") is Option::None {
     panic("list view did not load: " + pvw_said(t2))
@@ -5579,9 +5580,10 @@ test "plugin views: Side Peek fits 1-col board (incl. scroll), list, and timelin
   if !pvw_split_composer_shown(t3) {
     panic("timeline prereq split did not open: " + pvw_said(t3))
   }
-  pvw_tap(t3, "时间线")
+  let tlbtn = check_btn_in_pane(t3, "时间线", 1280.0, "timeline switch")
+  t3.tap(tlbtn.0 + tlbtn.2 * 0.5, tlbtn.1 + tlbtn.3 * 0.5)
   t3.run_for(ui::move_most_ms)
-  if t3.find("话题") is Option::None {
+  if t3.find("状态") is Option::None && t3.find("话题") is Option::None {
     panic("timeline view did not load with Side Peek open: " + pvw_said(t3))
   }
   let edge3 = p2a_r2_edge(t3)

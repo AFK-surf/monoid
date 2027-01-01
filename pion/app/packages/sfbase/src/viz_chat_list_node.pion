@@ -145,6 +145,7 @@ pub struct VizChatUiState {
   mut bar_tier : Option[() -> Int]
   /// The choices the bar holds, and the room its tools after the search button take.
   mut bar_keys : Array[String]
+  bar_opt_map : collections::OrderedMap[String, Array[String]]
   // (a view with a bar of its own has its controls drawn as the bar's; any other keeps the buttons it was promised)
   mut has_bar : Bool
   mut in_chips : Bool
@@ -202,6 +203,7 @@ pub fn viz_chat_ui_new() -> VizChatUiState {
     popover_inner_w: 0.0,
     bar_tier: Option::None,
     bar_keys: [],
+    bar_opt_map: collections::ordered_map_new(),
     has_bar: false,
     in_chips: false,
     bar_after: fn() { 0.0 },
@@ -254,6 +256,7 @@ pub fn viz_chat_ui_reset(cu : VizChatUiState) -> Unit {
   cu.popover_inner_w = 0.0
   cu.bar_tier = Option::None
   cu.bar_keys = []
+  cu.bar_opt_map.clear()
   cu.has_bar = false
   cu.bar_after = fn() { 0.0 }
   cu.search_top.set(0.0)
@@ -676,7 +679,7 @@ fn viz_render_filter_chip_btn(
   chat : Option[VizInline],
 ) -> Unit {
   let warn = sf::lower(viz_json_str(obj, "tone", "")) == "warn"
-  let ic = if icon != "" { icon } else { "close" }
+  let ic = if icon == "none" { "" } else if icon != "" { icon } else { "close" }
   sf::action_box_node(parent, fn() { viz_interp(store, label_said()) }, fn(_) {
     viz_run_action(store, hears, obj, chat?=chat)
   }, fn(hit) {
@@ -692,7 +695,7 @@ fn viz_render_filter_chip_btn(
       .shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
       .height(.By(fn() { Some(if ui::pointing() is .Finger { 32.0 } else { 24.0 }) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
       // (its words keep a third more room than its mark, so both ends look even)
-      .padding(.Is((10.0, 0.0, 7.5, 0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+      .padding(.Is(if ic != "" { (10.0, 0.0, 7.5, 0.0) } else { (10.0, 0.0, 10.0, 0.0) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
       .radius(.Is(999.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
       .row(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
       .gap(.Is(4.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
@@ -707,10 +710,12 @@ fn viz_render_filter_chip_btn(
       sf::read_words_node(chip, fn() { viz_interp(store, label_said()) }, fn() {
         ui::text_style(size=.Meta, weight=.Medium, color=if warn { .Data(sf::theme().p.warn_ink) } else { .Fg }, wrap=false)
       }, loc="src/sfbase/viz_chat_list_node.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
-      sf::icon_node(chip, ic, 11.0, .By(fn() {
-        let p = sf::theme().p
-        if warn { p.warn_ink } else { p.muted }
-      }), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+      if ic != "" {
+        sf::icon_node(chip, ic, 11.0, .By(fn() {
+          let p = sf::theme().p
+          if warn { p.warn_ink } else { p.muted }
+        }), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+      }
     }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
@@ -876,8 +881,9 @@ pub fn viz_render_chat_overlays(parent : view::View, store : VizWidgetStore, hea
       let pid = st_key.0
       guard collections::ordered_map_get_mapkey(cu.popovers, pid) is Some((pop_raw, pop_w)) else { return }
       // (a choice the bar has room for is offered there alone)
-      let pop_json = if viz_bar_tier(signals::untracked(fn() { if (cu.pin_w)() > 0.0 { (cu.pin_w)() } else { parent.laid_size().0 } })) < 3 {
-        viz_popover_beside_bar(pop_raw, cu.bar_keys).unwrap_or(pop_raw)
+      let pop_tier = viz_bar_tier(signals::untracked(fn() { if (cu.pin_w)() > 0.0 { (cu.pin_w)() } else { parent.laid_size().0 } }))
+      let pop_json = if pop_tier < 3 {
+        viz_popover_beside_bar(pop_raw, cu.bar_opt_map, pop_tier).unwrap_or(pop_raw)
       } else {
         pop_raw
       }
@@ -1466,6 +1472,9 @@ fn viz_render_lanes(
   let col_alert_live = fn(co : collections::OrderedMap[String, codec::Json]) -> String {
     let base = viz_json_str(co, "alert", "")
     if base == "" { return "" }
+    let act = viz_json_str(co, "alertAction", "")
+    // non-ui: matches legacy parallel alert text emitted without alertAction
+    if act != "parallel_focus" && (act != "" || (!base.contains("并行") && !base.contains("parallel"))) { return base }
     let (vn, vp) = col_stats(co)
     if vn < 0 {
       base

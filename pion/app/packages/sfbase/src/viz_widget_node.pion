@@ -3338,9 +3338,10 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             if pop_max_w > 0.0 {
               viz_render_popover_choice(parent, store, label_said, icon, tone, pop_max_w, fn() { viz_run_action(store, hears, obj, chat?=chat) })
             } else if store.chat_ui.has_bar && !works && (tone is .Plain || tone is .Ghost) {
+              let lit_now = store.chat_ui.in_chips && tone is .Plain
               viz_render_quiet_btn(parent, fn() { viz_interp(store, label_said()) }, fn(_) {
                 viz_run_action(store, hears, obj, chat?=chat)
-              }, icon=icon, words=Some(fn() { viz_interp(store, label_said()) }), small=store.chat_ui.in_chips)
+              }, icon=icon, words=Some(fn() { viz_interp(store, label_said()) }), lit=fn() { lit_now }, small=store.chat_ui.in_chips)
             } else {
               // (a state value, as `show`'s `cond`: at work, its icon's place turns and its words stay)
               let at_work = collections::ordered_map_get_mapkey(obj, "busy")
@@ -3551,6 +3552,7 @@ pub fn viz_widget_node(parent : view::View, place : String, widget : VizWidget, 
       store.chat_ui.popovers.clear()
       store.chat_ui.has_bar = false
       store.chat_ui.bar_keys = []
+      store.chat_ui.bar_opt_map.clear()
       store.chat_ui.kb_can_new = false
       sf::style_node(p, fn() { viz_root_col() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
       viz_render_node(p, store, hears, store.root_sig.untracked(), place, 0, chat?=chat)
