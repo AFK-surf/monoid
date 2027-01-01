@@ -1135,6 +1135,7 @@ fn try_fast_skip_zero_hit_session(
     source_bytes_read: 0L,
     logical_bytes_scanned: 0L,
     blocks_read: 0,
+    blocks_raw_skipped: 0,
     tail_bytes_read: 0L,
     zst_frames_decoded: 0,
     zst_decompressed_bytes: 0L,
@@ -1167,6 +1168,7 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
   room : Int,
   fallback_file : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
   zstd_unpack~ : Option[(Bytes, Int64) -> Result[Bytes, String]] = None,
+  zstd_unpack_prefix~ : Option[(Bytes, Int64, Int64) -> Result[Bytes, String]] = None,
   precomputed_lookup~ : Option[HistorySegmentHits] = None,
   trust_append_only~ : Bool = false,
   wall_ms~ : Int64 = 0L,
@@ -1182,7 +1184,7 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
   }
   if room <= 0 || paths.length() == 0 {
     return HistorySidecarCollectResult::Collected([], HistorySidecarCollectStats::{
-      source_bytes_read: 0L, logical_bytes_scanned: 0L, blocks_read: 0, tail_bytes_read: 0L,
+      source_bytes_read: 0L, logical_bytes_scanned: 0L, blocks_read: 0, blocks_raw_skipped: 0, tail_bytes_read: 0L,
       zst_frames_decoded: 0, zst_decompressed_bytes: 0L, files_exact: 0, files_appended: 0,
       files_skipped: 0, files_fallback: 0, sql_queries: 0, stopped_early: false,
     })
@@ -1239,6 +1241,7 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
       w, paths, words, room, zstd_unpack, seg_pre, trust_append_only,
       wall_ms, now_ms, deadline_ms, is_cancelled, max_candidate_blocks, open_file, Some(fallback_file),
       allow_full_verify=seg_fv,
+      zstd_unpack_prefix=zstd_unpack_prefix,
     )
   }
   // Unified multi-segment / tombstoned / all-unindexed path:
@@ -1249,6 +1252,7 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
   let mut source_bytes_read = 0L
   let mut logical_bytes_scanned = 0L
   let mut blocks_read = 0
+  let mut blocks_raw_skipped = 0
   let mut tail_bytes_read = 0L
   let mut zst_frames_decoded = 0
   let mut zst_decompressed_bytes = 0L
@@ -1345,11 +1349,13 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
       entry_index_base=base_idx,
       require_tail_for_append=!is_tail,
       entries_out=Some(eo),
+      zstd_unpack_prefix=zstd_unpack_prefix,
     ) {
       HistorySidecarCollectResult::Collected(hs, st) => {
         source_bytes_read = source_bytes_read + st.source_bytes_read
         logical_bytes_scanned = logical_bytes_scanned + st.logical_bytes_scanned
         blocks_read = blocks_read + st.blocks_read
+        blocks_raw_skipped = blocks_raw_skipped + st.blocks_raw_skipped
         tail_bytes_read = tail_bytes_read + st.tail_bytes_read
         zst_frames_decoded = zst_frames_decoded + st.zst_frames_decoded
         zst_decompressed_bytes = zst_decompressed_bytes + st.zst_decompressed_bytes
@@ -1384,7 +1390,7 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
     pi = pi - 1
   }
   HistorySidecarCollectResult::Collected(rev_hits, HistorySidecarCollectStats::{
-    source_bytes_read, logical_bytes_scanned, blocks_read, tail_bytes_read,
+    source_bytes_read, logical_bytes_scanned, blocks_read, blocks_raw_skipped, tail_bytes_read,
     zst_frames_decoded, zst_decompressed_bytes, files_exact, files_appended,
     files_skipped, files_fallback, sql_queries: total_sql, stopped_early,
   })

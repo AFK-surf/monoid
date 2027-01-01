@@ -989,6 +989,7 @@ pub struct HistorySidecarCollectStats {
   pub source_bytes_read : Int64
   pub logical_bytes_scanned : Int64
   pub blocks_read : Int
+  pub blocks_raw_skipped : Int
   pub tail_bytes_read : Int64
   pub zst_frames_decoded : Int
   pub zst_decompressed_bytes : Int64
@@ -1367,15 +1368,7 @@ fn runtime_uses_read_state(runtime : String) -> Bool {
   runtime != "dsh" &&
   runtime != "grok" &&
   runtime != "pi" &&
-  runtime != "cursor" &&
-  runtime != "devin" &&
-  runtime != "hermes" &&
-  runtime != "agy" &&
-  runtime != "copilot" &&
-  runtime != "kiro" &&
-  runtime != "fx" &&
-  runtime != "vibe" &&
-  runtime != "acp"
+  !is_cursor_like_runtime(runtime)
 }
 
 // ── Schema, open/close, seal, and integrity verification ──
@@ -12208,12 +12201,14 @@ fn HistorySidecarCore::collect_session_inner(
   entry_index_base~ : Int = 0,
   require_tail_for_append~ : Bool = false,
   entries_out~ : Option[Array[Int64]] = None,
+  zstd_unpack_prefix~ : Option[(Bytes, Int64, Int64) -> Result[Bytes, String]] = None,
 ) -> HistorySidecarCollectResult {
   if room <= 0 || paths.length() == 0 {
     return HistorySidecarCollectResult::Collected([], HistorySidecarCollectStats::{
       source_bytes_read: 0L,
       logical_bytes_scanned: 0L,
       blocks_read: 0,
+      blocks_raw_skipped: 0,
       tail_bytes_read: 0L,
       zst_frames_decoded: 0,
       zst_decompressed_bytes: 0L,
@@ -12482,8 +12477,8 @@ fn HistorySidecarCore::collect_session_inner(
   }
   let stable_words = hits.normalized_words
   let mut stepper_opt : Option[(HistoriesStepper, HistDriver)] = None
-  let mut prefilter_opt : Option[(Array[AsciiCiPattern], Array[Int])] = None
-  let ensure_collect_ctx = fn() -> (HistoriesStepper, HistDriver, Array[AsciiCiPattern], Array[Int]) {
+  let mut prefilter_opt : Option[(Array[AsciiCiPattern], Array[Int], Array[Int64], Array[Int64])] = None
+  let ensure_collect_ctx = fn() -> (HistoriesStepper, HistDriver, Array[AsciiCiPattern], Array[Int], Array[Int64], Array[Int64]) {
     let (st, dr) = match stepper_opt {
       Some(x) => x
       None => {
@@ -12492,25 +12487,30 @@ fn HistorySidecarCore::collect_session_inner(
         x
       }
     }
-    let (ep, ef) = match prefilter_opt {
+    let (ep, ef, el, eh) = match prefilter_opt {
       Some(x) => x
-      None => {
-        let (pats, flags) = compile_collect_prefilter(true, stable_words)
-        let x = (pats, flags)
-        prefilter_opt = Some(x)
-        x
-      }
+      None => { let x = compile_collect_prefilter_with_masks(true, stable_words); prefilter_opt = Some(x); x }
     }
-    (st, dr, ep, ef)
+    (st, dr, ep, ef, el, eh)
   }
   let fast_stack : Array[Int] = []
   let out : Array[Entry] = []
   let rev_hits : Array[HistStep] = []
   let mut blocks_read = 0
+  let mut blocks_raw_skipped = 0
   let mut tail_bytes_read = 0L
   let mut zst_frames_decoded = 0
   let mut zst_decompressed_bytes = 0L
   let mut stopped_early = false
+  let drain_blk_ring = fn(blk_ring : Array[HistStep], oldest : Int, want : Int) -> Unit {
+    let n_blk = blk_ring.length()
+    for k in 0..<n_blk {
+      if rev_hits.length() >= room { break }
+      let idx = if n_blk < want { n_blk - 1 - k } else { (oldest + want - 1 - k) % want }
+      rev_hits.push(blk_ring[idx])
+    }
+    if rev_hits.length() >= room { stopped_early = true }
+  }
 
   // Phase 2: reverse-order collection, reopening only files with an active tail or candidate blocks.
   let mut pi = paths.length() - 1
@@ -12581,7 +12581,7 @@ fn HistorySidecarCore::collect_session_inner(
           pi = pi - 1
           continue
         }
-        let (stepper, driver, eligible_pats, eligible_flags) = ensure_collect_ctx()
+        let (stepper, driver, eligible_pats, eligible_flags, eligible_lo_masks, eligible_hi_masks) = ensure_collect_ctx()
         let (fpath, rt) = paths[pi]
         let is_zst = saved_is_zst[pi]
         let base_idx = base_idxs[pi]
@@ -12691,6 +12691,27 @@ fn HistorySidecarCore::collect_session_inner(
               let zst_stamp = meta_to_stamp(saved_meta, true)
               let mut cache_fi = -1
               let mut cache_bytes = Bytes::new(0)
+              let ensure_frame = fn(
+                target_fi : Int,
+                cfr : transcript_io::PackedFrame,
+                need_end : Int64,
+                unpack_fn : (Bytes, Int64) -> Result[Bytes, String],
+              ) -> Bool {
+                if cache_fi == target_fi && need_end <= cache_bytes.length().to_int64() { return true }
+                cache_fi = -1
+                cache_bytes = Bytes::new(0)
+                match load_packed_frame_prefix(w, f, zst_stamp, cfr, need_end, unpack_fn, zstd_unpack_prefix) {
+                  Some(dec) => {
+                    cache_fi = target_fi
+                    cache_bytes = dec
+                    zst_frames_decoded = zst_frames_decoded + 1
+                    source_bytes_read = source_bytes_read + cfr.packed
+                    zst_decompressed_bytes = zst_decompressed_bytes + dec.length().to_int64()
+                    true
+                  }
+                  None => false
+                }
+              }
               for blk in spans {
                 match history_check_stop(now_ms, deadline_ms, is_cancelled) {
                   Some(r) => {
@@ -12732,25 +12753,12 @@ fn HistorySidecarCore::collect_session_inner(
                           None => ()
                         }
                         let cfr = frames[cur_fi]
-                        if cur_fi != cache_fi {
-                          cache_fi = -1
-                          cache_bytes = Bytes::new(0)
-                          match load_packed_frame(w, f, zst_stamp, cfr, unpack_fn) {
-                            Some(dec) => {
-                              cache_fi = cur_fi
-                              cache_bytes = dec
-                              zst_frames_decoded = zst_frames_decoded + 1
-                              source_bytes_read = source_bytes_read + cfr.packed
-                              zst_decompressed_bytes = zst_decompressed_bytes + dec.length().to_int64()
-                            }
-                            None => {
-                              let _ = fs::close(w, f)
-                              return HistorySidecarCollectResult::Fallback("zst_frame_decode_failed")
-                            }
-                          }
-                        }
                         let seg_start = if blk.byte_off > cfr.from { blk.byte_off } else { cfr.from }
                         let seg_end = if blk_end < cfr.from + cfr.size { blk_end } else { cfr.from + cfr.size }
+                        if !ensure_frame(cur_fi, cfr, seg_end - cfr.from, unpack_fn) {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("zst_frame_decode_failed")
+                        }
                         let src_off = (seg_start - cfr.from).to_int()
                         let take_len = (seg_end - seg_start).to_int()
                         if src_off < 0 || take_len <= 0 || src_off + take_len > cache_bytes.length() {
@@ -12919,16 +12927,8 @@ fn HistorySidecarCore::collect_session_inner(
                             let _ = fs::close(w, f)
                             return HistorySidecarCollectResult::Fallback("block_entry_count_mismatch")
                           }
-                          let n_blk = blk_ring.length()
-                          for k in 0..<n_blk {
-                            if rev_hits.length() >= room { break }
-                            let idx = if n_blk < want { n_blk - 1 - k } else { (blk_oldest[0] + want - 1 - k) % want }
-                            rev_hits.push(blk_ring[idx])
-                          }
-                          if rev_hits.length() >= room {
-                            stopped_early = true
-                            break
-                          }
+                          drain_blk_ring(blk_ring, blk_oldest[0], want)
+                          if stopped_early { break }
                           continue
                         }
                         Ok(false) => {
@@ -12956,22 +12956,9 @@ fn HistorySidecarCore::collect_session_inner(
                     let fi = find_packed_frame(frames, blk.byte_off)
                     let fr = frames[fi]
                     if blk.byte_off + blk.byte_len <= fr.from + fr.size {
-                      if cache_fi != fi {
-                        cache_fi = -1
-                        cache_bytes = Bytes::new(0)
-                        match load_packed_frame(w, f, zst_stamp, fr, unpack_fn) {
-                          Some(dec) => {
-                            cache_fi = fi
-                            cache_bytes = dec
-                            zst_frames_decoded = zst_frames_decoded + 1
-                            source_bytes_read = source_bytes_read + fr.packed
-                            zst_decompressed_bytes = zst_decompressed_bytes + dec.length().to_int64()
-                          }
-                          None => {
-                            let _ = fs::close(w, f)
-                            return HistorySidecarCollectResult::Fallback("zst_frame_decode_failed")
-                          }
-                        }
+                      if !ensure_frame(fi, fr, blk.byte_off + blk.byte_len - fr.from, unpack_fn) {
+                        let _ = fs::close(w, f)
+                        return HistorySidecarCollectResult::Fallback("zst_frame_decode_failed")
                       }
                       scan_bytes = cache_bytes
                       scan_off = (blk.byte_off - fr.from).to_int()
@@ -12982,32 +12969,16 @@ fn HistorySidecarCore::collect_session_inner(
                       let mut cur_fi = fi_end
                       while cur_fi >= fi {
                         match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-                          Some(r) => {
-                            let _ = fs::close(w, f)
-                            return HistorySidecarCollectResult::Fallback(r)
-                          }
+                          Some(r) => { let _ = fs::close(w, f); return HistorySidecarCollectResult::Fallback(r) }
                           None => ()
                         }
                         let cfr = frames[cur_fi]
-                        if cur_fi != cache_fi {
-                          cache_fi = -1
-                          cache_bytes = Bytes::new(0)
-                          match load_packed_frame(w, f, zst_stamp, cfr, unpack_fn) {
-                            Some(dec) => {
-                              cache_fi = cur_fi
-                              cache_bytes = dec
-                              zst_frames_decoded = zst_frames_decoded + 1
-                              source_bytes_read = source_bytes_read + cfr.packed
-                              zst_decompressed_bytes = zst_decompressed_bytes + dec.length().to_int64()
-                            }
-                            None => {
-                              let _ = fs::close(w, f)
-                              return HistorySidecarCollectResult::Fallback("zst_frame_decode_failed")
-                            }
-                          }
-                        }
                         let seg_start = if blk.byte_off > cfr.from { blk.byte_off } else { cfr.from }
                         let seg_end = if blk_end < cfr.from + cfr.size { blk_end } else { cfr.from + cfr.size }
+                        if !ensure_frame(cur_fi, cfr, seg_end - cfr.from, unpack_fn) {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("zst_frame_decode_failed")
+                        }
                         let src_off = (seg_start - cfr.from).to_int()
                         let dst_off = (seg_start - blk.byte_off).to_int()
                         let take_len = (seg_end - seg_start).to_int()
@@ -13044,6 +13015,12 @@ fn HistorySidecarCore::collect_session_inner(
                 }
                 logical_bytes_scanned = logical_bytes_scanned + blk.byte_len
                 blocks_read = blocks_read + 1
+                // Skipped blocks trade per-block `block_entry_count_mismatch` / bad-timestamp checks
+                // for raw-byte skipping; adjacent blocks carry independent `start_entry` and `read_state`.
+                if can_skip_block_raw_bytes(scan_bytes, scan_off, scan_off + rlen, rt, eligible_pats, eligible_flags, eligible_lo_masks, eligible_hi_masks) {
+                  blocks_raw_skipped = blocks_raw_skipped + 1
+                  continue
+                }
                 let blk_state = match decode_read_state(blk.read_state) {
                   Ok(s) => s
                   Err(e) => {
@@ -13090,16 +13067,8 @@ fn HistorySidecarCore::collect_session_inner(
                   let _ = fs::close(w, f)
                   return HistorySidecarCollectResult::Fallback("block_entry_count_mismatch")
                 }
-                let n_blk = blk_ring.length()
-                for k in 0..<n_blk {
-                  if rev_hits.length() >= room { break }
-                  let idx = if n_blk < want { n_blk - 1 - k } else { (blk_oldest[0] + want - 1 - k) % want }
-                  rev_hits.push(blk_ring[idx])
-                }
-                if rev_hits.length() >= room {
-                  stopped_early = true
-                  break
-                }
+                drain_blk_ring(blk_ring, blk_oldest[0], want)
+                if stopped_early { break }
               }
             }
             None => ()
@@ -13120,6 +13089,7 @@ fn HistorySidecarCore::collect_session_inner(
     source_bytes_read,
     logical_bytes_scanned,
     blocks_read,
+    blocks_raw_skipped,
     tail_bytes_read,
     zst_frames_decoded,
     zst_decompressed_bytes,
@@ -13229,6 +13199,7 @@ pub fn HistorySidecarReader::collect_session_with_fallback(
   room : Int,
   fallback_file : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
   zstd_unpack~ : Option[(Bytes, Int64) -> Result[Bytes, String]] = None,
+  zstd_unpack_prefix~ : Option[(Bytes, Int64, Int64) -> Result[Bytes, String]] = None,
   precomputed_lookup~ : Option[HistorySidecarHits] = None,
   trust_append_only~ : Bool = false,
   wall_ms~ : Int64 = 0L,
@@ -13243,6 +13214,7 @@ pub fn HistorySidecarReader::collect_session_with_fallback(
     w, paths, words, room, zstd_unpack, precomputed_lookup, trust_append_only,
     wall_ms, now_ms, deadline_ms, is_cancelled, max_candidate_blocks, open_file, Some(fallback_file),
     allow_full_verify=allow_full_verify,
+    zstd_unpack_prefix=zstd_unpack_prefix,
   )
 }
 

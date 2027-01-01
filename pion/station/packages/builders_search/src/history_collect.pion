@@ -47,12 +47,11 @@ fn find_packed_frame(frames : Array[transcript_io::PackedFrame], off : Int64) ->
   lo
 }
 
-fn load_packed_frame_result(
+fn read_packed_frame_raw(
   w : World,
   f : fs::File,
   stamp : HistFileStamp,
   fr : transcript_io::PackedFrame,
-  unpack_fn : (Bytes, Int64) -> Result[Bytes, String],
 ) -> Result[Bytes, String] {
   let plen = fr.packed.to_int()
   let packed_buf = Bytes::new(plen)
@@ -70,6 +69,17 @@ fn load_packed_frame_result(
   if !post_ok {
     return Err("file_changed_during_index")
   }
+  Ok(packed_buf)
+}
+
+fn load_packed_frame_result(
+  w : World,
+  f : fs::File,
+  stamp : HistFileStamp,
+  fr : transcript_io::PackedFrame,
+  unpack_fn : (Bytes, Int64) -> Result[Bytes, String],
+) -> Result[Bytes, String] {
+  let packed_buf = read_packed_frame_raw(w, f, stamp, fr)?
   match unpack_fn(packed_buf, fr.size) {
     Ok(dec) if dec.length().to_int64() == fr.size => Ok(dec)
     Err(e) if e == "zstd_unpack_unavailable" => Err(e)
@@ -77,16 +87,30 @@ fn load_packed_frame_result(
   }
 }
 
-fn load_packed_frame(
+fn load_packed_frame_prefix(
   w : World,
   f : fs::File,
   stamp : HistFileStamp,
   fr : transcript_io::PackedFrame,
+  need_bytes : Int64,
   unpack_fn : (Bytes, Int64) -> Result[Bytes, String],
+  unpack_prefix_fn : Option[(Bytes, Int64, Int64) -> Result[Bytes, String]],
 ) -> Option[Bytes] {
-  match load_packed_frame_result(w, f, stamp, fr, unpack_fn) {
-    Ok(b) => Some(b)
-    Err(_) => None
+  let packed_buf = match read_packed_frame_raw(w, f, stamp, fr) {
+    Ok(b) => b
+    Err(_) => return None
+  }
+  match unpack_prefix_fn {
+    Some(up) if need_bytes > 0L && need_bytes < fr.size =>
+    match up(packed_buf, fr.size, need_bytes) {
+      Ok(dec) if dec.length().to_int64() >= need_bytes && dec.length().to_int64() <= fr.size => Some(dec)
+      _ => None
+    }
+    _ =>
+    match unpack_fn(packed_buf, fr.size) {
+      Ok(dec) if dec.length().to_int64() == fr.size => Some(dec)
+      _ => None
+    }
   }
 }
 
@@ -106,6 +130,21 @@ fn compile_collect_prefilter(
     }
   }
   (eligible_pats, eligible_flags)
+}
+
+fn compile_collect_prefilter_with_masks(
+  standard_parse_line : Bool,
+  words : Array[String],
+) -> (Array[AsciiCiPattern], Array[Int], Array[Int64], Array[Int64]) {
+  let (pats, flags) = compile_collect_prefilter(standard_parse_line, words)
+  let los : Array[Int64] = []
+  let his : Array[Int64] = []
+  for pat in pats {
+    let (lo, hi) = pat_ascii_masks(pat)
+    los.push(lo)
+    his.push(hi)
+  }
+  (pats, flags, los, his)
 }
 
 struct LineCollectResult {
