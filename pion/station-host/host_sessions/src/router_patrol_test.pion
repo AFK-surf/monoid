@@ -1,0 +1,267 @@
+import "base_codec"
+import "host_shim"
+import "station_mesh"
+import "station_sys"
+import "station_jobs"
+import "station_store"
+
+test "router patrol controls change only schedules and fall back to a letter for setup" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = at_scratch("router")
+  let db = at_open_db(dir)
+  let (jobs, _) = jsz_jobs_and_notices(db, dir)
+  let cfg = "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}]}"
+  js_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config")
+  let send = fn(seq : Int64, text : String, flags : Array[(String, base_codec::Json)]) -> Bool {
+    let ts = "100." + seq.to_string()
+    let req = atr_hub_msg_req("amu@hub", "acme", "T1", "C1", "100.1", ts, if seq == 5L { "USYSTEM" } else { "U1" }, text, true, extra_msg=flags)
+    let inbox = Some(station_store::HubInboxScope::{ hub_id: "hub.example", station_id: "here", workspace_id: "acme", seq, msg_id: ts })
+    match handle_connect_event_db(db, dir, "here", Some("acme"), 1701001000000L, station_mesh::HUB_PEER, "acme", req, jobs=Some(jobs), hub_inbox_key=inbox) {
+      Ok(deliver) => deliver
+      Err(e) => panic(e)
+    }
+  }
+  let count = fn(table : String) -> Int64 { at_count(db, "SELECT COUNT(*) AS c FROM " + table, []) }
+  let off = [("proactiveLoopControl", base_codec::json_bool(false))]
+  let on = [("proactiveLoopControl", base_codec::json_bool(true))]
+  js_must(!send(1L, "Disable", off) && count("sessions") == 0L, "off has no turn or session")
+  js_must(send(2L, "Set up", on), "missing session initializes")
+  js_must(send(3L, "Prepare", on), "missing script initializes")
+  js_must(send(4L, "Internal", [("systemDirective", base_codec::json_bool(true))]), "directive delivered")
+  js_must(send(5L, "Workspace Slack onboarding V2 has just been activated", []), "legacy directive delivered")
+  js_must(count("entries") == 0L && count("letter_deliveries") == 4L, "no human first text")
+  let wd = match db.first("SELECT workspace FROM sessions", []) {
+    Ok(Some(row)) => text_column(row, "workspace")
+    _ => panic("missing session")
+  }
+  js_must(station_sys::mkdir_p(wd + "/colleague") && station_sys::write_file_atomic(wd + "/colleague/patrol-gate.sh", "exit 0".to_bytes()), "gate")
+  js_must(!send(6L, "Enable", on) && !send(7L, "Enable", on), "no turn")
+  js_must(count("jobs WHERE kind='schedule' AND state='running' AND command='sh colleague/patrol-gate.sh' AND next_run_at=1701008200000") == 1L, "one two-hour schedule")
+  js_must(!send(8L, "Disable", off) && count("jobs WHERE state='stopped'") == 1L, "stop")
+  js_must(!send(6L, "Enable", on) && count("jobs") == 1L, "replayed enable cannot undo a later stop")
+  js_must(count("hub_inbox_receipts WHERE outcome='applied'") == 8L, "one receipt per event")
+  js_must(!send(10L, "Enable", on), "restart")
+  su_run(db, "UPDATE jobs SET command='sh other.sh' WHERE state='running'", [])
+  js_must(!send(11L, "Disable", off) && count("jobs WHERE state='stopped'") == 2L, "stop by name")
+  js_must(!send(12L, "Enable", on), "restart by command")
+  su_run(db, "UPDATE jobs SET name='Other',command='sh other.sh' WHERE state='running'", [])
+  js_must(!send(13L, "Disable", off) && count("jobs WHERE state='running'") == 1L, "preserve unrelated jobs")
+  js_must(count("entries") == 0L && count("letter_deliveries") == 4L, "no control messages")
+  js_must(send(14L, "Hello", []) && count("entries WHERE author_kind='person' AND text='Hello'") == 1L, "ordinary message")
+  js_must(send(15L, "Workspace Slack onboarding notes", []), "human message")
+  js_must(count("entries WHERE author_kind='person' AND text='Workspace Slack onboarding notes'") == 1L, "a person's words are not a directive")
+  su_run(db, "UPDATE sessions SET archived_at=1, archived_by='auto'", [])
+  su_run(db, "UPDATE jobs SET name=?1 WHERE state='running'", [base_codec::json_str(PATROL_NAME)])
+  js_must(!send(16L, "Disable", off) && count("jobs WHERE state='running'") == 0L, "disable archived")
+  js_must(send(17L, "Enable", on), "restore archived chat via letter")
+  js_must(count("sessions WHERE archived_at IS NULL") == 1L && count("letter_deliveries") == 5L, "archive restored")
+  for i in 0..<20 {
+    let id = base_codec::json_str("other-" + i.to_string())
+    su_run(db, "INSERT INTO jobs (id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind) SELECT ?1,key,?1,'true',workspace,?1,'running',0,0,'',0,'schedule' FROM sessions", [id])
+  }
+  js_must(send(18L, "Enable", on) && count("letter_deliveries") == 6L, "full chat falls back to a letter")
+  js_must(count("jobs WHERE state='running'") == 20L, "no extra job for the archived or full chat")
+  su_run(db, "INSERT INTO handed_over(session,station,ws,thread,there,at) SELECT key,'peer','acme',1,2,200 FROM sessions", [])
+  js_must(!send(19L, "Enable", on) && !send(20L, "Disable", off), "skip handed over chat")
+  js_must(count("hub_inbox_receipts WHERE outcome='applied'") == 19L, "archive, full and handoff controls all committed")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "router directive starts a chat with a useful reply address and no fictitious history" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = at_scratch("router-directive")
+  let db = at_open_db(dir)
+  let cfg = "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}]}"
+  js_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config")
+  let flags = [("systemDirective", base_codec::json_bool(true))]
+  let first = atr_hub_msg_req("amu@hub", "acme", "T1", "C1", "100.1", "100.1", "U1", "Start here", true, extra_msg=flags)
+  let desc = with_key(prop(first, "described"), "botName", base_codec::json_str("Amu"))
+  let request = with_key(first, "described", desc)
+  let made : Array[String] = []
+  let deliver = handle_connect_event_db(db, dir, "here", Some("acme"), 1701001000000L, station_mesh::HUB_PEER, "acme", request, made~)
+  js_must(deliver is Ok(true) && made.length() == 1, "starts a session")
+  let batches = da_ok(pending_batches(db, InboxNotices::new()), "first delivery")
+  js_must(batches.length() == 1, "one prompt")
+  let prompt = batches[0].messages.join("\n")
+  js_must(prompt.contains("Start here") && prompt.contains("C1/100.1") && !prompt.contains("had messages before you were brought in"), prompt)
+  js_must(prompt.contains("Amu") && batches[0].human_texts.length() == 0, prompt)
+  let args = base_codec::json_obj([("to", base_codec::json_str("C1/100.1")), ("text", base_codec::json_str("Ready"))])
+  js_must(resolve_post_thread_id(db, made[0], "C1/100.1").is_some(), "post to joined thread")
+  js_must(hold_or_resolve_post(db, wt_test_owner(dir), made[0], args) is Dispatch(_, _), "chat_post can dispatch")
+  su_run(db, "UPDATE sessions SET archived_at=1701002000000, archived_by='manual'", [])
+  let quiet = atr_hub_msg_req("amu@hub", "acme", "T1", "C1", "100.1", "100.2", "USYSTEM", "Quiet", false, from_bot=true, extra_msg=flags)
+  js_must(handle_connect_event_db(db, dir, "here", Some("acme"), 1701003000000L, station_mesh::HUB_PEER, "acme", quiet) is Ok(false), "manual archive stays quiet")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM letters", []) == 1L, "no pending letter for a record-only event")
+  let other = atr_hub_msg_req("other@hub", "acme", "T2", "C2", "200.1", "200.1", "U2", "Workspace Slack onboarding notes", true,
+    extra_msg=[("proactiveLoopControl", base_codec::json_bool(false))])
+  let threaded = with_key(other, "described", with_key(prop(other, "described"), "mode", base_codec::json_str("per-thread")))
+  js_must(handle_connect_event_db(db, dir, "here", Some("acme"), 1701004000000L, station_mesh::HUB_PEER, "acme", threaded) is Ok(true), "per-thread message")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM entries WHERE author='U2' AND author_kind='person'", []) == 1L, "ignore control outside single-session mode")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "router patrol guards shared bindings, exact command match, receipt dup, and staged directives" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = at_scratch("router-r2")
+  let db = at_open_db(dir)
+  let (jobs, _) = jsz_jobs_and_notices(db, dir)
+  let cfg = "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}]}"
+  js_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config")
+  let off = [("proactiveLoopControl", base_codec::json_bool(false))]
+  let on = [("proactiveLoopControl", base_codec::json_bool(true))]
+  let send_dup = fn(seq : Int64, text : String, flags : Array[(String, base_codec::Json)]) -> (Bool, Array[Bool]) {
+    let ts = "200." + seq.to_string()
+    let req = atr_hub_msg_req("amu@hub", "acme", "T1", "C1", "200.1", ts, "U1", text, true, extra_msg=flags)
+    let inbox = Some(station_store::HubInboxScope::{ hub_id: "hub.example", station_id: "here", workspace_id: "acme", seq, msg_id: ts })
+    let dup : Array[Bool] = []
+    match handle_connect_event_db(db, dir, "here", Some("acme"), 1701001000000L, station_mesh::HUB_PEER, "acme", req, jobs=Some(jobs), hub_inbox_key=inbox, hub_dup=dup) {
+      Ok(deliver) => (deliver, dup)
+      Err(e) => panic(e)
+    }
+  }
+  // 1) New control handled by router_patrol reports dup == [false]; replay reports dup == [true].
+  let (d1, dup1) = send_dup(1L, "Disable", off)
+  js_must(!d1 && dup1.length() == 1 && !dup1[0], "new patrol control records dup=[false]")
+  let (d1_rep, dup1_rep) = send_dup(1L, "Disable", off)
+  js_must(!d1_rep && dup1_rep.length() == 1 && dup1_rep[0], "replayed patrol control records dup=[true]")
+  // Create session & gate script.
+  let (d2, _) = send_dup(2L, "Init", on)
+  js_must(d2, "missing session initializes via letter")
+  let (sk, wd) = match db.first("SELECT key, workspace FROM sessions LIMIT 1", []) {
+    Ok(Some(row)) => (text_column(row, "key"), text_column(row, "workspace"))
+    _ => panic("missing session")
+  }
+  js_must(station_sys::mkdir_p(wd + "/colleague") && station_sys::write_file_atomic(wd + "/colleague/patrol-gate.sh", "exit 0".to_bytes()), "gate")
+  let (d3, dup3) = send_dup(3L, "Enable", on)
+  js_must(!d3 && dup3.length() == 1 && !dup3[0], "enable patrol sets dup=[false]")
+  // 2) Ordinary schedules containing the gate path (or '/bin/sh <gate>') as an argument must not be stopped.
+  su_run(
+    db,
+    "INSERT INTO jobs (id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind) VALUES ('check-gate',?1,'CheckGate','test -f colleague/patrol-gate.sh',?2,'tok-cg','running',0,0,'',0,'schedule')",
+    [base_codec::json_str(sk), base_codec::json_str(wd)],
+  )
+  su_run(
+    db,
+    "INSERT INTO jobs (id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind) VALUES ('echo-gate',?1,'echo test','echo /bin/sh colleague/patrol-gate.sh',?2,'tok-eg','running',0,0,'',0,'schedule')",
+    [base_codec::json_str(sk), base_codec::json_str(wd)],
+  )
+  let (d4, dup4) = send_dup(4L, "Disable", off)
+  js_must(!d4 && dup4.length() == 1 && !dup4[0], "disable patrol sets dup=[false]")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM jobs WHERE id='check-gate' AND state='running'", []) == 1L, "substring check-gate job must stay running")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM jobs WHERE id='echo-gate' AND state='running'", []) == 1L, "echo /bin/sh gate job must stay running")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM jobs WHERE id NOT IN ('check-gate','echo-gate') AND state='stopped'", []) == 1L, "real patrol job stopped")
+  // 3) Shared session bound to two connects must not be stopped cross-connect and must fall back to a letter.
+  let (d5, _) = send_dup(5L, "Enable", on)
+  js_must(!d5, "re-enable patrol before sharing")
+  su_run(db, "INSERT OR IGNORE INTO bindings(connect,session_key) VALUES('amu',?1),('beta',?1)", [base_codec::json_str(sk)])
+  let letters_before = at_count(db, "SELECT COUNT(*) AS c FROM letter_deliveries", [])
+  let (d6, _) = send_dup(6L, "Disable shared", off)
+  js_must(d6, "shared session disable falls back to letter")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM letter_deliveries", []) == letters_before + 1L, "shared disable delivered as letter")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM jobs WHERE name=?1 AND state='running'", [base_codec::json_str(PATROL_NAME)]) == 1L, "shared session patrol job stays running")
+  let (d7, _) = send_dup(7L, "Enable shared", on)
+  js_must(d7 && at_count(db, "SELECT COUNT(*) AS c FROM letter_deliveries", []) == letters_before + 2L, "shared enable falls back to letter")
+  // 3b) Shared session via scope='all' on conn-a (no bindings row for conn-a) + explicit binding for conn-b.
+  let sk_scope = "conn-a:s-scope"
+  let _ = su_open_chat(db, sk_scope, "chat", "CHAT", sk_scope)
+  su_run(db, "UPDATE sessions SET connect='conn-a', scope='all', ws='acme' WHERE key=?1", [base_codec::json_str(sk_scope)])
+  su_run(db, "INSERT INTO bindings(connect,session_key) VALUES('conn-b',?1)", [base_codec::json_str(sk_scope)])
+  su_run(
+    db,
+    "INSERT INTO jobs (id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind) VALUES ('patrol-scope',?1,?2,'sh colleague/patrol-gate.sh',?3,'tok-ps','running',0,0,'',0,'schedule')",
+    [base_codec::json_str(sk_scope), base_codec::json_str(PATROL_NAME), base_codec::json_str(wd)],
+  )
+  let scope_dup : Array[Bool] = []
+  let scope_res = router_patrol(db, jobs, "conn-b", "acme", "acme", false, 1701004500000L, None, None, scope_dup)
+  js_must(scope_res is Ok(false), "scope=all owner without bindings row blocks cross-connect disable")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM jobs WHERE id='patrol-scope' AND state='running'", []) == 1L, "scope=all shared patrol job stays running")
+  // 4) Staged cross-station inbound with system_directive=true flushes as a letter, never a person entry.
+  let tid = match db.first("SELECT id FROM threads LIMIT 1", []) {
+    Ok(Some(row)) => int_column(row, "id")
+    _ => panic("missing thread")
+  }
+  let entries_before = at_count(db, "SELECT COUNT(*) AS c FROM entries", [])
+  js_must(
+    db.exec("CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL, state TEXT NOT NULL, record TEXT) WITHOUT ROWID").is_ok(),
+    "ensure handed_in table",
+  )
+  let staged_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    handoff_connect_stash_inbound_in_tx(
+      t, "hid-r2", sk, tid, "300.1", "USYSTEM", true,
+      "Staged internal directive", "", None, [], "", "", "", false,
+      "amu", "C1", "200.1", 1701005000000L,
+      system_directive=true, letter_title="Amu",
+    )?;
+    handoff_connect_stash_inbound_in_tx(
+      t, "hid-r2", sk, tid, "300.2", "USYSTEM", true,
+      "Quiet staged directive", "", None, [], "", "", "", true,
+      "amu", "C1", "200.1", 1701005001000L,
+      system_directive=true, letter_title="Amu",
+    )?;
+    let touched : Array[Int64] = []
+    match handoff_connect_flush_staged_inbound_in_tx(t, "hid-r2", touched) {
+      Ok(()) => {
+        js_must(touched.contains(tid), "staged directive touched thread")
+        Ok(())
+      }
+      Err(e) => Err(sql_db::sql_error(0, e))
+    }
+  })
+  match staged_res {
+    Ok(()) => ()
+    Err(e) => panic("staged directive flush: " + e.message)
+  }
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM entries", []) == entries_before, "staged directive creates no person entry")
+  js_must(
+    at_count(db, "SELECT COUNT(*) AS c FROM letters WHERE text='Staged internal directive' AND author='amu' AND json_extract(letter,'$.title')='Amu' AND json_extract(letter,'$.way')='in'", []) == 1L,
+    "staged directive flushed as letter with title",
+  )
+  js_must(
+    at_count(db, "SELECT COUNT(*) AS c FROM letters WHERE text='Quiet staged directive'", []) == 0L,
+    "record_only staged directive skipped",
+  )
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "router legacy_setup matches onboardingReportId without fromBot and preserves human messages" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = at_scratch("router-legacy-setup")
+  let db = at_open_db(dir)
+  let cfg = "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}]}"
+  js_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config")
+  // 1) Legacy V1 activation: ordinary user U1, addressed=true, onboardingReportId set, no fromBot/systemDirective -> letter, 0 person entries.
+  let v1 = atr_hub_msg_req(
+    "amu@hub", "acme", "T1", "C1", "100.1", "100.1", "U1",
+    "Workspace Slack onboarding has just been activated for <@U1>.", true,
+    extra_msg=[("onboardingReportId", base_codec::json_str("onb_1"))],
+  )
+  js_must(handle_connect_event_db(db, dir, "here", Some("acme"), 1701001000000L, station_mesh::HUB_PEER, "acme", v1) is Ok(true), "legacy v1 delivered")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM letters", []) == 1L, "legacy v1 recorded as letter")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM entries WHERE author_kind='person'", []) == 0L, "legacy v1 creates 0 person entries")
+  // 2) Legacy V2 activation: ordinary user U1, addressed=true, onboardingReportId set, no fromBot/systemDirective -> letter, 0 person entries.
+  let v2 = atr_hub_msg_req(
+    "amu@hub", "acme", "T1", "C1", "100.1", "100.2", "U1",
+    "Workspace Slack onboarding V2 has just been activated in public report channel `C1` by <@U1>.", true,
+    extra_msg=[("onboardingReportId", base_codec::json_str("onb_2"))],
+  )
+  js_must(handle_connect_event_db(db, dir, "here", Some("acme"), 1701002000000L, station_mesh::HUB_PEER, "acme", v2) is Ok(true), "legacy v2 delivered")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM letters", []) == 2L, "legacy v2 recorded as letter")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM entries WHERE author_kind='person'", []) == 0L, "legacy v2 creates 0 person entries")
+  // 3) Ordinary human message with exact activation text, no fromBot/onboardingReportId/systemDirective -> person entry, not letter.
+  let human = atr_hub_msg_req(
+    "amu@hub", "acme", "T1", "C1", "100.1", "100.3", "U1",
+    "Workspace Slack onboarding has just been activated.", true,
+  )
+  js_must(handle_connect_event_db(db, dir, "here", Some("acme"), 1701003000000L, station_mesh::HUB_PEER, "acme", human) is Ok(true), "human message delivered")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM letters", []) == 2L, "human message not turned into letter")
+  js_must(at_count(db, "SELECT COUNT(*) AS c FROM entries WHERE author='U1' AND author_kind='person'", []) == 1L, "human message stored as person entry")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

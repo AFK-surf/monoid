@@ -303,12 +303,7 @@ fn schedule_job_start(db : sql_db::Db, jobs : station_jobs::JobManager, session 
   match schedule_job_json(db, id) { Some(v) => text_result(base_codec::json_stringify(v), false); None => text_result("unknown job", true) }
 }
 
-// A job on its own schedule kept whole in one write (its row, schedule, summary, and what a move brought: its slot,
-// paused, its runs), or not at all; `over`, a once whose time passed on a move's way, exited 0; the chat's 20 counted in
-// that write. Where a job of its id is here already (jobs.ts `adoptSchedule`, store `insertSchedule`): one of another
-// chat or kind refused; one running or paused taken as it is (none: a move asked again); one stopped taken up again
-// with all this says where `restore` (it moving back, or a move undone), else refused. Its id.
-fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, spec_json : String, prompt : String, next : Option[Int64], now : Int64, summary~ : String = "", paused~ : Bool = false, last_slot~ : String = "", run_count~ : Int64 = 0L, runs~ : Array[base_codec::Json] = [], over~ : Bool = false, restore~ : Bool = false, move_lease~ : String = "", owner~ : Option[TurnOwner] = None, handoff_move_id~ : String = "", applied_meta~ : Option[Array[(Bool, Int64)]] = None) -> Result[Option[String], String] {
+fn schedule_record(jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, now : Int64) -> Result[station_store::JobRecord, String] {
   let seed = match (jobs.backend.random_token)() { Ok(t) if t.length() >= 40 => t; _ => return Err("could not make the job's id") }
   let id = if id_given != "" { id_given } else { "job_" + seed.slice(0, 8) }
   let row = station_store::JobRecord::{
@@ -316,6 +311,17 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
     started_at: now, ended_at: None, restarts: 0L, log: jobs.jobs_dir + "/logs/" + id + ".log", watch: true,
     queued: Some(0L), screen: Some(0L), size: None, small: Some(0L), ran_at: None,
   }
+  Ok(row)
+}
+
+// A job on its own schedule kept whole in one write (its row, schedule, summary, and what a move brought: its slot,
+// paused, its runs), or not at all; `over`, a once whose time passed on a move's way, exited 0; the chat's 20 counted in
+// that write. Where a job of its id is here already (jobs.ts `adoptSchedule`, store `insertSchedule`): one of another
+// chat or kind refused; one running or paused taken as it is (none: a move asked again); one stopped taken up again
+// with all this says where `restore` (it moving back, or a move undone), else refused. Its id.
+fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, spec_json : String, prompt : String, next : Option[Int64], now : Int64, summary~ : String = "", paused~ : Bool = false, last_slot~ : String = "", run_count~ : Int64 = 0L, runs~ : Array[base_codec::Json] = [], over~ : Bool = false, restore~ : Bool = false, move_lease~ : String = "", owner~ : Option[TurnOwner] = None, handoff_move_id~ : String = "", applied_meta~ : Option[Array[(Bool, Int64)]] = None) -> Result[Option[String], String] {
+  let row = schedule_record(jobs, id_given, session, name, command, cwd, now)?
+  let id = row.id
   // ("" made or taken up again; "kept" as it is; else why not)
   match db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
     if handoff_move_id != "" && id_given != "" {
