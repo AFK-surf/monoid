@@ -1057,6 +1057,8 @@ pub struct Client {
   priv mut auth_account_key : String
   priv mut auth_epoch : Int64
   priv mut restart_retained : Bool
+  priv mut restart_accounts_sub : Int
+  priv restart_retained_sig : signals::Signal[Bool]
   priv mut restart_auth_gen : Int
   priv mut restart_auth_scheduler : Option[(Int, () -> Unit) -> Unit]
   priv mut masked_global_gen : Int
@@ -1149,6 +1151,8 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     auth_account_key: "",
     auth_epoch: 0L,
     restart_retained: false,
+    restart_accounts_sub: 0,
+    restart_retained_sig: signals::signal(false),
     restart_auth_gen: 0,
     restart_auth_scheduler: Option::None,
     masked_global_gen: 0,
@@ -1329,6 +1333,12 @@ fn Client::current_vault_gen(self : Client, topic : codec::Json) -> Int {
 pub fn Client::awaiting_auth_sync(self : Client) -> Bool {
   self.awaiting_auth_sync
 }
+
+fn Client::set_restart_retained(self : Client, on : Bool, sub_id : Int) -> Unit {
+  self.restart_retained = on; self.restart_accounts_sub = sub_id
+  let keep = sub_id > 0; if self.restart_retained_sig.untracked() != keep { self.restart_retained_sig.set(keep) }
+}
+pub fn Client::restart_accounts_retained(self : Client) -> Bool { self.restart_retained_sig.get() }
 
 ///|
 /// Returns the current connection instance id (`0L` before auth sync).
@@ -1653,6 +1663,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
 
 ///|
 fn Client::invalidate_scope_of(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
+  if scope_ is .Global && self.restart_accounts_sub > 0 { self.set_restart_retained(self.restart_retained, 0) }
   // (a boundary ends the app's quiet window back in front: what waits for what it leaves is taken at the next turn)
   wire_defer_until.v = -1.0
   let kept_drop : Array[String] = []
@@ -2168,6 +2179,7 @@ fn Client::add_sub(self : Client, s : Sub) -> Unit {
 /// Remove subscription `id` from `self.subs` and all secondary subscription indices.
 fn Client::drop_sub(self : Client, id : Int, release : Bool = true) -> Unit {
   self.drag_deferred_ids.remove(id)
+  if release && id == self.restart_accounts_sub { self.set_restart_retained(self.restart_retained, 0) }
   match collections::ordered_map_get_mapkey(self.subs, id) {
     Some(s) => {
       self.discard_drag_later(s)
@@ -2650,6 +2662,7 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
       let id = self.next_id
       self.next_id += 1
       s.id = id
+      if old_id == self.restart_accounts_sub { self.restart_accounts_sub = id }
       self.add_sub(s)
       self.echo_wait_rebind(old_id, id)
       // (one never asked yet, waiting for the one let go of before it, is asked now: nothing of it to let go of)
@@ -3741,8 +3754,8 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
     }
     let (key, epoch) = parse_auth_identity(auth)
     let same = self.restart_retained && key != "" && epoch > 0L && key == self.auth_account_key && epoch == self.auth_epoch
-    self.restart_auth_gen += 1
-    self.restart_retained = false
+    let keep = if same && self.restart_accounts_sub > 0 { match self.peek_topic("accounts") { Some(s) if !s.ending && s.id == self.restart_accounts_sub => s.id, _ => 0 } } else { 0 }
+    if keep == 0 { self.restart_auth_gen += 1 }; self.set_restart_retained(false, keep)
     self.auth_account_key = key
     self.auth_epoch = epoch
     self.awaiting_auth_sync = false
@@ -3757,6 +3770,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
   if (collections::ordered_map_contains_mapkey(auth, "scopes") && collections::ordered_map_contains_mapkey(auth, "vaults")) ||
   collections::ordered_map_contains_mapkey(auth, "accountKey") || collections::ordered_map_contains_mapkey(auth, "authEpoch") {
     let (key, epoch) = parse_auth_identity(auth)
+    if self.restart_accounts_sub > 0 && (key != self.auth_account_key || epoch != self.auth_epoch) { self.set_restart_retained(self.restart_retained, 0) }
     self.auth_account_key = key
     self.auth_epoch = epoch
   }
@@ -4298,6 +4312,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         }
         s.waiting = true
         self.version += 1
+        if s.id == self.restart_accounts_sub && !self.restart_retained { self.set_restart_retained(false, 0) }
         s.changes.set(-2)
         return
       }
@@ -4417,6 +4432,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       let first = s.version <= 0
       s.version = if first { 1 } else { s.version + 1 }
       self.version += 1
+      let clear_kept = s.id == self.restart_accounts_sub && !self.restart_retained
       if !self.delivery_listeners.is_empty() {
         let delivered_name = topic_name(s.topic)
         let delivered_val = s.value
@@ -4426,11 +4442,13 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         }
       }
       // (its first value an answer: @signals.first_told)
+      if clear_kept { signals::start_batch() }
       if first {
         signals::first_told(fn() { s.changed() })
       } else {
         s.changed()
       }
+      if clear_kept { self.set_restart_retained(false, 0); signals::end_batch() }
       self.end_sub_wait(id)
       self.draft_came(id)
     }
@@ -4685,14 +4703,15 @@ pub fn Client::set_restart_auth_scheduler(self : Client, f : Option[(Int, () -> 
 }
 
 fn Client::expire_restart_auth_wait(self : Client, gen : Int) -> Unit {
-  if self.awaiting_auth_sync && self.restart_retained && self.restart_auth_gen == gen {
-    self.restart_retained = false
-    self.invalidate_scope(.Global)
+  if self.restart_auth_gen == gen && ((self.awaiting_auth_sync && self.restart_retained) || self.restart_accounts_sub > 0) {
+    let was_wait = self.awaiting_auth_sync && self.restart_retained
+    self.set_restart_retained(false, 0); if was_wait { self.invalidate_scope(.Global) }
   }
 }
 
 /// Keep ordinary views read-only until a fresh handshake confirms their account and permissions.
 pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
+  let was_sub = self.restart_accounts_sub
   self.expected_rejoin_id = if self.conn_id > 0L { rejoin_id.unwrap_or("") } else { "" }
   self.restart_auth_gen += 1
   let gen = self.restart_auth_gen
@@ -4735,7 +4754,9 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
     self.kept_clear_all()
     self.mask_entries.clear()
     self.recompute_mask_watermarks()
-    self.restart_retained = self.auth_account_key != "" && self.auth_epoch > 0L && self.restart_auth_scheduler is Some(_)
+    let retain = self.auth_account_key != "" && self.auth_epoch > 0L && self.restart_auth_scheduler is Some(_)
+    let keep_sub = if !retain { 0 } else if was_sub > 0 && self.restart_accounts_sub == was_sub { was_sub } else { match self.peek_topic("accounts") { Some(s) if !s.ending && (match s.value { Some(Array(xs)) => !xs.is_empty(), Some(v) => typed_of(v) is Some(core_bus::TypedView::Accounts(rows)) && !rows.items.is_empty(), None => false }) => s.id, _ => 0 } }
+    self.set_restart_retained(retain, keep_sub)
     for pair in self.auth_listeners.copy() {
       (pair.1)(if self.restart_retained { AuthScope::VaultAll } else { AuthScope::Global })
     }
@@ -4743,7 +4764,7 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
       Some(schedule) if self.restart_retained => schedule(5000, fn() { self.expire_restart_auth_wait(gen) })
       _ => ()
     }
-  }
+  } else { self.set_restart_retained(false, 0) }
   let subs = collections::ordered_map_values_iter(self.subs).to_array()
   collections::arr_sort_by_key(subs, fn(s) { s.id })
   for s in subs {
@@ -4856,7 +4877,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.expected_rejoin_id = ""
   self.auth_account_key = ""
   self.auth_epoch = 0L
-  self.restart_retained = false
+  self.set_restart_retained(false, 0)
   // A timer scheduled before reset must never match the next restart.
   self.restart_auth_gen += 1
   self.min_restart_conn = 0L
