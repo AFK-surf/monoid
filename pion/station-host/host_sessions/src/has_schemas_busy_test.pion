@@ -128,6 +128,24 @@ test "host_sessions: has_schemas helpers fail closed under SQLITE_BUSY with zero
   debug_assert(r_cmft.is_err(), "cmft_ensure_tables must return Err under SQLITE_BUSY")
   debug_assert(c5 == 0, "cmft_ensure_tables ran CREATE=" + c5.to_string() + " under busy lock: " + hs_hsb_print_summary(p5))
 
+  // 6. comma_said_remember_on_db (singular has_schema)
+  let m6 = db.meter_mark()
+  let ok_said = comma_said_remember_on_db(db, "k1", 1L, 1000L)
+  let (p6, w6) = db.ran_since(m6)
+  debug_assert(w6, "comma_said_remember_on_db meter complete")
+  let c6 = hs_hsb_count_creates(p6)
+  debug_assert(!ok_said, "comma_said_remember_on_db must return false under SQLITE_BUSY")
+  debug_assert(c6 == 0, "comma_said_remember_on_db ran CREATE=" + c6.to_string() + " under busy lock: " + hs_hsb_print_summary(p6))
+
+  // 7. route_intents_ensure (singular has_schema)
+  let m7 = db.meter_mark()
+  let r_intents = route_intents_ensure(db)
+  let (p7, w7) = db.ran_since(m7)
+  debug_assert(w7, "route_intents_ensure meter complete")
+  let c7 = hs_hsb_count_creates(p7)
+  debug_assert(r_intents.is_err(), "route_intents_ensure must return Err under SQLITE_BUSY")
+  debug_assert(c7 == 0, "route_intents_ensure ran CREATE=" + c7.to_string() + " under busy lock: " + hs_hsb_print_summary(p7))
+
   let _ = locker.exec("COMMIT;")
   locker.close()
 
@@ -143,6 +161,10 @@ test "host_sessions: has_schemas helpers fail closed under SQLITE_BUSY with zero
   debug_assert(db.has_schema("table", "profile_spent").unwrap_or(false), "profile_spent created")
   debug_assert(cmft_ensure_tables(db).is_ok(), "unlocked cmft_ensure_tables creates schema")
   debug_assert(db.has_schema("table", "cloud_channel_sessions").unwrap_or(false), "cloud_channel_sessions created")
+  debug_assert(comma_said_remember_on_db(db, "k1", 1L, 1000L), "unlocked comma_said_remember_on_db creates schema")
+  debug_assert(db.has_schema("table", "said").unwrap_or(false), "said created")
+  debug_assert(route_intents_ensure(db).is_ok(), "unlocked route_intents_ensure creates schema")
+  debug_assert(db.has_schema("table", "connect_route_intents").unwrap_or(false), "connect_route_intents created")
 
   db.close()
   hs_hsb_cleanup(dir, path)

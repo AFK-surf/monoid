@@ -462,7 +462,7 @@ fn MemberEvents::drain_shared_for_handover(
   self.shared.draining_handover = true
   self.shared.shared_retry_waiting = false
   self.shared.sessions.retry_waiting = false
-  let deadline = events_now() + limit_ms
+  let deadline = event_retry_now() + limit_ms
   while true {
     if !self.shared.reading {
       if self.shared_has_work() {
@@ -476,7 +476,7 @@ fn MemberEvents::drain_shared_for_handover(
       Some(c) => c
       None => break
     }
-    let rem = deadline - events_now()
+    let rem = deadline - event_retry_now()
     if rem <= 0L {
       match self.shared.inflight_cancel {
         Some(c) => host_runtime::cancel(c)
@@ -511,7 +511,7 @@ fn MemberEvents::drain_shared_for_handover(
       Some(c) => c
       None => break
     }
-    let rem = deadline - events_now()
+    let rem = deadline - event_retry_now()
     if rem <= 0L {
       match self.shared.sessions.inflight_cancel {
         Some(c) => host_runtime::cancel(c)

@@ -379,7 +379,10 @@ fn dispatch_rig_outbox_async_with(
   }
   let rows = match rig_outbox_rows_checked(store.db, ws, rig_id) {
     Ok(rs) => {
-      if rs.length() == 0 { rig_outbox_peer_clear(store, ws, rig_id) }
+      if rs.length() == 0 {
+        rig_outbox_peer_clear(store, ws, rig_id)
+        store.rig_unsent.clear(ws, rig_id)
+      }
       rs.to_imm()
     }
     Err(_) => {
