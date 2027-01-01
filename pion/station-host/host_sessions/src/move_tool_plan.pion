@@ -89,6 +89,8 @@ fn page_module_cursor(p : base_codec::Json, module : String) -> String {
 
 // Untruncated single-item lookup across all pages of `page_of` (never clipped by the 200-item page cap).
 fn MoveHandle::find_plan_item(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, ws : String, to : String, module : String, item : String) -> Result[String, String] {
+  let stop = self.told_to_leave()
+  if host_runtime::cancelled(stop) { return Err(move_words(lang, "station.move.why.stopping", [])) }
   let first_rep = self.page_of(w, lang, data, plane, ws, to, module, "", MOVE_PAGE_MOST)
   if first_rep.status != 200 { return Err(first_rep.body) }
   let first = match base_codec::json_parse(first_rep.body) { Ok(j) => j; Err(e) => return Err(e) }
@@ -113,6 +115,7 @@ fn MoveHandle::find_plan_item(self : MoveHandle, w : World, lang : host_upkeep::
     let mut after = first_cur
     let mut steps = 0
     while after != "" && steps < 500 {
+      if host_runtime::cancelled(stop) { return Err(move_words(lang, "station.move.why.stopping", [])) }
       steps += 1
       let rep = self.page_of(w, lang, data, plane, ws, to, mid, after, MOVE_PAGE_MOST)
       if rep.status != 200 { return Err(rep.body) }
@@ -647,13 +650,15 @@ fn MoveHandle::move_single_connect(
       host_upkeep::connect_asking_end(data, matched_id)
       return failed_item("connects", item, "the station is stopping")
     }
-    let pch : Channel[Bool] = Channel::new(1)
-    if !box.send(Request::ConnectsPause(pause_op, [matched_id].to_imm(), pch)) {
+    let pch : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+    let leave = self.told_to_leave()
+    if host_runtime::cancelled(leave) || !box.send(Request::ConnectsPause(pause_op, [matched_id].to_imm(), pch)) {
+      if paused_now { resume_one() }
       host_upkeep::connect_asking_end(data, matched_id)
       return failed_item("connects", item, "the station is stopping")
     }
     wake()
-    let paused = match pch.recv_timeout(30000L) { Ok(Some(true)) => true; _ => false }
+    let paused = pch.recv_until(leave, 30000L) is Got(true)
     if !paused {
       resume_one()
       host_upkeep::connect_asking_end(data, matched_id)
@@ -873,8 +878,10 @@ fn moved_page_json(out : Array[base_codec::Json], limit : Int) -> base_codec::Js
   base_codec::json_obj([("moved", base_codec::json_arr(out)), ("complete", base_codec::json_bool(out.length() < limit))])
 }
 
-fn moved_list(data : String, plane : host_mesh::PlaneInbox, asked : String, q : String) -> host_http::Reply {
-  let (_, home0) = here_of(plane)
+fn moved_list(data : String, plane : host_mesh::PlaneInbox, asked : String, q : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> host_http::Reply {
+  if host_runtime::cancelled(stop) { return move_error(503, "station is stopping") }
+  let (_, home0) = here_of(plane, stop=stop)
+  if host_runtime::cancelled(stop) { return move_error(503, "station is stopping") }
   let home = if asked == "" { home0 } else { asked }
   let limit = match sql_db::parse_int64_strict(query_of(q, "limit")) { Some(n) if n >= 1L && n <= 500L => n.to_int(); Some(n) if n > 500L => 500; _ => 200 }
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500, e.message) }

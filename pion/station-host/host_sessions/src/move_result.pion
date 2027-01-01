@@ -56,6 +56,11 @@ fn tell_move_result(w : World, lang : host_upkeep::Words, data : String, plane :
         ("method", base_codec::json_str("move.result")), ("workspace", base_codec::json_str(ws)),
         ("session", base_codec::json_str(key)), ("turn", base_codec::json_str(text_column(r, "turn"))), ("stands", base_codec::json_str(stands)), ("text", base_codec::json_str(text)),
       ])
+      if host_runtime::cancelled(stop) {
+        let reply = host_mesh::Reply::{ queue: host_mesh::ReplyQueue::new(1), token: 0L, wake: 0L }
+        let _ = plane.try_enqueue_ask_to(Some(ws), text_column(r, "station"), req, None, reply)
+        return
+      }
       match ask_station(lang, plane, ws, text_column(r, "station"), req, None, stop=stop) {
         Err(e) => io_eprintln(w, "move result: " + e)
         Ok(_) => ()

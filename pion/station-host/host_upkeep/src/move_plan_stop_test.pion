@@ -1,0 +1,75 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+// Deterministic cancellation tests for `move_page`, `move_summary`, `build_move_snapshot`, `build_snapshot_core`,
+// and `chat_items` when given a pre-cancelled `CancelToken` (zero sleeps).
+
+fn mps_setup(tag : String) -> (String, sql_db::Db, Words) {
+  let dir = msw_tmp_dir(tag)
+  let db = msw_open_db(dir)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[],\"connects\":[]}".to_bytes()), "write config")
+  let room = dir + "/sessions/chat/c-1/workspace"
+  debug_assert(station_sys::mkdir_p(room), "mkdir room")
+  msw_insert_session(db, "chat:c-1", room, 100L)
+  (dir, db, msw_words_en())
+}
+
+fn mps_end(dir : String, db : sql_db::Db) -> Unit {
+  db.close()
+  debug_assert(remove_tree_under_root(station_sys::tmpdir(), dir).is_ok(), "cleanup")
+}
+
+test "move_plan_stop: move_page returns stopping error when pre-cancelled" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, lang) = mps_setup("mps-page")
+  let tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(tok)
+  let read = MoveRead::{ to: "st-b", module: None, after: None, limit: 50 }
+  let res = move_page(w, dir, db, lang, "st-a", "ws1", read, "ws1", base_codec::json_null(), base_codec::json_null(), fn(id : String) -> String { id }, stop=Some(tok))
+  match res {
+    Err(e) => debug_assert(e == "station is stopping", "unexpected err: " + e)
+    Ok(_) => panic("expected stopping error")
+  }
+  mps_end(dir, db)
+}
+
+test "move_plan_stop: move_summary returns stopping error when pre-cancelled" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, lang) = mps_setup("mps-sum")
+  let tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(tok)
+  let res = move_summary(w, dir, db, lang, "st-a", "ws1", "st-b", "There", false, "ws1", base_codec::json_null(), base_codec::json_null(), fn(id : String) -> String { id }, stop=Some(tok))
+  match res {
+    Err(e) => debug_assert(e == "station is stopping", "unexpected err: " + e)
+    Ok(_) => panic("expected stopping error")
+  }
+  mps_end(dir, db)
+}
+
+test "move_plan_stop: build_move_snapshot build_snapshot_core and chat_items stop when pre-cancelled" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, lang) = mps_setup("mps-core")
+  let tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(tok)
+  let snap_res = build_move_snapshot(w, dir, db, lang, "st-a", "ws1", "st-b", "ws1", base_codec::json_null(), base_codec::json_null(), fn(id : String) -> String { id }, stop=Some(tok))
+  match snap_res {
+    Err(e) => debug_assert(e == "station is stopping", "build_move_snapshot err: " + e)
+    Ok(_) => panic("expected build_move_snapshot stopping error")
+  }
+  let lent = match lent_load(w, dir) { Ok(l) => l; Err(e) => panic("lent_load: " + e) }
+  let core_res = build_snapshot_core(dir, db, lang, "st-a", "ws1", "st-b", "ws1", base_codec::json_null(), base_codec::json_null(), fn(id : String) -> String { id }, base_codec::json_obj([]), [], lent, Map::new(), [], Map::new(), "", stop=Some(tok))
+  match core_res {
+    Err(e) => debug_assert(e == "station is stopping", "build_snapshot_core err: " + e)
+    Ok(_) => panic("expected build_snapshot_core stopping error")
+  }
+  let chats_res = chat_items(dir, db, lang, "st-a", "ws1", "ws1", "st-b", "", ("", ""), Map::new(), [], [], [], Map::new(), Map::new(), Map::new(), [], fn(_k : String) -> String { "" }, stop=Some(tok))
+  match chats_res {
+    Err(e) => debug_assert(e == "station is stopping", "chat_items err: " + e)
+    Ok(_) => panic("expected chat_items stopping error")
+  }
+  let live = host_runtime::CancelToken::new()
+  let ok_res = move_summary(w, dir, db, lang, "st-a", "ws1", "st-b", "There", false, "ws1", base_codec::json_null(), base_codec::json_null(), fn(id : String) -> String { id }, stop=Some(live))
+  debug_assert(ok_res.is_ok(), "uncancelled stop should succeed")
+  mps_end(dir, db)
+}

@@ -342,7 +342,7 @@ pub enum Request {
   KeptWrite(host_mesh::WriteReceipt,KeptWriteStep)
   // These connects stopped taking what their platforms say, keyed by caller-supplied `op_id`,
   // told true once they did and what they took before is in the store.
-  ConnectsPause(String,ImmArray[String],Channel[Bool])
+  ConnectsPause(String,ImmArray[String],host_runtime::WaitChan[Bool])
   // Release exactly the pause registered under `op_id`.
   ConnectsResume(String)
   // The connect directory exchanged as the station starts (connect_claims.pion `fence`): its connects start now.

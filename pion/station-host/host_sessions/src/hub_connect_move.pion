@@ -364,10 +364,10 @@ fn hub_move_prepare(
       if box.send(Request::ConnectsResume(pause_op)) { wake() }
     }
   }
-  let reply : Channel[Bool] = Channel::new(1)
+  let reply : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
   if !box.send(Request::ConnectsPause(pause_op,[id].to_imm(),reply)) { rollback_prepare(); return Err(refusal(503,"The Station is stopping")) }
   wake()
-  if reply.recv_timeout(30000L) != Ok(Some(true)) { rollback_prepare(); return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
+  if !(reply.recv_until(host_runtime::CancelToken::new(),30000L) is Got(true)) { rollback_prepare(); return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
   match remote_connect_learn(data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => { rollback_prepare(); return Err(refusal(503,e)) } }
   if paged {
     let route_peers = match hub_move_route_peers(data,id) { Ok(ps) => ps; Err(r) => { rollback_prepare(); return Err(r) } }

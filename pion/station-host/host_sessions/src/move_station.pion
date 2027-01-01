@@ -13,9 +13,9 @@ import "upkeep_move_wire"
 // station_move replaces it).
 
 // The stations of workspace `ws` as the plane says now.
-fn stations_in(plane : host_mesh::PlaneInbox, ws : String) -> Array[String] {
+fn stations_in(plane : host_mesh::PlaneInbox, ws : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Array[String] {
   let out : Array[String] = []
-  match base_codec::json_get(plane_answer(plane,true,ws),"stations") { Some(Arr(xs)) => { for s in xs { if field(s,"id") != "" { out.push(field(s,"id")) } } }; _ => () }
+  match base_codec::json_get(plane_answer(plane,true,ws,stop=stop),"stations") { Some(Arr(xs)) => { for s in xs { if field(s,"id") != "" { out.push(field(s,"id")) } } }; _ => () }
   out
 }
 
@@ -500,9 +500,9 @@ fn whole_refusal(w : World, data : String, plane : host_mesh::PlaneInbox, ws : S
 }
 
 // Target disk space from `move.open` (`station.ts` `roomThere`): `Some((free, total))` or `None` when unanswered.
-fn room_there(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, to : String) -> Option[(Double, Option[Double])] {
+fn room_there(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, to : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Option[(Double, Option[Double])] {
   if to == "" { return None }
-  match ask_station(lang,plane,ws,to,base_codec::json_obj([("method",base_codec::json_str("move.open")),("workspace",base_codec::json_str(ws))]),None) {
+  match ask_station(lang,plane,ws,to,base_codec::json_obj([("method",base_codec::json_str("move.open")),("workspace",base_codec::json_str(ws))]),None,stop=stop) {
     Ok(open) => match base_codec::json_get(open,"free") {
       Some(Num(free,_)) => {
         let total : Option[Double] = match base_codec::json_get(open,"total") { Some(Num(t,_)) => Some(t); _ => None }
@@ -538,18 +538,19 @@ fn MoveHandle::whole_room_refusal(self : MoveHandle, w : World, data : String, l
 // A whole move's routed connects of `ws` stopped taking what their platforms say, what they took before in the store
 // (the sessions actor says so): their ids; one not stopped in time fails the move before anything goes.
 fn MoveHandle::pause_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String) -> Result[(String, Map[String,String]),base_codec::Json] {
-  let _ = self
-  let (_,home) = here_of(plane)
+  let stop = self.told_to_leave()
+  if host_runtime::cancelled(stop) { return Err(failed_item("connects",ws,"the station is stopping")) }
+  let (_,home) = here_of(plane,stop=stop)
   let ids : Array[String] = []
   match host_upkeep::connects_in(w,data,home,ws) { Ok(cs) => { for c in cs { ids.push(field(c,"id")) } }; Err(e) => return Err(failed_item("connects",ws,e)) }
   let stopped : Map[String,String] = Map::new()
   if ids.length() == 0 { return Ok(("", stopped)) }
   let op_id = plugin_pause_op_id("batch")
-  let ch : Channel[Bool] = Channel::new(1)
-  if !box.send(Request::ConnectsPause(op_id,ids.to_imm(),ch)) { return Err(failed_item("connects",ws,"the station is stopping")) }
+  let ch : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  if host_runtime::cancelled(stop) || !box.send(Request::ConnectsPause(op_id,ids.to_imm(),ch)) { return Err(failed_item("connects",ws,"the station is stopping")) }
   wake()
-  match ch.recv_timeout(30000L) {
-    Ok(Some(true)) => {
+  match ch.recv_until(stop,30000L) {
+    Got(true) => {
       for id in ids {
         let fp = host_upkeep::connect_fingerprint(w,data,id)
         if fp == "" {
@@ -560,9 +561,10 @@ fn MoveHandle::pause_connects(self : MoveHandle, w : World, data : String, plane
       }
       Ok((op_id, stopped))
     }
-    _ => {
+    other => {
       if box.send(Request::ConnectsResume(op_id)) { wake() }
-      Err(failed_item("connects",ws,"its connects did not stop taking messages in time: nothing moved, try again"))
+      let why = match other { Closed | Stopped => "the station is stopping"; _ => "its connects did not stop taking messages in time: nothing moved, try again" }
+      Err(failed_item("connects",ws,why))
     }
   }
 }
@@ -745,18 +747,19 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
 }
 
 pub fn MoveHandle::retire_later(self : MoveHandle, ws : String, post : Bool, done : host_http::Pending) -> Unit {
-  if !self.asks.send(MoveAsk::Retire(post,ws,done)) { let _ = done.send(move_error(503,"station is stopping")) }
+  if let Err(e) = self.try_ask(MoveAsk::Retire(post,ws,done)) { let _ = done.send(move_error(503,e)) }
 }
 
 // GET /retire/preview (api/routes/copies.ts, retire.ts `preview`): what retiring this station from the viewer's workspace
 // would move: its chats (`host_upkeep::retire_preview`), its own logins (of its home workspace alone they move), its
 // connects and the jobs up of those chats. POST /retire: refused in words, nothing written, nobody asked.
-fn retire_answer(w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, post : Bool) -> host_http::Reply {
+fn retire_answer(w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, post : Bool, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> host_http::Reply {
   if post { return move_error(409,move_words(lang,"station.retire.off",[])) }
-  let (_,home) = here_of(plane)
+  if host_runtime::cancelled(stop) { return move_error(503,"station is stopping") }
+  let (here,home) = here_of(plane,stop=stop)
+  if host_runtime::cancelled(stop) { return move_error(503,"station is stopping") }
   let ws = if asked == "" { home } else { asked }
   if ws == "" { return move_error(404,"this station is in no workspace") }
-  let (here,_) = here_of(plane)
   // (the logins a whole move takes the hosts of, the one plan of both: what replaces retiring, station_move `all`)
   let used = match profiles_in(data,home,ws) { Ok(u) => u; Err(e) => return move_error(500,e) }
   let accounts : Array[upkeep_move_wire::NamedAccount] = []
@@ -769,13 +772,14 @@ fn retire_answer(w : World, lang : host_upkeep::Words, data : String, plane : ho
     Ok(cs) => { for c in cs { connects.push(upkeep_move_wire::NamedConnect::{id:field(c,"id"),name:field(c,"name"),kind:field(c,"kind")}) } }
     Err(e) => return move_error(500,e)
   }
+  if host_runtime::cancelled(stop) { return move_error(503,"station is stopping") }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
   let in_ws = if ws == home { "(s.ws=?1 OR COALESCE(s.ws,'')='')" } else { "s.ws=?1" }
   // (every job up of the workspace's chats, the latest first as `jobsUp` gives them, a page at a time by its start and id)
   let jobs : Array[upkeep_move_wire::NamedJob] = []
   let mut at = base_codec::json_null()
   let mut after = ""
-  while true {
+  while !host_runtime::cancelled(stop) {
     let rows = match db.all("SELECT j.id, j.name, j.session_key, j.started_at FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE (j.state='running' OR (j.state='exited' AND j.port IS NOT NULL)) AND j.session_key NOT LIKE 'remote:%' AND " + in_ws + " AND (?2 IS NULL OR j.started_at<?2 OR (j.started_at=?2 AND j.id<?3)) ORDER BY j.started_at DESC, j.id DESC LIMIT 500",[base_codec::json_str(ws),at,base_codec::json_str(after)]) { Ok(r) => r; Err(e) => { db.close(); return move_error(500,e.message) } }
     for r in rows {
       at = sql_db::row_val(r,"started_at")
@@ -784,7 +788,8 @@ fn retire_answer(w : World, lang : host_upkeep::Words, data : String, plane : ho
     }
     if rows.length() < 500 { break }
   }
-  let r = host_upkeep::retire_preview(db,host_runtime::CancelToken::new(),data,ws,ws == home,accounts,connects,jobs)
+  let r = host_upkeep::retire_preview(db,stop,data,ws,ws == home,accounts,connects,jobs)
   db.close()
+  if host_runtime::cancelled(stop) { return move_error(503,"station is stopping") }
   match r { Ok(p) => host_http::Reply::{status:200,body:p.to_json()}; Err(e) => move_error(500,e) }
 }
