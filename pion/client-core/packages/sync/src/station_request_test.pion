@@ -273,8 +273,9 @@ test "4H-24 builds: every request says this core's build, a station too old is r
     })
   }
   let expected_runtimes = present::supported_runtimes_header()
+  let expected_card_types = present::supported_card_types_header()
   ask("/chats")
-  rq_must(heads[0] == [("stillfail-build", "0.1.0"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a host that said none: 0.1.0 + runtime/service/shared-slim headers")
+  rq_must(heads[0] == [("stillfail-build", "0.1.0"), ("stillfail-runtimes", expected_runtimes), ("stillfail-card-types", expected_card_types), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a host that said none: 0.1.0 + runtime/card-types/service/shared-slim headers")
   rq_must(got[0].status == 426, "a station too old refused")
   let e = station_http_error("en", got[0].status, got[0].body)
   rq_must(e.code == "station_too_old" && e.message == i18n::tr("en", "station.core.stationTooOld"), "in the person's words")
@@ -282,12 +283,12 @@ test "4H-24 builds: every request says this core's build, a station too old is r
   rq_must(zh.message == i18n::tr("zh", "station.core.stationTooOld") && zh.message != e.message, "each language its own")
   own.build = "0.1.9100"
   ask("/overview")
-  rq_must(heads[1] == [("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")] && got[1].status == 200, "its overview asked all the same, the build said as the host said it")
+  rq_must(heads[1] == [("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-card-types", expected_card_types), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")] && got[1].status == 200, "its overview asked all the same, the build said as the host said it")
   answer_build[0] = "0.1.16370"
   ask("/chats")
   rq_must(got[2].status == 200 && bytes_to_str(got[2].body) == "{}", "new enough: as it said")
   (tr.stream_k)("/events", [("accept", "text/event-stream")], fn(_c : Bytes) -> Unit { () }, fn(_ex : effect::Exit[Unit]) -> Unit { () })
-  rq_must(heads[3] == [("accept", "text/event-stream"), ("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a stream says it too")
+  rq_must(heads[3] == [("accept", "text/event-stream"), ("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-card-types", expected_card_types), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a stream says it too")
   // (read as it comes: its head and body the refusal's, nothing of the station's own body, the read let go of at
   // once though its body would go on for good)
   let cut = [0]
@@ -536,14 +537,17 @@ test "station_http_error: a code said in the reader's words, noRoute keeping the
 
 test "station wire headers & /events query: runtime-compat agy/hermes/service parity and /preview/ exclusion" {
   let runtimes = present::supported_runtimes_header()
+  let card_types = present::supported_card_types_header()
+  rq_must(card_types == "options,questions,text,login", "supported_card_types_header: " + card_types)
   for rt_name in ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp"] {
     rq_must(runtimes.contains(rt_name), "supported_runtimes_header missing " + rt_name)
   }
-  // 1. Non-preview routes carry build, lang, runtimes, and profile-services; /preview/ omits runtimes & profile-services.
+  // 1. Non-preview routes carry build, lang, runtimes, card-types, and profile-services; /preview/ omits capability headers.
   let h_chats = with_station_headers([], "/chats?shared=1", "0.1.13505", lang="zh")
   rq_must(header_said(h_chats, BUILD_HEADER) == Some("0.1.13505"), "chats build")
   rq_must(header_said(h_chats, LANG_HEADER) == Some("zh"), "chats lang")
   rq_must(header_said(h_chats, RUNTIMES_HEADER) == Some(runtimes), "chats runtimes")
+  rq_must(header_said(h_chats, CARD_TYPES_HEADER) == Some(card_types), "chats card-types")
   rq_must(header_said(h_chats, PROFILE_SERVICES_HEADER) == Some("1"), "chats profile-services")
   rq_must(header_said(h_chats, SHARED_SLIM_HEADER) == Some("1"), "chats shared-slim")
 
@@ -552,20 +556,22 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
     rq_must(header_said(hp, BUILD_HEADER) == Some("0.1.13505"), "preview build: " + preview_p)
     rq_must(header_said(hp, LANG_HEADER) == Some("zh"), "preview lang: " + preview_p)
     rq_must(header_said(hp, RUNTIMES_HEADER).is_none(), "preview omits runtimes: " + preview_p)
+    rq_must(header_said(hp, CARD_TYPES_HEADER).is_none(), "preview omits card-types: " + preview_p)
     rq_must(header_said(hp, PROFILE_SERVICES_HEADER).is_none(), "preview omits profile-services: " + preview_p)
     rq_must(header_said(hp, SHARED_SLIM_HEADER).is_none(), "preview omits shared-slim: " + preview_p)
   }
 
   // Caller-supplied headers are preserved without duplication (case-insensitive).
   let h_custom = with_station_headers(
-    [("Stillfail-Lang", "ja"), ("Stillfail-Runtimes", "claude,agy"), ("Stillfail-Profile-Services", "0"), ("Stillfail-Shared-Slim", "0")],
+    [("Stillfail-Lang", "ja"), ("Stillfail-Runtimes", "claude,agy"), ("Stillfail-Card-Types", "options,text"), ("Stillfail-Profile-Services", "0"), ("Stillfail-Shared-Slim", "0")],
     "/overview",
     "0.1.13505",
     lang="zh",
   )
-  rq_must(h_custom.length() == 5, "no duplicate headers: " + h_custom.length().to_string())
+  rq_must(h_custom.length() == 6, "no duplicate headers: " + h_custom.length().to_string())
   rq_must(header_said(h_custom, LANG_HEADER) == Some("ja"), "caller lang preserved")
   rq_must(header_said(h_custom, RUNTIMES_HEADER) == Some("claude,agy"), "caller runtimes preserved")
+  rq_must(header_said(h_custom, CARD_TYPES_HEADER) == Some("options,text"), "caller card-types preserved")
   rq_must(header_said(h_custom, PROFILE_SERVICES_HEADER) == Some("0"), "caller profile-services preserved")
   rq_must(header_said(h_custom, SHARED_SLIM_HEADER) == Some("0"), "caller shared-slim preserved")
 
@@ -592,6 +598,7 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
   rq_must(ev_seen.length() == 2, "both open_k and open_live_k called")
   for h in ev_seen {
     rq_must(header_said(h, RUNTIMES_HEADER) == Some(runtimes), "event stream carries stillfail-runtimes")
+    rq_must(header_said(h, CARD_TYPES_HEADER) == Some(card_types), "event stream carries stillfail-card-types")
     rq_must(header_said(h, PROFILE_SERVICES_HEADER) == Some("1"), "event stream carries stillfail-profile-services")
     rq_must(header_said(h, SHARED_SLIM_HEADER) == Some("1"), "event stream carries stillfail-shared-slim")
     rq_must(header_said(h, LANG_HEADER) == Some("en"), "event stream carries stillfail-lang")

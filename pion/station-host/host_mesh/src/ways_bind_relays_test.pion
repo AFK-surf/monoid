@@ -1,0 +1,103 @@
+// Zero-sleep regression tests verifying `Plane::bind_relays` matches
+// `station_mesh::wanted_relays(self.ways_roster(secs), self.effective_ways(secs))`
+// exactly without touching `RIG_ADDS` cache or `stillfail.db`.
+import "station_cloud"
+import "station_mesh"
+import "station_sys"
+
+test "pr28a: bind_relays matches wanted_relays order and skips rig_adds and stillfail.db" (w : World) {
+  station_sys::set_world(w)
+  let secs = 1700000000L
+  let r1 = "https://r1.example"
+  let r2 = "https://r2.example"
+  let own1 = "https://own1.example"
+  let own2 = "https://own2.example"
+  let rig_a = "rig-a"
+  let cloud_json = "{\"origin\":\"https://cloud.example\",\"station\":\"st-a\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"relay_url\":\"" + r1 + "\",\"relay_urls\":[\"" + r1 + "\",\"" + r2 + "\"],\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[]}],\"rigs\":[{\"id\":\"" + rig_a + "\",\"name\":\"Rig A\"}],\"revocations\":[],\"grant_keys\":{\"keys\":[]},\"ways\":{\"relays\":[\"" + own1 + "\"],\"off\":[\"" + r1 + "\"]},\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"W2\",\"name\":\"alpha\",\"peers\":[{\"id\":\"st-c\",\"name\":\"gamma\",\"ips\":[]}],\"rigs\":[{\"id\":\"rig-b\",\"name\":\"Rig B\"}],\"revocations\":[],\"grant_keys\":{\"keys\":[]},\"ways\":{\"relays\":[\"" + own2 + "\"],\"off\":[\"" + r2 + "\"]}}]}"
+  let fs = FaultFs::new()
+  let exists_calls = AtomicInt::new(0)
+  let base_fs = fs.as_fs()
+  let counting_fs = station_cloud::CloudFs::{
+    ..base_fs,
+    exists: fn(p : String) -> Bool {
+      if p.ends_with("stillfail.db") { let _ = exists_calls.fetch_add(1) }
+      (base_fs.exists)(p)
+    },
+  }
+  fs.files.set("/d/mesh/cloud.json", cloud_json)
+  let store = station_cloud::CloudStore::open("/d", counting_fs)
+  store.peers_current = true
+  let p = Plane::{
+    hub: HubRuntime::new("", "", "", counting_fs, 0L),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-a" }),
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/d", "st-a", store, secs, counting_fs), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
+  }
+
+  // Case 1: cloud `said_record` only across w1 & w2 with rigs present.
+  let ref1 = station_mesh::wanted_relays(p.ways_roster(secs), p.effective_ways(secs))
+  let e0 = exists_calls.load()
+  let h0 = RIG_ADDS_HITS.load()
+  let m0 = RIG_ADDS_MISSES.load()
+  let got1 = p.bind_relays(secs)
+  debug_assert(got1 == ref1, "case 1 bind_relays matches wanted_relays")
+  debug_assert(got1 == [r2, own1, r1, own2], "case 1 exact relay order")
+  debug_assert(exists_calls.load() == e0, "case 1 must not stat stillfail.db")
+  debug_assert(RIG_ADDS_HITS.load() == h0 && RIG_ADDS_MISSES.load() == m0, "case 1 must not touch rig_adds")
+
+  // Case 2: local `self.ways` override on w1 with duplicate own2 relay deduplicated in order.
+  match p.ways.set_relays("w1", [own2], Some("Lin"), 1000L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ways.set_way("w1", r1, false, 1001L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ways.set_way("w1", r2, false, 1002L) { Ok(_) => (); Err(e) => panic(e) }
+  let ref2 = station_mesh::wanted_relays(p.ways_roster(secs), p.effective_ways(secs))
+  let e1 = exists_calls.load()
+  let h1 = RIG_ADDS_HITS.load()
+  let m1 = RIG_ADDS_MISSES.load()
+  let got2 = p.bind_relays(secs)
+  debug_assert(got2 == ref2, "case 2 bind_relays matches wanted_relays")
+  debug_assert(got2 == [own2, r1], "case 2 deduped exact order")
+  debug_assert(exists_calls.load() == e1 && RIG_ADDS_HITS.load() == h1 && RIG_ADDS_MISSES.load() == m1, "case 2 must not touch rig_adds or stillfail.db")
+
+  // Case 3: WaysStore has no workspace relays at all -> fallback to cloud_relays.
+  let p_fb = Plane::{
+    ..p,
+    ways: station_mesh::WaysStore::new("st-a", [], insecure=false),
+  }
+  let ref3 = station_mesh::wanted_relays(p_fb.ways_roster(secs), p_fb.effective_ways(secs))
+  let e2 = exists_calls.load()
+  let h2 = RIG_ADDS_HITS.load()
+  let m2 = RIG_ADDS_MISSES.load()
+  let got3 = p_fb.bind_relays(secs)
+  debug_assert(got3 == ref3, "case 3 fallback matches wanted_relays")
+  debug_assert(exists_calls.load() == e2 && RIG_ADDS_HITS.load() == h2 && RIG_ADDS_MISSES.load() == m2, "case 3 must not touch rig_adds or stillfail.db")
+  // Also test true empty-ways fallback (no cloud `said_record`, no local record, empty WaysStore.stillfail_relays).
+  let fs_empty = FaultFs::new()
+  let empty_json = "{\"origin\":\"https://cloud.example\",\"station\":\"st-a\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"relay_url\":\"" + r1 + "\",\"relay_urls\":[\"" + r1 + "\",\"" + r2 + "\"],\"peers\":[],\"rigs\":[{\"id\":\"rig-x\",\"name\":\"Rig X\"}],\"revocations\":[],\"grant_keys\":{\"keys\":[]}}"
+  fs_empty.files.set("/de/mesh/cloud.json", empty_json)
+  let e_empty = AtomicInt::new(0)
+  let b_empty = fs_empty.as_fs()
+  let c_empty = station_cloud::CloudFs::{
+    ..b_empty,
+    exists: fn(path : String) -> Bool {
+      if path.ends_with("stillfail.db") { let _ = e_empty.fetch_add(1) }
+      (b_empty.exists)(path)
+    },
+  }
+  let st_empty = station_cloud::CloudStore::open("/de", c_empty)
+  let p_empty = Plane::{
+    ..p,
+    client: station_cloud::PresenceClient::new(st_empty, station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-a" }),
+    ways: station_mesh::WaysStore::new("st-a", [], insecure=false),
+  }
+  let ref4 = station_mesh::wanted_relays(p_empty.ways_roster(secs), p_empty.effective_ways(secs))
+  let ee0 = e_empty.load()
+  let eh0 = RIG_ADDS_HITS.load()
+  let em0 = RIG_ADDS_MISSES.load()
+  let got4 = p_empty.bind_relays(secs)
+  debug_assert(got4 == ref4 && got4 == [r1, r2], "case 4 empty ways falls back to cloud_relays")
+  debug_assert(e_empty.load() == ee0 && RIG_ADDS_HITS.load() == eh0 && RIG_ADDS_MISSES.load() == em0, "case 4 must not touch rig_adds or stillfail.db")
+}

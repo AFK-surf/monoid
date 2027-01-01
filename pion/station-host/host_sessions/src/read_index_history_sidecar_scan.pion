@@ -774,22 +774,22 @@ fn HistorySidecarWorkerState::handle_step_seal_error(
 }
 
 fn ReadIndexBuilder::maybe_compact_during_scan(self : ReadIndexBuilder, wr : builders_search::HistorySegmentWriter, state : HistorySidecarWorkerState, data : String, now : Int64, wall : Int64, w_opt : Option[World], log_fn : Option[(String) -> Unit], now_ms : () -> Int64) -> Option[Result[Bool, builders_core::StepError]] {
-  if wr.cold_count() <= builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS || (state.pending_cold_verify_id > 0L && now < state.pending_cold_verify_after_ms) || self.is_history_cancelled() || self.fg_writes.load() > 0 || self.history_fg_read_cancel_now(state, now_ms) { return None }
+  if !wr.needs_cold_compact() { state.pending_compact = false; return None }
+  if (state.pending_cold_verify_id > 0L && now < state.pending_cold_verify_after_ms) || self.is_history_cancelled() || self.fg_writes.load() > 0 || self.history_fg_read_cancel_now(state, now_ms) { return None }
   let stop_cb = fn() -> Bool { self.is_history_cancelled() }
   let fg_cb = fn() -> Bool { self.history_fg_read_cancel_now(state, now_ms) }
   let cancel_cb = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
-  let max_c = builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS
   match wr.compact_if_needed(wall_ms=wall, now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_fg_yield=Some(fg_cb)) {
-    Ok(true) => { let _ = wr.flush_pending_cleanup(); state.pending_compact = wr.cold_count() > max_c; Some(Ok(false)) }
-    Ok(false) => { state.pending_compact = wr.cold_count() > max_c && (stop_cb() || self.fg_writes.load() > 0 || state.compact_state.last_yielded_fg || state.compact_state.backoff_until_ms > now || state.compact_state.next_due_ms > now); None }
-    Err(e) if is_history_interrupt_msg(e) || e == "deadline_exceeded" => { state.pending_compact = wr.cold_count() > max_c; Some(Ok(false)) }
+    Ok(true) => { let _ = wr.flush_pending_cleanup(); state.pending_compact = wr.needs_cold_compact(); Some(Ok(false)) }
+    Ok(false) => { state.pending_compact = wr.needs_cold_compact() && (stop_cb() || self.fg_writes.load() > 0 || state.compact_state.last_yielded_fg || state.compact_state.backoff_until_ms > now || state.compact_state.next_due_ms > now); None }
+    Err(e) if is_history_interrupt_msg(e) || e == "deadline_exceeded" => { state.pending_compact = wr.needs_cold_compact(); Some(Ok(false)) }
     Err(e) => {
       emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
       if wr.is_poisoned() || e.starts_with("cold_seg_corrupt:") {
         let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=wall, stop_word=Some(self.stop_word), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_stop_cancelled=Some(stop_cb))
         return Some(Ok(false))
       }
-      state.pending_compact = wr.cold_count() > max_c
+      state.pending_compact = wr.needs_cold_compact()
       let _ = state.enter_backoff(now, w_opt, log_fn, e)
       Some(Ok(true))
     }

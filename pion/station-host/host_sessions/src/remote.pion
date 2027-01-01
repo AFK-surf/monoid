@@ -1320,13 +1320,14 @@ fn Remoting::archived(self : Remoting, session : String, db : Option[sql_db::Db]
   self.notices.forget_kept(session)
   if moved { self.notices.look = true } else { let _ = job_runs::opener_owed_gone(job_runs::RunsDb::of(self.db), session) }
   self.notices.forget_calls(session)
-  self.close_session(session)
   self.computer_trees.with_lock(fn(items) {
     let _ = items.remove(session)
   })
   let _ = self.computer_views.close_session(session)
-  let now = (self.now_fn)()
-  match self.hosts { Some(h) => { let _ = h.remote.close_session(session, now, fn(_ : Result[base_codec::Json, String]) -> Unit { () }) }; None => () }
+  if session != "" {
+    let now = (self.now_fn)()
+    match self.hosts { Some(h) => { let _ = h.remote.close_session(session, now, fn(_ : Result[base_codec::Json, String]) -> Unit { () }) }; None => () }
+  }
   match self.vault {
     Some((runs,_)) => {
       for ws in runs.archived(session, self, db=db) {

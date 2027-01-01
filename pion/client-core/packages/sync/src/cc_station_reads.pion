@@ -86,7 +86,27 @@ fn ClientCore::station_streams_of(
         } }
         None => x
       }
-      Some(traced.with_decoded_streams(self.db.shell, on_wire_bytes, fn(path : String, body : Bytes, bytes : Int64) -> Unit { reports.back_reply(address, path, body, bytes) }))
+      let decoded = traced.with_decoded_streams(self.db.shell, on_wire_bytes, fn(path : String, body : Bytes, bytes : Int64) -> Unit { reports.back_reply(address, path, body, bytes) })
+      let counted = StationStreams::{
+        note_answering: decoded.note_answering,
+        bulk_lanes: decoded.bulk_lanes,
+        read_k: fn(method, path, headers, body, head, piece, done) {
+          let report = path != "/events" && !path.starts_with("/events?") && path != "/admin/api/events" && !path.starts_with("/admin/api/events?")
+          let dec_bytes : Array[Int64] = [0L]
+          (decoded.read_k)(method, path, headers, body, head, fn(chunk) {
+            if report && chunk.length() > 0 { dec_bytes[0] = dec_bytes[0] + chunk.length().to_int64() }
+            piece(chunk)
+          }, fn(ex) {
+            if report && ex is effect::Exit::Succeeded(()) && dec_bytes[0] > 0L {
+              self.note_history_round_bytes(address, path, dec_bytes[0])
+            }
+            done(ex)
+          })
+        },
+        duplex_k: decoded.duplex_k,
+        screen_k: decoded.screen_k,
+      }
+      Some(counted)
     }
     None => match read_parent {
       None => match self.station_transport_of(st) {

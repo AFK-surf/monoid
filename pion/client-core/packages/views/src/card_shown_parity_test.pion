@@ -52,3 +52,53 @@ test "every kind of card a station posts is shown as the TypeScript core shows i
     panic("cards shown otherwise than the TypeScript core shows them:\n" + failed.join("\n"))
   }
 }
+
+test "project_card preserves header fields on unknown non-system card types and parses context markdown" {
+  let raw_unknown = match base_codec::json_parse(
+    "{\"type\":\"matrix\",\"title\":\"Deploy Matrix\",\"context\":\"Pick **region** and tier\",\"quote\":{\"ts\":\"ts1\",\"text\":\"prior note\",\"author\":\"Lin\"},\"assignee\":\"lin@example.com\",\"assigneeText\":\"Waiting on you\"}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let (shown, opts) = project_card(raw_unknown, lang="en")
+  if opts.is_some() { panic("unknown card must not expose options") }
+  if is_shown_system_card(shown) { panic("unknown non-system card must not be treated as system card") }
+  if shown.card_type != "matrix" { panic("card_type mismatch: " + shown.card_type) }
+  if shown.title != Some("Deploy Matrix") { panic("unknown card title missing") }
+  if shown.context != Some("Pick **region** and tier") { panic("unknown card context missing") }
+  if shown.quote is None { panic("unknown card quote missing") }
+
+  // Verify system cards (login and vault) do not inherit title/context/quote.
+  let raw_login = match base_codec::json_parse(
+    "{\"type\":\"login\",\"login\":\"l1\",\"title\":\"Should Drop\",\"context\":\"Should Drop\",\"quote\":{\"ts\":\"ts1\",\"text\":\"x\"}}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let (shown_login, _) = project_card(raw_login, lang="en")
+  if !is_shown_system_card(shown_login) { panic("login must be system card") }
+  if shown_login.title.is_some() || shown_login.context.is_some() || shown_login.quote.is_some() {
+    panic("login system card must not expose conversational header")
+  }
+  let raw_vault = match base_codec::json_parse(
+    "{\"type\":\"matrix\",\"vault\":\"v1\",\"title\":\"Should Drop\",\"context\":\"Should Drop\"}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let (shown_vault, _) = project_card(raw_vault, lang="en")
+  if !is_shown_system_card(shown_vault) { panic("vault card must be system card") }
+  if shown_vault.title.is_some() || shown_vault.context.is_some() {
+    panic("vault system card must not expose conversational header")
+  }
+
+  // Verify card_context_md parses `context` on unknown cards.
+  let (_, db) = mat_db()
+  let md_store = store::MdStore::new(db, "ws/a")
+  let msg = ccx_msg(1L, "100.2", "agent", "sess-a", false, "Pick", Some(shown), [])
+  let enriched = card_context_md([msg], md_store, 1, 1000L)
+  match enriched[0].card {
+    Some(c) => if c.context_md.is_none() { panic("unknown card context_md must be parsed") }
+    None => panic("enriched card missing")
+  }
+}

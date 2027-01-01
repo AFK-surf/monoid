@@ -293,6 +293,29 @@ pub struct InboundController {
   pub workspace_name : String
 }
 
+pub struct DeskWorkspaceAccess {
+  pub workspace : String
+  pub workspace_name : String
+  pub station : String
+  pub station_name : String
+  pub access : String
+}
+
+pub fn authorized_desk_workspaces(state : CloudState) -> Array[DeskWorkspaceAccess] {
+  let out : Array[DeskWorkspaceAccess] = []
+  if state.removed_at.is_some() || state.workspace == "" { return out }
+  match state.org {
+    Some(o) if o.managed && o.mode == "agent" => ()
+    _ => return out
+  }
+  for dw in state.desk_workspaces {
+    if dw.workspace == "" || dw.station == "" { continue }
+    if dw.access != "read" && dw.access != "operate" { continue }
+    out.push(dw)
+  }
+  out
+}
+
 pub fn CloudStore::controlled_workspaces(self : CloudStore) -> Array[ControlledWorkspace] {
   let out : Array[ControlledWorkspace] = []
   let s = match self.state { Some(v) => v; None => return out }
@@ -362,6 +385,7 @@ pub struct CloudState {
   pub mut home_move : Option[HomeMove]
   pub mut controlled_workspaces : Array[ControlledWorkspace]
   pub mut inbound_controllers : Array[InboundController]
+  pub mut desk_workspaces : Array[DeskWorkspaceAccess]
   pub mut agent_limits : Option[AgentLimits]
   pub mut managed : Option[CloudManaged]
 }
@@ -1144,6 +1168,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     home_move: parse_home_move(base_codec::json_obj_get(fields, "home_move")),
     controlled_workspaces: parse_controlled_workspaces(base_codec::json_obj_get(fields, "controlled_workspaces")),
     inbound_controllers: parse_inbound_controllers(base_codec::json_obj_get(fields, "inbound_controllers")),
+    desk_workspaces: parse_desk_workspaces(base_codec::json_obj_get(fields, "desk_workspaces")),
     agent_limits: parse_agent_limits(base_codec::json_obj_get(fields, "agent_limits")),
     managed: parse_cloud_managed(base_codec::json_obj_get(fields, "managed")),
   })
@@ -1218,6 +1243,44 @@ fn parse_inbound_controllers(raw : Option[base_codec::Json]) -> Array[InboundCon
     _ => ()
   }
   out
+}
+
+fn parse_desk_workspaces(raw : Option[base_codec::Json]) -> Array[DeskWorkspaceAccess] {
+  let out : Array[DeskWorkspaceAccess] = []
+  match raw {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        let ws = json_str_or(base_codec::json_get(item, "workspace"), "")
+        let station = json_str_or(base_codec::json_get(item, "station"), "")
+        let access = json_str_or(base_codec::json_get(item, "access"), "")
+        if ws == "" || station == "" { continue }
+        if access != "read" && access != "operate" { continue }
+        out.push(DeskWorkspaceAccess::{
+          workspace: ws,
+          workspace_name: json_str_or(base_codec::json_get(item, "workspace_name"), ""),
+          station: station,
+          station_name: json_str_or(base_codec::json_get(item, "station_name"), ""),
+          access: access,
+        })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn desk_workspaces_to_json(xs : Array[DeskWorkspaceAccess]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for dw in xs {
+    out.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(dw.workspace)),
+      ("workspace_name", base_codec::json_str(dw.workspace_name)),
+      ("station", base_codec::json_str(dw.station)),
+      ("station_name", base_codec::json_str(dw.station_name)),
+      ("access", base_codec::json_str(dw.access)),
+    ]))
+  }
+  base_codec::json_arr(out)
 }
 
 fn controlled_workspaces_to_json(xs : Array[ControlledWorkspace]) -> base_codec::Json {
@@ -1534,6 +1597,9 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   }
   if s.inbound_controllers.length() > 0 {
     fields.push(("inbound_controllers", inbound_controllers_to_json(s.inbound_controllers)))
+  }
+  if s.desk_workspaces.length() > 0 {
+    fields.push(("desk_workspaces", desk_workspaces_to_json(s.desk_workspaces)))
   }
   match s.agent_limits {
     Some(l) => fields.push(("agent_limits", agent_limits_to_json(l)))
@@ -2082,6 +2148,9 @@ pub struct CloudStore {
   // Scoped read-only memoization active only during `with_read_pass`.
   mut read_pass : Option[CloudReadPass]
   pub mut on_person_chains_saved : Option[() -> Unit]
+  pub mut on_cloud_state_sync_saved : Option[(String) -> Unit]
+  pub mut on_cloud_state_reloaded : Option[(Option[String]) -> Unit]
+  pub mut has_pending_cloud_state : Option[() -> Bool]
   // A moved return not taken yet (an owner's latest log or a body lacking), by workspace id: tried again as a log is
   // saved or a body taken (`retry_moved_returns`), never on a timer (1:1 with `Cloud.pendingMovedReturns`).
   mut pending_moved_returns : Map[String, PendingMovedReturn]
@@ -2235,6 +2304,9 @@ pub fn CloudStore::open(
     sig_verify_cache: station_common::BoundedFifoMap::new(4096),
     read_pass: None,
     on_person_chains_saved: None,
+    on_cloud_state_sync_saved: None,
+    on_cloud_state_reloaded: None,
+    has_pending_cloud_state: None,
     pending_moved_returns: Map::new(),
     wall_secs: None,
     lock_returned: false,
@@ -2372,6 +2444,10 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
     }
   }
   self.last_cloud_raw = raw_opt
+  match self.on_cloud_state_reloaded {
+    Some(f) => f(self.last_cloud_raw)
+    None => ()
+  }
   let next_ws : Option[String] = match next_state {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
     None => None
@@ -2520,9 +2596,22 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
     None => None
   }
-  let next_state = match read_state(self.data, self.fs, sep=self.sep) {
-    Ok(s) => s
+  let sp = state_path(self.data, sep=self.sep)
+  let raw_opt = match (self.fs.read_text)(sp) {
+    Ok(v) => v
     Err(_) => return false
+  }
+  let next_state = match raw_opt {
+    None => None
+    Some(text) => match parse_cloud_state(text) {
+      Ok(s) => Some(s)
+      Err(_) => return false
+    }
+  }
+  self.last_cloud_raw = raw_opt
+  match self.on_cloud_state_reloaded {
+    Some(f) => f(self.last_cloud_raw)
+    None => ()
   }
   let next_ws : Option[String] = match next_state {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
@@ -4395,7 +4484,11 @@ pub fn CloudStore::take_deferred_save_state_snapshot(self : CloudStore) -> Optio
       }
       let body = serialize_cloud_state(s)
       self.pending_save_state = false
-      if base_raw == body {
+      let async_pending = match self.has_pending_cloud_state {
+        Some(f) => f()
+        None => false
+      }
+      if !async_pending && base_raw == body {
         return None
       }
       Some(CloudStateWriteSpec::{
@@ -4451,7 +4544,11 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
         self.pending_save_state = true
         return Ok(())
       }
-      if self.last_cloud_raw == Some(serialize_cloud_state(s)) { return Ok(()) }
+      let async_pending = match self.has_pending_cloud_state {
+        Some(f) => f()
+        None => false
+      }
+      if !async_pending && self.last_cloud_raw == Some(serialize_cloud_state(s)) { return Ok(()) }
       with_cloud_write_lock(self.fs, self.data, self.sep, fn() -> Result[Unit, String] {
         let prev_opt = read_state(self.data, self.fs, sep=self.sep)?
         let prev_gen = match prev_opt {
@@ -4490,6 +4587,10 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
             self.seen_home_gen = next_gen
             let _ = note_in_mem_home_ws(self.data, s.workspace, next_gen)
             sync_station_brand(Some(s))
+            match self.on_cloud_state_sync_saved {
+              Some(f) => f(body)
+              None => ()
+            }
             Ok(())
           }
           Err(e) => Err(e)

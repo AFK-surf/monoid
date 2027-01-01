@@ -234,6 +234,9 @@ fn ClientCore::wire_station_hooks(
   events.handoff.on_link_recovered = fn() -> Unit {
     self.recover_station_link(station, target_ws, sync, events)
   }
+  events.handoff.on_stream_ended = fn() -> Unit {
+    self.clear_deferred_threads(station)
+  }
   events.set_chat_peek_invalidate_hook(fn(
     sessions : Array[String],
     threads : Array[Int],

@@ -516,3 +516,17 @@ test "short test stall limit arms only after STALL_ON appears and restarts pre-a
   debug_assert(stall_armed_since(STEP_REQUEST, 2500L, 2500L) == 2500L, "equal clock preserves since")
   debug_assert(stall_armed_since(STEP_REQUEST, 3000L, 2500L) == 3000L, "clock not ahead preserves since")
 }
+
+test "anchor_shutdown_start_ms eliminates late-detection drift and preserves enter_at semantics" {
+  // Not triggered yet.
+  debug_assert(anchor_shutdown_start_ms(-1L, false, 1000L, 1900L) == -1L, "not triggered")
+  // Late detection: shared origin 1000ms beats detection time 1950ms.
+  debug_assert(anchor_shutdown_start_ms(-1L, true, 1000L, 1950L) == 1000L, "shared origin prevents 950ms drift")
+  // Unset shared origin falls back to detection time.
+  debug_assert(anchor_shutdown_start_ms(-1L, true, 0L, 1950L) == 1950L, "unset falls back to now")
+  // Shared origin arriving slightly after detection pulls shutdown_at backward.
+  debug_assert(anchor_shutdown_start_ms(1950L, true, 1000L, 2000L) == 1000L, "pulls back to earlier shared origin")
+  // Never moves shutdown_at forward or past now.
+  debug_assert(anchor_shutdown_start_ms(1000L, true, 1500L, 2000L) == 1000L, "never drifts forward")
+  debug_assert(anchor_shutdown_start_ms(-1L, true, 2500L, 2000L) == 2000L, "ignores future shared origin")
+}

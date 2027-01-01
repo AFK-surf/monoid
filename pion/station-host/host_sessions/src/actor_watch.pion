@@ -650,21 +650,33 @@ fn run_samples(w : World, data : String, asks : host_runtime::BoundedChan[Int]) 
   }
 }
 
+// Anchors ActorWatch shutdown elapsed calculation to the shared monotonic stop origin when set,
+// preventing drift when polling observes cancellation late.
+fn anchor_shutdown_start_ms(prev_ms : Int64, triggered : Bool, stop_started_mono_ms : Int64, now_ms : Int64) -> Int64 {
+  if prev_ms >= 0L {
+    if stop_started_mono_ms > 0L && stop_started_mono_ms < prev_ms { stop_started_mono_ms } else { prev_ms }
+  } else if triggered {
+    if stop_started_mono_ms > 0L && stop_started_mono_ms <= now_ms { stop_started_mono_ms } else { now_ms }
+  } else {
+    -1L
+  }
+}
+
 // The watch's thread: until stopped, the actor looked at each second; a stall said once, again only after it went on,
 // and once the station is ready one going on for `STALL_END_MS` ends the process. Once `shutdown_started` or `stop` is
 // told, an actor that does not begin stopping, or does not end it, has the process end without it.
 // It never waits for the disk: its lines go to the log's writer, its stacks to `run_samples`.
-fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken] = None) -> Unit {
+fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken] = None, shutdown_began : Option[Int64] = None) -> Unit {
   host_runtime::name_thread("actor-watch")
   let samples : host_runtime::BoundedChan[Int] = host_runtime::BoundedChan::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { run_samples(w, data, samples) })
-    self.look(w, data, version, stop, shutdown_started, samples)
+    self.look(w, data, version, stop, shutdown_started, samples, shutdown_began=shutdown_began)
     samples.close()
   })
 }
 
-fn ActorWatch::look(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken], samples : host_runtime::BoundedChan[Int]) -> Unit {
+fn ActorWatch::look(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken], samples : host_runtime::BoundedChan[Int], shutdown_began~ : Option[Int64] = None) -> Unit {
   let mut seen = self.rounds.load()
   let mut since = clock_monotonic_us() / 1000L
   let mut since_pressure = station_ops::pressure_now()
@@ -707,7 +719,14 @@ fn ActorWatch::look(self : ActorWatch, w : World, data : String, version : Strin
     }
     let stop_cancelled = host_runtime::cancelled(stop)
     let shutdown_triggered = stop_cancelled || match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false }
-    if shutdown_at < 0L && shutdown_triggered { shutdown_at = now }
+    let shared_stop_ms = match shutdown_began {
+      Some(id) => {
+        let us = unsafe { sql_db::stop_word_when(sql_db::stop_word_from_id(id)) }
+        if us > 0L { us / 1000L } else { 0L }
+      }
+      None => 0L
+    }
+    shutdown_at = anchor_shutdown_start_ms(shutdown_at, shutdown_triggered, shared_stop_ms, now)
     if enter_at < 0L && stop_cancelled { enter_at = now }
     if shutdown_at >= 0L {
       let shutdown_ms = now - shutdown_at

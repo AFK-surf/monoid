@@ -339,3 +339,56 @@ test "write_volatile_run_file publishes private files by rename and reports a mi
     Ok(_) => panic("missing parent")
   }
 }
+
+test "stop_run: fences local FS writes before releasing run/ lock and keeps lock on timeout" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let close = fn(fd : Int) -> Unit { let _ = unsafe { host_close_fd_raw(fd) } }
+  let pid = unsafe { getpid() }.to_int64()
+
+  // Case 1: fence succeeds -> run/ unlocked before logs flush.
+  let dir1 = run_test_dir("fence-ok")
+  let lock1 = unsafe { host_run_lock(dir1.as_cstr()) }
+  debug_assert(lock1 >= 0, "lock1 acquired")
+  let (ctrl1, status1, mcp1) = run_test_mine(dir1, pid, -1)
+  let hold1 = RunHold::new(dir1, lock1)
+  hold1.status_id = status1
+  hold1.mcp_unix_id = mcp1
+  let mut order : Array[String] = []
+  let ok = stop_run(hold1, pid, ctrl1, close, fn() -> Unit {
+    let next = unsafe { host_run_lock(dir1.as_cstr()) }
+    debug_assert(next >= 0, "unlocked before log flush after fence ok")
+    if next >= 0 { close(next) }
+    order.push("flush")
+  }, fence_fs=fn() -> Bool {
+    debug_assert(unsafe { host_run_lock(dir1.as_cstr()) } == -2, "lock still held during fence")
+    order.push("fence")
+    true
+  })
+  debug_assert(ok && order == ["fence", "flush"] && hold1.lock == -1, "fence ran before unlock and flush")
+
+  // Case 2: fence times out -> skip let_go_doors and sync flush_logs; run/ lock kept for bounded end_run exit.
+  let dir2 = run_test_dir("fence-timeout")
+  let lock2 = unsafe { host_run_lock(dir2.as_cstr()) }
+  debug_assert(lock2 >= 0, "lock2 acquired")
+  let (ctrl2, status2, mcp2) = run_test_mine(dir2, pid, -1)
+  let hold2 = RunHold::new(dir2, lock2)
+  hold2.status_id = status2
+  hold2.mcp_unix_id = mcp2
+  let mut flushed2 = false
+  let ok2 = stop_run(hold2, pid, ctrl2, close, fn() -> Unit {
+    flushed2 = true
+  }, fence_fs=fn() -> Bool { false })
+  debug_assert(!ok2 && !flushed2 && hold2.lock == lock2, "skip doors & flush_logs and keep lock on timeout")
+  let_go_run(hold2, pid, ctrl2, close)
+  let next2 = unsafe { host_run_lock(dir2.as_cstr()) }
+  debug_assert(next2 >= 0, "lock releasable once test finishes")
+  if next2 >= 0 { close(next2) }
+
+  // Case 3: exit_if_fs_fence_timed_out calls exit callback only when fence returned false.
+  let mut exited = 0
+  exit_if_fs_fence_timed_out(true, fn() -> Unit { exited = exited + 1 })
+  debug_assert(exited == 0, "fenced ok must not trigger bounded exit")
+  exit_if_fs_fence_timed_out(false, fn() -> Unit { exited = exited + 1 })
+  debug_assert(exited == 1, "fence timeout must trigger bounded exit")
+}

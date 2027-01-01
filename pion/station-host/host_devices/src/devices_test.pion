@@ -575,8 +575,9 @@ test "8. P1-1 workspace-isolated link notify + P1-2 grant_chat_title fallback + 
   debug_assert(store.db.exec("INSERT INTO deliveries VALUES('sess-a', 20);").is_ok(), "deliv 20 first")
   debug_assert(store.db.exec("INSERT INTO deliveries VALUES('sess-a', 10);").is_ok(), "deliv 10 last")
   match select_latest_session_thread(store.db, "sess-a") {
-    Some((tid, _, _, _, _, _)) => debug_assert(tid == 10L, "must pick last-delivered thread 10 over higher-id thread 20, got: " + tid.to_string())
-    None => debug_assert(false, "expected latest thread")
+    Ok(Some((tid, _, _, _, _, _))) => debug_assert(tid == 10L, "must pick last-delivered thread 10 over higher-id thread 20, got: " + tid.to_string())
+    Ok(None) => debug_assert(false, "expected latest thread")
+    Err(e) => debug_assert(false, "select_latest_session_thread sess-a: " + e)
   }
   store.close()
 }

@@ -999,6 +999,9 @@ pub struct HistorySidecarCollectStats {
   pub files_fallback : Int
   pub sql_queries : Int
   pub stopped_early : Bool
+  pub reread_skipped : Int
+  pub reread_max_bytes : Int64
+  pub reread_reason : String
 }
 
 pub enum HistorySidecarCollectResult {
@@ -12170,7 +12173,7 @@ fn scan_plain_tail_hits(
 enum HistoryPhase1Slot {
   Skip
   Indexed
-  DeferredFallback
+  DeferredFallback(String, Int64)
   PrecollectedFallback(Array[HistStep])
 }
 
@@ -12218,6 +12221,9 @@ fn HistorySidecarCore::collect_session_inner(
       files_fallback: 0,
       sql_queries: 0,
       stopped_early: false,
+      reread_skipped: 0,
+      reread_max_bytes: 0L,
+      reread_reason: "",
     })
   }
   match history_check_stop(now_ms, deadline_ms, is_cancelled) {
@@ -12355,6 +12361,9 @@ fn HistorySidecarCore::collect_session_inner(
   let mut files_appended = 0
   let mut files_skipped = 0
   let mut files_fallback = 0
+  let mut reread_skipped = 0
+  let mut reread_max_bytes = 0L
+  let mut reread_reason = ""
 
   // Phase 1: classify each file opening and closing one FD at a time (no `.zst` seek-table reads yet).
   for pi in 0..<paths.length() {
@@ -12449,7 +12458,7 @@ fn HistorySidecarCore::collect_session_inner(
               matches.push(HistoryFileMatch::Exact)
               base_idxs.push(running_entries.to_int())
               if pi == paths.length() - 1 {
-                slots.push(HistoryPhase1Slot::DeferredFallback)
+                slots.push(HistoryPhase1Slot::DeferredFallback(fb_reason, meta.size))
               } else {
                 match fb(fpath, rt, running_entries.to_int(), room, false) {
                   Ok((cnt, hs)) => {
@@ -12458,6 +12467,11 @@ fn HistorySidecarCore::collect_session_inner(
                     }
                     running_entries = running_entries + cnt
                     slots.push(HistoryPhase1Slot::PrecollectedFallback(hs))
+                  }
+                  Err("reread_budget_exceeded") => {
+                    let (rc, rm, rr) = note_reread_skip(reread_skipped, reread_max_bytes, reread_reason, 1, meta.size, fb_reason)
+                    reread_skipped = rc; reread_max_bytes = rm; reread_reason = rr
+                    break
                   }
                   Err(e) => return HistorySidecarCollectResult::Fallback(e)
                 }
@@ -12470,7 +12484,7 @@ fn HistorySidecarCore::collect_session_inner(
   }
 
   match entries_out {
-    Some(eo) => if paths.length() == 1 && !(slots[0] is HistoryPhase1Slot::DeferredFallback) {
+    Some(eo) => if paths.length() == 1 && !(slots[0] is HistoryPhase1Slot::DeferredFallback(_, _)) {
       eo.push(running_entries - entry_index_base.to_int64())
     }
     None => ()
@@ -12513,7 +12527,7 @@ fn HistorySidecarCore::collect_session_inner(
   }
 
   // Phase 2: reverse-order collection, reopening only files with an active tail or candidate blocks.
-  let mut pi = paths.length() - 1
+  let mut pi = slots.length() - 1
   while pi >= 0 && !stopped_early {
     match history_check_stop(now_ms, deadline_ms, is_cancelled) {
       Some(r) => return HistorySidecarCollectResult::Fallback(r)
@@ -12524,7 +12538,7 @@ fn HistorySidecarCore::collect_session_inner(
         pi = pi - 1
         continue
       }
-      HistoryPhase1Slot::DeferredFallback => {
+      HistoryPhase1Slot::DeferredFallback(fb_reason, file_sz) => {
         match fallback_file {
           Some(fb) => {
             let (fpath, rt) = paths[pi]
@@ -12543,6 +12557,10 @@ fn HistorySidecarCore::collect_session_inner(
                 if rev_hits.length() >= room {
                   stopped_early = true
                 }
+              }
+              Err("reread_budget_exceeded") => {
+                let (rc, rm, rr) = note_reread_skip(reread_skipped, reread_max_bytes, reread_reason, 1, file_sz, fb_reason)
+                reread_skipped = rc; reread_max_bytes = rm; reread_reason = rr
               }
               Err(e) => return HistorySidecarCollectResult::Fallback(e)
             }
@@ -13098,6 +13116,9 @@ fn HistorySidecarCore::collect_session_inner(
     files_skipped,
     files_fallback,
     sql_queries: sql_q[0],
+    reread_skipped,
+    reread_max_bytes,
+    reread_reason,
     stopped_early,
   })
 }

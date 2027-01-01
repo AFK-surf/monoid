@@ -254,7 +254,20 @@ pub fn PlaneInbox::mark_serving(self : PlaneInbox) -> Bool {
   self.input.send(PlaneMessage::MarkServing)
 }
 
+/// Signals `on_serving` at most once and closes it. Safe to call repeatedly or from any exit path.
+fn Plane::signal_on_serving(self : Plane, ok : Bool) -> Unit {
+  match self.members.on_serving {
+    Some(ch) => {
+      self.members.on_serving = None
+      if ok { let _ = ch.try_send(true) }
+      ch.close()
+    }
+    None => ()
+  }
+}
+
 fn Plane::mark_serving_now(self : Plane, now_ms : Int64, wall_ms : Int64) -> Unit {
+  self.signal_on_serving(true)
   self.record_member_serving(self.members.held_drained_total, now_ms, wall_ms)
 }
 

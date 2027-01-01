@@ -1145,6 +1145,9 @@ fn try_fast_skip_zero_hit_session(
     files_fallback: 0,
     sql_queries: 0,
     stopped_early: false,
+    reread_skipped: 0,
+    reread_max_bytes: 0L,
+    reread_reason: "",
   }))
 }
 
@@ -1187,6 +1190,7 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
       source_bytes_read: 0L, logical_bytes_scanned: 0L, blocks_read: 0, blocks_raw_skipped: 0, tail_bytes_read: 0L,
       zst_frames_decoded: 0, zst_decompressed_bytes: 0L, files_exact: 0, files_appended: 0,
       files_skipped: 0, files_fallback: 0, sql_queries: 0, stopped_early: false,
+      reread_skipped: 0, reread_max_bytes: 0L, reread_reason: "",
     })
   }
   match history_check_stop(now_ms, deadline_ms, is_cancelled) {
@@ -1260,6 +1264,9 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
   let mut files_appended = 0
   let mut files_skipped = 0
   let mut files_fallback = 0
+  let mut reread_skipped = 0
+  let mut reread_max_bytes = 0L
+  let mut reread_reason = ""
   let mut total_sql = sql_q[0]
   let mut stopped_early = false
   // Single forward pass (0..<n): each file is opened/read/fallen-back AT MOST ONCE, so concurrent
@@ -1297,6 +1304,12 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
                 }
                 running_entries = running_entries + cnt
                 per_file_hits.push(hs)
+              }
+              Err("reread_budget_exceeded") => {
+                let (rc, rm, rr) = note_reread_skip(reread_skipped, reread_max_bytes, reread_reason, 1, meta.size, "file_not_indexed")
+                reread_skipped = rc; reread_max_bytes = rm; reread_reason = rr
+                if !is_tail { break }
+                per_file_hits.push([])
               }
               Err(e) => return HistorySidecarCollectResult::Fallback(e)
             }
@@ -1364,6 +1377,11 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
         files_skipped = files_skipped + st.files_skipped
         files_fallback = files_fallback + st.files_fallback
         total_sql = total_sql + st.sql_queries
+        if st.reread_skipped > 0 {
+          let (rc, rm, rr) = note_reread_skip(reread_skipped, reread_max_bytes, reread_reason, st.reread_skipped, st.reread_max_bytes, st.reread_reason)
+          reread_skipped = rc; reread_max_bytes = rm; reread_reason = rr
+          if !is_tail { break }
+        }
         if !is_tail {
           let file_cnt = if eo.length() > 0 && eo[0] >= 0L {
             eo[0]
@@ -1393,5 +1411,6 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
     source_bytes_read, logical_bytes_scanned, blocks_read, blocks_raw_skipped, tail_bytes_read,
     zst_frames_decoded, zst_decompressed_bytes, files_exact, files_appended,
     files_skipped, files_fallback, sql_queries: total_sql, stopped_early,
+    reread_skipped, reread_max_bytes, reread_reason,
   })
 }

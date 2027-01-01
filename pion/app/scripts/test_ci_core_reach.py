@@ -1490,6 +1490,7 @@ class AppReachBundleTests(unittest.TestCase):
     def test_stage1b_bundle_specs_and_shard_isolation(self) -> None:
         cases = (
             (ci_core_reach.APP_SFPAGES_SPEC, "app-sfpages-reach-linux-x64-", "sfpages"),
+            (ci_core_reach.APP_SFPAGES_120_SPEC, "app-sfpages-120-reach-linux-x64-", "sfpages"),
             (ci_core_reach.APP_PAGES_TEST_SPEC, "app-pages-test-reach-linux-x64-", "pages_test"),
             (ci_core_reach.APP_PAGES_MOTION_SPEC, "app-pages-motion-reach-linux-x64-", "pages_motion"),
             (ci_core_reach.APP_UI_MOTION_1_2_SPEC, "app-ui-motion-1-2-reach-linux-x64-", "ui_motion_1_2"),

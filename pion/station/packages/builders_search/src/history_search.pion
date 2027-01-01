@@ -101,6 +101,9 @@ pub struct HistStats {
   pub hs_blocks : Int
   pub hs_zst_frames : Int
   pub hs_src_bytes : Int64
+  pub reread_skipped : Int
+  pub reread_max_bytes : Int64
+  pub reread_reason : String
 }
 
 fn add_elapsed_us(cur : Int64, t0 : Int64, t1 : Int64) -> Int64 {
@@ -149,6 +152,7 @@ pub struct HistoriesStepper {
   mut open_text_id : Option[base_codec::Json]
   mut capped_text_open : Option[(String, Bool, Int64) -> Result[Option[base_codec::Json], String]]
   mut text_bytes_read : Option[(base_codec::Json) -> Option[Int64]]
+  mut file_disk_size : Option[(String) -> Option[Int64]]
   mut init_us : Int64
   mut enum_us : Int64
   mut open_read_us : Int64
@@ -162,6 +166,10 @@ pub struct HistoriesStepper {
   mut collect_bytes : Int64
   max_collect_bytes : Int64
   mut reread_truncated : Bool
+  mut reread_skipped : Int
+  mut reread_max_bytes : Int64
+  mut reread_reason : String
+  mut last_reread_skipped_bytes : Int64
   mut collect_fallback_lines : Int
   hist_sidecar_reader : Option[HistorySegmentReader]
   hist_sidecar_world : Option[World]
@@ -224,6 +232,7 @@ pub fn HistoriesStepper::new(
     open_text_id: None,
     capped_text_open: None,
     text_bytes_read: None,
+    file_disk_size: None,
     init_us: 0L,
     enum_us: 0L,
     open_read_us: 0L,
@@ -237,6 +246,10 @@ pub fn HistoriesStepper::new(
     collect_bytes: 0L,
     max_collect_bytes: max_collect_bytes,
     reread_truncated: false,
+    reread_skipped: 0,
+    reread_max_bytes: 0L,
+    reread_reason: "",
+    last_reread_skipped_bytes: 0L,
     collect_fallback_lines: 0,
     hist_sidecar_reader: history_sidecar_reader,
     hist_sidecar_world: world,
@@ -267,9 +280,26 @@ pub fn HistoriesStepper::reread_truncated(self : HistoriesStepper) -> Bool {
   self.reread_truncated
 }
 
-fn HistoriesStepper::mark_reread_truncated(self : HistoriesStepper) -> Unit {
+fn note_reread_skip(cnt : Int, max_b : Int64, rsn : String, add_cnt : Int, add_b : Int64, add_rsn : String) -> (Int, Int64, String) {
+  let eff = if add_rsn != "" { add_rsn } else { "reread_fallback" }
+  let c = if add_cnt > 0 { cnt + add_cnt } else { cnt }
+  if add_b > max_b { (c, add_b, eff) } else if rsn == "" { (c, max_b, eff) } else { (c, max_b, rsn) }
+}
+
+fn HistoriesStepper::mark_reread_truncated(
+  self : HistoriesStepper,
+  reason~ : String = "reread_fallback",
+  skipped_bytes~ : Int64 = 0L,
+  count~ : Int = 1,
+) -> Unit {
   self.reread_truncated = true
-  self.hist_idx_status = "fallback:reread_budget_exceeded"
+  let (c, mb, rsn) = note_reread_skip(self.reread_skipped, self.reread_max_bytes, self.reread_reason, if count > 0 { count } else { 1 }, skipped_bytes, reason)
+  self.reread_skipped = c
+  self.reread_max_bytes = mb
+  self.reread_reason = rsn
+  if !self.hist_idx_status.starts_with("fallback:") {
+    self.hist_idx_status = "fallback:reread_budget_exceeded"
+  }
 }
 
 pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
@@ -307,6 +337,9 @@ pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
     hs_blocks: self.hs_blocks,
     hs_zst_frames: self.hs_zst_frames,
     hs_src_bytes: self.hs_src_bytes,
+    reread_skipped: self.reread_skipped,
+    reread_max_bytes: self.reread_max_bytes,
+    reread_reason: self.reread_reason,
   }
 }
 
@@ -519,7 +552,7 @@ fn HistoriesStepper::is_stopped_now(self : HistoriesStepper, is_cancelled : Bool
 }
 
 fn HistoriesStepper::keep_with(self : HistoriesStepper, driver : HistDriver, is_cancelled : Bool) -> Bool {
-  if self.stopped || self.expired || self.reread_truncated {
+  if self.stopped || self.expired {
     return false
   }
   if self.is_stopped_now(is_cancelled) {
@@ -561,12 +594,14 @@ fn HistoriesStepper::finish_group_with(
       Err(e) => return HistStepResult::Failed(e)
     }
   }
+  let eff_more = more || self.reread_truncated
+  let eff_left = if self.reread_truncated && left <= 0 { 1 } else { left }
   let hits = self.page_raw()
-  if hits.length() == 0 && left == 0 {
+  if hits.length() == 0 && eff_left == 0 {
     return HistStepResult::Finished(None)
   }
-  let more_str = if more { "true" } else { "false" }
-  let left_part = if left > 0 { ",\"left\":" + left.to_string() } else { "" }
+  let more_str = if eff_more { "true" } else { "false" }
+  let left_part = if eff_left > 0 { ",\"left\":" + eff_left.to_string() } else { "" }
   let grp = "{\"kind\":\"history\",\"hits\":" + stringify_raw_array(hits) + ",\"more\":" + more_str + left_part + "}"
   HistStepResult::Finished(Some(grp))
 }
@@ -698,9 +733,21 @@ fn HistoriesStepper::collect_reread_file_with(
   on_hit : (HistStep) -> Unit,
   cancel_as_err : Bool,
 ) -> Result[Bool, String] {
+  self.last_reread_skipped_bytes = 0L
+  let mut known_disk_size = 0L
   let rem = if self.max_collect_bytes >= 0L {
     let left = self.max_collect_bytes - self.collect_bytes
-    if left <= 0L { return Err("reread_budget_exceeded") }
+    match self.file_disk_size {
+      Some(stat_sz) => match stat_sz(fpath) {
+        Some(sz) => known_disk_size = sz
+        None => ()
+      }
+      None => ()
+    }
+    if left <= 0L || known_disk_size > left {
+      self.last_reread_skipped_bytes = known_disk_size
+      return Err("reread_budget_exceeded")
+    }
     left
   } else {
     -1L
@@ -726,6 +773,7 @@ fn HistoriesStepper::collect_reread_file_with(
         emitted_bytes = emitted_bytes + nbytes
         self.collect_bytes = self.collect_bytes + nbytes
         if self.max_collect_bytes >= 0L && self.collect_bytes > self.max_collect_bytes {
+          self.last_reread_skipped_bytes = known_disk_size
           failed = Some("reread_budget_exceeded")
           break
         }
@@ -747,6 +795,7 @@ fn HistoriesStepper::collect_reread_file_with(
       Ok(None) => break
       Err(e) => {
         if e.contains("reread_budget_exceeded") || (self.max_collect_bytes >= 0L && e.contains("a line of more than")) {
+          self.last_reread_skipped_bytes = known_disk_size
           failed = Some("reread_budget_exceeded")
         }
         break
@@ -764,6 +813,7 @@ fn HistoriesStepper::collect_reread_file_with(
     None => ()
   }
   if failed.is_none() && self.max_collect_bytes >= 0L && self.collect_bytes > self.max_collect_bytes {
+    self.last_reread_skipped_bytes = known_disk_size
     failed = Some("reread_budget_exceeded")
   }
   self.close_text_handle_with(driver.text_close)
@@ -790,26 +840,32 @@ fn HistoriesStepper::collect_session_entries_with(
   let entry_idx = [0]
   let (eligible_pats, eligible_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
   let fast_stack : Array[Int] = []
+  let mut hit_budget = false
   for pi in 0..<paths.length() {
     let (fpath, runtime) = paths[pi]
     let out : Array[Entry] = []
+    let file_hits : Array[HistStep] = []
+    let file_oldest = [0]
     match self.collect_reread_file_with(
       driver, fpath, runtime, entry_idx, eligible_pats, eligible_flags, fast_stack, out, is_cancelled,
       fn(item : HistStep) -> Unit {
-        if latest.length() < room {
-          latest.push(item)
-        } else {
-          latest[oldest[0]] = item
-          oldest[0] = (oldest[0] + 1) % room
-        }
+        if file_hits.length() < room { file_hits.push(item) }
+        else { file_hits[file_oldest[0]] = item; file_oldest[0] = (file_oldest[0] + 1) % room }
       },
       false,
     ) {
-      Ok(_) => ()
+      Ok(_) => {
+        let nf = file_hits.length()
+        for fi in 0..<nf {
+          let item = file_hits[if nf < room { fi } else { (file_oldest[0] + fi) % room }]
+          if latest.length() < room { latest.push(item) }
+          else { latest[oldest[0]] = item; oldest[0] = (oldest[0] + 1) % room }
+        }
+      }
       Err("reread_budget_exceeded") => {
-        self.mark_reread_truncated()
-        self.add_collect_net_us(driver, col_t0, other0)
-        return Some(self.partial_result_with(driver, key))
+        enqueue_history_sidecar_path(fpath, runtime=runtime)
+        self.mark_reread_truncated(reason="reread_fallback", skipped_bytes=self.last_reread_skipped_bytes)
+        hit_budget = true
       }
       Err(e) => {
         self.add_collect_net_us(driver, col_t0, other0)
@@ -827,6 +883,7 @@ fn HistoriesStepper::collect_session_entries_with(
         return Some(self.fail_with(driver, e))
       }
     }
+    if hit_budget { break }
   }
   let ordered : Array[HistStep] = []
   if latest.length() < room {
@@ -851,7 +908,14 @@ fn HistoriesStepper::collect_session_entries_with(
     lo = lo + 1
     hi = hi - 1
   }
-  self.finish_collected_session_with(driver, key, session, ordered, col_t0, other0)
+  match self.finish_collected_session_with(driver, key, session, ordered, col_t0, other0) {
+    Some(stop_res) => Some(stop_res)
+    None => if hit_budget && self.hist_sidecar_hits.is_none() && self.max_collect_bytes >= 0L && self.collect_bytes >= self.max_collect_bytes {
+      Some(self.partial_result_with(driver, key))
+    } else {
+      None
+    }
+  }
 }
 
 fn HistoriesStepper::try_history_sidecar_session_with(
@@ -930,6 +994,9 @@ fn HistoriesStepper::try_history_sidecar_session_with(
       self.hs_blocks = self.hs_blocks + st.blocks_read
       self.hs_zst_frames = self.hs_zst_frames + st.zst_frames_decoded
       self.hs_src_bytes = self.hs_src_bytes + st.source_bytes_read
+      if st.reread_skipped > 0 {
+        self.mark_reread_truncated(reason=st.reread_reason, skipped_bytes=st.reread_max_bytes, count=st.reread_skipped)
+      }
       match self.check_visible_timed_with(driver, key) {
         Ok(_) => ()
         Err(e) => {
@@ -956,8 +1023,12 @@ fn HistoriesStepper::try_history_sidecar_session_with(
         return Some(self.partial_result_with(driver, key))
       }
       if code == "reread_budget_exceeded" {
-        self.mark_reread_truncated()
-        return Some(self.partial_result_with(driver, key))
+        self.mark_reread_truncated(reason="reread_fallback", skipped_bytes=self.last_reread_skipped_bytes)
+        if self.hist_sidecar_hits.is_none() && self.max_collect_bytes >= 0L && self.collect_bytes >= self.max_collect_bytes {
+          return Some(self.partial_result_with(driver, key))
+        }
+        self.looked = self.looked + 1
+        return None
       }
       self.hs_fallback = self.hs_fallback + 1
       if history_sidecar_reason_invalidates_reader(r) {
@@ -1034,10 +1105,11 @@ fn HistoriesStepper::step_files_with(
     match (driver.hist_sidecar_collect, self.hist_sidecar_hits) {
       (Some(collect_fn), Some(hits)) => {
         let prev_handled = self.hs_handled
+        let prev_reread_skipped = self.reread_skipped
         match self.try_history_sidecar_session_with(driver, fw.key, fw.session, fw.paths, collect_fn, hits, is_cancelled) {
           Some(done_res) => return done_res
           None => {
-            if self.hs_handled > prev_handled {
+            if self.hs_handled > prev_handled || self.reread_skipped > prev_reread_skipped {
               self.phase = HistPhase::SessionLoop(sess_idx + 1)
               return self.step_with(driver, is_cancelled)
             }
@@ -1046,6 +1118,17 @@ fn HistoriesStepper::step_files_with(
       }
       _ => ()
     }
+  }
+  if fw.paths.length() > 0 && self.hist_sidecar_hits.is_some() && self.max_collect_bytes >= 0L && self.collect_bytes >= self.max_collect_bytes {
+    let mut max_sz = 0L
+    for p in fw.paths {
+      enqueue_history_sidecar_path(p.0, runtime=p.1)
+      match self.file_disk_size { Some(ss) => match ss(p.0) { Some(sz) if sz > max_sz => max_sz = sz; _ => () }; None => () }
+    }
+    self.mark_reread_truncated(reason="reread_fallback", skipped_bytes=max_sz, count=fw.paths.length())
+    self.looked = self.looked + 1
+    self.phase = HistPhase::SessionLoop(sess_idx + 1)
+    return self.step_with(driver, is_cancelled)
   }
   let ms = MentionsState::{
     key: fw.key,
@@ -1859,6 +1942,9 @@ pub fn hist_step_prod(
       base_codec::Json::Num(n, _) => host_shim::text_bytes_read_local(n.to_int64())
       _ => None
     }
+  })
+  stepper.file_disk_size = Some(fn(fpath : String) -> Option[Int64] {
+    match host_shim::text_stat_stamp_local(fpath) { Some(Some(st)) => Some(st.1); _ => None }
   })
   stepper.step_with(driver, is_cancelled)
 }

@@ -313,10 +313,22 @@ fn Reader::answer_in(
     "threadList" => readops_chats::thread_list(db)
     "sharedOf" => readops_chats::shared_of(db, self.client, self.data, self.sep, ask)
     "sharedChats" => {
+      let lang = match builders_core::json_get_last(ask, "lang") {
+        Some(base_codec::Json::Str(s)) if s != "" => s
+        _ => "en"
+      }
+      let card_compat = readops_core::card_compat_from_args(args, default_lang=lang)
       let result = readops_chats::shared_chats(db, self.client, self.data, self.sep, ask)
       match result {
-        Ok(rows) if readops_core::json_val(args, "slim") is Some(base_codec::Json::Bool(true)) => Ok(readops_core::shared_slim_list(rows))
-        _ => result
+        Ok(rows) => {
+          let card_proj = readops_core::project_shared_list_cards(rows, card_compat)
+          if readops_core::json_val(args, "slim") is Some(base_codec::Json::Bool(true)) {
+            Ok(readops_core::shared_slim_list(card_proj))
+          } else {
+            Ok(card_proj)
+          }
+        }
+        Err(e) => Err(e)
       }
     }
     "chatMarks" => readops_views::chat_marks(db, self.client, self.data, self.sep, ask)
@@ -329,8 +341,28 @@ fn Reader::answer_in(
     "thread" => readops_views::thread_of(db, self.client, self.data, self.sep, ask)
     "turnNotices" => readops_chats::turn_notices(db, self.client, self.data, self.sep, ask)
     "saidNotices" => readops_chats::said_notices(db, self.client, self.data, self.sep, ask)
-    "chats" => readops_chats::viewer_chat_list(db, self.client, self.data, self.sep, ask)
-    "chatRows" => readops_chats::viewer_chat_rows(db, self.client, self.data, self.sep, ask)
+    "chats" => {
+      let lang = match builders_core::json_get_last(ask, "lang") {
+        Some(base_codec::Json::Str(s)) if s != "" => s
+        _ => "en"
+      }
+      let card_compat = readops_core::card_compat_from_args(args, default_lang=lang)
+      match readops_chats::viewer_chat_list(db, self.client, self.data, self.sep, ask) {
+        Ok(rows) => Ok(readops_core::project_shared_list_cards(rows, card_compat))
+        Err(e) => Err(e)
+      }
+    }
+    "chatRows" => {
+      let lang = match builders_core::json_get_last(ask, "lang") {
+        Some(base_codec::Json::Str(s)) if s != "" => s
+        _ => "en"
+      }
+      let card_compat = readops_core::card_compat_from_args(args, default_lang=lang)
+      match readops_chats::viewer_chat_rows(db, self.client, self.data, self.sep, ask) {
+        Ok(rows) => Ok(readops_core::project_shared_list_cards(rows, card_compat))
+        Err(e) => Err(e)
+      }
+    }
     "outflowChats" => readops_usage::outflow_chats(db, self.client, self.data, self.sep, ask)
     "openJobs" => readops_views::open_jobs(db, self.client, self.data, self.sep, signals, ask)
     "resourceChats" => readops_views::resource_chats(db, self.client, self.data, self.sep, ask)
@@ -378,7 +410,8 @@ fn Reader::answer_in(
                     Some(rs) => readops_core::sorted_runtimes_csv(rs)
                     None => ""
                   }
-                  signals.shared_etag = Some(readops_core::s1a_etag("shared", viewer, readops_core::shared_scope(lang, rt_csv, readops_core::json_val(inner_args, "slim") is Some(base_codec::Json::Bool(true))), sql_db::stringify_json(projected_list)))
+                  let card_scope = readops_core::card_compat_from_args(inner_args, default_lang=lang).scope_key()
+                  signals.shared_etag = Some(readops_core::s1a_etag("shared", viewer, readops_core::shared_scope(lang, rt_csv, readops_core::json_val(inner_args, "slim") is Some(base_codec::Json::Bool(true)), card_scope=card_scope), sql_db::stringify_json(projected_list)))
                 }
                 Ok(readops_core::changed_of(list, list_val, args))
               }

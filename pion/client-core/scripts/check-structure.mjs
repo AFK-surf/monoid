@@ -469,7 +469,7 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 328;
+const R30_JSON_EXTRACT_TOTAL = 327;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
@@ -528,7 +528,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/sync/src/cc_maint_opened.pion": 3,
   "packages/sync/src/cc_pc_allow.pion": 2,
   "packages/sync/src/cc_read_coverage.pion": 4,
-  "packages/sync/src/cc_read_moved.pion": 6,
+  "packages/sync/src/cc_read_moved.pion": 5,
   "packages/sync/src/cc_read_pending.pion": 5,
   "packages/sync/src/cc_topics_chat_list_plugin.pion": 2,
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 3,

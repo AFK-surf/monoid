@@ -558,10 +558,42 @@ fn mark_stop_began(word : Int64, began : Int64) -> Unit {
   if !unsafe { sql_db::stop_word_said(w) } { unsafe { sql_db::stop_word_say(w, at=began) } }
 }
 
+// Shared monotonic stop-start timestamp (ms) read from the first-writer `shutdown_began` stop word (0 when unset).
+fn stop_started_mono_ms_from_word(word : Int64) -> Int64 {
+  if word == 0L { return 0L }
+  let us = unsafe { sql_db::stop_word_when(sql_db::stop_word_from_id(word)) }
+  if us > 0L { us / 1000L } else { 0L }
+}
+
+// Ensures `shutdown_began`, `stop_at[0]`, and shutdown trackers share one first-writer monotonic start (us).
+fn ensure_stop_began_with(word : Int64, stop_at : Array[Int64], on_began : (Int64) -> Unit, now_fn~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Int64 {
+  let now = now_fn()
+  let existing = if word != 0L { unsafe { sql_db::stop_word_when(sql_db::stop_word_from_id(word)) } } else { 0L }
+  let began = if existing > 0L && existing <= now {
+    existing
+  } else if stop_at.length() > 0 && stop_at[0] > 0L && stop_at[0] <= now {
+    stop_at[0]
+  } else {
+    now
+  }
+  if stop_at.length() > 0 { stop_at[0] = began }
+  if word != 0L { mark_stop_began(word, began) }
+  on_began(began)
+  began
+}
+
+fn ensure_stop_began(word : Int64, stop_at : Array[Int64]) -> Int64 {
+  ensure_stop_began_with(word, stop_at, fn(began : Int64) -> Unit {
+    host_mesh::owner_threads().mark_shutdown(began)
+    host_mesh::loose_threads().mark_shutdown(began)
+  })
+}
+
 // The sessions actor told to stop, a write it waits with as it starts too. The one way to: a stop before the station
 // served (no `service_loop`) has said nowhere else when it began.
-fn tell_sessions_stop(began : Int64, stop : host_runtime::CancelToken, startup_db_stop : Int64) -> Unit {
-  mark_stop_began(began, clock_monotonic_us())
+fn tell_sessions_stop(began : Int64, stop : host_runtime::CancelToken, startup_db_stop : Int64, at_us~ : Int64 = 0L) -> Unit {
+  let ts = if at_us > 0L { at_us } else { clock_monotonic_us() }
+  mark_stop_began(began, ts)
   host_runtime::cancel(stop)
   host_sessions::wake()
   unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(startup_db_stop)) }

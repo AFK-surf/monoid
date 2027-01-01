@@ -289,12 +289,77 @@ export function resolveTargets(spec, host = `${process.platform}-${process.arch}
   return allowed.size ? allowed : null;
 }
 
+const strongEtagPattern = /^"[\x21\x23-\x7e\x80-\xff]+"$/;
+const isStrongEtag = (tag) => typeof tag === "string" && strongEtagPattern.test(tag.trim());
+const hasAcceptRangesBytes = (header) =>
+  typeof header === "string" && header.toLowerCase().split(",").some((item) => item.trim() === "bytes");
+const parseContentLength = (header) => {
+  if (typeof header !== "string") return null;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) ? value : null;
+};
+const isIdentityEncoding = (header) => !header || header.trim().toLowerCase() === "identity";
+const sanitizeCfRay = (header) => {
+  if (typeof header !== "string") return null;
+  const cleaned = header.replace(/[\r\n\s]+/g, "").slice(0, 64);
+  return cleaned || null;
+};
+const formatDiag = (state) => {
+  const parts = [
+    "phase=" + (state.phase ?? "headers"),
+    "status=" + (state.status ?? "?"),
+    "bytes=" + (state.received ?? 0) + "/" + (state.contentLength ?? "?"),
+  ];
+  if (state.cfRay) parts.push("cf-ray=" + state.cfRay);
+  return parts.join(" ");
+};
+function resetResumeState(state) {
+  state.chunks = [];
+  state.received = 0;
+  state.etag = null;
+  state.acceptRanges = false;
+  state.contentLength = null;
+}
+function withDiag(error, state) {
+  const base = String(error?.message ?? error).replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/g, "$1");
+  const msg = base.includes(" [phase=") ? base : `${base} [${formatDiag(state)}]`;
+  const out = new Error(msg, error?.cause ? { cause: error.cause } : undefined);
+  if (error?.name) out.name = error.name;
+  if (error?.status !== undefined) out.status = error.status;
+  if (error?.retryable) out.retryable = true;
+  if (error?.redirect) out.redirect = true;
+  return out;
+}
+function finalizeResumedBody(state) {
+  if (state.contentLength !== null && state.received !== state.contentLength) {
+    const err = withDiag(
+      new Error(state.received < state.contentLength ? "truncated body" : "response exceeded expected length"),
+      state,
+    );
+    err.retryable = true;
+    if (state.received > state.contentLength || !(state.received > 0 && state.acceptRanges && isStrongEtag(state.etag))) {
+      resetResumeState(state);
+    }
+    throw err;
+  }
+  return Buffer.concat(state.chunks);
+}
+
 /** Read a Response body while enforcing a per-chunk idle timeout and caller abort signal. */
-async function readBodyWithIdle(response, idleMs, signal) {
+async function readBodyWithIdle(response, idleMs, signal, state = null) {
   if (!response.body?.getReader) {
     const bodyTimeout = timeoutSignal(idleMs, signal, true);
     try {
-      return await raceAbort(response.arrayBuffer(), bodyTimeout.signal);
+      const buf = await raceAbort(response.arrayBuffer(), bodyTimeout.signal);
+      if (!state) return buf;
+      const bytes = new Uint8Array(buf);
+      if (bytes.byteLength) {
+        state.chunks.push(bytes);
+        state.received += bytes.byteLength;
+      }
+      return finalizeResumedBody(state);
     } finally {
       bodyTimeout.cleanup();
     }
@@ -346,9 +411,17 @@ async function readBodyWithIdle(response, idleMs, signal) {
       if (stallError) throw stallError;
       signal?.throwIfAborted();
       if (step.done) break;
-      if (step.value?.byteLength) chunks.push(step.value);
+      if (step.value?.byteLength) {
+        if (state) {
+          const copy = new Uint8Array(step.value);
+          state.chunks.push(copy);
+          state.received += copy.byteLength;
+        } else {
+          chunks.push(step.value);
+        }
+      }
     }
-    return Buffer.concat(chunks);
+    return state ? finalizeResumedBody(state) : Buffer.concat(chunks);
   } finally {
     signal?.removeEventListener("abort", onAbort);
     try { reader.releaseLock(); } catch {}
@@ -358,16 +431,33 @@ async function readBodyWithIdle(response, idleMs, signal) {
 async function transfer(url, options, consume, policy = {}) {
   const direct = directDns(new URL(url));
   const method = options.method ?? "GET";
+  const resume = Boolean(policy.resume);
   const timeouts = policy.timeoutsMs ?? (method === "GET" ? (direct ? directGetTimeoutsMs : getTimeoutsMs) : writeTimeoutsMs);
   const maxAttempts = timeouts.length;
-  const backoffMs = policy.backoffMs ?? ((attempt) => attempt * 1000);
+  const random = policy.random ?? Math.random;
+  const backoffMs = policy.backoffMs ?? ((attempt) => Math.round(attempt * 1000 * (0.5 + random() * 0.5)));
   const now = policy.now ?? Date.now;
   const deadlineAt = policy.deadlineAt ?? Infinity;
   const callerSignal = options.signal;
+  const state = {
+    chunks: [],
+    received: 0,
+    etag: null,
+    acceptRanges: false,
+    contentLength: null,
+    phase: "headers",
+    status: null,
+    cfRay: null,
+  };
   for (let attempt = 1; ; attempt++) {
     callerSignal?.throwIfAborted();
     const remaining = deadlineAt - now();
     if (remaining <= 0) throw new Error("Native restore deadline exceeded");
+    state.phase = "headers";
+    state.status = null;
+    state.cfRay = null;
+    const canResume = resume && state.received > 0 && state.acceptRanges && isStrongEtag(state.etag);
+    if (resume && state.received > 0 && !canResume) resetResumeState(state);
     try {
       const attemptCap = timeouts[Math.min(attempt - 1, timeouts.length - 1)];
       const timeoutMs = Number.isFinite(deadlineAt) ? Math.min(attemptCap, Math.max(1, remaining)) : attemptCap;
@@ -384,13 +474,71 @@ async function transfer(url, options, consume, policy = {}) {
         // Cut stalls on both direct and usual routes via an explicit AbortController timer (and raceAbort in case
         // fetch or a body read ignores abort), and pass escalating routeMs/usualMs/idleMs caps on direct routes.
         const fetcher = policy.fetcher ?? fetchHandoff;
+        const requestInit = { ...options, redirect: "error", signal };
+        if (canResume) {
+          const baseHeaders = options.headers ? Object.fromEntries(new Headers(options.headers)) : {};
+          requestInit.headers = { ...baseHeaders, range: `bytes=${state.received}-`, "if-range": state.etag };
+        }
         const attemptWork = (async () => {
-          const response = await fetcher(
-            url,
-            { ...options, redirect: "error", signal },
-            fetchOpts,
-          );
-          if (response.ok) return await consume(response, signal);
+          const response = await fetcher(url, requestInit, fetchOpts);
+          state.status = response.status;
+          state.cfRay = sanitizeCfRay(response.headers?.get?.("cf-ray") ?? null);
+          if (resume && response.status === 416 && canResume) {
+            await response.body?.cancel?.().catch(() => {});
+            const err = withDiag(new Error("HTTP 416: range not satisfiable"), state);
+            err.status = 416;
+            err.retryable = true;
+            resetResumeState(state);
+            throw err;
+          }
+          if (response.ok) {
+            if (resume) {
+              if (response.status === 206) {
+                const rangeHeader = response.headers?.get?.("content-range") ?? "";
+                const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(rangeHeader.trim());
+                const responseEtag = response.headers?.get?.("etag") ?? null;
+                const start = match ? Number(match[1]) : -1;
+                const end = match ? Number(match[2]) : -1;
+                const total = match ? Number(match[3]) : -1;
+                const etagOk = responseEtag === null || responseEtag.trim() === state.etag;
+                const rangeOk = Boolean(
+                  canResume &&
+                  match &&
+                  Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(total) &&
+                  start === state.received &&
+                  end >= start &&
+                  end < total &&
+                  (state.contentLength === null || total === state.contentLength) &&
+                  isIdentityEncoding(response.headers?.get?.("content-encoding") ?? null) &&
+                  etagOk,
+                );
+                if (!rangeOk) {
+                  await response.body?.cancel?.().catch(() => {});
+                  const err = withDiag(new Error("HTTP 206: invalid content-range " + JSON.stringify(rangeHeader)), state);
+                  err.status = 206;
+                  err.retryable = true;
+                  resetResumeState(state);
+                  throw err;
+                }
+                state.contentLength = total;
+                const acceptHeader = response.headers?.get?.("accept-ranges");
+                if (acceptHeader !== null && acceptHeader !== undefined) {
+                  state.acceptRanges = hasAcceptRangesBytes(acceptHeader);
+                }
+              } else if (response.status === 200) {
+                resetResumeState(state);
+                const identity = isIdentityEncoding(response.headers?.get?.("content-encoding") ?? null);
+                if (identity) {
+                  state.acceptRanges = hasAcceptRangesBytes(response.headers?.get?.("accept-ranges") ?? null);
+                  const tag = response.headers?.get?.("etag") ?? null;
+                  state.etag = isStrongEtag(tag) ? tag.trim() : null;
+                  state.contentLength = parseContentLength(response.headers?.get?.("content-length") ?? null);
+                }
+              }
+            }
+            state.phase = "body";
+            return await consume(response, signal, state);
+          }
           const text = (await response.text().catch(() => "")).trim().slice(0, 200);
           throw Object.assign(new Error("HTTP " + response.status + (text ? ": " + text : "")), { status: response.status });
         })();
@@ -398,13 +546,16 @@ async function transfer(url, options, consume, policy = {}) {
       } finally {
         attemptTimeout.cleanup();
       }
-    } catch (error) {
+    } catch (rawError) {
+      if (callerSignal?.aborted) throw rawError;
+      const error = withDiag(rawError, state);
       const status = error?.status;
-      if (direct && !callerSignal?.aborted && !(status && status < 500 && status !== 429)) {
+      const fatalStatus = status && status < 500 && status !== 429 && !error?.retryable;
+      if (direct && !fatalStatus) {
         preferredRoutes.delete(direct + "\0" + new URL(url).origin);
       }
       const delay = backoffMs(attempt);
-      if (callerSignal?.aborted || attempt >= maxAttempts || now() + delay >= deadlineAt || (status && status < 500 && status !== 429)) throw error;
+      if (attempt >= maxAttempts || now() + delay >= deadlineAt || fatalStatus) throw error;
       log(method + " " + new URL(url).pathname + " attempt " + attempt + " failed (" + reason(error) + "); again in " + (delay / 1000) + " s");
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => { callerSignal?.removeEventListener("abort", stop); resolve(); }, delay);
@@ -637,6 +788,7 @@ export async function restore(dir, sha, options = {}) {
   const policy = {
     ...(options.getTimeoutsMs ? { timeoutsMs: options.getTimeoutsMs } : {}),
     ...(options.backoffMs ? { backoffMs: options.backoffMs } : {}),
+    ...(options.random !== undefined ? { random: options.random } : {}),
     ...(options.fetcher ? { fetcher: options.fetcher } : {}),
     idleMs: getIdleMs,
     now,
@@ -694,8 +846,8 @@ export async function restore(dir, sha, options = {}) {
               await transfer(
                 host + "/" + key,
                 { signal: abort.signal },
-                (r, signal) => readBodyWithIdle(r, Math.min(getIdleMs, Math.max(1, deadlineAt - now())), signal),
-                policy,
+                (r, signal, state) => readBodyWithIdle(r, Math.min(getIdleMs, Math.max(1, deadlineAt - now())), signal, state),
+                { ...policy, resume: true },
               ),
             );
           } catch (error) {

@@ -1,0 +1,376 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+
+// Tests for client<->station card capability negotiation (`stillfail-card-types` +
+// `QUESTIONS_CARD_FIRST_BUILD` legacy floor), outbound `type: "questions"` degradation
+// across GET entries, JSON/NDJSON batch, SSE `event: thread`, idempotency, ETag isolation,
+// and SSE frame cache isolation by capability & language.
+
+fn cc_sample_questions_entry() -> String {
+  "{\"seq\":12,\"ts\":\"12\",\"authorKind\":\"agent\",\"author\":\"s-1\",\"text\":\"Please confirm before deploy.\",\"quotes\":[{\"ts\":\"10\",\"text\":\"old note\"}],\"card\":{\"type\":\"questions\",\"title\":\"Release Settings\",\"context\":\"Choose region and tier.\",\"assignee\":\"lin@example.com\",\"assigneeText\":\"Waiting on you\",\"questions\":[{\"question\":\"Target region?\",\"options\":[{\"label\":\"us-east\",\"recommended\":true},{\"label\":\"eu-west\",\"detail\":\"GDPR\"}]}]}}"
+}
+
+fn cc_entries_reply() -> host_http::Reply {
+  reply(200, "{\"entries\":[" + cc_sample_questions_entry() + "]}")
+}
+
+fn cc_take_told_with_headers(inbox : host_mesh::PlaneInbox) -> (Int, String, String) {
+  match inbox.input.try_recv() {
+    Ok(Some(Told(_, status, kind, body))) => (status, kind, body)
+    _ => panic("expected PlaneMessage::Told")
+  }
+}
+
+test "card-compat: legacy 0.1.19868 degrades questions card to text card and is strictly idempotent" {
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}"
+  let compat = runtime_compat_from_headers(old_hdrs)
+  debug_assert(!compat.card.supports_questions, "0.1.19868 must not support questions")
+  debug_assert(compat.card.supports_text, "0.1.19868 supports text")
+  debug_assert(!compat.full, "legacy card client must not be full")
+
+  // 1. GET /threads/1/entries
+  let raw = cc_entries_reply()
+  let proj = runtime_compatible_reply("/threads/1/entries", old_hdrs, "", raw)
+  debug_assert(proj.status == 200, "entries status 200")
+  let ent = match prop(rc_json(proj.body), "entries") { Arr(es) => es[0]; _ => panic("entries") }
+  let text = field(ent, "text")
+  debug_assert(text.contains("Please confirm before deploy."), "original text kept")
+  debug_assert(text.contains("**Release Settings**"), "card title formatted into text")
+  debug_assert(text.contains("Target region?"), "question formatted into text")
+  debug_assert(text.contains("us-east"), "option formatted into text")
+  let card = prop(ent, "card")
+  debug_assert(field(card, "type") == "text", "card downgraded to text")
+  debug_assert(field(card, "assignee") == "lin@example.com", "assignee preserved")
+  debug_assert(field(card, "assigneeText") == "Waiting on you", "assigneeText preserved")
+  debug_assert(field(card, "placeholder") != "", "localized placeholder written")
+
+  // 2. Strict idempotency: running runtime_compatible_reply again produces byte-identical output.
+  let proj_again = runtime_compatible_reply("/threads/1/entries", old_hdrs, "", proj)
+  debug_assert(proj_again.body == proj.body, "repeated projection must be strictly idempotent")
+
+  // 3. JSON POST /batch (and double-projection as BatchWhole does)
+  let batch_req = "{\"gets\":[\"/threads/1/entries\"]}"
+  let batch_raw = reply(200, "{\"answers\":[{\"status\":200,\"body\":" + raw.body + "}]}")
+  let batch_proj = runtime_compatible_reply("/batch", old_hdrs, batch_req, batch_raw)
+  let batch_again = runtime_compatible_reply("/batch", old_hdrs, batch_req, batch_proj)
+  debug_assert(batch_proj.body == batch_again.body, "batch projection idempotent")
+  debug_assert(batch_proj.body.contains("\"type\":\"text\""), "batch downgraded card to text")
+  debug_assert(batch_proj.body.contains("Target region?"), "batch formatted question into text")
+
+  // 4. SSE event: thread
+  let sse_raw = "id: ev.1\nevent: thread\ndata: {\"id\":1,\"entries\":[" + cc_sample_questions_entry() + "]}\n\n"
+  let sse_proj = project_sse_piece(compat, sse_raw)
+  debug_assert(sse_proj.contains("id: ev.1\nevent: thread\n"), "SSE id and event preserved")
+  debug_assert(sse_proj.contains("\"type\":\"text\""), "SSE downgraded card to text")
+  debug_assert(sse_proj.contains("Target region?"), "SSE formatted question into text")
+}
+
+test "card-compat: 0.1.20459, dev builds, bare headers, and explicit stillfail-card-types negotiation" {
+  let raw = cc_entries_reply()
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+
+  // 1. Beta 0.1.20459 without stillfail-card-types keeps native questions card.
+  let beta_hdrs = "{\"stillfail-build\":\"0.1.20459\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\"}"
+  debug_assert(runtime_compat_from_headers(beta_hdrs).full, "0.1.20459 must be full")
+  debug_assert(runtime_compatible_reply("/threads/1/entries", beta_hdrs, "", raw).body == raw.body, "0.1.20459 keeps questions card")
+
+  // 2. Dev build 0.1.0 (< 1000) and bare {} keep native questions card.
+  let dev_hdrs = "{\"stillfail-build\":\"0.1.0\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\"}"
+  debug_assert(runtime_compat_from_headers(dev_hdrs).card.supports_questions, "dev build supports questions")
+  debug_assert(runtime_compat_from_headers("{}").card.supports_questions, "bare headers support questions")
+
+  // 3. Explicit stillfail-card-types with questions keeps native card even on old build number.
+  let cap_full = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\"}"
+  debug_assert(runtime_compat_from_headers(cap_full).full, "explicit full card-types is full")
+  debug_assert(runtime_compatible_reply("/threads/1/entries", cap_full, "", raw).body == raw.body, "explicit full keeps questions")
+
+  // 4. Explicit stillfail-card-types: options,text,login degrades to text card.
+  let cap_text = "{\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,text,login\",\"stillfail-lang\":\"zh\"}"
+  let proj_text = runtime_compatible_reply("/threads/1/entries", cap_text, "", raw)
+  let ent_text = match prop(rc_json(proj_text.body), "entries") { Arr(es) => es[0]; _ => panic("entries") }
+  debug_assert(field(prop(ent_text, "card"), "type") == "text", "options,text,login degrades to text card")
+
+  // 5. Explicit stillfail-card-types: options strips card completely, keeping formatted text.
+  let cap_opts_only = "{\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options\",\"stillfail-lang\":\"en\"}"
+  let proj_opts = runtime_compatible_reply("/threads/1/entries", cap_opts_only, "", raw)
+  let ent_opts = match prop(rc_json(proj_opts.body), "entries") { Arr(es) => es[0]; _ => panic("entries") }
+  debug_assert(prop(ent_opts, "card") is Null, "options-only strips card")
+  debug_assert(field(ent_opts, "text").contains("Target region?"), "options-only keeps formatted text")
+}
+
+test "card-compat: ETag isolation across old/new clients and SSE cache isolation across lang/capabilities" {
+  let raw_body = cc_entries_reply().body
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"zh\"}"
+  let new_hdrs = "{\"stillfail-build\":\"0.1.20460\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\",\"stillfail-lang\":\"zh\"}"
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let inbox = host_mesh::PlaneInbox::new()
+
+  let ask_old = host_mesh::MemberAsk::new(viewer, "GET", "/threads/1/entries", old_hdrs, "", 101L, inbox)
+  ask_old.answer_projected(200, "application/json", raw_body, once_compat_project)
+  let (st_old, ct_old, body_old) = cc_take_told_with_headers(inbox)
+  debug_assert(st_old == 200 && body_old.contains("\"type\":\"text\""), "old client gets degraded body")
+
+  let ask_new = host_mesh::MemberAsk::new(viewer, "GET", "/threads/1/entries", new_hdrs, "", 102L, inbox)
+  ask_new.answer_projected(200, "application/json", raw_body, once_compat_project)
+  let (st_new, ct_new, body_new) = cc_take_told_with_headers(inbox)
+  debug_assert(st_new == 200 && body_new.contains("\"type\":\"questions\""), "new client gets native body")
+
+  // Different projected bodies must yield distinct ETags inside the JSON content-type/header envelope.
+  debug_assert(ct_old != ct_new, "old and new clients must receive distinct ETags: " + ct_old + " vs " + ct_new)
+
+  // SSE frame cache must isolate zh vs en degraded frames and text vs no-text capabilities.
+  let sse_raw = "id: ev.9\nevent: thread\ndata: {\"id\":1,\"entries\":[" + cc_sample_questions_entry() + "]}\n\n"
+  let c_zh = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"zh\"}")
+  let c_en = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}")
+  let c_notext = runtime_compat_from_headers("{\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options\",\"stillfail-lang\":\"en\"}")
+  let out_zh = project_sse_piece(c_zh, sse_raw)
+  let out_en = project_sse_piece(c_en, sse_raw)
+  let out_notext = project_sse_piece(c_notext, sse_raw)
+  debug_assert(out_zh != out_en, "zh and en degraded SSE frames must not collide in cache")
+  debug_assert(out_en.contains("\"type\":\"text\""), "en text-capable SSE keeps text card")
+  debug_assert(!out_notext.contains("\"card\":"), "options-only SSE strips card")
+}
+
+test "card-compat: real SQLite NDJSON batch_line_at degrades outbound only while DB row stays untouched" (w : World) {
+  let f = app_fixture(w, "card-compat-ndjson")
+  let now = 1700000000000L
+  let card_json = "{\"type\":\"questions\",\"title\":\"Deploy\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Ship?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,1,'1','message','agent','s-1','Check this',?1,1000)",
+      [base_codec::json_str(card_json)],
+    ).is_ok(),
+    "insert questions entry",
+  )
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let inbox = host_mesh::PlaneInbox::new()
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-lang\":\"en\",\"accept\":\"application/x-ndjson\"}"
+  let batch_ask = host_mesh::MemberAsk::new(viewer, "POST", "/batch", old_hdrs, "{\"gets\":[\"/threads/1/entries\"]}", 201L, inbox)
+  let conn = ReadConn::of(f.db)
+  let line = batch_line_at(conn, f.dir, Map::new(), batch_ask, host_runtime::CancelToken::new(), "/threads/1/entries", now, fn() { "" })
+  debug_assert(line.contains("\"status\":200"), "NDJSON batch line 200: " + line)
+  debug_assert(line.contains("\"type\":\"text\""), "NDJSON batch line degrades card to text: " + line)
+  debug_assert(line.contains("Ship?"), "NDJSON batch line formats question into text: " + line)
+
+  // Verify DB row is completely untouched.
+  match f.db.all("SELECT card FROM entries WHERE thread = 1 AND n = 1", []) {
+    Ok(rows) if rows.length() == 1 => match rows[0].get("card") {
+      Some(Str(s)) => debug_assert(s == card_json, "DB card column must remain unmodified")
+      _ => panic("expected string card column")
+    }
+    _ => panic("expected DB row")
+  }
+}
+
+test "card-compat P1 #1 & P2 #2: sharedChats/changed/shared ETag parity, slim, SSE chat-shared, and cross-page edit lookup" (w : World) {
+  let f = app_fixture(w, "card-compat-shared-p1")
+  debug_assert(station_store::install_card_post_index(f.db).is_ok(), "install_card_post_index")
+  let now = 1700000000000L
+  let card_json = "{\"type\":\"questions\",\"title\":\"Deploy\",\"context\":\"See ![shot](a.png)\",\"assignee\":\"lin@example.com\",\"assigneeText\":\"Waiting on you\",\"questions\":[{\"question\":\"Ship now?\",\"options\":[{\"label\":\"Yes\",\"recommended\":true},{\"label\":\"No\"}]}]}"
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,10,'10.1','message','agent','s-1','Check this',?1,1000)",
+      [base_codec::json_str(card_json)],
+    ).is_ok(),
+    "insert questions entry 10",
+  )
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,11,'11.1','edit','agent','s-1',10,'Updated intro',1001)",
+      [],
+    ).is_ok(),
+    "insert cross-page edit entry 11",
+  )
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,12,'12.1','edit','agent','s-1',10,'',1002)",
+      [],
+    ).is_ok(),
+    "insert cross-page empty-text edit entry 12",
+  )
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let conn = ReadConn::of(f.db)
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-shared-slim\":\"1\",\"stillfail-lang\":\"en\"}"
+  let new_hdrs = "{\"stillfail-build\":\"0.1.20460\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-shared-slim\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\",\"stillfail-lang\":\"en\"}"
+
+  // 1. Cross-page GET /threads/1/entries?after=10 only returns seq 11 (edit), yet preserves formatted questions from seq 10.
+  let cross_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/threads/1/entries", "after=10", now) {
+    Some(r) => r
+    None => panic("expected entries reply")
+  }
+  debug_assert(cross_r.status == 200, "cross-page entries 200: " + cross_r.body)
+  debug_assert(cross_r.body.contains("Updated intro") && cross_r.body.contains("Ship now?") && cross_r.body.contains("![shot](a.png)"), "cross-page edit must carry formatted question and preserve image: " + cross_r.body)
+  let cross_empty_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/threads/1/entries", "after=11", now) {
+    Some(r) => r
+    None => panic("expected empty-text edit reply")
+  }
+  debug_assert(cross_empty_r.status == 200 && cross_empty_r.body.contains("Ship now?") && cross_empty_r.body.contains("- Yes"), "cross-page empty-text edit must still preserve formatted questions: " + cross_empty_r.body)
+
+  // 2. GET /chats?shared=1 (slim) and POST /changed/shared produce identical ETag for old client, distinct from new client.
+  let shared_old_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/chats", "shared=1", now) {
+    Some(r) => r
+    None => panic("expected shared old reply")
+  }
+  debug_assert(shared_old_r.status == 200 && shared_old_r.body.contains("\"type\":\"text\"") && shared_old_r.body.contains("Ship now?"), "old shared row must degrade to text card: " + shared_old_r.body)
+  let old_heads = rc_json(old_hdrs)
+  let rt_csv = readops_core::sorted_runtimes_csv(client_runtimes(old_heads))
+  let old_card_scope = readops_core::card_compat_from_headers(old_heads, "en").scope_key()
+  let get_etag_old = readops_core::s1a_etag("shared", viewer_json(viewer), readops_core::shared_scope("en", rt_csv, true, card_scope=old_card_scope), shared_old_r.body)
+
+  let changed_etags : Array[String] = []
+  let changed_old_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/changed/shared", "", now, changed=Some("{\"held\":{}}"), etag_out=Some(changed_etags)) {
+    Some(r) => r
+    None => panic("expected changed/shared reply")
+  }
+  debug_assert(changed_old_r.status == 200 && changed_etags.length() == 1, "changed/shared returns shared_etag")
+  debug_assert(changed_etags[0] == get_etag_old, "GET /chats?shared=1 and POST /changed/shared ETags must match: " + changed_etags[0] + " vs " + get_etag_old)
+
+  // Passing the projected row's digest back in `held` yields zero rows returned (digest parity).
+  let first_row = match rc_json(shared_old_r.body) { Arr(rs) if rs.length() > 0 => rs[0]; _ => panic("expected shared rows") }
+  let row_id = field(first_row, "id")
+  let row_dig = readops_core::digest(first_row)
+  let held_body = "{\"held\":{" + base_codec::json_stringify(base_codec::json_str(row_id)) + ":" + base_codec::json_stringify(base_codec::json_str(row_dig)) + "}}"
+  let dedup_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/changed/shared", "", now, changed=Some(held_body)) {
+    Some(r) => r
+    None => panic("expected dedup changed/shared")
+  }
+  match prop(rc_json(dedup_r.body), "rows") {
+    Arr(rs) => debug_assert(rs.length() == 0, "held digest must deduplicate projected shared row: " + dedup_r.body)
+    _ => panic("expected rows array")
+  }
+
+  // Modern client gets native questions card and distinct ETag.
+  let shared_new_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, new_hdrs, "/chats", "shared=1", now) {
+    Some(r) => r
+    None => panic("expected shared new reply")
+  }
+  debug_assert(shared_new_r.body.contains("\"type\":\"questions\""), "modern client keeps native questions shared row")
+  let get_etag_new = readops_core::s1a_etag("shared", viewer_json(viewer), readops_core::shared_scope("en", rt_csv, true, card_scope=""), shared_new_r.body)
+  debug_assert(get_etag_old != get_etag_new, "old and new shared ETags must be distinct")
+
+  // 3. SSE chat-shared frame projection degrades questions to text for old client.
+  let sse_shared = "id: ev.50\nevent: chat-shared\ndata: " + base_codec::json_stringify(first_row).replace("\"type\":\"text\"", "\"type\":\"questions\"") + "\n\n"
+  let sse_old = project_sse_piece(runtime_compat_from_headers(old_hdrs), "id: ev.51\nevent: chat-shared\ndata: {\"id\":\"c1\",\"card\":{\"seq\":10,\"card\":" + card_json + ",\"message\":{\"text\":\"Check this\"}}}\n\n")
+  let _ = sse_shared
+  debug_assert(sse_old.contains("\"type\":\"text\"") && sse_old.contains("Ship now?"), "SSE chat-shared must degrade for old client: " + sse_old)
+}
+
+test "card-compat: revisedAfter, DB-backed standalone edit live+replay, and GET/live/replay slim chat-shared parity" (w : World) {
+  let f = app_fixture(w, "card-compat-core-sse")
+  debug_assert(station_store::install_card_post_index(f.db).is_ok(), "install_card_post_index")
+  let now = 1700000000000L
+  let card_json = "{\"type\":\"questions\",\"title\":\"Release\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Deploy now?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,10,'10.1','message','agent','s-1','Intro',?1,1000)",
+      [base_codec::json_str(card_json)],
+    ).is_ok(),
+    "insert questions entry 10",
+  )
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,11,'11.1','edit','agent','s-1',10,'Edited intro',1001)",
+      [],
+    ).is_ok(),
+    "insert edit entry 11",
+  )
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let conn = ReadConn::of(f.db)
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}"
+  let old_compat = runtime_compat_from_headers(old_hdrs)
+
+  // 1. revisedAfter paging on standalone edit preserves formatted questions & options.
+  debug_assert(
+    f.db.run(
+      "INSERT INTO attachment_changes(thread,letter,n,rev) VALUES(1,0,11,5)",
+      [],
+    ).is_ok(),
+    "insert attachment_changes rev 5 for edit 11",
+  )
+  let rev_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/threads/1/entries", "revisedAfter=0", now) {
+    Some(r) => r
+    None => panic("expected revisedAfter reply")
+  }
+  debug_assert(rev_r.status == 200 && rev_r.body.contains("Edited intro") && rev_r.body.contains("Deploy now?") && rev_r.body.contains("- Yes"), "revisedAfter edit must preserve formatted questions: " + rev_r.body)
+
+  // 2. DB-backed standalone edit projection (both live tell and replay after post).
+  let ev = open_member_events(f.dir, f.db, None)
+  let post_data = base_codec::json_obj([
+    ("id", sql_db::int64_to_json(1L)),
+    ("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(10)), ("kind", base_codec::json_str("message")), ("text", base_codec::json_str("Intro")), ("card", rc_json(card_json))])])),
+  ])
+  let edit_data = base_codec::json_obj([
+    ("id", sql_db::int64_to_json(1L)),
+    ("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(11)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(10)), ("text", base_codec::json_str("Edited intro"))])])),
+  ])
+  let to_ws1 = base_codec::json_obj([("sees", base_codec::json_obj([("ws", base_codec::json_str("ws1"))]))])
+  ev.tell("thread", post_data, to_ws1, None)
+  let after_post_id = ev.log.at()
+  let live_inbox = host_mesh::PlaneInbox::new()
+  let live_ask = host_mesh::MemberAsk::new(viewer, "GET", "/events", old_hdrs, "", 801L, live_inbox)
+  ev.register_member(801L, EventClient::{
+    ask: live_ask, lang: "en", noping: true, running: false, spare: false, rates: false,
+    live: [], live_subs: [], host: false, logs: [], logins: Map::new(), profile_patch: false,
+    compat: old_compat,
+  })
+  ev.tell("thread", edit_data, to_ws1, None)
+  let mut live_edit_wire = ""
+  while true {
+    match live_inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => live_edit_wire = live_edit_wire + text
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(_, text))) => live_edit_wire = live_edit_wire + text
+      _ => break
+    }
+  }
+  ev.gone(801L)
+  debug_assert(live_edit_wire.contains("Edited intro") && !live_edit_wire.contains("Intro"), "live edit frame must contain only edit text, not original post: " + live_edit_wire)
+  debug_assert(live_edit_wire.split("Deploy now?").length() == 2 && live_edit_wire.contains("- Yes"), "live standalone edit must include formatted question exactly once: " + live_edit_wire)
+
+  let (replayed, resumed) = ev.first_told_ready_doc(viewer, "en", Some(after_post_id), true, fn(_) { None }, headers=old_hdrs)
+  debug_assert(resumed && replayed.contains("Edited intro") && !replayed.contains("Intro"), "replay after post must contain only standalone edit frame: " + replayed)
+  debug_assert(replayed.split("Deploy now?").length() == 2 && replayed.contains("- Yes"), "replay standalone edit must include formatted question exactly once: " + replayed)
+
+  // 3. Real GET /chats?shared=1 (slim=1) row vs live tell("chat-shared") vs replay (project -> slim parity).
+  let old_slim_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-shared-slim\":\"1\",\"stillfail-lang\":\"en\"}"
+  let old_slim_compat = runtime_compat_from_headers(old_slim_hdrs)
+  let full_new_hdrs = "{\"stillfail-build\":\"0.1.20460\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\",\"stillfail-lang\":\"en\"}"
+  let raw_http_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, full_new_hdrs, "/chats", "shared=1", now) {
+    Some(r) => r
+    None => panic("expected full shared chats")
+  }
+  let raw_shared_row = match rc_json(raw_http_r.body) { Arr(rs) if rs.length() > 0 => rs[0]; _ => panic("expected shared row") }
+  let get_slim_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_slim_hdrs, "/chats", "shared=1", now) {
+    Some(r) => r
+    None => panic("expected old slim shared chats")
+  }
+  let get_slim_row = match rc_json(get_slim_r.body) { Arr(rs) if rs.length() > 0 => rs[0]; _ => panic("expected old slim row") }
+  let get_slim_str = base_codec::json_stringify(get_slim_row)
+  debug_assert(get_slim_str.contains("\"type\":\"text\"") && get_slim_str.contains("Deploy now?") && !get_slim_str.contains("\"before\"") && !get_slim_str.contains("\"opened\""), "GET slim shared row degraded and slimmed: " + get_slim_str)
+
+  let slim_before_id = ev.log.at()
+  let slim_inbox = host_mesh::PlaneInbox::new()
+  let slim_ask = host_mesh::MemberAsk::new(viewer, "GET", "/events", old_slim_hdrs, "", 802L, slim_inbox)
+  ev.register_member(802L, EventClient::{
+    ask: slim_ask, lang: "en", noping: true, running: false, spare: false, rates: false,
+    live: [], live_subs: [], host: false, logs: [], logins: Map::new(), profile_patch: false,
+    compat: old_slim_compat,
+  })
+  ev.tell("chat-shared", raw_shared_row, to_ws1, None)
+  let mut live_slim_wire = ""
+  while true {
+    match slim_inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => live_slim_wire = live_slim_wire + text
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(_, text))) => live_slim_wire = live_slim_wire + text
+      _ => break
+    }
+  }
+  ev.gone(802L)
+  let (replay_slim_wire, _) = ev.first_told_ready_doc(viewer, "en", Some(slim_before_id), true, fn(_) { None }, headers=old_slim_hdrs)
+  debug_assert(live_slim_wire.contains(get_slim_str), "live slim chat-shared must match GET /chats?shared=1 (slim=1) 1:1: " + live_slim_wire)
+  debug_assert(replay_slim_wire.contains(get_slim_str), "replay slim chat-shared must match GET /chats?shared=1 (slim=1) 1:1: " + replay_slim_wire)
+}

@@ -71,3 +71,43 @@ test "hub_inbox_prune_stale_pending: skips BEGIN IMMEDIATE when only live pendin
   db.close()
   hid_cleanup(dir)
 }
+
+test "hub_inbox_prune_stale_pending: succeeds immediately with zero writes while another WAL connection holds BEGIN IMMEDIATE" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("prune-wal-lock")
+  let db_path = dir + "/stillfail.db"
+  let db = hid_open_biz_db(db_path)
+  let writer = match sql_db::Db::attach_brief(db_path, wait_ms=25) {
+    Ok(d) => d
+    Err(e) => panic("attach writer: " + e.message)
+  }
+  hid_must(db.run("INSERT INTO hub_inbox_cursor(hub_id, station_id, epoch, last_inbox_seq, updated_at) VALUES('h1','s1',1,10,1)", []).is_ok(), "cursor")
+
+  // Hold an active write lock on the second connection.
+  hid_must(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer BEGIN IMMEDIATE")
+  let changes0 = db.total_changes()
+  // Empty pending table: must succeed without waiting on writer lock or bumping total_changes.
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(0), "empty table under active write lock returns Ok(0)")
+  hid_must(db.total_changes() == changes0, "empty table prune must not bump total_changes")
+  hid_must(writer.exec("ROLLBACK").is_ok(), "writer ROLLBACK 1")
+
+  // Insert only live (non-stale) pending rows, then hold writer lock again.
+  hid_must(db.run("INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES('h1','s1','w1',20,'m-20','live',1,1)", []).is_ok(), "insert live")
+  hid_must(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer BEGIN IMMEDIATE 2")
+  let changes1 = db.total_changes()
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(0), "live-only table under active write lock returns Ok(0)")
+  hid_must(db.total_changes() == changes1, "live-only prune must not bump total_changes")
+  hid_must(writer.exec("ROLLBACK").is_ok(), "writer ROLLBACK 2")
+
+  // Insert one stale row and one live row; once lock is released, only the stale row is deleted.
+  hid_must(db.run("INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES('h1','s1','w1',5,'m-5','stale',1,1)", []).is_ok(), "insert stale")
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(1), "prunes exactly 1 stale row")
+  match station_store::hub_inbox_load_pending_seqs(db, "h1", "s1") {
+    Ok(seqs) => hid_must(seqs.length() == 1 && seqs[0] == 20L, "live row remains after pruning stale row")
+    Err(e) => panic("load pending after prune: " + e.message)
+  }
+
+  writer.close()
+  db.close()
+  hid_cleanup(dir)
+}

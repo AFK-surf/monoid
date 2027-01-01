@@ -114,6 +114,7 @@ pub fn reset() -> Unit {
   first_wide.v = Option::None
   frame_bare.v = false
   window_shown.v = false
+  restart_retained_readers.clear()
   sfbase::held_pictures_waiting.v = []
   cui.restore_error.clear(loc="src/sfapp/app.pion@stillfail")
   cui.doing.clear(loc="src/sfapp/app.pion@stillfail")
@@ -771,6 +772,7 @@ fn app_is(src : sfbase::Source) -> AppIs {
     } else {
       .SignedIn
     }
+    _ if ({ let mut i = restart_retained_readers.length(); let mut r = false; while i > 0 { i -= 1; let e = restart_retained_readers[i]; if physical_equal(e.0, src) { r = (e.1)(); break } }; r }) => .SignedIn
     _ => AppIs::Starting
   }
 }

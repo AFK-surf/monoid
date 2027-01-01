@@ -1486,3 +1486,108 @@ test "multi-question card: 4 viewports x 2 looks (Comma & Glass) have zero corne
     panic(faults.join("\n"))
   }
 }
+
+///|
+fn dec_unknown_msg(state : String, with_header : Bool) -> sfbase::Message {
+  let card_pairs : Array[(String, codec::Json)] = [
+    ("type", codec::Json::String("matrix")),
+    ("assigneeText", codec::Json::String("待你决策")),
+  ]
+  if with_header {
+    card_pairs.push(("title", codec::Json::String("选择部署区域与规格")))
+    card_pairs.push(("context", codec::Json::String("请确认本次灰度的区域与实例规格。")))
+  }
+  let decision : codec::Json = match state {
+    "answered" => codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("text", codec::Json::String("你 已回复")),
+    ]))
+    "dismissed" => codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::False),
+      ("dismissed", codec::Json::True),
+      ("text", codec::Json::String("已忽略")),
+    ]))
+    _ => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
+  }
+  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(91.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts91")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("请确认以下发布参数矩阵后继续。")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(91.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Claude")), ("agent", codec::Json::String("s-c1")), ("maker", codec::Json::String("anthropic")), ("runtime", codec::Json::String("claude"))]))),
+    ("card", codec::Json::Object(collections::ordered_map_from_array(card_pairs))),
+    ("decision", decision),
+    ("asked", if state == "asked" { codec::Json::True } else { codec::Json::False }),
+  ])))
+}
+
+///|
+test "unknown card.type falls back to Asks::Unknown with header, update notice, dismiss, and settled state; cleared login is not Unknown" {
+  // 1. decision_asks classifies unknown non-system card.type as Asks::Unknown, while cleared login (login == "") is not Unknown.
+  let unknown_with_hdr = dec_unknown_msg("asked", true)
+  let unknown_no_hdr = dec_unknown_msg("asked", false)
+  if !(decision_asks(unknown_with_hdr) is Asks::Unknown) { panic("unknown card with header must be Asks::Unknown") }
+  if !(decision_asks(unknown_no_hdr) is Asks::Unknown) { panic("unknown card without header must be Asks::Unknown") }
+  let cleared_login = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(92.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts92")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("请完成登录")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(92.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("login"))]))),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))),
+    ("asked", codec::Json::False),
+  ])))
+  if decision_asks(cleared_login) is Asks::Unknown { panic("cleared login card (login == \"\") must NOT be classified as Asks::Unknown") }
+
+  // 2. Live render in both Glass and Comma looks shows update notice, header when present, and 忽略.
+  for comma in [false, true] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let cur = signals::signal(dec_unknown_msg("asked", true))
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), []), fn() { cur.get() }, platform=2, h=844.0, comma=comma)
+    t.run_for(ui::move_most_ms)
+    if t.find("选择部署区域与规格") is Option::None { panic("unknown card header title missing (comma=\{comma})") }
+    if t.find(sf::t("web-main.decisions.unsupportedTitle")) is Option::None { panic("unsupportedTitle missing (comma=\{comma})") }
+    if t.find(sf::t("web-main.decisions.unsupportedNote")) is Option::None { panic("unsupportedNote missing (comma=\{comma})") }
+    if t.find("忽略") is Option::None { panic("dismiss button missing (comma=\{comma})") }
+    // Transition to settled state: card disappears and outcome line is shown.
+    cur.set(dec_unknown_msg("answered", true))
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-main.decisions.unsupportedTitle")) is Some(_) { panic("settled unknown card must replace fallback card") }
+    if t.find("你 已回复") is Option::None { panic("settled outcome missing") }
+    t.dispose()
+  }
+
+  // 3. Unknown card without header renders fallback card cleanly and settles to non-clickable plain outcome line.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let cur2 = signals::signal(dec_unknown_msg("asked", false))
+  let t2 = dec_new_row(390.0, dec_src(signals::signal(Option::None), []), fn() { cur2.get() }, platform=2, h=844.0, comma=false)
+  t2.run_for(ui::move_most_ms)
+  if t2.find(sf::t("web-main.decisions.unsupportedTitle")) is Option::None { panic("headerless unknown card unsupportedTitle missing") }
+  cur2.set(dec_unknown_msg("dismissed", false))
+  t2.run_for(ui::move_most_ms)
+  if t2.find("已忽略") is Option::None { panic("headerless unknown card dismissed outcome missing") }
+  t2.dispose()
+
+  sf::set_comma_look(false)
+  sf::presenters_reset()
+  decision_reply_reset()
+  rows_reset()
+}

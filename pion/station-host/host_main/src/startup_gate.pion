@@ -51,7 +51,7 @@ fn PresenceReadyGate::pair(self : PresenceReadyGate) -> (AtomicInt, host_runtime
   (self.ready, self.done)
 }
 
-let SERVING_BG_HANDOVER_GRACE_MS : Int64 = 5000L
+let SERVING_BG_HANDOVER_GRACE_MS : Int64 = 10000L
 
 /// Bridges `run_presence`'s single `on_ready` notification to `wal_ckpt_start` (unless deferred
 /// for handover) and all `PresenceReadyGate` consumers. Always terminates once `on_ready` receives or closes.

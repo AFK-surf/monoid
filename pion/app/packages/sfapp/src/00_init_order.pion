@@ -16,6 +16,8 @@ import "view"
 
 // origin: app.mbt:9:1:33:45
 let reset_by_hand : signals::Ref[Bool] = signals::ref_new(false)
+// monoid-process-global: per-Source restart-retention readers registered by wire_core_client
+let restart_retained_readers : Array[(sfbase::Source, () -> Bool)] = []
 
 // origin: app.mbt:1410:5:35:35
 pub let switch_fade_ms : Double = 180.0

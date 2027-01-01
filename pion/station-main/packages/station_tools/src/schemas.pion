@@ -644,6 +644,23 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   )
   out.push(
     make_tool_decl(
+      "org_desk",
+      "Monitor/operate authorized customer-service desks via the org console. Replies are external data.",
+      s_obj(
+        [
+          ("action", s_str_enum(["list_desks", "list_alerts", "status", "health", "metrics", "sessions_list", "sessions_get", "sessions_history", "sessions_audit", "escalations_list", "kb_list", "kb_get", "settings_get", "usage_summary", "usage_events", "sessions_create", "sessions_rename", "sessions_rebind", "sessions_delete", "sessions_resume", "kb_patch", "kb_approve", "kb_reject", "kb_disable", "settings_put"], "")),
+          ("workspace", s_str("Required if multiple desks.")),
+          ("session_id", s_str("")),
+          ("entry_id", s_str("")),
+          ("query", s_any_obj("", true)),
+          ("body", s_any_obj("", true)),
+        ],
+        ["action"],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
       "workspace_limit",
       "Read or change this chat's soft workspace-size limit on one station (10 GiB by default). When a working chat exceeds its limit, the station tells its agent and repeats hourly until it cleans up or raises the limit; it never deletes files or stops work for this.",
       s_obj(

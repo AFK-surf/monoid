@@ -1058,11 +1058,7 @@ pub fn run_local_search_with(
     }
   }
   let (hist_t_idx_status, hist_t_needs_build, hist_t_invalidate) = q_obs.history_sidecar_telem
-  let eff_hist_idx_status = if hist_t_idx_status == "disabled" && acq_history_sidecar_status != "" && acq_history_sidecar_status != "ok" && acq_history_sidecar_status != "disabled" {
-    "fallback:" + builders_search::history_sidecar_reason_code(acq_history_sidecar_status)
-  } else {
-    hist_t_idx_status
-  }
+  let eff_hist_idx_status = effective_hist_idx_status(hist_t_idx_status, acq_history_sidecar_status)
   if hist_t_invalidate {
     let evict = hist_t_idx_status != "fallback:format_version_changed" && hist_t_idx_status != "fallback:parser_tag_changed"
     match read_conn {
@@ -1245,6 +1241,14 @@ pub fn run_local_search_with(
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
   }
   Ok(upkeep_routes_wire::SearchResult::{ groups: merged_groups, building: still_pending }.to_json())
+}
+
+fn effective_hist_idx_status(hist_t_idx_status : String, acq_history_sidecar_status : String) -> String {
+  if (hist_t_idx_status == "disabled" || hist_t_idx_status == "fallback:reread_budget_exceeded") && acq_history_sidecar_status != "" && acq_history_sidecar_status != "ok" && acq_history_sidecar_status != "disabled" {
+    "fallback:" + builders_search::history_sidecar_reason_code(acq_history_sidecar_status)
+  } else {
+    hist_t_idx_status
+  }
 }
 
 fn local_search(w : World, db : sql_db::Db, data : String, stop : host_runtime::CancelToken, viewer : UpkeepViewer, raw : String) -> Result[String, String] {

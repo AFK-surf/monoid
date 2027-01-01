@@ -589,16 +589,16 @@ fn ReadIndexBuilder::step_history_sidecar(
         let fg_cb = fn() -> Bool { if self.history_fg_read_cancel_now(state, now_ms) { fg_hit[0] = true; true } else { false } }
         let cancel_cb = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
         match wr.compact_if_needed(wall_ms=read_wall(), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_fg_yield=Some(fg_cb)) {
-          Ok(true) => { state.fg_yield_streak = 0; let _ = wr.flush_pending_cleanup(); state.pending_compact = wr.cold_count() > builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS; return Ok(false) }
-          Ok(false) => { if fg_hit[0] { state.fg_yield_streak = state.fg_yield_streak + 1 }; state.pending_compact = wr.cold_count() > builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS && (stop_cb() || self.fg_writes.load() > 0 || state.compact_state.last_yielded_fg || state.compact_state.backoff_until_ms > now || state.compact_state.next_due_ms > now) }
-          Err(e) if is_history_interrupt_msg(e) || e == "deadline_exceeded" => { if fg_hit[0] { state.fg_yield_streak = state.fg_yield_streak + 1 }; state.pending_compact = wr.cold_count() > builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS; return Ok(false) }
+          Ok(true) => { state.fg_yield_streak = 0; let _ = wr.flush_pending_cleanup(); state.pending_compact = wr.needs_cold_compact(); return Ok(false) }
+          Ok(false) => { if fg_hit[0] { state.fg_yield_streak = state.fg_yield_streak + 1 }; state.pending_compact = wr.needs_cold_compact() && (stop_cb() || self.fg_writes.load() > 0 || state.compact_state.last_yielded_fg || state.compact_state.backoff_until_ms > now || state.compact_state.next_due_ms > now) }
+          Err(e) if is_history_interrupt_msg(e) || e == "deadline_exceeded" => { if fg_hit[0] { state.fg_yield_streak = state.fg_yield_streak + 1 }; state.pending_compact = wr.needs_cold_compact(); return Ok(false) }
           Err(e) => {
             emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
             if wr.is_poisoned() || e.starts_with("cold_seg_corrupt:") {
               let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=read_wall(), stop_word=Some(self.stop_word), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_stop_cancelled=Some(stop_cb))
               return Ok(false)
             }
-            state.pending_compact = wr.cold_count() > builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS
+            state.pending_compact = wr.needs_cold_compact()
             let _ = state.enter_backoff(now, w_opt, log_fn, e); return Ok(true)
           }
         }

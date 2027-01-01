@@ -386,7 +386,6 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
       for t in ws_csv.split(",") { if t.trim() != "" { ws_list.push(t.trim()) } }
       let res = commit_rig_due_in_store(store, ws_list, rig_only_cleaned, skip_reload=p.cloud_state_writer_pending())
       if res.is_ok() {
-        p.supersede_pending_cloud_state()
         p.members_changed(secs)
         p.rosters_changed()
       }

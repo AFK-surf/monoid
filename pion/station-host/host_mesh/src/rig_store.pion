@@ -357,7 +357,7 @@ pub fn persist_rig_pending_in_store(store : station_cloud::CloudStore, ws : Stri
 // The plane's own: `rig_pending` kept, and those who follow the members and rosters told.
 fn Plane::rig_pending_asked(self : Plane, store : station_cloud::CloudStore, ws : String, rig : station_cloud::RigSelf, at_s : Int64, secs : Int64, reply : Channel[Result[Unit, (Int, String)]]) -> Unit {
   let res = persist_rig_pending_in_store(store, ws, rig, at_s, secs.to_double(), skip_reload=self.cloud_state_writer_pending())
-  if res.is_ok() { self.supersede_pending_cloud_state(); self.members_changed(secs); self.rosters_changed() }
+  if res.is_ok() { self.members_changed(secs); self.rosters_changed() }
   let _ = reply.send(res)
 }
 
@@ -651,7 +651,7 @@ fn refuse_rig_plane_msg(msg : PlaneMessage) -> Unit {
 
 fn Plane::handle_persist_rig_full_pending(self : Plane, store : station_cloud::CloudStore, ws : String, at_s : Int64, secs : Int64, reply : Channel[Result[Unit, String]]) -> Unit {
   let res = persist_rig_full_pending_in_store(store, ws, at_s, skip_reload=self.cloud_state_writer_pending())
-  if res.is_ok() { self.supersede_pending_cloud_state(); self.members_changed(secs); self.rosters_changed() }
+  if res.is_ok() { self.members_changed(secs); self.rosters_changed() }
   let _ = reply.send(res)
 }
 

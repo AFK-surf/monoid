@@ -20,8 +20,9 @@ test "parity(adb-ask-latest-bounded): select_latest_session_thread uses latest_t
   // 1. Single-chat session resolves via O(1) LIMIT 2 fast path without latest_thread_scopes.
   alb_assert(store.db.exec("INSERT INTO threads VALUES(999,'slack','C1','only','Single',NULL); INSERT INTO thread_sessions VALUES(999,'s-single',NULL,1);").is_ok(), "single")
   match select_latest_session_thread(store.db, "s-single") {
-    Some((tid, _, _, tts, _, _)) => alb_assert(tid == 999L && tts == "only", "single-chat resolved")
-    None => panic("expected single-chat thread")
+    Ok(Some((tid, _, _, tts, _, _))) => alb_assert(tid == 999L && tts == "only", "single-chat resolved")
+    Ok(None) => panic("expected single-chat thread")
+    Err(e) => panic("select_latest_session_thread s-single: " + e)
   }
   // 2. Multi-chat session with prepared latest_thread_rows picks latest delivered thread (id=2), not highest id (401).
   alb_assert(store.db.exec("INSERT INTO threads VALUES(1,'slack','C','first',NULL,NULL); INSERT INTO thread_sessions VALUES(1,'s-multi',NULL,1);").is_ok(), "first")
@@ -31,8 +32,9 @@ test "parity(adb-ask-latest-bounded): select_latest_session_thread uses latest_t
   }
   alb_assert(store.db.exec("INSERT INTO latest_thread_scopes VALUES('s-multi', 1); INSERT INTO latest_thread_rows VALUES('s-multi', 1, 2, 1, 2, 2); INSERT INTO latest_thread_rows VALUES('s-multi', 1, 1, 1, 1, 1);").is_ok(), "rows")
   match select_latest_session_thread(store.db, "s-multi") {
-    Some((tid, _, _, tts, _, _)) => alb_assert(tid == 2L && tts == "old-0", "latest_thread_rows picked old-0")
-    None => panic("expected multi-chat thread")
+    Ok(Some((tid, _, _, tts, _, _))) => alb_assert(tid == 2L && tts == "old-0", "latest_thread_rows picked old-0")
+    Ok(None) => panic("expected multi-chat thread")
+    Err(e) => panic("select_latest_session_thread s-multi: " + e)
   }
   // 3. EXPLAIN QUERY PLAN on ADB_LATEST_THREAD_ROW_SQL uses PRIMARY KEY with zero TEMP B-TREE.
   let mut saw_pk = false

@@ -28,10 +28,11 @@ struct SafpSqlLog {
   mut fail_account_me_left : Int
   mut fail_prefs_left : Int
   mut fail_ws_one_ws : String
+  mut fail_draft_put_left : Int
 }
 
 fn SafpSqlLog::new() -> SafpSqlLog {
-  SafpSqlLog::{ stmts: [], params: [], fail_account_me_left: 0, fail_prefs_left: 0, fail_ws_one_ws: "" }
+  SafpSqlLog::{ stmts: [], params: [], fail_account_me_left: 0, fail_prefs_left: 0, fail_ws_one_ws: "", fail_draft_put_left: 0 }
 }
 
 fn SafpSqlLog::clear(self : SafpSqlLog) -> Unit {
@@ -274,6 +275,12 @@ fn safp_scene(
       if log.fail_ws_one_ws.length() > 0 && sql_text == store::sql_workspace_one() && ps.length() >= 1 && (match ps[0] { base_codec::Json::Str(k) => k == log.fail_ws_one_ws; _ => false }) {
         log.fail_ws_one_ws = ""
         return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: database is locked" })
+      }
+    } else if op == "sql.run" && log.fail_draft_put_left > 0 {
+      let sql_text = opt_str_param(a, "sql").unwrap_or("")
+      if sql_text == store::sql_draft_put() {
+        log.fail_draft_put_left -= 1
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: injected" })
       }
     }
     let target = if op.starts_with("sql.") { s.sh } else { base.sh }
@@ -688,6 +695,12 @@ test "station_autodial_focus_perf: transient SQL errors recover on rev focus swi
         log.fail_ws_one_ws = ""
         return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: database is locked" })
       }
+    } else if op == "sql.run" && log.fail_draft_put_left > 0 {
+      let sql_text = opt_str_param(a, "sql").unwrap_or("")
+      if sql_text == store::sql_draft_put() {
+        log.fail_draft_put_left -= 1
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: injected" })
+      }
     }
     s.sh.ask(op, a)
   }, fn(n) { s.sh.random(n) })
@@ -782,4 +795,78 @@ test "station_autodial_focus_perf: usageRecap survives transient prefs and exhau
   safp_must(safp_count_sql_p0(f.log, store::sql_account_doc_one(), "me") == 1, "Ok(None) me read once across pre_listed and recap, got " + safp_count_sql_p0(f.log, store::sql_account_doc_one(), "me").to_string())
   safp_must(f.h.fetches_of(ws2_url) == 0, "Ok(None) me issues 0 ws2 fetches")
   safp_close(f)
+}
+
+test "client.focus keeps A and B connected when prefs and me reads fail (DB busy)" {
+  let st1 = fdl_station("a", 0)
+  let st2 = fdl_station("b", 0)
+  let f = safp_scene([(IT_WS1, [st1]), (IT_WS2, [st2])], other_on=true)
+  let sess = f.sess
+  fdl_focus(420, IT_WS2)
+  let _ = f.h.rt.run_ready()
+  safp_must(linked(sess, IT_WS1, st1) && linked(sess, IT_WS2, st2), "both A and B connected before DB busy focus")
+  let runs_before = sess.autodial_runs
+  sess.db.invalidate_caches()
+  f.log.clear()
+  f.log.fail_prefs_left = 100
+  f.log.fail_account_me_left = 100
+  fdl_focus(421, IT_WS1)
+  let prefs_used = 100 - f.log.fail_prefs_left
+  let me_used = 100 - f.log.fail_account_me_left
+  f.log.fail_prefs_left = 0
+  f.log.fail_account_me_left = 0
+  safp_must(prefs_used > 0, "prefs fault fired during DB busy focus, used=" + prefs_used.to_string())
+  // `other_workspaces_on()` returns true on SQL error, so `reconcile_station_autodial` is skipped
+  // (leaving `me_used == 0` when `autodial_waiting` is empty) and neither A nor B is disconnected.
+  safp_must(sess.autodial_runs == runs_before, "DB busy focus must not run reconcile_station_autodial")
+  safp_must(me_used == 0, "DB busy focus must skip me-reading reconcile, used=" + me_used.to_string())
+  safp_must(emitted("\"id\":421,") == 1 && emitted("\"id\":421,\"error\":") == 0, "DB busy focus ok")
+  safp_must(linked(sess, IT_WS1, st1) && linked(sess, IT_WS2, st2), "A and B both remain connected when DB is busy")
+  safp_close(f)
+}
+
+test "client.focus observes prefs rolled back to off by failing draft.put write" {
+  let st1 = fdl_station("a", 0)
+  let st2 = fdl_station("b", 0)
+  // Case A: focus switches workspace to B (no chat/newChat) while failing draft.put rolls prefs back to off -> A disconnects, only B linked.
+  let f = safp_scene([(IT_WS1, [st1]), (IT_WS2, [st2])], other_on=false)
+  let sess = f.sess
+  let _ = sess.db.flush_soon()
+  safp_must(linked(sess, IT_WS1, st1) && !linked(sess, IT_WS2, st2), "initial state commits off linking only A")
+  let draft_key = IT_WS1 + "/" + st1 + ":c1"
+  send(f.h, sess, "{\"id\":431,\"call\":\"draft.put\",\"params\":{\"key\":\"" + draft_key + "\",\"text\":\"pending draft\"}}")
+  safp_must(emitted("\"id\":431,") == 1 && emitted("\"id\":431,\"error\":") == 0, "draft.put 431 ok")
+  send(f.h, sess, "{\"id\":432,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}")
+  safp_must(emitted("\"id\":432,") == 1 && emitted("\"id\":432,\"error\":") == 0, "prefs.set 432 ok")
+  safp_must(sess.core.other_workspaces_on(), "prefs 432 switched to on before rollback")
+  safp_must(sess.db.has_soon_open(), "deferred soon_tx open before draft failure")
+  safp_must(sess.autodial_waiting.get(IT_WS2 + "/" + st2).is_some(), "B waiting behind A while on")
+  let rb_before = sess.db.soon_rollback_count()
+  f.log.fail_draft_put_left = 1
+  fdl_focus(433, IT_WS2)
+  safp_must(f.log.fail_draft_put_left == 0, "case A draft.put fault fired inside client.focus")
+  safp_must(sess.db.soon_rollback_count() > rb_before, "case A soon_rollback_count incremented")
+  safp_must(!sess.core.other_workspaces_on(), "case A prefs rolled back to off")
+  safp_must(!linked(sess, IT_WS1, st1) && linked(sess, IT_WS2, st2), "case A disconnected A and linked only B")
+  safp_must(sess.core.linked_workspaces() == [IT_WS2], "case A effective linked workspaces is only B")
+  safp_close(f)
+
+  // Case B: same setup, focus sets only top-level `station=B/b` (workspace remains A) -> observes rolled-back off and connects B synchronously.
+  let f2 = safp_scene([(IT_WS1, [st1]), (IT_WS2, [st2])], other_on=false)
+  let s2 = f2.sess
+  let _ = s2.db.flush_soon()
+  safp_must(linked(s2, IT_WS1, st1) && !linked(s2, IT_WS2, st2), "case B initial state links only A")
+  send(f2.h, s2, "{\"id\":441,\"call\":\"draft.put\",\"params\":{\"key\":\"" + draft_key + "\",\"text\":\"pending draft\"}}")
+  safp_must(emitted("\"id\":441,") == 1 && emitted("\"id\":441,\"error\":") == 0, "draft.put 441 ok")
+  send(f2.h, s2, "{\"id\":442,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}")
+  safp_must(emitted("\"id\":442,") == 1 && emitted("\"id\":442,\"error\":") == 0, "prefs.set 442 ok")
+  safp_must(s2.core.other_workspaces_on() && s2.db.has_soon_open(), "case B on with soon_tx open")
+  let rb_before2 = s2.db.soon_rollback_count()
+  f2.log.fail_draft_put_left = 1
+  send(f2.h, s2, "{\"id\":443,\"call\":\"client.focus\",\"params\":{\"station\":\"" + IT_WS2 + "/" + st2 + "\"}}")
+  safp_must(f2.log.fail_draft_put_left == 0, "case B draft.put fault fired inside client.focus")
+  safp_must(s2.db.soon_rollback_count() > rb_before2, "case B soon_rollback_count incremented")
+  safp_must(!s2.core.other_workspaces_on(), "case B prefs rolled back to off")
+  safp_must(linked(s2, IT_WS2, st2), "case B connected B synchronously on top-level station focus")
+  safp_close(f2)
 }

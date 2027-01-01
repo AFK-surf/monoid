@@ -757,3 +757,143 @@ test "zstd_unpack_local_with prefix mode forwards chunk, checks len>=need_bytes,
   }
   restore()
 }
+
+// REPRO_QUEUED_WRITE_AFTER_DRAIN
+fn test_reset_taking_for_fence() -> Unit {
+  TAKING.with_lock(fn(t : Taking) -> Unit {
+    t.epoch = new_epoch(t.epoch.run + 1)
+    t.sealed = false
+    t.draining = false
+  })
+}
+
+test "fence_local_fs_writes voids queued fs.write after draining begins" (w : World) {
+  let _ = LIFE.lock()
+  let prev_world = world()
+  set_world(w)
+  let dir = match test_make_temp_dir(w) {
+    Ok(d) => d
+    Err(e) => {
+      WORLD.set(prev_world)
+      LIFE.unlock()
+      panic("mkdir failed: " + e)
+    }
+  }
+  let target = dir + "/after-unlock.txt"
+  let test_ch : Channel[Option[FsTask]] = Channel::new(8)
+  let ep_task = match take_local() {
+    Some(e) => e
+    None => {
+      test_cleanup(w, dir, prev_world, false, true)
+      panic("take_local failed")
+    }
+  }
+  let args_json = "{\"path\":\"" + target + "\",\"text\":\"late write after unlock\",\"syncDir\":false}"
+  let _ = test_ch.send(Some(FsTask::{ id: 1L, epoch: ep_task, op: "fs.write", json: args_json, bytes: None }))
+  let _ = test_ch.send(None)
+  // Mark epoch draining (simulating fence before run/ unlock) before worker dequeues queued task.
+  TAKING.with_lock(fn(t : Taking) -> Unit { t.sealed = true; t.draining = true })
+  ep_task.work.with_lock(fn(k : Work) -> Unit { k.draining = true })
+  let done_calls = AtomicInt::new(0)
+  fs_worker_with(test_ch, test_fake_codec, fn(_id : Int64, _ep : Epoch, _err : String, _json : String) -> Unit {
+    let _ = done_calls.fetch_add(1)
+  })
+  let wrote = station_fs_ops::stat_kind(w, target, true, false) is Ok(Some(_))
+  let busy_after = ep_task.work.with_lock(fn(k : Work) -> Int { k.busy })
+  test_reset_taking_for_fence()
+  test_cleanup(w, dir, prev_world, true, false)
+  debug_assert(busy_after == 0, "busy counter settled")
+  debug_assert(!wrote && done_calls.load() == 0, "queued fs.write must be voided after draining begins")
+}
+
+test "fence_local_fs_writes returns immediately when idle, seals resume_local, waits for in-flight, and reports timeout" (w : World) {
+  let _ = LIFE.lock()
+  let prev_world = world()
+  set_world(w)
+  let ep_idle = TAKING.with_lock(fn(t : Taking) -> Epoch {
+    t.sealed = false
+    t.draining = false
+    t.epoch
+  })
+  // 1. Idle fast path: returns true immediately, refuses new ops, and stays sealed across resume_local().
+  debug_assert(ep_idle.work.with_lock(fn(k : Work) -> Int { k.busy }) == 0, "starts idle")
+  let test_now = fn() -> Int64 { clock_monotonic_us() / 1000L }
+  debug_assert(fence_local_fs_writes_with(1000L, test_now), "idle fence returns true")
+  debug_assert(take_local().is_none(), "new ops refused after fence")
+  resume_local()
+  debug_assert(take_local().is_none(), "sealed fence survives resume_local")
+  let _ = LIFE.lock()
+  test_reset_taking_for_fence()
+
+  // 2. Timeout path: in-flight op held open past fence timeout returns false so caller keeps run/ locked.
+  let ep_slow = match take_local() {
+    Some(e) => e
+    None => { WORLD.set(prev_world); LIFE.unlock(); panic("expected open epoch") }
+  }
+  debug_assert(!fence_local_fs_writes_with(0L, test_now), "zero-timeout fence returns false while op in flight")
+  debug_assert(take_local().is_none(), "new ops refused after timeout fence")
+  settle_local(ep_slow)
+  debug_assert(fence_local_fs_writes_with(0L, test_now), "once settled, fence check immediately returns true")
+  test_reset_taking_for_fence()
+
+  // 3. In-flight drain path: waits until concurrent worker settles before returning true.
+  let ep_live = match take_local() {
+    Some(e) => e
+    None => { WORLD.set(prev_world); LIFE.unlock(); panic("expected open epoch 2") }
+  }
+  let release : Channel[Int] = Channel::new(1)
+  let started_wait : Channel[Int] = Channel::new(1)
+  let draining_ready : Channel[Int] = Channel::new(1)
+  let fenced = AtomicInt::new(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = started_wait.send(1)
+      let _ = release.recv()
+      settle_local(ep_live)
+    })
+    let _ = started_wait.recv()
+    spawn(s, fn() -> Unit {
+      fenced.store(if fence_local_fs_writes_with(
+        5000L,
+        fn() -> Int64 { 0L },
+        on_draining=fn() -> Unit { let _ = draining_ready.send(1) },
+      ) { 1 } else { 0 })
+    })
+    let _ = draining_ready.recv()
+    debug_assert(fenced.load() == -1, "fence must wait for in-flight op")
+    let _ = release.send(1)
+  })
+  debug_assert(fenced.load() == 1, "fence returns true once in-flight op settles")
+  test_reset_taking_for_fence()
+
+  // 4. Cross-epoch in-flight op: a stuck op from a superseded epoch still blocks the fence until it settles.
+  let ep_old = match take_local() {
+    Some(e) => e
+    None => { WORLD.set(prev_world); LIFE.unlock(); panic("expected open epoch 3") }
+  }
+  test_reset_taking_for_fence()
+  debug_assert(!fence_local_fs_writes_with(0L, test_now), "superseded epoch op blocks fence")
+  let release_old : Channel[Int] = Channel::new(1)
+  let draining_old : Channel[Int] = Channel::new(1)
+  let fenced_old = AtomicInt::new(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = release_old.recv()
+      settle_local(ep_old)
+    })
+    spawn(s, fn() -> Unit {
+      fenced_old.store(if fence_local_fs_writes_with(
+        5000L,
+        fn() -> Int64 { 0L },
+        on_draining=fn() -> Unit { let _ = draining_old.send(1) },
+      ) { 1 } else { 0 })
+    })
+    let _ = draining_old.recv()
+    debug_assert(fenced_old.load() == -1, "fence must wait for superseded epoch op")
+    let _ = release_old.send(1)
+  })
+  debug_assert(fenced_old.load() == 1, "fence returns true once superseded epoch op settles")
+  test_reset_taking_for_fence()
+  WORLD.set(prev_world)
+  LIFE.unlock()
+}

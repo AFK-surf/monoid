@@ -518,7 +518,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/ci-win-cas-pack.sh": ("ui_check", "host_win"),
     "pion/app/scripts/ci-win-prepare-invar.sh": ("ui_check", "host_win"),
     "pion/app/scripts/ci-win-unpack-cold-cas.sh": ("ui_check", "host_win"),
-    "pion/app/scripts/ci_core_reach.py": ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+    "pion/app/scripts/ci_core_reach.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack", "client_core_test"),
     "pion/app/scripts/ci_core_tests.py": ("ui_check", "client_core_test"),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win", "client_core_test"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
@@ -854,8 +854,8 @@ MAIN_DEADLINE_S = 45.0
 
 PLAN_STEP = "Plan pion-ui jobs from branch diff against origin/main"
 # Each group: the job runs GitHub names (each matrix entry its own) that must all have passed for a run to show it
-# passed, each with the steps of it the group alone gates (where a job runs for two groups, each group its own steps;
-# none does now). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
+# passed, each with the steps of it the group alone gates (pion-app-fullstack runs sffullstack for fullstack and the
+# sfpages 120fps motion judge for ui_suites). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": {"pion-ui-check": ()},
     "ui_smoke": {"pion-app-sfapp-smoke": ()},
@@ -866,6 +866,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
         "pion-app-ui-motion (2/2)": (),
         "pion-app-pages-motion": (),
         "pion-app-realsize": (),
+        "pion-app-fullstack": ("Run sfpages motion judge (120fps)",),
         "pion-app-replay-flows": (),
     },
     "host": {"pion-app-host-build": ()},
@@ -873,7 +874,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "client_core_test": {"pion-client-core-test": ()},
     "rules_sched": {"pion-rules-sched": ()},
     "client_core_contract": {"pion-client-core-contract": ()},
-    "fullstack": {"pion-app-fullstack": ()},
+    "fullstack": {"pion-app-fullstack": ("Ensure sqlite dev library", "Run sffullstack (the whole stack's journeys)")},
     "web_build": {"pion-app-web-build": ()},
 }
 

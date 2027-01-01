@@ -1035,6 +1035,11 @@ pub fn RemoteCtx::job_of_task(self : RemoteCtx, dir : String) -> String {
   "remote_" + self.rbasename(dir)
 }
 
+/// Whether a job state returned by `store.getJob` represents an active (non-terminal) job.
+pub fn task_state_is_active(state : String) -> Bool {
+  state == "running" || state == "queued" || state == "starting" || state == "restarting" || state == "stopping"
+}
+
 pub fn RemoteCtx::task_running_k(
   self : RemoteCtx,
   dir : String,
@@ -1043,11 +1048,11 @@ pub fn RemoteCtx::task_running_k(
   self.rstore_k("getJob", [sessions_core::jstr(self.job_of_task(dir))], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
     match ex {
       effect::Exit::Succeeded(job) => {
-        let running = match sessions_core::str_of(sessions_core::jget(job, "state")) {
-          Some("running") => true
-          _ => false
+        let active = match sessions_core::str_of(sessions_core::jget(job, "state")) {
+          Some(st) => task_state_is_active(st)
+          None => false
         }
-        k(effect::Exit::Succeeded(running))
+        k(effect::Exit::Succeeded(active))
       }
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)

@@ -339,8 +339,9 @@ fn find_unique_fp_row(db : sql::Sql, q : String, ps : Array[sql::SqlParam], pred
 }
 
 let RM_ID : String = "((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4)))"
-let RM_NE : String = "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND " + RM_ID + " LIMIT 33"
-let RM_AN : String = "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND " + RM_ID + " LIMIT 33"
+let RM_Q : String = "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_valid(json) AND "
+let RM_NE : String = RM_Q + "COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND " + RM_ID + " LIMIT 33"
+let RM_AN : String = RM_Q + RM_ID + " LIMIT 33"
 
 /// R26 P1-2 / P1-3: never guess `seq` when `fp` is missing or lacks a usable stable ID; supports `edit` anchored by `target_ts`/`target_ck`.
 fn resolve_one_fp_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, target_n : Int64, fp_opt : Option[ReadMsgFp], dest_platform : Bool) -> sql::SqlResult[FpResolve] {
@@ -362,8 +363,8 @@ fn resolve_one_fp_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, ta
     }
     return find_unique_fp_row(
       b.db,
-      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_extract(json, '$.kind') = 'edit' AND CAST(json_extract(json, '$.target') AS INTEGER) = ?3 LIMIT 33",
-      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Int64(t_n)],
+      RM_Q + "json_extract(json, '$.kind') = 'edit' AND (json->'$.target' = ?3 OR json->>'$.target' = ?3) LIMIT 33",
+      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(t_n.to_string())],
       fn(ej) {
         let e_at = match j_opt_int64(ej, "at") { Some(v) if v > 0L => v; _ => j_opt_int64(ej, "createdAt").unwrap_or(0L) }
         j_str(ej, "author") == fp.author && e_at == fp.at && fp_text_hash(j_str(ej, "text")) == fp.text_hash
@@ -486,20 +487,13 @@ fn ClientCore::rm_index_add(self : ClientCore, dest_st : String, session : Strin
     sk.set(k, true)
   }
   match (dest_th, rm_key) {
-    (Some(dt), Some(k)) if dt > 0L => {
+    (Some(dt), opt_k) if dt > 0L => {
       let tm = match self.read_recovery.rm_index_threads.get(dest_st) {
         Some(x) => x
         None => { let x : Map[Int64, Map[String, Bool]] = Map::new(); self.read_recovery.rm_index_threads.set(dest_st, x); x }
       }
       let ks = match tm.get(dt) { Some(s) => s; None => { let s : Map[String, Bool] = Map::new(); tm.set(dt, s); s } }
-      ks.set(k, true)
-    }
-    (Some(dt), None) if dt > 0L => {
-      let tm = match self.read_recovery.rm_index_threads.get(dest_st) {
-        Some(x) => x
-        None => { let x : Map[Int64, Map[String, Bool]] = Map::new(); self.read_recovery.rm_index_threads.set(dest_st, x); x }
-      }
-      if !tm.contains(dt) { let s : Map[String, Bool] = Map::new(); tm.set(dt, s) }
+      if let Some(k) = opt_k { ks.set(k, true) }
     }
     (_, Some(k)) => {
       let wm = match self.read_recovery.rm_index_wild.get(dest_st) { Some(x) => x; None => { let x : Map[String, Bool] = Map::new(); self.read_recovery.rm_index_wild.set(dest_st, x); x } }

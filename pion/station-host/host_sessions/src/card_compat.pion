@@ -1,0 +1,33 @@
+import "base_codec"
+import "host_upkeep"
+import "readops_core"
+
+// Thin adapter bridging `host_sessions` (`host_upkeep::Words`) to the single-source-of-truth
+// card capability negotiation and fallback formatting in `readops_core/src/card_compat.pion`.
+
+fn host_card_fallback_words(words : host_upkeep::Words) -> readops_core::CardFallbackWords {
+  readops_core::CardFallbackWords::{
+    single: words.tr("station.questions.single", []),
+    multiple: words.tr("station.questions.multiple", []),
+    optional: words.tr("station.questions.optional", []),
+    allow_text: words.tr("station.questions.allowText", []),
+    recommended: words.tr("station.questions.recommended", []),
+    reply_hint: words.tr("station.questions.replyHint", []),
+  }
+}
+
+fn format_questions_card_fallback(
+  card : base_codec::Json,
+  quotes_raw : Option[String],
+  words : host_upkeep::Words,
+  keep_images~ : Bool = false,
+  include_reply_hint~ : Bool = true,
+) -> Option[String] {
+  readops_core::format_questions_card_fallback(
+    card,
+    quotes_raw,
+    host_card_fallback_words(words),
+    keep_images=keep_images,
+    include_reply_hint=include_reply_hint,
+  )
+}

@@ -169,7 +169,11 @@ test "dirsync parity(1,11,13,15,19,25,26): blobId, sync.put piece & .part verifi
     if h.faults.session_close_calls >= 1 && station_sys::lstat_raw(own_prep).is_none() && station_sys::lstat_raw(room).is_none() { break }
     let _ = h.pump_shell_events(10L)
   }
-  ds_must(h.faults.session_close_calls >= 1, "Remoting::archived sent session.close to B (P0-1 since=now), seen=" + h.faults.methods_seen.join(",") + " used=" + station_sys::read_dir(h.a.remoting.root + "/used").unwrap_or([]).join(","))
+  for _ in 0..<10 {
+    h.drain()
+    let _ = h.pump_shell_events(10L)
+  }
+  ds_must(h.faults.session_close_calls == 1, "Remoting::archived must send session.close to B exactly once, got " + h.faults.session_close_calls.to_string() + ", seen=" + h.faults.methods_seen.join(",") + " used=" + station_sys::read_dir(h.a.remoting.root + "/used").unwrap_or([]).join(","))
   ds_must(station_sys::lstat_raw(own_prep).is_none(), "Remoting::archived removed A prepared dir")
   ds_must(station_sys::lstat_raw(room).is_none(), "session.close removed B remote session room")
 

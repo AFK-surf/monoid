@@ -1629,16 +1629,35 @@ pub fn JobManager::stop(
   }
   match self.followed_jobs.get(id) {
     Some(pgid) => {
-      if self.still_ours(job, pgid) {
-        self.set_state(job, JobState::Stopping)
-        let sig = if force_kill { station_sys::SIG_KILL } else { station_sys::SIG_TERM }
-        let _ = (self.backend.kill_pid)(pgid, sig, true)
-        if force_kill {
-          self.kill_sent_jobs.set(id, true)
+      if pgid > 0 {
+        let probe_rc = (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true)
+        if probe_rc != 0 && !station_sys::proc_kill_is_esrch(probe_rc) {
+          return Err("failed to probe followed job process group " + pgid.to_string())
         }
-        self.set_stop_deadline(job, Some(now_ms + JOB_STOP_GRACE_MS))
-        self.persist_job(job)
-        return Ok(job)
+        if probe_rc == 0 {
+          let expected = match job.start_time_ms {
+            Some(t) => t
+            None => job.started_at
+          }
+          let matches = match (self.backend.proc_start_time_ms)(pgid) {
+            Some(actual) => {
+              let diff = if actual >= expected { actual - expected } else { expected - actual }
+              diff < STILL_OURS_TOLERANCE_MS
+            }
+            None => true
+          }
+          if matches {
+            self.set_state(job, JobState::Stopping)
+            let sig = if force_kill { station_sys::SIG_KILL } else { station_sys::SIG_TERM }
+            let _ = (self.backend.kill_pid)(pgid, sig, true)
+            if force_kill {
+              self.kill_sent_jobs.set(id, true)
+            }
+            self.set_stop_deadline(job, Some(now_ms + JOB_STOP_GRACE_MS))
+            self.persist_job(job)
+            return Ok(job)
+          }
+        }
       }
       self.followed_jobs.remove(id)
     }

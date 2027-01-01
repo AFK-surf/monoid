@@ -55,3 +55,42 @@ fn build_handover_trace_payload(
     ])),
   ]))
 }
+
+/// Companion zero-PII `station.handover` availability payload emitted when the sessions
+/// main loop actually enters `Serving` (without delaying early network readiness).
+pub fn build_handover_availability_payload(
+  start_wall_ms : Int64,
+  handover : Bool,
+  fresh_schema : Bool,
+  counts_ready : Bool,
+  phase : String,
+  total_ms : Int64,
+  actor_serving_ms : Int64 = -1L,
+) -> String {
+  let start_ms = clamp_nonneg_ms(start_wall_ms)
+  let total = clamp_nonneg_ms(total_ms)
+  let end_ms = start_ms + total
+  let slow_ms : Int64 = if handover { 1000L } else { 5000L }
+  let eff_phase = match phase {
+    "presence_ready" | "actor_serving" => phase
+    _ => "actor_serving"
+  }
+  let attrs : Array[(String, base_codec::Json)] = [
+    ("stillfail.handover", base_codec::json_bool(handover)),
+    ("stillfail.fresh_schema", base_codec::json_bool(fresh_schema)),
+    ("stillfail.counts_ready", base_codec::json_bool(counts_ready)),
+    ("stillfail.phase", base_codec::json_str(eff_phase)),
+    ("stillfail.total_ms", base_codec::json_int64(total)),
+  ]
+  if actor_serving_ms >= 0L {
+    attrs.push(("stillfail.actor_serving_ms", base_codec::json_int64(clamp_nonneg_ms(actor_serving_ms))))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("name", base_codec::json_str("station.handover")),
+    ("startMs", base_codec::json_int64(start_ms)),
+    ("endMs", base_codec::json_int64(end_ms)),
+    ("failed", base_codec::json_bool(false)),
+    ("slowMs", base_codec::json_int64(slow_ms)),
+    ("attributes", base_codec::json_obj(attrs)),
+  ]))
+}

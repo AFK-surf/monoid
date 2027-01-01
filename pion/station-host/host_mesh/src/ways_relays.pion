@@ -114,9 +114,24 @@ fn Plane::ways_roster(self : Plane, secs : Int64) -> station_mesh::CloudRoster {
 }
 
 /// The relays the endpoint keeps (relays.ts `wantedRelays`): each workspace's that it keeps on, else the control
-/// plane's.
+/// plane's. Reads only memberships and ways records (no `ways_roster` / `rigs_info_of` / rig DB or signature checks).
 fn Plane::bind_relays(self : Plane, secs : Int64) -> Array[String] {
-  station_mesh::wanted_relays(self.ways_roster(secs), self.effective_ways(secs))
+  let store = self.client.store
+  let ms = store.memberships(secs.to_double())
+  let ways = station_mesh::WaysStore::new(self.ways.station_id, self.ways.stillfail_relays, insecure=self.ways.insecure)
+  for m in ms {
+    match self.ways.record(m.workspace) {
+      Some(r) => { let _ = ways.take(m.workspace, r) }
+      None => match said_record(m) { Some(r) => { let _ = ways.take(m.workspace, r) }; None => () }
+    }
+  }
+  let out : Array[String] = []
+  for m in ms {
+    for u in ways.workspace_relays(m.workspace) {
+      if !among(out, u) { out.push(u) }
+    }
+  }
+  if out.length() > 0 { out } else { cloud_relays(store) }
 }
 
 /// How `id` is dialed in `ws` (relays.ts `stationAddr`): through the relays their shared workspaces keep on, never

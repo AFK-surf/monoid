@@ -1,0 +1,34 @@
+// Zero-sleep deterministic regression test for `run_plane_round_ticks` ordering
+// (`hub_tick` runs strictly before `mesh_tick`) and non-overlapping stage timings.
+
+test "pr28c: run_plane_round_ticks runs hub_tick before mesh_tick with exact non-overlapping timings" {
+  let order : Array[String] = []
+  let now = [100L]
+  let clock = fn() -> Int64 { now[0] }
+  let (hub_stat, hub_ms, mesh_ms, mesh_t1) = run_plane_round_ticks(
+    now[0],
+    fn() -> SlowItemStat {
+      order.push("hub")
+      let st = SlowItemStat::new()
+      st.record("ws_open", 12L)
+      now[0] = now[0] + 15L
+      st
+    },
+    fn() -> Unit {
+      order.push("mesh")
+      now[0] = now[0] + 40L
+    },
+    clock,
+  )
+  debug_assert(order == ["hub", "mesh"], "hub_tick must execute before mesh_tick")
+  debug_assert(hub_ms == 15L, "hub_ms exact, got " + hub_ms.to_string())
+  debug_assert(mesh_ms == 40L, "mesh_ms exact, got " + mesh_ms.to_string())
+  debug_assert(mesh_t1 == 155L, "mesh_t1 exact, got " + mesh_t1.to_string())
+  // Rescue duration folds into hub_tick_ms without overlapping mesh_tick_ms or publish_ms.
+  let rescue_ms = 5L
+  hub_stat.record("rescue_tick", rescue_ms)
+  let total_hub_ms = hub_ms + rescue_ms
+  debug_assert(total_hub_ms == 20L, "hub_tick_ms includes rescue_tick")
+  debug_assert(total_hub_ms + mesh_ms == 60L, "sum of hub and mesh timings matches work")
+  debug_assert(hub_stat.count == 2 && hub_stat.top == "ws_open", "hub_stat tracks both stages")
+}
