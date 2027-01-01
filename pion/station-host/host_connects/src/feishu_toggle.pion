@@ -21,7 +21,32 @@ let BUILTIN_FS_WASM_CACHE : Mutex[FsWasmCache] = Mutex::new(FsWasmCache::{
   err: "",
 })
 
+struct FsStartupLatch {
+  mut decided : Bool
+  mut active : Bool
+  mut wasm : ImmBytes
+  mut err : String
+}
+
+fn FsStartupLatch::new() -> FsStartupLatch {
+  FsStartupLatch::{
+    decided: false,
+    active: false,
+    wasm: Bytes::new(0).to_imm(),
+    err: "",
+  }
+}
+
+let BUILTIN_FS_STARTUP : Mutex[FsStartupLatch] = Mutex::new(FsStartupLatch::new())
+
 pub fn feishu_plugin_enabled() -> Bool {
+  let latched = BUILTIN_FS_STARTUP.with_lock(fn(s) {
+    if s.decided { Some(s.active) } else { None }
+  })
+  match latched {
+    Some(a) => return a
+    None => ()
+  }
   match station_sys::env_get("STILLFAIL_FEISHU_PLUGIN") {
     Some(v) => {
       let t = v.trim()
@@ -31,7 +56,7 @@ pub fn feishu_plugin_enabled() -> Bool {
   }
 }
 
-pub fn load_builtin_feishu_wasm() -> Result[Bytes, String] {
+fn load_builtin_feishu_wasm_fresh() -> Result[Bytes, String] {
   match station_sys::env_get("STILLFAIL_FEISHU_PLUGIN_WASM") {
     Some(p) if p.trim() != "" => {
       let path = p.trim()
@@ -79,27 +104,87 @@ pub fn load_builtin_feishu_wasm() -> Result[Bytes, String] {
   }
 }
 
-pub fn feishu_plugin_active() -> Bool {
+fn latch_feishu_startup_into(latch : Mutex[FsStartupLatch], w : World, runtime_ok : Bool) -> Bool {
+  let already = latch.with_lock(fn(s) {
+    if s.decided { Some(s.active) } else { None }
+  })
+  match already {
+    Some(a) => return a
+    None => ()
+  }
+  let (active, wasm_imm, err) = if !runtime_ok {
+    io_eprintln(w, "feishu: plugin runtime unavailable (plane or plugins missing); running native worker")
+    (false, Bytes::new(0).to_imm(), "plugin runtime unavailable")
+  } else if !feishu_plugin_enabled() {
+    io_eprintln(w, "feishu: built-in plugin mode disabled by STILLFAIL_FEISHU_PLUGIN; falling back to native worker")
+    (false, Bytes::new(0).to_imm(), "disabled by STILLFAIL_FEISHU_PLUGIN")
+  } else {
+    match load_builtin_feishu_wasm_fresh() {
+      Ok(b) => {
+        io_eprintln(w, "feishu: built-in plugin mode active (set STILLFAIL_FEISHU_PLUGIN=0 to use native worker)")
+        (true, b.to_imm(), "")
+      }
+      Err(why) => {
+        io_eprintln(w, "feishu: built-in plugin mode disabled (" + why + "); falling back to native worker")
+        (false, Bytes::new(0).to_imm(), why)
+      }
+    }
+  }
+  latch.with_lock(fn(s) {
+    if !s.decided {
+      s.decided = true
+      s.active = active
+      s.wasm = wasm_imm
+      s.err = err
+    }
+    s.active
+  })
+}
+
+fn load_builtin_feishu_wasm_from(latch : Mutex[FsStartupLatch]) -> Result[Bytes, String] {
+  let latched = latch.with_lock(fn(s) {
+    if !s.decided {
+      None
+    } else if s.active {
+      Some(Ok(s.wasm))
+    } else {
+      Some(Err(if s.err != "" { s.err } else { "builtin feishu plugin disabled at startup" }))
+    }
+  })
+  match latched {
+    Some(Ok(b)) => Ok(b.to_bytes())
+    Some(Err(e)) => Err(e)
+    None => load_builtin_feishu_wasm_fresh()
+  }
+}
+
+fn feishu_plugin_active_from(latch : Mutex[FsStartupLatch]) -> Bool {
+  let latched = latch.with_lock(fn(s) {
+    if s.decided { Some(s.active) } else { None }
+  })
+  match latched {
+    Some(a) => return a
+    None => ()
+  }
   if !feishu_plugin_enabled() {
     return false
   }
-  match load_builtin_feishu_wasm() {
+  match load_builtin_feishu_wasm_fresh() {
     Ok(_) => true
     Err(_) => false
   }
 }
 
-/// Like `feishu_plugin_active()`, logging once whether built-in plugin mode is active or why it fell back.
-pub fn feishu_plugin_active_with_log(w : World) -> Bool {
-  if !feishu_plugin_enabled() {
-    io_eprintln(w, "feishu: built-in plugin mode disabled by STILLFAIL_FEISHU_PLUGIN; falling back to native worker")
-    return false
-  }
-  match load_builtin_feishu_wasm() {
-    Ok(_) => true
-    Err(why) => {
-      io_eprintln(w, "feishu: built-in plugin mode disabled (" + why + "); falling back to native worker")
-      false
-    }
-  }
+pub fn load_builtin_feishu_wasm() -> Result[Bytes, String] {
+  load_builtin_feishu_wasm_from(BUILTIN_FS_STARTUP)
+}
+
+/// Latches the single startup decision and verified Wasm bytes once per station process so
+/// runtime changes to `STILLFAIL_FEISHU_PLUGIN_WASM` never split native vs plugin ownership.
+pub fn latch_feishu_plugin_startup(w : World, runtime_ok : Bool) -> Bool {
+  latch_feishu_startup_into(BUILTIN_FS_STARTUP, w, runtime_ok)
+}
+
+pub fn feishu_plugin_active() -> Bool {
+  feishu_plugin_active_from(BUILTIN_FS_STARTUP)
 }

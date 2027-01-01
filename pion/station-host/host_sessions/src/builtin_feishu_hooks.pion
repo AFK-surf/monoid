@@ -109,13 +109,131 @@ pub fn builtin_fs_net(wake : Int, via : (String) -> String) -> Result[host_plugi
   })
 }
 
-pub fn builtin_fs_rewrite_async_job(job : host_plugins::AsyncHttpJob, base_origin : String) -> host_plugins::AsyncHttpJob {
-  let reqs : Array[host_plugins::AsyncHttpAsk] = []
-  for r in job.requests {
-    let url = builtin_fs_rewrite_url(r.url, base_origin)
-    reqs.push(host_plugins::AsyncHttpAsk::{ ..r, url, ips: ["127.0.0.1"].to_imm(), proxy: "" })
+pub fn builtin_fs_rewrite_loopback_ws_resp(body : String, ws_override : Mutex[Option[(String, Int)]]) -> String {
+  let j = match base_codec::json_parse(body) {
+    Ok(v) => v
+    Err(_) => return body
   }
-  host_plugins::AsyncHttpJob::{ ..job, requests: reqs.to_imm() }
+  let data = match base_codec::json_get(j, "data") {
+    Some(Obj(fs)) => fs
+    _ => return body
+  }
+  let mut raw_url = ""
+  for kv in data {
+    if kv.0 == "URL" {
+      match kv.1 {
+        Str(s) => raw_url = s
+        _ => ()
+      }
+    }
+  }
+  if raw_url == "" { return body }
+  let u = match proto::parse_url(raw_url) {
+    Ok(p) => p
+    Err(_) => return body
+  }
+  let is_loopback = u.host == "127.0.0.1" || u.host == "localhost" || u.host == "::1"
+  if u.scheme == "ws" && is_loopback {
+    ws_override.with_lock(fn(_) { ws_override.set(Some((u.host, u.port))) })
+    let q = if u.query != "" { "?" + u.query } else { "" }
+    let fake_wss = "wss://open.feishu.cn" + u.path + q
+    let new_data : Array[(String, base_codec::Json)] = []
+    for kv in data {
+      if kv.0 == "URL" {
+        new_data.push((kv.0, base_codec::json_str(fake_wss)))
+      } else {
+        new_data.push(kv)
+      }
+    }
+    let root_fs = match j {
+      Obj(fs) => fs
+      _ => return body
+    }
+    let new_root : Array[(String, base_codec::Json)] = []
+    for kv in root_fs {
+      if kv.0 == "data" {
+        new_root.push((kv.0, base_codec::json_obj(new_data)))
+      } else {
+        new_root.push(kv)
+      }
+    }
+    return base_codec::json_stringify(base_codec::json_obj(new_root))
+  }
+  if u.scheme == "wss" && builtin_fs_is_trusted_host(u.host) {
+    ws_override.with_lock(fn(_) { ws_override.set(None) })
+  }
+  body
+}
+
+/// Runs one async HTTP job for built-in Feishu, observing `/tenant_access_token/internal`
+/// responses to seed `cache` (real `expire` and fatal auth stop) with zero extra HTTP calls,
+/// and—strictly when `override_origin` is a validated loopback URL—rewriting loopback
+/// `ws://127.0.0.1|localhost|::1:<port>` endpoint URLs for fake Feishu servers without touching `plugin_proto`.
+pub fn builtin_fs_run_async_http_job(
+  job : host_plugins::AsyncHttpJob,
+  ca_pem : String,
+  media_dir : String,
+  override_origin : Option[String],
+  cache : BuiltinFsTokenCache,
+  ws_override : Mutex[Option[(String, Int)]],
+) -> Unit {
+  let wake = host_runtime::subscribe(job.stop)
+  if wake < 0 {
+    let replies : Array[proto::AsyncResult] = []
+    for req in job.requests {
+      replies.push(proto::AsyncResult::Failed(req.id, "network", "cannot subscribe cancel wake for async connect http"))
+    }
+    host_plugins::finish_async_http_job(job, replies, [].to_imm())
+    return
+  }
+  let eff_ca = if override_origin.is_some() {
+    ""
+  } else if ca_pem != "" {
+    ca_pem
+  } else {
+    match host_plugins::env_ca() {
+      Ok(pem) => pem
+      Err(e) => {
+        let given = job.given.to_array()
+        let replies : Array[proto::AsyncResult] = []
+        for req in job.requests {
+          replies.push(proto::AsyncResult::Failed(req.id, "network", proto::redact_secrets(given, e)))
+        }
+        host_runtime::detach_and_close(job.stop, wake)
+        host_plugins::finish_async_http_job(job, replies, [].to_imm())
+        return
+      }
+    }
+  }
+  let given = job.given.to_array()
+  let replies : Array[proto::AsyncResult] = []
+  for req in job.requests {
+    let path = match proto::parse_url(req.url) {
+      Ok(u) => u.path
+      Err(_) => ""
+    }
+    let eff_req = match override_origin {
+      Some(orig) => host_plugins::AsyncHttpAsk::{ ..req, url: builtin_fs_rewrite_url(req.url, orig), ips: ["127.0.0.1"].to_imm(), proxy: "" }
+      None => req
+    }
+    let res = host_plugins::run_async_http_ask_shell(eff_req, given, job.stop, wake, eff_ca, media_dir)
+    let out_res = match res {
+      proto::AsyncResult::HttpResponse(id, status, headers, body) => {
+        if path == "/open-apis/auth/v3/tenant_access_token/internal" {
+          builtin_fs_tok_from_auth_body(cache, status, body, clock_monotonic_us() / 1000L)
+        }
+        if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
+          proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))
+        } else {
+          proto::AsyncResult::HttpResponse(id, status, headers, body)
+        }
+      }
+      other => other
+    }
+    replies.push(out_res)
+  }
+  host_runtime::detach_and_close(job.stop, wake)
+  host_plugins::finish_async_http_job(job, replies, [].to_imm())
 }
 
 /// WebSocket wire adapter for built-in Feishu: `station_wire` in production (TLS + `env_ca()`),
@@ -126,6 +244,7 @@ pub fn builtin_fs_wire(
   secret : (String, String) -> Result[host_plugins::Secret, proto::PolicyError],
   clock : () -> Int64,
   reader : (Int64, Int64, String) -> Unit,
+  ws_override~ : Option[Mutex[Option[(String, Int)]]] = None,
 ) -> host_plugins::Wire {
   let base_origin = match builtin_fs_api_override() {
     Some(u) => u
@@ -142,7 +261,14 @@ pub fn builtin_fs_wire(
       if builtin_fs_is_trusted_host(host) { Ok(["101.226.134.1"]) } else { Err("untrusted feishu ws host") }
     },
     fn(_ip, _port, _sni, _proxy, ms) {
-      host_native::sock_dial(target.host, target.port, wake, ms)
+      let (dh, dp) = match ws_override {
+        Some(box) => match box.with_lock(fn(o) { o }) {
+          Some(pair) => pair
+          None => (target.host, target.port)
+        }
+        None => (target.host, target.port)
+      }
+      host_native::sock_dial(dh, dp, wake, ms)
     },
     secret,
     clock,
@@ -191,17 +317,26 @@ let BUILTIN_FS_TOK_REFRESH_SLACK_MS : Int64 = 300000L
 let BUILTIN_FS_TOK_BACKOFF_MIN_MS : Int64 = 1000L
 let BUILTIN_FS_TOK_BACKOFF_MAX_MS : Int64 = 30000L
 
+fn builtin_fs_tok_slack_ms(ttl_ms : Int64) -> Int64 {
+  if ttl_ms <= 0L { return 0L }
+  let q = ttl_ms / 4L
+  if q > BUILTIN_FS_TOK_REFRESH_SLACK_MS { BUILTIN_FS_TOK_REFRESH_SLACK_MS } else { q }
+}
+
 struct BuiltinFsTokState {
   mut token : String
   mut expire_ms : Int64
+  mut slack_ms : Int64
   mut retry_after_ms : Int64
   mut backoff_ms : Int64
   mut refreshing : Bool
+  mut auth_stopped : Bool
+  mut auth_err : String
 }
 
-/// Non-blocking host `tenant_access_token` cache with single-flight refresh flag and
-/// exponential failure backoff (1s -> 30s), keeping the `ConnectDriver` event thread
-/// strictly lock-and-read only.
+/// Non-blocking host `tenant_access_token` cache with real TTL, dynamic refresh slack
+/// `min(5min, ttl/4)`, exact `invalidate_if(old_tok)`, fatal-auth stop, single-flight refresh,
+/// and exponential failure backoff (1s -> 30s).
 pub struct BuiltinFsTokenCache {
   inner : Mutex[BuiltinFsTokState]
 }
@@ -211,9 +346,12 @@ pub fn BuiltinFsTokenCache::new() -> BuiltinFsTokenCache {
     inner: Mutex::new(BuiltinFsTokState::{
       token: "",
       expire_ms: 0L,
+      slack_ms: 0L,
       retry_after_ms: 0L,
       backoff_ms: BUILTIN_FS_TOK_BACKOFF_MIN_MS,
       refreshing: false,
+      auth_stopped: false,
+      auth_err: "",
     }),
   }
 }
@@ -221,8 +359,9 @@ pub fn BuiltinFsTokenCache::new() -> BuiltinFsTokenCache {
 /// Returns `(cached_token_if_unexpired, should_kick_background_refresh)` without blocking.
 pub fn BuiltinFsTokenCache::peek(self : BuiltinFsTokenCache, now_ms : Int64) -> (String, Bool) {
   self.inner.with_lock(fn(s) {
+    if s.auth_stopped { return ("", false) }
     let valid = if s.token != "" && now_ms < s.expire_ms { s.token } else { "" }
-    let stale = s.token == "" || now_ms + BUILTIN_FS_TOK_REFRESH_SLACK_MS >= s.expire_ms
+    let stale = s.token == "" || now_ms + s.slack_ms >= s.expire_ms
     let need = stale && !s.refreshing && now_ms >= s.retry_after_ms
     (valid, need)
   })
@@ -230,6 +369,14 @@ pub fn BuiltinFsTokenCache::peek(self : BuiltinFsTokenCache, now_ms : Int64) -> 
 
 pub fn BuiltinFsTokenCache::is_refreshing(self : BuiltinFsTokenCache) -> Bool {
   self.inner.with_lock(fn(s) { s.refreshing })
+}
+
+pub fn BuiltinFsTokenCache::is_auth_stopped(self : BuiltinFsTokenCache) -> Bool {
+  self.inner.with_lock(fn(s) { s.auth_stopped })
+}
+
+pub fn BuiltinFsTokenCache::auth_error(self : BuiltinFsTokenCache) -> String {
+  self.inner.with_lock(fn(s) { s.auth_err })
 }
 
 pub fn BuiltinFsTokenCache::retry_left_ms(self : BuiltinFsTokenCache, now_ms : Int64) -> Int64 {
@@ -241,7 +388,8 @@ pub fn BuiltinFsTokenCache::retry_left_ms(self : BuiltinFsTokenCache, now_ms : I
 
 pub fn BuiltinFsTokenCache::try_begin_refresh(self : BuiltinFsTokenCache, now_ms : Int64) -> Bool {
   self.inner.with_lock(fn(s) {
-    let stale = s.token == "" || now_ms + BUILTIN_FS_TOK_REFRESH_SLACK_MS >= s.expire_ms
+    if s.auth_stopped { return false }
+    let stale = s.token == "" || now_ms + s.slack_ms >= s.expire_ms
     if !stale || s.refreshing || now_ms < s.retry_after_ms {
       false
     } else {
@@ -252,12 +400,43 @@ pub fn BuiltinFsTokenCache::try_begin_refresh(self : BuiltinFsTokenCache, now_ms
 }
 
 pub fn BuiltinFsTokenCache::record_ok(self : BuiltinFsTokenCache, tok : String, now_ms : Int64, ttl_ms~ : Int64 = BUILTIN_FS_TOK_TTL_MS) -> Unit {
+  let eff_ttl = if ttl_ms > 0L { ttl_ms } else { BUILTIN_FS_TOK_TTL_MS }
   self.inner.with_lock(fn(s) {
     s.token = tok
-    s.expire_ms = now_ms + ttl_ms
+    s.expire_ms = now_ms + eff_ttl
+    s.slack_ms = builtin_fs_tok_slack_ms(eff_ttl)
     s.retry_after_ms = 0L
     s.backoff_ms = BUILTIN_FS_TOK_BACKOFF_MIN_MS
     s.refreshing = false
+    s.auth_stopped = false
+    s.auth_err = ""
+  })
+}
+
+pub fn BuiltinFsTokenCache::invalidate_if(self : BuiltinFsTokenCache, old_tok : String) -> Bool {
+  if old_tok == "" { return false }
+  self.inner.with_lock(fn(s) {
+    if s.token == old_tok {
+      s.token = ""
+      s.expire_ms = 0L
+      s.slack_ms = 0L
+      s.retry_after_ms = 0L
+      s.backoff_ms = BUILTIN_FS_TOK_BACKOFF_MIN_MS
+      true
+    } else {
+      false
+    }
+  })
+}
+
+pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : String) -> Unit {
+  self.inner.with_lock(fn(s) {
+    s.token = ""
+    s.expire_ms = 0L
+    s.slack_ms = 0L
+    s.refreshing = false
+    s.auth_stopped = true
+    s.auth_err = err
   })
 }
 
@@ -271,6 +450,17 @@ pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int6
   })
 }
 
+/// Seeds `cache` from an observed `/tenant_access_token/internal` response (real `expire`
+/// or fatal auth stop) so the host never performs a duplicate auth HTTP call.
+pub fn builtin_fs_tok_from_auth_body(cache : BuiltinFsTokenCache, status : Int, body : String, now_ms : Int64) -> Unit {
+  match host_connects::parse_feishu_tenant_token_detail(Ok((status, body, ""))) {
+    Ok(info) => cache.record_ok(info.token, now_ms, ttl_ms=info.expire_secs * 1000L)
+    Err(err) => if host_connects::feishu_token_is_fatal(err) {
+      cache.record_fatal_auth(err.message)
+    }
+  }
+}
+
 /// Event-thread read: returns cached unexpired token immediately and calls `kick` at most
 /// once when a refresh is needed and allowed by backoff. Never performs network I/O.
 pub fn BuiltinFsTokenCache::peek_or_kick(self : BuiltinFsTokenCache, now_ms : Int64, kick : () -> Unit) -> String {
@@ -279,8 +469,8 @@ pub fn BuiltinFsTokenCache::peek_or_kick(self : BuiltinFsTokenCache, now_ms : In
   tok
 }
 
-/// Background-thread token refresh sharing `cache`. Single-flight and backoff-gated so
-/// failures never hammer the auth endpoint or double-wait across background threads.
+/// Background-thread token refresh sharing `cache`. Single-flight, real-TTL, fatal-auth-stopped,
+/// and backoff-gated so failures never hammer the auth endpoint or double-wait across threads.
 pub fn builtin_fs_fetch_host_token(
   w : World,
   stop : host_runtime::CancelToken,
@@ -289,16 +479,20 @@ pub fn builtin_fs_fetch_host_token(
   app_id : String,
   app_secret : String,
 ) -> String {
-  if app_id == "" || app_secret == "" { return "" }
+  if app_id == "" || app_secret == "" || cache.is_auth_stopped() { return "" }
   let now = clock_monotonic_us() / 1000L
   let (valid, _) = cache.peek(now)
   if !cache.try_begin_refresh(now) { return valid }
-  match host_connects::feishu_tenant_token_cancel(w, stop, base, app_id, app_secret) {
-    Ok(tok) => {
-      cache.record_ok(tok, clock_monotonic_us() / 1000L)
-      tok
+  match host_connects::feishu_tenant_token_detail_cancel(w, stop, base, app_id, app_secret) {
+    Ok(info) => {
+      cache.record_ok(info.token, clock_monotonic_us() / 1000L, ttl_ms=info.expire_secs * 1000L)
+      info.token
     }
-    Err(_) => {
+    Err(err) => {
+      if host_connects::feishu_token_is_fatal(err) {
+        cache.record_fatal_auth(err.message)
+        return ""
+      }
       let _ = cache.record_err(clock_monotonic_us() / 1000L)
       valid
     }

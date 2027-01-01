@@ -225,6 +225,151 @@ fn is_ws_byte(b : Int) -> Bool {
   b == 32 || b == 9 || b == 10 || b == 13
 }
 
+/// Zero-allocation streaming checker for single-word control commands (`-stop`, `-compact`, `-clear`).
+/// Rejects as soon as bytes exceed 16 OR any non-whitespace appears after trailing whitespace.
+struct CmdScan {
+  buf : StringBuilder
+  mut len : Int
+  mut started : Bool
+  mut trailing_ws : Bool
+  mut bad : Bool
+}
+
+fn CmdScan::new() -> CmdScan {
+  CmdScan::{ buf: StringBuilder::new(), len: 0, started: false, trailing_ws: false, bad: false }
+}
+
+fn CmdScan::feed_ws(self : CmdScan) -> Unit {
+  if self.started { self.trailing_ws = true }
+}
+
+fn CmdScan::feed_byte(self : CmdScan, b : Int) -> Unit {
+  if self.bad { return }
+  if is_ws_byte(b) {
+    self.feed_ws()
+    return
+  }
+  if self.trailing_ws || self.len >= 16 {
+    self.bad = true
+    return
+  }
+  self.buf.write_byte(b as Byte)
+  self.len = self.len + 1
+  self.started = true
+}
+
+fn CmdScan::feed_str(self : CmdScan, s : String) -> Unit {
+  if self.bad { return }
+  for i in 0..<s.length() {
+    self.feed_byte(s.code_unit_at(i) & 0xFF)
+    if self.bad { return }
+  }
+}
+
+fn CmdScan::result(self : CmdScan) -> String {
+  if self.bad || !self.started { "" } else { self.buf.to_string() }
+}
+
+/// Zero-allocation streaming equivalent of `is_fresh_cmd(strip_at_tokens(s))` over the full
+/// untruncated content: skips ASCII whitespace and `@`-prefixed tokens, collapses whitespace
+/// between kept words to one space, and rejects immediately once kept bytes exceed 16.
+struct FreshScan {
+  buf : StringBuilder
+  mut len : Int
+  mut started : Bool
+  mut pending_ws : Bool
+  mut in_tok : Bool
+  mut in_at : Bool
+  mut bad : Bool
+}
+
+fn FreshScan::new() -> FreshScan {
+  FreshScan::{ buf: StringBuilder::new(), len: 0, started: false, pending_ws: false, in_tok: false, in_at: false, bad: false }
+}
+
+fn FreshScan::feed_ws(self : FreshScan) -> Unit {
+  if self.started { self.pending_ws = true }
+  self.in_tok = false
+  self.in_at = false
+}
+
+fn FreshScan::feed_byte(self : FreshScan, b : Int) -> Unit {
+  if self.bad { return }
+  if is_ws_byte(b) {
+    self.feed_ws()
+    return
+  }
+  if !self.in_tok {
+    self.in_tok = true
+    self.in_at = b == 64
+  }
+  if self.in_at { return }
+  if self.pending_ws && self.started {
+    if self.len >= 16 {
+      self.bad = true
+      return
+    }
+    self.buf.write_byte(32 as Byte)
+    self.len = self.len + 1
+    self.pending_ws = false
+  }
+  if self.len >= 16 {
+    self.bad = true
+    return
+  }
+  self.buf.write_byte(b as Byte)
+  self.len = self.len + 1
+  self.started = true
+}
+
+fn FreshScan::feed_str(self : FreshScan, s : String) -> Unit {
+  if self.bad { return }
+  for i in 0..<s.length() {
+    self.feed_byte(s.code_unit_at(i) & 0xFF)
+    if self.bad { return }
+  }
+}
+
+fn FreshScan::is_fresh(self : FreshScan) -> Bool {
+  if self.bad || !self.started { false } else { is_fresh_cmd(self.buf.to_string()) }
+}
+
+/// Scans full untruncated `text` skipping exact mention placeholder keys without allocating.
+fn scan_text_ignoring_mentions(raw : String, mentions : Array[proto::Json], cmd : CmdScan, fresh : FreshScan) -> Unit {
+  let n = raw.length()
+  let mut i = 0
+  while i < n && (!cmd.bad || !fresh.bad) {
+    let mut skipped = 0
+    for mn in mentions {
+      let key = proto::jstr_or(mn, "key", "")
+      let klen = key.length()
+      if klen > 0 && i + klen <= n {
+        let mut eq = true
+        for j in 0..<klen {
+          if (raw.code_unit_at(i + j) & 0xFF) != (key.code_unit_at(j) & 0xFF) {
+            eq = false
+            break
+          }
+        }
+        if eq {
+          skipped = klen
+          break
+        }
+      }
+    }
+    if skipped > 0 {
+      cmd.feed_ws()
+      fresh.feed_ws()
+      i = i + skipped
+    } else {
+      let b = raw.code_unit_at(i) & 0xFF
+      cmd.feed_byte(b)
+      fresh.feed_byte(b)
+      i = i + 1
+    }
+  }
+}
+
 fn strip_at_tokens(s : String) -> String {
   let out = StringBuilder::new()
   let mut wrote = false
@@ -253,41 +398,6 @@ fn strip_at_tokens(s : String) -> String {
 fn is_fresh_cmd(s : String) -> Bool {
   let l = fs_lower(fs_trim(s))
   l == "\u{65B0}\u{4F1A}\u{8BDD}" || l == "\u{65B0}\u{5BF9}\u{8BDD}" || l == "new session" || l == "/new"
-}
-
-/// Zero-allocation equivalent of `is_fresh_cmd(strip_at_tokens(s))`: skips ASCII whitespace
-/// and `@`-prefixed tokens, stopping immediately once collected bytes exceed the longest command (11 B).
-fn is_fresh_after_strip_at(s : String) -> Bool {
-  let n = s.length()
-  let mut i = 0
-  let kept = StringBuilder::new()
-  let mut kept_len = 0
-  let mut wrote = false
-  while i < n {
-    while i < n && is_ws_byte(s.code_unit_at(i) & 0xFF) {
-      i = i + 1
-    }
-    if i >= n { break }
-    let start = i
-    while i < n && !is_ws_byte(s.code_unit_at(i) & 0xFF) {
-      i = i + 1
-    }
-    if (s.code_unit_at(start) & 0xFF) != 64 {
-      if wrote {
-        if kept_len + 1 > 16 { return false }
-        kept.write_byte(32 as Byte)
-        kept_len = kept_len + 1
-      }
-      let tok_len = i - start
-      if kept_len + tok_len > 16 { return false }
-      for j in start..<i {
-        kept.write_byte((s.code_unit_at(j) & 0xFF) as Byte)
-      }
-      kept_len = kept_len + tok_len
-      wrote = true
-    }
-  }
-  is_fresh_cmd(kept.to_string())
 }
 
 fn att_json(id : String, name : String, ref_str : String, content_type : String) -> proto::Json {
@@ -351,11 +461,13 @@ pub fn fs_parse_im_event(
   let mut said = ""
   let mut post_orig_len = 0
   let mut post_truncated = false
-  let cmd = StringBuilder::new()
-  let mut cmd_len = 0
+  let cmd_scan = CmdScan::new()
+  let fresh_scan = FreshScan::new()
 
   if msg_type == "text" {
-    let mut out = proto::jstr_or(content, "text", "")
+    let raw_text = proto::jstr_or(content, "text", "")
+    scan_text_ignoring_mentions(raw_text, mentions, cmd_scan, fresh_scan)
+    let mut out = raw_text
     for mn in mentions {
       let key = proto::jstr_or(mn, "key", "")
       if key == "" { continue }
@@ -387,20 +499,31 @@ pub fn fs_parse_im_event(
       }
     }
     let title = fs_trim(proto::jstr_or(body, "title", ""))
-    if title != "" { has_non_text = true; push_sb("**" + title + "**") }
+    if title != "" {
+      has_non_text = true
+      cmd_scan.bad = true
+      fresh_scan.bad = true
+      push_sb("**" + title + "**")
+    }
     let paras = proto::jarr(body, "content")
     for pi in 0..<paras.length() {
       if title != "" || pi > 0 {
-        if cmd_len < 64 { cmd.write_string("\n"); cmd_len = cmd_len + 1 }
+        cmd_scan.feed_ws()
+        fresh_scan.feed_ws()
         push_sb("\n")
       }
       for el in proto::json_items(paras[pi]) {
         let tag = proto::jstr_or(el, "tag", "")
         let styles = proto::jarr(el, "style")
-        if tag != "at" && tag != "text" { has_non_text = true }
+        if tag != "at" && tag != "text" {
+          has_non_text = true
+          cmd_scan.bad = true
+          fresh_scan.bad = true
+        }
         if tag == "text" {
           let mut t = proto::jstr_or(el, "text", "")
-          if cmd_len < 64 { cmd.write_string(t); cmd_len = cmd_len + t.length() }
+          cmd_scan.feed_str(t)
+          fresh_scan.feed_str(t)
           if has_style(styles, "bold") { t = "**" + t + "**" }
           if has_style(styles, "italic") { t = "*" + t + "*" }
           if has_style(styles, "lineThrough") { t = "~~" + t + "~~" }
@@ -422,7 +545,14 @@ pub fn fs_parse_im_event(
               }
             }
           }
-          if id != "" && id == bot_open_id { addressed = true }
+          if id != "" && id == bot_open_id {
+            addressed = true
+            cmd_scan.feed_ws()
+            fresh_scan.feed_ws()
+          } else {
+            cmd_scan.bad = true
+            fresh_scan.bad = true
+          }
           push_sb(mention_text(uname, id, bot_open_id))
         } else if tag == "img" {
           let k = proto::jstr_or(el, "image_key", "")
@@ -454,6 +584,8 @@ pub fn fs_parse_im_event(
     said = fs_trim(sb.to_string())
     for list_key in ["files", "file_list"] {
       for fi in proto::jarr(content, list_key) {
+        cmd_scan.bad = true
+        fresh_scan.bad = true
         let fk = proto::jstr_or(fi, "file_key", "")
         if fk == "" { files_missed = files_missed + 1; has_non_text = true; continue }
         if had_keys.contains(fk) { continue }
@@ -484,18 +616,11 @@ pub fn fs_parse_im_event(
     if oid != "" && oid == bot_open_id { addressed = true }
   }
   let p2p = proto::jstr_or(m, "chat_type", "") == "p2p"
-  let mut bare = if msg_type == "text" { proto::jstr_or(content, "text", "") } else { said }
   let mut fresh = false
-  if !from_bot && (addressed || p2p) {
-    if bare.length() <= 512 {
-      for mn in mentions {
-        let key = proto::jstr_or(mn, "key", "")
-        if key != "" { bare = fs_replace_all(bare, key, "") }
-      }
-    }
-    fresh = is_fresh_after_strip_at(bare)
-    if atts.length() == 0 && bare.length() <= 512 && (msg_type == "text" || (msg_type == "post" && !has_non_text)) {
-      let cb = fs_trim(if msg_type == "text" { bare } else { cmd.to_string() })
+  if !from_bot && (addressed || p2p) && (msg_type == "text" || msg_type == "post") {
+    fresh = fresh_scan.is_fresh()
+    if atts.length() == 0 && (msg_type == "text" || !has_non_text) {
+      let cb = cmd_scan.result()
       let cl = fs_lower(cb)
       if cl == "-stop" || cl == "-compact" || cl == "-clear" { said = cb }
     }

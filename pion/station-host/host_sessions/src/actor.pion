@@ -856,11 +856,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // as it says it is done (`ConnectsFenced`), at once where this station has no connect to start.
       let plugin_connects_started = plugin_connects_will_start(plane.is_some(), plugins.is_some())
       let start_connects = fn(s : Scope) -> Unit {
+        let fs_active = host_connects::latch_feishu_plugin_startup(w, plugin_connects_started)
         let plugin_kinds = if plugin_connects_started {
-          let fs_active = host_connects::feishu_plugin_active_with_log(w)
-          if fs_active {
-            io_eprintln(w, "feishu: built-in plugin mode active (set STILLFAIL_FEISHU_PLUGIN=0 to use native worker)")
-          }
           active_plugin_handled_kinds(
             true,
             host_connects::telegram_plugin_active(w),
@@ -869,7 +866,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             fs_active,
           )
         } else {
-          io_eprintln(w, "feishu: plugin runtime unavailable (plane or plugins missing); running native worker")
           [].to_imm()
         }
         match connects {

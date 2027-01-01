@@ -231,9 +231,17 @@ pub fn run_builtin_feishu_driver(
     let union_id = proto::jstr_or(meta, "unionId", "")
     let files_missed = proto::jint_or(meta, "filesMissed", 0L)
     let tok_now = if handle.is_some() || (msg_thread_id != "" && !p2p) { host_tok() } else { "" }
-    let (is_topic_group, learned_chat_name) = chat_topics.with_lock(fn(cache) {
-      host_connects::feishu_is_topic_group_cached(w, stop, cache, data, eff_base, tok_now, cfg.id, chat_id, msg_thread_id, root_id, p2p, cfg.feishu_threads)
-    })
+    let (is_topic_group, learned_chat_name) = if msg_thread_id != "" && !p2p && tok_now == "" && !chat_topics.with_lock(fn(c) { c.contains(chat_id) }) {
+      // Cold token cache: avoid guessing `topic=true` on an unseen normal group (which splits
+      // `omt_reply` vs `om_second` once `/chats` returns `chat`). Use persisted topic roots if known.
+      let known_topic = host_connects::feishu_threads_topic_root(data, cfg.id, msg_thread_id).is_some() ||
+      host_connects::feishu_threads_topic_root(data, cfg.id, root_id).is_some()
+      (known_topic, None)
+    } else {
+      chat_topics.with_lock(fn(cache) {
+        host_connects::feishu_is_topic_group_cached(w, stop, cache, data, eff_base, tok_now, cfg.id, chat_id, msg_thread_id, root_id, p2p, cfg.feishu_threads)
+      })
+    }
     let thread_ts = host_connects::feishu_inbound_thread_ts(
       data, cfg.id, chat_id, msg_id, msg_thread_id, root_id, p2p, is_topic_group,
       cfg.feishu_threads, cfg.feishu_direct_threads, addressed, fresh,
@@ -301,10 +309,16 @@ pub fn run_builtin_feishu_driver(
         }
         Ok(())
       }
-      _ => Err(("delivery_failed", "feishu inbound delivery not durably accepted"))
+      _ => {
+        if !host_runtime::cancelled(stop) {
+          io_eprintln(w, "feishu: a message not answered, not kept in time; Feishu gives it again: " + msg_id)
+        }
+        Err(("delivery_failed", "feishu inbound delivery not durably accepted"))
+      }
     }
   }
   let override_origin = builtin_fs_api_override()
+  let ws_override : Mutex[Option[(String, Int)]] = Mutex::new(None)
   let async_ch : Channel[host_plugins::AsyncHttpJob] = match async_transport {
     Some(ch) => ch
     None => Channel::new(host_plugins::MAX_INFLIGHT_ASYNC + 2)
@@ -317,6 +331,7 @@ pub fn run_builtin_feishu_driver(
       fn(k, h) { secret_fn(BUILTIN_FS_PLUGIN_ID, k, h) },
       clk,
       fn(conn, h, first) { readers.hand(conn, h, first) },
+      ws_override=Some(ws_override),
     )
     let driver = host_plugins::ConnectDriver::new(
       tools,
@@ -343,10 +358,21 @@ pub fn run_builtin_feishu_driver(
     let drained : Channel[String] = Channel::new(1)
     let spawn_tok_prefetch = fn(s : Scope) -> Unit {
       let tok_app_id = cfg.feishu_app_id
+      let tok_handle = handle
+      let tok_cid = cfg.id
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_host_tok", fn(_s : Scope) -> Unit {
         while let Some(_) = tok_ch.recv() {
-          if host_runtime::cancelled(stop) { break }
+          if host_runtime::cancelled(stop) || host_tok_cache.is_auth_stopped() { break }
           let _ = builtin_fs_fetch_host_token(w, stop, host_tok_cache, eff_base, tok_app_id, app_secret)
+          if host_tok_cache.is_auth_stopped() {
+            let err_msg = host_tok_cache.auth_error()
+            io_eprintln(w, "builtin feishu " + tok_cid + ": fatal auth error fetching host token, stopping: " + err_msg)
+            match tok_handle {
+              Some(h) => { let _ = h.apply_socket_event(tok_cid, host_connects::SocketEvent::AuthFailed(err_msg)) }
+              None => ()
+            }
+            break
+          }
         }
       }) })
     }
@@ -360,35 +386,65 @@ pub fn run_builtin_feishu_driver(
           spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_catch_up", fn(_s : Scope) -> Unit {
             let cfg_snap = cfg_wc.local()
             while let Some(ct) = catch_ch.recv() {
-              if host_runtime::cancelled(stop) { break }
+              if host_runtime::cancelled(stop) || host_tok_cache.is_auth_stopped() { break }
               if host_runtime::cancelled(ct) { continue }
               // Hold every known chat position before retrying token fetch (zero gap).
-              let pre_holds : Array[station_connects::FeishuCatchUpToken] = []
+              let mut cur_holds : Array[station_connects::FeishuCatchUpToken] = []
               for cp in seen.conversations() {
                 let (chat, since) = cp
-                if since > 0L { pre_holds.push(seen.catching_up(chat, since)) }
+                if since > 0L { cur_holds.push(seen.catching_up(chat, since)) }
               }
               let mut tok = ""
               let mut delay = 1000L
-              while !host_runtime::cancelled(stop) && !host_runtime::cancelled(ct) {
-                tok = builtin_fs_fetch_host_token(w, stop, host_tok_cache, eff_base, cu_app_id, app_secret)
-                if tok != "" { break }
-                let sleep_ms = if host_tok_cache.is_refreshing() {
-                  100L
-                } else {
-                  let left = host_tok_cache.retry_left_ms(clock_monotonic_us() / 1000L)
-                  let wait = if left > 0L && left < delay { left } else { delay }
-                  io_eprintln(w, "builtin feishu " + cu_id + ": catch-up token fetch failed, retrying in " + wait.to_string() + "ms")
-                  delay = if delay * 2L > 30000L { 30000L } else { delay * 2L }
-                  wait
+              let mut expired_retries = 0
+              let mut done_or_stopped = false
+              while !host_runtime::cancelled(stop) && !host_runtime::cancelled(ct) && !done_or_stopped {
+                while !host_runtime::cancelled(stop) && !host_runtime::cancelled(ct) {
+                  if host_tok_cache.is_auth_stopped() {
+                    let err_msg = host_tok_cache.auth_error()
+                    io_eprintln(w, "builtin feishu " + cu_id + ": fatal auth error during catch-up, stopping: " + err_msg)
+                    let _ = h.apply_socket_event(cu_id, host_connects::SocketEvent::AuthFailed(err_msg))
+                    done_or_stopped = true
+                    break
+                  }
+                  tok = builtin_fs_fetch_host_token(w, stop, host_tok_cache, eff_base, cu_app_id, app_secret)
+                  if tok != "" { break }
+                  if host_tok_cache.is_auth_stopped() { continue }
+                  let sleep_ms = if host_tok_cache.is_refreshing() {
+                    100L
+                  } else {
+                    let left = host_tok_cache.retry_left_ms(clock_monotonic_us() / 1000L)
+                    let wait = if left > 0L && left < delay { left } else { delay }
+                    io_eprintln(w, "builtin feishu " + cu_id + ": catch-up token fetch failed, retrying in " + wait.to_string() + "ms")
+                    delay = if delay * 2L > 30000L { 30000L } else { delay * 2L }
+                    wait
+                  }
+                  builtin_connect_sleep_cancellable(ct, stop, sleep_ms)
                 }
-                builtin_connect_sleep_cancellable(ct, stop, sleep_ms)
+                if done_or_stopped || tok == "" || host_runtime::cancelled(stop) || host_runtime::cancelled(ct) {
+                  break
+                }
+                let pass_holds = cur_holds
+                cur_holds = []
+                match host_connects::feishu_catch_up_once(w, data, eff_base, tok, cfg_snap, cfg_snap.feishu_bot_open_id, ppl, inbound, seen, reads, ct, pre_holds=pass_holds) {
+                  Ok(_) => { done_or_stopped = true }
+                  Err(e) => {
+                    if host_connects::feishu_is_expired_error(e) && expired_retries < 3 {
+                      expired_retries = expired_retries + 1
+                      let _ = host_tok_cache.invalidate_if(tok)
+                      tok = ""
+                      // Re-hold positions for the retry pass so zero gap is preserved.
+                      for cp in seen.conversations() {
+                        let (chat, since) = cp
+                        if since > 0L { cur_holds.push(seen.catching_up(chat, since)) }
+                      }
+                    } else {
+                      done_or_stopped = true
+                    }
+                  }
+                }
               }
-              if tok != "" && !host_runtime::cancelled(stop) && !host_runtime::cancelled(ct) {
-                host_connects::feishu_catch_up_once(w, data, eff_base, tok, cfg_snap, cfg_snap.feishu_bot_open_id, ppl, inbound, seen, reads, ct, pre_holds=pre_holds)
-              } else {
-                for ph in pre_holds { seen.caught_up(ph, ph.since_ms, false) }
-              }
+              for ph in cur_holds { seen.caught_up(ph, ph.since_ms, false) }
             }
           }) })
         }
@@ -399,11 +455,7 @@ pub fn run_builtin_feishu_driver(
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_async_http", fn(_s : Scope) -> Unit {
           while let Some(job) = async_ch.recv() {
-            let rw = match override_origin {
-              Some(orig) => builtin_fs_rewrite_async_job(job, orig)
-              None => job
-            }
-            host_plugins::run_async_http_job_shell(rw, if override_origin.is_some() { "" } else { ca_pem }, media_dir)
+            builtin_fs_run_async_http_job(job, ca_pem, media_dir, override_origin, host_tok_cache, ws_override)
           }
         }) })
         spawn_tok_prefetch(s)

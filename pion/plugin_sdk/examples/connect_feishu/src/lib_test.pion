@@ -275,4 +275,71 @@ test "connect_feishu: whitespace @Bot fresh cmds, 140KB short-word strip, trunca
   ck(big_txt.length() <= proto::MAX_MESSAGE_TEXT - 64, "140k truncated within limit: " + big_txt.length().to_string())
   ck(big_txt.contains("[truncated: 140000 bytes total, limit 65472 bytes]"), "truncation notice present")
   ck(proto::jbool(proto::jget(big_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "140k not fresh cmd")
+
+  // 4. P1-1 repro (a): DM post `-stop` + 59 spaces + bold `保留这句话` must NOT collapse to `-stop`.
+  let sp59 = StringBuilder::new()
+  sp59.write_string("-stop")
+  for _ in 0..<59 { sp59.write_byte(32 as Byte) }
+  let stop_post_content = proto::json_text(proto::obj([
+    ("title", proto::js("")),
+    ("content", proto::Json::Arr([
+      proto::Json::Arr([proto::obj([("tag", proto::js("text")), ("text", proto::js(sp59.to_string()))])]),
+      proto::Json::Arr([proto::obj([("tag", proto::js("text")), ("text", proto::js("保留这句话")), ("style", proto::Json::Arr([proto::js("bold")]))])]),
+    ])),
+  ]))
+  let stop_post_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_stop_post\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_stop_post\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"post\"," +
+    "\"content\":" + proto::json_text(proto::js(stop_post_content)) + "}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let stop_post_ev = match fs_parse_im_event(stop_post_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("stop post missing") }
+  let stop_post_txt = proto::jstr_or(stop_post_ev, "text", "")
+  ck(stop_post_txt != "-stop" && stop_post_txt.contains("保留这句话"), "P1-1 DM post keeps full text: " + stop_post_txt)
+
+  // Valid single-word DM post `-stop` with only surrounding whitespace still normalizes to `-stop`.
+  let stop_ok_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_stop_ok\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_stop_ok\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"post\"," +
+    "\"content\":\"{\\\"title\\\":\\\"\\\",\\\"content\\\":[[{\\\"tag\\\":\\\"text\\\",\\\"text\\\":\\\"  -stop  \\\"}]]}\"}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let stop_ok_ev = match fs_parse_im_event(stop_ok_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("stop ok missing") }
+  ck(proto::jstr_or(stop_ok_ev, "text", "") == "-stop", "valid DM post -stop preserved")
+
+  // 5. P1-1 repro (b): group post `@Bot\n新会话` + 65,500 spaces + `只是例句` must NOT trigger fresh=true.
+  let sp65500 = StringBuilder::new()
+  sp65500.write_string("\n\u{65B0}\u{4F1A}\u{8BDD}")
+  for _ in 0..<65500 { sp65500.write_byte(32 as Byte) }
+  sp65500.write_string("只是例句")
+  let fresh_long_content = proto::json_text(proto::obj([
+    ("title", proto::js("")),
+    ("content", proto::Json::Arr([
+      proto::Json::Arr([
+        proto::obj([("tag", proto::js("at")), ("user_id", proto::js("@_user_1")), ("user_name", proto::js("Bot"))]),
+        proto::obj([("tag", proto::js("text")), ("text", proto::js(sp65500.to_string()))]),
+      ]),
+    ])),
+  ]))
+  let fresh_long_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_fresh_long\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_fresh_long\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"post\"," +
+    "\"content\":" + proto::json_text(proto::js(fresh_long_content)) + "," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let fresh_long_ev = match fs_parse_im_event(fresh_long_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("fresh long missing") }
+  ck(proto::jbool(proto::jget(fresh_long_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "P1-1 truncated post must not trigger fresh")
+  ck(proto::jstr_or(fresh_long_ev, "text", "").contains("[truncated:"), "P1-1 truncated post carries notice")
+
+  // Same check for group `text` message `@_user_1\n新会话` + 65,500 spaces + `只是例句`.
+  let fresh_long_text_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_fresh_long_t\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_fresh_long_t\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+    "\"content\":" + proto::json_text(proto::js(proto::json_text(proto::obj([("text", proto::js("@_user_1" + sp65500.to_string()))])))) + "," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let fresh_long_text_ev = match fs_parse_im_event(fresh_long_text_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("fresh long text missing") }
+  ck(proto::jbool(proto::jget(fresh_long_text_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "P1-1 truncated text must not trigger fresh")
 }

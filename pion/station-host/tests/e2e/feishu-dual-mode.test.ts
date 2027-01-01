@@ -125,6 +125,9 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
     holdToken = false;
     while (hangReleases.length > 0) hangReleases.pop()!();
   };
+  let tokenExpire = () => (kase === "gapmany" || kase === "gapdrop" || kase === "gapstop" || kase === "gaphang" ? 1 : 7200);
+  const wsBootTokens = new Set<string>();
+  const live = () => feishu.sockets.filter((x) => x.readyState === 1).length;
   feishu.answer("POST /open-apis/auth/v3/tenant_access_token/internal", async () => {
     tokenN++;
     const mine = tokenN;
@@ -138,7 +141,9 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
       return { code: 0, tenant_access_token: `t-${mine}`, expire: 7200 };
     }
     if (no) return { code: 99991400, msg: "request trigger frequency limit" };
-    return { code: 0, tenant_access_token: `t-${mine}`, expire: 7200 };
+    const tok = `t-${mine}`;
+    if (refuse !== null && live() < 1) wsBootTokens.add(tok);
+    return { code: 0, tenant_access_token: tok, expire: tokenExpire() };
   });
   feishu.answer("GET /open-apis/im/v1/chats", () => ({ code: 0, data: { items: [{ chat_id: "oc_flat", name: "Flat Room", chat_mode: "group" }], has_more: false } }));
   const { st, out, env } = makeStation(mode, feishu.base);
@@ -146,7 +151,6 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
   const p = await plane(() => ({ workspace: "w1", workspace_name: "Team", name: "mac", peers }));
   cloudJson(st.data, { origin: p.origin, id: st.id, name: "mac", peers });
   let s = await launch(st.data, st.app, env);
-  const live = () => feishu.sockets.filter((x) => x.readyState === 1).length;
   const entries = () =>
     rows<any>(st.data, "SELECT e.ts AS ts, t.channel AS channel, t.thread_ts AS thread FROM entries e JOIN threads t ON t.id=e.thread ORDER BY e.thread, e.n");
   const answers = () => readdirSync(out).filter((f) => f.startsWith("post-"));
@@ -196,6 +200,10 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
     });
     const history = [item("om_gap", 50, "said while the station was away")];
     feishu.answer("GET /open-apis/im/v1/messages", (q: any) => {
+      if (on && refuse !== null && wsBootTokens.has(q.auth)) {
+        wsBootTokens.delete(q.auth);
+        return { code: 99991663, msg: "tenant_access_token expired" };
+      }
       const since = Number(q.query.start_time ?? 0) * 1000;
       return { code: 0, data: { has_more: false, items: q.query.container_id === "oc_g" ? history.filter((m) => Number(m.create_time) >= since) : [] } };
     });
@@ -229,7 +237,7 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
 
     s = await launch(st.data, st.app, env);
     await given("a long connection again", () => feishu.sockets.length > was, s.err, 40_000);
-    await waitForTrue("token request refused or held", () => refusedN >= 1, s.err, 3000);
+    assert.ok((await waitForTrue("token request refused or held", () => refusedN >= 1, s.err, 5000)) !== null, `${mode}/${kase}: token request must be refused or held`);
 
     const l1 = live_("om_live", "oc_g", 60, "said once it was back");
     const ackLive = await acked(l1, 25_000);
@@ -239,7 +247,8 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
       const o = live_("om_other", "oc_other", 61, "another group meanwhile");
       const ackOther = await acked(o, 25_000);
       assert.ok(ackOther !== null && ackOther < 3000, `${mode}/${kase}: oc_other blocked by hanging token refresh (${ackOther}ms >= 3000ms)`);
-      if (hangStarted) assert.equal(hangResolved, false, `${mode}/${kase}: ACKs completed while token request remained held`);
+      assert.equal(hangStarted, true, `${mode}/${kase}: token request must actually be held`);
+      assert.equal(hangResolved, false, `${mode}/${kase}: ACKs completed while token request remained held`);
       refuse = null;
       releaseHangs();
     }
@@ -253,7 +262,7 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
       const l2 = live_("om_live2", "oc_g", 62, "said after the drop");
       const ack2 = await acked(l2, 15_000);
       assert.ok(ack2 !== null, `${mode}/${kase}: om_live2 acked`);
-      await waitForTrue("post-drop token retries", () => !on || refusedN >= before + 2, s.err, 15_000);
+      assert.ok((await waitForTrue("post-drop token retries", () => !on || refusedN >= before + 1, s.err, 15_000)) !== null, `${mode}/${kase}: post-drop token retry observed`);
       refuse = null;
     }
     if (kase === "gapstop") {
@@ -473,6 +482,33 @@ async function runLongAndFreshCase(mode: PluginMode) {
     const tPrev = entries().find((e) => e.ts === "om_prev")!.tid;
     const tNew = entries().find((e) => e.ts === "om_fresh_nl")!.tid;
     assert.notEqual(tNew, tPrev, `${mode}: @Bot\\n新会话 must start a new thread`);
+
+    // 3. Rich-text post `@Bot\n新会话` also creates a fresh thread distinct from tNew.
+    const fPostFresh = feishu.event(
+      "im.message.receive_v1",
+      {
+        sender: { sender_id: { open_id: "ou_ada" }, sender_type: "user", tenant_key: "tk1" },
+        message: {
+          message_id: "om_fresh_post",
+          chat_id: "oc_fresh",
+          chat_type: "group",
+          message_type: "post",
+          create_time: "1700000005000",
+          content: JSON.stringify({
+            title: "",
+            content: [
+              [{ tag: "at", user_id: "@_user_1", user_name: "Bot" }],
+              [{ tag: "text", text: "新会话" }],
+            ],
+          }),
+          mentions: [{ key: "@_user_1", id: { open_id: "ou_bot" }, name: "Bot", tenant_key: "tk1" }],
+        },
+      },
+      "ev-fresh-post",
+    );
+    assert.ok((await waitForTrue("post @Bot\\n新会话 delivered", () => feishu.ack(fPostFresh) !== undefined && entries().some((e) => e.ts === "om_fresh_post"), s.err, 15_000)) !== null, `${mode}: post @Bot\\n新会话 delivered`);
+    const tPostFresh = entries().find((e) => e.ts === "om_fresh_post")!.tid;
+    assert.notEqual(tPostFresh, tNew, `${mode}: post @Bot\\n新会话 must start a new thread`);
     assert.doesNotMatch(s.said(), /memory grew past the manifest|panic|quarantin/i, `${mode}: no trap/panic/quarantine`);
   } finally {
     await s.stop().catch(() => s.kill());
