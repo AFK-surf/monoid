@@ -1,0 +1,729 @@
+// Deterministic zero-sleep parity, epoch-invalidation, mid-reorder snapshot-drift,
+// and 5,000-job benchmark tests for `jobs_sidecar` v3 (`subchunk_max_at` + bit-24 `name` postings).
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "sql_db"
+import "station_sys"
+
+let JMP_V2_META_KEYS : Array[String] = [
+  "format_version", "ready", "main_file_id", "main_epoch",
+  "main_schema_version", "main_schema_sig", "has_last_rowid",
+  "first_rowid", "last_rowid", "last_id", "unindexed_count",
+  "unindexed_xor", "postings_count", "postings_xor",
+  "sealed_max_chunk", "active_postings_count", "active_postings_xor",
+]
+
+fn jmp_crc32_u32_le(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  c = jlsm_crc32_byte(c, v & 0xFFL)
+  c = jlsm_crc32_byte(c, (v >> 8) & 0xFFL)
+  c = jlsm_crc32_byte(c, (v >> 16) & 0xFFL)
+  jlsm_crc32_byte(c, (v >> 24) & 0xFFL)
+}
+
+fn jmp_crc32_len_str(crc : Int64, s : String) -> Int64 {
+  let bytes = s.to_bytes()
+  let mut c = jmp_crc32_u32_le(crc, bytes.length().to_int64())
+  for i in 0..<bytes.length() {
+    c = jlsm_crc32_byte(c, (bytes[i].to_int() & 0xFF).to_int64())
+  }
+  c
+}
+
+fn jmp_compute_v2_meta_crc(m : Map[String, String]) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  c = jmp_crc32_u32_le(c, 0x4A4D4554L)
+  for k in JMP_V2_META_KEYS {
+    c = jmp_crc32_len_str(c, jlsm_meta_get(m, k))
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn jmp_build_v2_from_v3(
+  v3_path : String,
+  v2_path : String,
+  main_db : sql_db::Db,
+  main_path : String,
+) -> String {
+  let src = match sql_db::Db::attach_isolated(v3_path, 250) { Ok(d) => d; Err(e) => panic("attach v3: " + e.message) }
+  let dst = match sql_db::Db::create_isolated(v2_path, 250) { Ok(d) => d; Err(e) => panic("create v2: " + e.message) }
+  debug_assert(dst.set_journal_wal().is_ok(), "v2 wal")
+  debug_assert(dst.set_synchronous_normal().is_ok(), "v2 sync")
+  debug_assert(
+    dst.exec(
+      "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;" +
+      "CREATE TABLE unindexed_jobs (rowid INTEGER PRIMARY KEY) WITHOUT ROWID;" +
+      "CREATE TABLE postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID;" +
+      "CREATE TABLE active_postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID;",
+    ).is_ok(),
+    "v2 schema",
+  )
+  let name_flag = builders_search::JOBS_NAME_GRAM_FLAG.to_int64()
+  let m = jlsm_read_meta_map(src)
+  let mut p_cnt = 0L
+  let mut p_xor = 0L
+  let mut a_cnt = 0L
+  let mut a_xor = 0L
+  debug_assert(
+    dst.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, String] {
+        match src.each_row_args("SELECT rowid FROM unindexed_jobs", [], fn(cur : sql_db::RowCursor) -> Unit {
+          debug_assert(
+            tx.run_args("INSERT INTO unindexed_jobs(rowid) VALUES(?1)", [sql_db::SqlArg::I64(cur.raw_i64(0))]).is_ok(),
+            "copy unidx",
+          )
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match src.each_row_args("SELECT gram, chunk, data FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+          let g = cur.raw_i64(0)
+          if g >= name_flag { return }
+          let ch = cur.raw_i64(1)
+          let blob = cur.blob(2)
+          let crc = jlsm_read_u32_le(blob, blob.length() - 4)
+          p_cnt = p_cnt + 1L
+          p_xor = p_xor ^ jlsm_posting_row_hash64(g.to_int(), ch, crc)
+          debug_assert(
+            tx.run_args(
+              "INSERT INTO postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
+              [sql_db::SqlArg::I64(g), sql_db::SqlArg::I64(ch), sql_db::SqlArg::Blob(blob)],
+            ).is_ok(),
+            "copy posting",
+          )
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match src.each_row_args("SELECT gram, chunk, data FROM active_postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+          let g = cur.raw_i64(0)
+          if g >= name_flag { return }
+          let ch = cur.raw_i64(1)
+          let blob = cur.blob(2)
+          let crc = jlsm_read_u32_le(blob, blob.length() - 4)
+          a_cnt = a_cnt + 1L
+          a_xor = a_xor ^ jlsm_posting_row_hash64(g.to_int(), ch, crc)
+          debug_assert(
+            tx.run_args(
+              "INSERT INTO active_postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
+              [sql_db::SqlArg::I64(g), sql_db::SqlArg::I64(ch), sql_db::SqlArg::Blob(blob)],
+            ).is_ok(),
+            "copy active posting",
+          )
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        let sig_v2 = builders_search::compute_jobs_main_schema_sig_v2(main_db)?;
+        let fid = sql_db::file_id_of(main_path).unwrap_or("")
+        let ep = builders_search::read_jobs_sidecar_epoch(main_db)?.to_string()
+        m.set("format_version", "2")
+        m.set("main_file_id", fid)
+        m.set("main_epoch", ep)
+        m.set("main_schema_sig", sig_v2)
+        m.set("postings_count", p_cnt.to_string())
+        m.set("postings_xor", p_xor.to_string())
+        m.set("active_postings_count", a_cnt.to_string())
+        m.set("active_postings_xor", a_xor.to_string())
+        let crc = jmp_compute_v2_meta_crc(m).to_string()
+        for k in JMP_V2_META_KEYS {
+          match tx.run_args(
+            "INSERT INTO meta(key, value) VALUES(?1, ?2)",
+            [sql_db::SqlArg::Str(k), sql_db::SqlArg::Str(jlsm_meta_get(m, k))],
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+        match tx.run_args(
+          "INSERT INTO meta(key, value) VALUES('meta_crc', ?1)",
+          [sql_db::SqlArg::Str(crc)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        Ok(())
+      },
+      fn(e) { e.message },
+    ).is_ok(),
+    "write v2 db",
+  )
+  src.close()
+  let (rc, l, d) = dst.wal_checkpoint_truncate()
+  debug_assert(rc == 0 && l == d, "v2 ckpt")
+  let v2_fid = dst.opened_file_id().unwrap_or("")
+  let mut v2_crc = ""
+  debug_assert(
+    dst.each_row_args("SELECT value FROM meta WHERE key='meta_crc'", [], fn(cur : sql_db::RowCursor) -> Unit {
+      v2_crc = cur.str(0)
+    }).is_ok(),
+    "read v2 crc",
+  )
+  dst.close()
+  debug_assert(sql_db::fsync_file(v2_path), "v2 fsync")
+  debug_assert(builders_search::write_sidecar_seal(v2_path, v2_fid, v2_crc).is_ok(), "v2 seal")
+  v2_crc
+}
+
+fn jmp_run_with_offset(
+  db : sql_db::Db,
+  dir : String,
+  asker : builders_search::Asker,
+  query : String,
+  limit : Int,
+  offset : Int,
+  prefilter : Bool,
+  jobs_sc : Option[sql_db::Db],
+  fid : Option[String],
+) -> (String, Bool, (String, Int, Int, Bool, Bool), Int) {
+  let client = builders_core::ShellClient::new()
+  let st = builders_search::ReadingStepper::new(
+    dir,
+    "/",
+    Some(["job"]),
+    asker,
+    false,
+    builders_search::terms(query),
+    limit,
+    offset,
+    prefilter=prefilter,
+    until_ms=Some(9999999999999L),
+    now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=jobs_sc,
+    expected_main_file_id=fid,
+  )
+  for _ in 0..<4000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => {
+        debug_assert(!st.truncated_jobs, "unexpected truncated_jobs for " + query)
+        return (st.result_raw().join("|"), st.pages.has_more_hits(), st.jobs_sidecar_telemetry(), st.jobs_pruned_rows)
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("reading failed (" + query + "): " + e)
+    }
+  }
+  panic("did not finish: " + query)
+}
+
+fn jmp_extract_job_ids(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  let key_tag = "\"key\":\""
+  let mut pos = 0
+  let total = raw.length()
+  while pos < total {
+    let rest = raw.slice(pos, total)
+    let idx = rest.index_of(key_tag)
+    if idx < 0 { break }
+    let val_start = pos + idx + key_tag.length()
+    let tail = raw.slice(val_start, total)
+    let end_i = tail.index_of("\"")
+    if end_i < 0 { break }
+    out.push(raw.slice(val_start, val_start + end_i))
+    pos = val_start + end_i + 1
+  }
+  out
+}
+
+fn jmp_sort_i64(xs : Array[Int64]) -> Unit {
+  for i in 1..<xs.length() {
+    let v = xs[i]
+    let mut j = i
+    while j > 0 && xs[j - 1] > v {
+      xs[j] = xs[j - 1]
+      j = j - 1
+    }
+    xs[j] = v
+  }
+}
+
+test "jobs_sidecar v3: 5000-job parity (name vs body, short words, types, ties, pagination, visibility, delta, unindexed)" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-parity")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  jse_add_session(db, "s2", "other")
+  jse_add_session(db, "s-ho", "mine")
+  debug_assert(
+    db.run("INSERT INTO handed_over(session, station, ws, at) VALUES('s-ho', 'st-2', 'mine', 1)", []).is_ok(),
+    "mark handed_over",
+  )
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        // 5,000 rows spanning sealed chunk 0 and active chunk 1 (20 subchunks).
+        for i in 1..<5001 {
+          let rid = i
+          let in_name = (i % 25) == 0 // 200 jobs with alphatok in name
+          let name = if in_name { "AlphaTokSvc-" + i.to_string() } else { "Worker-" + i.to_string() }
+          let cmd = if (i % 2) == 0 {
+            "run alphatok betatok gammatok zz " + i.to_string()
+          } else {
+            "run alphatok betatok " + i.to_string()
+          }
+          let cwd = if (i % 10) == 0 { "/srv/alphatok/" + i.to_string() } else { "/work" }
+          let sess = if (i % 40) == 0 {
+            "s2"
+          } else if (i % 41) == 0 {
+            "s-ho"
+          } else {
+            "s1"
+          }
+          let at = if (i % 100) == 7 {
+            base_codec::json_int(50000) // exact ties
+          } else if (i % 50) == 13 {
+            base_codec::json_int(-500 - i) // negative integer
+          } else {
+            base_codec::json_int(((i * 37) % 10000) + 1)
+          }
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,'exited',?8,'')",
+            [
+              base_codec::json_int(rid),
+              base_codec::json_str("jp-" + i.to_string()),
+              base_codec::json_str(sess),
+              base_codec::json_str(name),
+              base_codec::json_str(cmd),
+              base_codec::json_str(cwd),
+              base_codec::json_str("tp-" + i.to_string()),
+              at,
+            ],
+          )?
+        }
+        // Mixed SQLite started_at storage classes across subchunks: REAL (forces state=2), TEXT, BLOB (state=0).
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(5010,'jp-real','s1','Other','run alphatok betatok','/w',NULL,'tp-real','exited',99999.5,'')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(5011,'jp-txtnum','s1','Other','run alphatok betatok','/w',NULL,'tp-txtn','exited','999999','')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(5012,'jp-txtabc','s1','Other','run alphatok betatok','/w',NULL,'tp-txta','exited','abc','')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(5013,'jp-blob','s1','Other','run alphatok betatok','/w',NULL,'tp-blob','exited',X'010203','')", [])?
+        // Exact count == want boundary (3 matching visible rows for "exactwanttok").
+        for k in 0..<3 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','exactwanttok','run exactwanttok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(5020 + k), base_codec::json_str("je-" + k.to_string()), base_codec::json_str("te-" + k.to_string()), base_codec::json_int(100 + k)],
+          )?
+        }
+        // Unindexed row (REAL port) with high started_at.
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(5030,'jp-unidx','s1','alphatok','run alphatok betatok','/w',8080.5,'tp-unidx','exited',200000,'')", [])?
+        // Body-only word (`onlybodytok`) with 0 name hits spread across clean subchunks (>= 21, away from REAL row in 19).
+        for k in 0..<80 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','plain','run onlybodytok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(5400 + k * 60), base_codec::json_str("jb-" + k.to_string()), base_codec::json_str("tb-" + k.to_string()), base_codec::json_int(300 + k)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed 5000+ parity jobs",
+  )
+
+  let sc_path = jse_build_published(db, db_path, 1L)
+  // Insert delta rows strictly > last_rowid (10140) after sidecar build (including a top-1 started_at match).
+  debug_assert(
+    db.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(12000,'jp-delta-top','s1','alphatok delta','run alphatok betatok','/w',NULL,'tp-dtop','exited',500000,'')", []).is_ok(),
+    "insert delta top",
+  )
+  debug_assert(
+    db.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(12001,'jp-delta-body','s1','plain','run onlybodytok','/w',NULL,'tp-dbody','exited',400000,'')", []).is_ok(),
+    "insert delta body",
+  )
+  let fid = sql_db::file_id_of(db_path)
+  let sc_r = match builders_search::open_jobs_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+
+  let cases : Array[(String, Int, Int, Bool)] = [
+    ("alphatok", 10, 0, true),
+    ("alphatok", 20, 5, true),
+    ("alphatok betatok", 15, 0, true),
+    ("alphatok betatok gammatok", 10, 0, true),
+    ("zz alphatok", 10, 0, false), // short <3B words[0] cannot filter by name gram
+    ("onlybodytok", 10, 0, true),
+    ("exactwanttok", 3, 0, false), // count == want must stay more=false
+    ("exactwanttok", 2, 0, false), // count > want sets more=true
+  ]
+  for c in cases {
+    let (q, lim, off, expect_prune) = c
+    let (raw_full, more_full, _, _) = jmp_run_with_offset(db, dir, asker, q, lim, off, false, None, fid)
+    let (raw_v3, more_v3, telem, pruned) = jmp_run_with_offset(db, dir, asker, q, lim, off, true, Some(sc_r), fid)
+    debug_assert(telem.0 == "hit", q + " expected hit, got " + telem.0)
+    debug_assert(raw_v3 == raw_full, q + " byte parity mismatch")
+    debug_assert(more_v3 == more_full, q + " more flag mismatch got=" + more_v3.to_string() + " want=" + more_full.to_string())
+    if q == "exactwanttok" && lim == 3 {
+      debug_assert(!more_v3 && pruned == 0, "exact count==want must not mis-prune or flip more")
+    }
+    if expect_prune {
+      debug_assert(pruned > 0, q + " expected pruned_rows > 0, got " + pruned.to_string())
+    }
+    debug_assert(!raw_v3.contains("\"s2\"") && !raw_v3.contains("\"s-ho\""), q + " leaked hidden/handed_over session")
+  }
+  sc_r.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: UPDATE started_at bumps epoch and prevents stale max_at prune" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-upd-at")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        // Subchunk 0: low target row.
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(10,'j-low','s1','updattok','run updattok','/w',NULL,'tu-low','exited',10,'')", [])?
+        // Subchunk 2..5: 85 higher started_at rows (> 64 batch size) so j-low sits past batch 1 and gets pruned.
+        for k in 0..<85 {
+          let rid = 600 + k * 10
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','updattok','run updattok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(rid), base_codec::json_str("ju-" + k.to_string()), base_codec::json_str("tu-" + k.to_string()), base_codec::json_int(200 + k)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed upd_at jobs",
+  )
+  let sc1 = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sr1 = match builders_search::open_jobs_sidecar_reader(sc1, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let (before_raw, _, b_telem, b_pruned) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr1), fid)
+  debug_assert(b_telem.0 == "hit" && b_pruned > 0 && !before_raw.contains("j-low"), "before update prunes j-low")
+
+  let ep0 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(db.run("UPDATE jobs SET started_at = 9999 WHERE id = 'j-low'", []).is_ok(), "promote j-low")
+  let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep1 == ep0 + 1L, "UPDATE started_at must bump epoch")
+
+  let (stale_raw, _, s_telem, s_pruned) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr1), fid)
+  let (full_raw, _, _, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, false, None, fid)
+  debug_assert(s_telem.0 == "fallback:epoch_changed" && s_pruned == 0, "stale sidecar falls back: " + s_telem.0)
+  debug_assert(stale_raw == full_raw && stale_raw.contains("j-low"), "stale fallback returns promoted j-low")
+  let ids = jmp_extract_job_ids(stale_raw)
+  debug_assert(ids.length() > 0 && ids[0] == "j:j-low", "j-low promoted to #1, got " + stale_raw)
+  sr1.close()
+
+  let sc2 = jse_build_published(db, db_path, 2L)
+  let sr2 = match builders_search::open_jobs_sidecar_reader(sc2, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let (new_raw, _, n_telem, n_pruned) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr2), fid)
+  debug_assert(n_telem.0 == "hit" && n_pruned > 0 && new_raw == full_raw, "rebuilt v3 hits promoted j-low and prunes")
+  sr2.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: mid-reorder snapshot_changed fallback has zero gaps and zero duplicates" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-drift")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        // Low-rowid name hits with high started_at (emitted in batch 1 of reordered walk).
+        for i in 1..<81 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','drifttok','run drifttok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(i), base_codec::json_str("jd-hi-" + i.to_string()), base_codec::json_str("tdh-" + i.to_string()), base_codec::json_int(9000 + i)],
+          )?
+        }
+        // High-rowid body-only hits with low started_at (strictly > last_cand of batch 1, not emitted yet).
+        for i in 400..<480 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','plain','run drifttok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(i), base_codec::json_str("jd-lo-" + i.to_string()), base_codec::json_str("tdl-" + i.to_string()), base_codec::json_int(10 + i)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed drift jobs",
+  )
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sc_r = match builders_search::open_jobs_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let client = builders_core::ShellClient::new()
+  // Large limit=300 ensures batch 1 never triggers Top-K prune, so turn 2 hits snapshot_changed mid-reorder.
+  let st = builders_search::ReadingStepper::new(
+    dir,
+    "/",
+    Some(["job"]),
+    asker,
+    false,
+    builders_search::terms("drifttok"),
+    300,
+    0,
+    prefilter=true,
+    until_ms=Some(9999999999999L),
+    now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sc_r),
+    expected_main_file_id=fid,
+  )
+  let mut injected = false
+  let mut finished = false
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => { finished = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if !injected && st.jobs_sidecar_telemetry().0 == "hit" && st.result_raw().length() > 0 {
+          injected = true
+          // Insert an unrelated non-matching job to bump total_changes/data_version mid-reorder.
+          debug_assert(
+            db.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(900,'unrelated','s1','noise','echo quiet','/w',NULL,'t-noise','exited',1,'')", []).is_ok(),
+            "inject drift write",
+          )
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("drift failed: " + e)
+    }
+  }
+  debug_assert(injected && finished, "drift test injected and finished")
+  debug_assert(st.jobs_sidecar_telemetry().0 == "fallback:snapshot_changed", "expected fallback:snapshot_changed, got " + st.jobs_sidecar_telemetry().0)
+  let got_raw = st.result_raw().join("|")
+  let got_ids = jmp_extract_job_ids(got_raw)
+  let seen : Map[String, Bool] = Map::new()
+  for id in got_ids {
+    debug_assert(!seen.contains(id), "duplicate job id on mid-reorder fallback: " + id)
+    seen.set(id, true)
+  }
+  debug_assert(got_ids.length() == 160, "expected 160 unique jobs, got " + got_ids.length().to_string())
+  debug_assert(seen.contains("j:jd-lo-479") && seen.contains("j:jd-hi-1"), "high-rowid body hits and low-rowid name hits both present")
+  let (full_raw, _, _, _) = jmp_run_with_offset(db, dir, asker, "drifttok", 300, 0, false, None, fid)
+  debug_assert(got_raw == full_raw, "mid-reorder fallback must match full scan byte-for-byte")
+  sc_r.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: 5000-job deterministic benchmark (v2 vs v3)" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-bench")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 1..<5001 {
+          let in_name = (i % 25) == 0 // 200 name hits across 5,000 rows
+          let name = if in_name { "benchtag-svc-" + i.to_string() } else { "task-" + i.to_string() }
+          let cmd = "exec benchtag cmdonlytok --id=" + i.to_string()
+          let cwd = "/srv/proj/cmdonlytok"
+          let at = ((i * 97) % 50000) + 1
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1',?3,?4,?5,NULL,?6,'exited',?7,'')",
+            [
+              base_codec::json_int(i),
+              base_codec::json_str("jb5-" + i.to_string()),
+              base_codec::json_str(name),
+              base_codec::json_str(cmd),
+              base_codec::json_str(cwd),
+              base_codec::json_str("tb5-" + i.to_string()),
+              base_codec::json_int(at),
+            ],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed 5000 bench jobs",
+  )
+  let v3_path = jse_build_published(db, db_path, 1L)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v2_path = builders_search::jobs_sidecar_gen_path(sc_dir, 99L)
+  let _ = jmp_build_v2_from_v3(v3_path, v2_path, db, db_path)
+  let fid = sql_db::file_id_of(db_path)
+  let r_v2 = match builders_search::open_jobs_sidecar_reader(v2_path, verify=true) { Ok(d) => d; Err(e) => panic("open v2: " + e) }
+  let r_v3 = match builders_search::open_jobs_sidecar_reader(v3_path, verify=true) { Ok(d) => d; Err(e) => panic("open v3: " + e) }
+
+  let bench_cases : Array[(String, String, Int)] = [
+    ("a_name200", "benchtag", 10),
+    ("a_name200", "benchtag", 20),
+    ("b_body0", "cmdonlytok", 10),
+    ("b_body0", "cmdonlytok", 20),
+  ]
+  let rss_start = forewarn_own_rss().unwrap_or(0L)
+  for bc in bench_cases {
+    let (label, q, lim) = bc
+    let (full_raw, full_more, _, _) = jmp_run_with_offset(db, dir, asker, q, lim, 0, false, None, fid)
+    for variant in [("v2", r_v2), ("v3", r_v3)] {
+      let (vname, sdb) = variant
+      // Warmup
+      let _ = jmp_run_with_offset(db, dir, asker, q, lim, 0, true, Some(sdb), fid)
+      let times_us : Array[Int64] = []
+      let mut last_cands = 0
+      let mut last_pruned = 0
+      let mut main_q = 0
+      let mut main_vm = 0
+      let mut sc_q = 0
+      let mut sc_vm = 0
+      let mut last_raw = ""
+      let mut last_more = false
+      let mut last_status = ""
+      for run_i in 0..<5 {
+        let mut mq = 0
+        let mut mvm = 0
+        let mut sq = 0
+        let mut svm = 0
+        if run_i == 4 {
+          db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+            mq = mq + 1
+            mvm = mvm + vm
+          }))
+          sdb.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+            sq = sq + 1
+            svm = svm + vm
+          }))
+        }
+        let t0 = clock_monotonic_us()
+        let (raw, more, telem, pruned) = jmp_run_with_offset(db, dir, asker, q, lim, 0, true, Some(sdb), fid)
+        let dt = clock_monotonic_us() - t0
+        if run_i == 4 {
+          db.set_query_observer(None)
+          sdb.set_query_observer(None)
+          main_q = mq
+          main_vm = mvm
+          sc_q = sq
+          sc_vm = svm
+        }
+        times_us.push(dt)
+        last_cands = telem.1
+        last_pruned = pruned
+        last_raw = raw
+        last_more = more
+        last_status = telem.0
+      }
+      debug_assert(last_status == "hit", vname + " " + label + " status=" + last_status)
+      debug_assert(last_raw == full_raw && last_more == full_more, vname + " " + label + " parity failed")
+      jmp_sort_i64(times_us)
+      let med_us = times_us[2]
+      let pct_x10 = if last_cands > 0 { last_pruned * 1000 / last_cands } else { 0 }
+      let rss_now = forewarn_own_rss().unwrap_or(0L)
+      io_println(
+        w,
+        "JOBS_V3_BENCH case=" + label +
+        " lim=" + lim.to_string() +
+        " ver=" + vname +
+        " cands=" + last_cands.to_string() +
+        " pruned=" + last_pruned.to_string() +
+        " pruned_pct=" + (pct_x10 / 10).to_string() + "." + (pct_x10 % 10).to_string() + "%" +
+        " med_ms=" + (med_us / 1000L).to_string() + "." + ((med_us % 1000L) / 100L).to_string() +
+        " main_q=" + main_q.to_string() +
+        " main_vm=" + main_vm.to_string() +
+        " sc_q=" + sc_q.to_string() +
+        " sc_vm=" + sc_vm.to_string() +
+        " total_vm=" + (main_vm + sc_vm).to_string() +
+        " rss_mb=" + (rss_now / 1048576L).to_string() + "." + (((rss_now % 1048576L) * 10L) / 1048576L).to_string() +
+        " rss_start_mb=" + (rss_start / 1048576L).to_string(),
+      )
+    }
+  }
+  r_v2.close()
+  r_v3.close()
+  db.close()
+
+  // Also benchmark chronological started_at (real station insertion order) for 0 name hits.
+  let cdir = jse_tmp("v3-bench-chron")
+  let cdb_path = cdir + "/stillfail.db"
+  let cdb = match sql_db::Db::create(cdb_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(cdb)
+  jse_add_session(cdb, "s1", "mine")
+  debug_assert(
+    cdb.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 1..<5001 {
+          let name = if (i % 25) == 0 { "benchtag-svc-" + i.to_string() } else { "task-" + i.to_string() }
+          let cmd = "exec benchtag cmdonlytok --id=" + i.to_string()
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1',?3,?4,'/srv/proj/cmdonlytok',NULL,?5,'exited',?6,'')",
+            [base_codec::json_int(i), base_codec::json_str("jc5-" + i.to_string()), base_codec::json_str(name), base_codec::json_str(cmd), base_codec::json_str("tc5-" + i.to_string()), base_codec::json_int(i * 10)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed 5000 chron jobs",
+  )
+  let cv3_path = jse_build_published(cdb, cdb_path, 1L)
+  let csc_dir = builders_search::sidecar_dir_for_db(cdb_path)
+  let cv2_path = builders_search::jobs_sidecar_gen_path(csc_dir, 99L)
+  let _ = jmp_build_v2_from_v3(cv3_path, cv2_path, cdb, cdb_path)
+  let cfid = sql_db::file_id_of(cdb_path)
+  let cr_v2 = match builders_search::open_jobs_sidecar_reader(cv2_path, verify=true) { Ok(d) => d; Err(e) => panic("open cv2: " + e) }
+  let cr_v3 = match builders_search::open_jobs_sidecar_reader(cv3_path, verify=true) { Ok(d) => d; Err(e) => panic("open cv3: " + e) }
+  for bc in [("c_chron_name200", "benchtag", 10), ("c_chron_name200", "benchtag", 20), ("d_chron_body0", "cmdonlytok", 10), ("d_chron_body0", "cmdonlytok", 20)] {
+    let (label, q, lim) = bc
+    let (full_raw, full_more, _, _) = jmp_run_with_offset(cdb, cdir, asker, q, lim, 0, false, None, cfid)
+    for variant in [("v2", cr_v2), ("v3", cr_v3)] {
+      let (vname, sdb) = variant
+      let _ = jmp_run_with_offset(cdb, cdir, asker, q, lim, 0, true, Some(sdb), cfid)
+      let times_us : Array[Int64] = []
+      let mut last_cands = 0
+      let mut last_pruned = 0
+      let mut mq = 0
+      let mut mvm = 0
+      let mut sq = 0
+      let mut svm = 0
+      let mut last_raw = ""
+      let mut last_more = false
+      for run_i in 0..<5 {
+        if run_i == 4 {
+          cdb.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { mq = mq + 1; mvm = mvm + vm }))
+          sdb.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { sq = sq + 1; svm = svm + vm }))
+        }
+        let t0 = clock_monotonic_us()
+        let (raw, more, telem, pruned) = jmp_run_with_offset(cdb, cdir, asker, q, lim, 0, true, Some(sdb), cfid)
+        let dt = clock_monotonic_us() - t0
+        if run_i == 4 { cdb.set_query_observer(None); sdb.set_query_observer(None) }
+        times_us.push(dt); last_cands = telem.1; last_pruned = pruned; last_raw = raw; last_more = more
+      }
+      debug_assert(last_raw == full_raw && last_more == full_more, vname + " " + label + " parity failed")
+      jmp_sort_i64(times_us)
+      let med_us = times_us[2]
+      let pct_x10 = if last_cands > 0 { last_pruned * 1000 / last_cands } else { 0 }
+      let rss_now = forewarn_own_rss().unwrap_or(0L)
+      io_println(
+        w,
+        "JOBS_V3_BENCH case=" + label + " lim=" + lim.to_string() + " ver=" + vname +
+        " cands=" + last_cands.to_string() + " pruned=" + last_pruned.to_string() +
+        " pruned_pct=" + (pct_x10 / 10).to_string() + "." + (pct_x10 % 10).to_string() + "%" +
+        " med_ms=" + (med_us / 1000L).to_string() + "." + ((med_us % 1000L) / 100L).to_string() +
+        " main_q=" + mq.to_string() + " main_vm=" + mvm.to_string() +
+        " sc_q=" + sq.to_string() + " sc_vm=" + svm.to_string() +
+        " total_vm=" + (mvm + svm).to_string() +
+        " rss_mb=" + (rss_now / 1048576L).to_string() + "." + (((rss_now % 1048576L) * 10L) / 1048576L).to_string(),
+      )
+    }
+  }
+  cr_v2.close()
+  cr_v3.close()
+  cdb.close()
+  jse_cleanup(cdir)
+  host_native::release_shell()
+  jse_cleanup(dir)
+}

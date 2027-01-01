@@ -151,6 +151,10 @@ enum SidecarPin {
 
 struct JobsSidecarActiveState {
   rowids : Array[Int64]
+  may_be_titled : Array[Bool]
+  max_at_state : Array[Int]
+  max_at : Array[Int64]
+  reordered : Bool
   truncated_below : Option[Int64]
   mut idx : Int
   mut snap_dv : Int64
@@ -170,10 +174,13 @@ pub struct ReadingStepper {
   prefilter : Bool
   sidecar_db : Option[sql_db::Db]
   jobs_sidecar_db : Option[sql_db::Db]
+  jobs_sidecar_expected_dv : Option[Int64]
+  jobs_sidecar_expected_meta_crc : String
   jobs_candidate_cap : Int
   expected_main_file_id : Option[String]
   mut sidecar_state : Option[SidecarActiveState]
   mut jobs_sidecar_state : Option[JobsSidecarActiveState]
+  mut jobs_fallback_rev : Option[(Int64, Int64)]
   mut win_used_sidecar : Bool
   mut cand_direct : Bool
   mut cand_includes_chat : Bool
@@ -206,6 +213,7 @@ pub struct ReadingStepper {
   mut jobs_idx_delta_rows : Int
   mut jobs_idx_needs_build : Bool
   mut jobs_idx_invalidate_reader : Bool
+  pub mut jobs_pruned_rows : Int
   first_jobs : SearchFilter
   next_jobs : SearchFilter
   mut window_revision : Option[(Int64, Int64)]
@@ -321,6 +329,8 @@ pub fn ReadingStepper::new(
   now_ms~ : () -> Int64 = host_shim::now_ms,
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_expected_dv~ : Option[Int64] = None,
+  jobs_sidecar_expected_meta_crc~ : String = "",
   jobs_candidate_cap~ : Int = JOBS_SIDECAR_CANDIDATE_CAP,
   expected_main_file_id~ : Option[String] = None,
 ) -> ReadingStepper {
@@ -339,10 +349,13 @@ pub fn ReadingStepper::new(
     prefilter: prefilter,
     sidecar_db: sidecar_db,
     jobs_sidecar_db: jobs_sidecar_db,
+    jobs_sidecar_expected_dv: jobs_sidecar_expected_dv,
+    jobs_sidecar_expected_meta_crc: jobs_sidecar_expected_meta_crc,
     jobs_candidate_cap: jobs_candidate_cap,
     expected_main_file_id: expected_main_file_id,
     sidecar_state: None,
     jobs_sidecar_state: None,
+    jobs_fallback_rev: None,
     win_used_sidecar: false,
     cand_direct: false,
     cand_includes_chat: false,
@@ -375,6 +388,7 @@ pub fn ReadingStepper::new(
     jobs_idx_delta_rows: 0,
     jobs_idx_needs_build: false,
     jobs_idx_invalidate_reader: false,
+    jobs_pruned_rows: 0,
     first_jobs: job_scan(job_words, true),
     next_jobs: job_scan(job_words, false),
     window_revision: None,
@@ -1769,6 +1783,7 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
   let was_auto = db.autocommit()
   let g0 = sql_db::search_jobs_write_gen()
   let g0_clean = !sql_db::search_jobs_committing()
+  let allow_reorder = self.bounded && self.pages.limit > 0 && self.pages.want > 0
   with_jobs_sidecar_candidates(
     db,
     sdb,
@@ -1794,6 +1809,10 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
               }
               self.jobs_sidecar_state = Some(JobsSidecarActiveState::{
                 rowids: cands.rowids,
+                may_be_titled: cands.may_be_titled,
+                max_at_state: cands.max_at_state,
+                max_at: cands.max_at,
+                reordered: cands.reordered,
                 truncated_below: cands.truncated_below,
                 idx: 0,
                 snap_dv: dv,
@@ -1818,7 +1837,10 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
       }
     },
     expected_main_file_id=self.expected_main_file_id,
+    expected_sidecar_dv=self.jobs_sidecar_expected_dv,
+    expected_sidecar_meta_crc=self.jobs_sidecar_expected_meta_crc,
     candidate_cap=self.jobs_candidate_cap,
+    enable_reorder=allow_reorder,
   )
 }
 
@@ -3115,7 +3137,7 @@ fn ReadingStepper::step_one(
       // One turn, one snapshot: the sessions found before looked at again where the store changed, and (in time)
       // the next page read, a session moved or gone meanwhile failing the search as P4 does.
       let expired = self.expired_at(self.until)
-      match self.step_bounded_jobs_turn(db, match below { Some(b) => b; None => end }, below.is_none(), expired) {
+      match self.step_bounded_jobs_turn(db, end, match below { Some(b) => b; None => end }, below.is_none(), expired) {
         Ok(Some(last)) => {
           self.phase = ReadingPhase::JobsBoundedWalk(end, Some(last))
           self.emit_pending(client)

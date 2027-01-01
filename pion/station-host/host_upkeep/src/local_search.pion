@@ -920,6 +920,8 @@ pub fn run_local_search_with(
     acq_sidecar_status = sidecar_fallback_status.unwrap_or("ok")
   }
   let mut active_jobs_sidecar : Option[sql_db::Db] = None
+  let mut acq_jobs_sidecar_dv : Option[Int64] = None
+  let mut acq_jobs_sidecar_crc = ""
   let mut acq_jobs_sidecar_status = "disabled"
   let mut acq_jobs_sidecar_needs_build = false
   if remaining_kinds.contains("job") && words.length() > 0 && file_backed && fid_ok {
@@ -931,6 +933,8 @@ pub fn run_local_search_with(
       None => match read_conn {
         Some(rc) => {
           active_jobs_sidecar = rc.acquire_jobs_sidecar(data)
+          acq_jobs_sidecar_dv = rc.jobs_sidecar_expected_dv()
+          acq_jobs_sidecar_crc = rc.jobs_sidecar_seal_crc()
           acq_jobs_sidecar_status = rc.jobs_sidecar_status()
           acq_jobs_sidecar_needs_build = rc.jobs_sidecar_needs_build()
         }
@@ -998,6 +1002,8 @@ pub fn run_local_search_with(
     now_ms=clock_ms,
     sidecar_db=active_sidecar,
     jobs_sidecar_db=active_jobs_sidecar,
+    jobs_sidecar_expected_dv=acq_jobs_sidecar_dv,
+    jobs_sidecar_expected_meta_crc=acq_jobs_sidecar_crc,
     history_sidecar_reader=active_history_sidecar,
     expected_main_file_id=expected_file_id,
     world~,
@@ -1045,8 +1051,9 @@ pub fn run_local_search_with(
     jobs_t_idx_status
   }
   if jobs_t_invalidate {
+    let evict = jobs_t_idx_status == "fallback:corrupt_sidecar"
     match read_conn {
-      Some(rc) => rc.invalidate_jobs_sidecar(evict_verified=true)
+      Some(rc) => rc.invalidate_jobs_sidecar(evict_verified=evict)
       None => ()
     }
   }

@@ -83,6 +83,7 @@ let JLSM_META_KEYS : Array[String] = [
   "first_rowid", "last_rowid", "last_id", "unindexed_count",
   "unindexed_xor", "postings_count", "postings_xor",
   "sealed_max_chunk", "active_postings_count", "active_postings_xor",
+  "subchunk_count", "subchunk_xor",
 ]
 
 fn jlsm_compute_meta_crc(m : Map[String, String]) -> Int64 {
@@ -359,7 +360,7 @@ test "jobs_sidecar_lsm: same-chunk incremental stays in active_postings and roll
   let b = builders_search::JobsSidecarIndexBuilder::new()
   jlsm_run_done(b, main_db, sc_w, 64)
   let m0 = jlsm_read_meta_map(sc_w)
-  debug_assert(jlsm_meta_get(m0, "format_version") == "2", "format_version=2")
+  debug_assert(jlsm_meta_get(m0, "format_version") == "3", "format_version=3")
   debug_assert(jlsm_meta_i64(m0, "sealed_max_chunk") == -1L, "chunk 0 unsealed")
   debug_assert(jlsm_meta_i64(m0, "postings_count") == 0L && jlsm_meta_i64(m0, "postings_xor") == 0L, "postings empty")
   debug_assert(jlsm_meta_i64(m0, "active_postings_count") > 0L, "active_postings populated")

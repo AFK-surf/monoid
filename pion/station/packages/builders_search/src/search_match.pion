@@ -996,6 +996,35 @@ pub fn Pages::message_prunable_cutoff(self : Pages) -> Option[Double] {
   }
 }
 
+/// Strict `(titled, at)` cutoff below which additional `job` hits cannot enter the top `want`
+/// results or change `more: true`. Returns `Some((cut_titled, cut_at))` only when `limit > 0`,
+/// `want > 0`, `job` already has strictly more than `want` hits (`more: true` is locked), the
+/// heap holds at least `want` hits, and the weakest kept hit carries a finite numeric `at`.
+pub fn Pages::job_prunable_cutoff(self : Pages) -> Option[(Bool, Double)] {
+  if self.limit <= 0 || self.want <= 0 {
+    return None
+  }
+  match self.kinds.get("job") {
+    Some(k) if k.count > self.want && k.heap.length() >= self.want => match k.heap[0].at {
+      Some(v) if v == v && v - v == 0.0 => Some((k.heap[0].titled, v))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Clears only the `"job"` result bucket so a reordered job walk that drifts mid-scan can
+/// restart cleanly from a fresh snapshot without disturbing other kinds.
+pub fn Pages::reset_job_bucket(self : Pages) -> Unit {
+  match self.kinds.get("job") {
+    Some(k) => {
+      k.heap.clear()
+      k.count = 0
+    }
+    None => ()
+  }
+}
+
 /// As `result_raw`, each group of a kind `cut` says was left unread at a deadline with `more: true`.
 pub fn Pages::result_raw_truncated(self : Pages, cut : (String) -> Bool) -> Array[String] {
   let names : Array[String] = []

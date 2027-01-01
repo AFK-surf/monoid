@@ -306,6 +306,8 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "file_id_changed"
     | "main_file_drifted"
     | "sidecar_file_drifted"
+    | "sidecar_changed"
+    | "external_write"
     | "epoch_not_installed"
     | "epoch_changed"
     | "delta_too_large"
@@ -369,6 +371,8 @@ pub fn sidecar_reason_needs_build(reason : String) -> Bool {
     | "corrupt_posting"
     | "bid_out_of_range"
     | "sidecar_error"
+    | "sidecar_changed"
+    | "external_write"
     | "anchor_changed"
     | "anchor_missing"
     | "anchor_regressed"
@@ -383,6 +387,7 @@ pub fn sidecar_reason_invalidates_reader(reason : String) -> Bool {
   match sidecar_fallback_reason_code(reason) {
     "not_ready"
     | "sidecar_file_drifted"
+    | "sidecar_changed"
     | "sidecar_corrupt"
     | "format_version_changed"
     | "corrupt_sidecar"
@@ -449,6 +454,16 @@ pub fn is_sidecar_suspect(path : String, file_id : String) -> Bool {
 
 pub fn clear_sidecar_suspect(path : String) -> Unit {
   SUSPECT_SIDECARS.with_lock(fn(m) { m.remove(path) })
+}
+
+pub fn clear_sidecar_suspect_if_fid(path : String, file_id : String) -> Unit {
+  if path == "" || file_id == "" { return }
+  SUSPECT_SIDECARS.with_lock(fn(m) {
+    match m.get(path) {
+      Some(tag) if tag == file_id => m.remove(path)
+      _ => ()
+    }
+  })
 }
 
 /// Clears the process-wide verified sidecar identity caches (for restart simulation tests).
