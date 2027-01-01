@@ -1,0 +1,133 @@
+// A connect reads only the first exchange in its own reporting thread. The
+// thread number is local to the bound station. A session can span many threads.
+import "base_codec"
+import "core_bus"
+import "present"
+import "protocol"
+import "store"
+import "views"
+
+// Slack gives the fractional part six digits. Compare the seconds by
+// length first, so a change in their number of digits preserves order.
+fn hub_after(ts : String, root : String) -> Bool {
+  let a = ts.index_of(".")
+  let b = root.index_of(".")
+  if a >= 0 && b >= 0 && a != b { a > b } else { ts > root }
+}
+
+struct HubExchange {
+  mut last : Option[base_codec::Json]
+  mut seq : Int
+  mut answered : Bool
+}
+
+fn HubExchange::new() -> HubExchange {
+  HubExchange::{ last: None, seq: 0, answered: false }
+}
+
+fn HubExchange::read(self : HubExchange, n : Int, e : base_codec::Json, root : String, session : String) -> Unit {
+  let kind = j_str(e, "kind")
+  if kind == "edit" || kind == "delete" {
+    guard self.last is Some(old) && j_int(e, "target") == self.seq else { return }
+    if kind == "delete" { self.last = None; return }
+    let mut next = old
+    for field in ["text", "card"] {
+      if base_codec::json_get(e, field) is Some(value) { next = j_set_field(next, field, value) }
+    }
+    self.last = Some(next)
+    return
+  }
+  if self.answered || kind != "message" || !hub_after(j_str(e, "ts"), root) || j_bool(e, "letter") { return }
+  let author = j_str(e, "authorKind")
+  if author == "person" && !j_bool(e, "fromBot") { self.answered = true }
+  if author == "agent" && j_str(e, "author") == session && j_str(e, "text") != "" {
+    self.last = Some(e)
+    self.seq = n
+  }
+}
+
+fn HubExchange::message(self : HubExchange) -> Option[(base_codec::Json, Option[String])] {
+  guard self.last is Some(msg) && j_str(msg, "text") != "" else { return None }
+  let card = hub_field(msg, "card")
+  let ask = if !self.answered && j_str(card, "type") == "options" && !j_bool(card, "answered") && !j_bool(card, "withdrawn") { views::card_explicit_title(card) } else { None }
+  Some((msg, ask))
+}
+
+fn hub_canvas(text : String) -> Option[String] {
+  for link in views::bare_link_urls(text) {
+    if !link.starts_with("https://") { continue }
+    let path = link.slice(8, link.length())
+    let slash = path.index_of("/")
+    if slash > 10 && path.slice(0, slash).ends_with(".slack.com") && path.slice(slash, path.length()).starts_with("/docs/") { return Some(link) }
+  }
+  None
+}
+
+fn ClientCore::hub_brief(self : ClientCore, topic : protocol::Topic, bound : core_bus::TypedConnectSession, o : core_bus::TypedConnectOnboarding, infos : Array[present::StationInfo], c : present::PresentClock) -> core_bus::TypedOnboardingBrief {
+  let st = bound.station.unwrap_or("")
+  let mut online = false
+  for s in infos { if s.address == st && s.online { online = true } }
+  let waiting = core_bus::TypedOnboardingBrief::{
+    state: if online { "loading" } else { "away" }, ts: None, time: None, text: None, md: None, canvas_url: None, asks: None,
+  }
+  if st == "" || !self.can_read_station(st) { return waiting }
+  let key = bound.key
+  self.page_read_target(st, None, Some(key))
+  let page = protocol::topic_key(topic)
+  let asked = self.hub_connects.brief_reads
+  let once = fn(path : String) -> Bool {
+    if !online || self.chat_page_reads.deps.reading.is_none() || !self.station_read_open(st) { return false }
+    let request = tk(st, key) + ":" + o.report_id + ":" + o.report_thread_ts + ":" + path
+    if asked.get(page) == Some(request) { return false }
+    asked.set(page, request)
+    true
+  }
+  let threads = store::session_detail_threads_many(self.db, st, [(key, [])], external_only=true)
+  for thread in threads.get(key).unwrap_or([]) {
+    if j_str(thread, "channel") != o.report_channel_id || j_str(thread, "threadTs") != o.report_thread_ts { continue }
+    let th = j_int(thread, "id")
+    if th <= 0 { continue }
+    self.page_read_target(st, Some(th), Some(key))
+    // The indexed last sequence changes as entries arrive, even when
+    // the thread JSON kept with the session has not changed.
+    let last = match store::get_thread_read_i64(self.db, st, th.to_int64()) {
+      sql::SqlResult::Ok(Some((Some(n), _, _))) => n
+      _ => j_int(thread, "last")
+    }
+    let exchange = HubExchange::new()
+    let mut held = 0
+    while !exchange.answered && (held == 0 || held < last) {
+      let end = held + ENTRIES_PAGE
+      guard store::log_entry_page_after(self.db, st, th, held, end, ENTRIES_PAGE) is sql::SqlResult::Ok(rows) else { return waiting }
+      for pair in rows {
+        if pair.0 != held + 1 { break }
+        guard base_codec::json_parse(pair.1) is base_codec::JsonParseResult::Ok(e) else { return waiting }
+        held = pair.0
+        exchange.read(held, e, o.report_thread_ts, key)
+      }
+      if exchange.answered || held >= end || (held > 0 && held >= last) { continue }
+      // A tail page can contain a later answer. Fill the gap without
+      // opening the chat, changing attention or advancing a read mark.
+      let path = entries_path(th, TRead::Range(held + 1, end, false))
+      if !j_bool(thread, "cloudEvicted") && once(path) {
+        let _ = self.read_entries_page_k(st, th, path, fn(_) { self.page_thread_changed(st, th) }, quiet=true)
+      }
+      return waiting
+    }
+    guard exchange.message() is Some((msg, title)) else {
+      return core_bus::TypedOnboardingBrief::{ ..waiting, state: "none" }
+    }
+    let text = j_str(msg, "text")
+    let md = views::md_for_origin(views::parse_md_ast(text), self.cloud_origin)
+    let at = j_int64(msg, "at", j_int64(msg, "createdAt"))
+    return core_bus::TypedOnboardingBrief::{
+      state: "ready", ts: Some(j_str(msg, "ts")), text: Some(text),
+      time: Some(views::format_relative_time(at, c.now, c.offset_min, c.lang)),
+      md: Some(core_bus::TypedMd::{ raw: base_codec::json_stringify(md) }),
+      canvas_url: hub_canvas(text),
+      asks: match title { Some(t) => Some(core_bus::TypedOnboardingAsk::{ title: t }); None => None },
+    }
+  }
+  if once("detail") { self.session_detail_read(st, key) }
+  waiting
+}

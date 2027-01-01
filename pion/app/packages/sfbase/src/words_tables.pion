@@ -3286,6 +3286,7 @@ let words_keys : String =
 "web-pages.connect.made.oauth\u{1e}" +
 "web-pages.connect.made.openOauth\u{1e}" +
 "web-pages.connect.made.openSocket\u{1e}" +
+"web-pages.connect.mainSession\u{1e}" +
 "web-pages.connect.manualApp\u{1e}" +
 "web-pages.connect.manualShort\u{1e}" +
 "web-pages.connect.mentionOff\u{1e}" +
@@ -3335,15 +3336,23 @@ let words_keys : String =
 "web-pages.connect.replaceLead\u{1e}" +
 "web-pages.connect.replaceTitle\u{1e}" +
 "web-pages.connect.replaceToken\u{1e}" +
+"web-pages.connect.report.answer\u{1e}" +
 "web-pages.connect.report.anyone\u{1e}" +
-"web-pages.connect.report.brief\u{1e}" +
+"web-pages.connect.report.asks\u{1e}" +
+"web-pages.connect.report.away\u{1e}" +
 "web-pages.connect.report.called\u{1e}" +
+"web-pages.connect.report.canvas\u{1e}" +
 "web-pages.connect.report.channel\u{1e}" +
 "web-pages.connect.report.channels\u{1e}" +
 "web-pages.connect.report.chat\u{1e}" +
+"web-pages.connect.report.choosing\u{1e}" +
+"web-pages.connect.report.choosingNote\u{1e}" +
 "web-pages.connect.report.direct\u{1e}" +
 "web-pages.connect.report.directNote\u{1e}" +
+"web-pages.connect.report.duty\u{1e}" +
+"web-pages.connect.report.fetching\u{1e}" +
 "web-pages.connect.report.hears\u{1e}" +
+"web-pages.connect.report.inSlack\u{1e}" +
 "web-pages.connect.report.invited\u{1e}" +
 "web-pages.connect.report.nobody\u{1e}" +
 "web-pages.connect.report.open\u{1e}" +
@@ -3355,15 +3364,20 @@ let words_keys : String =
 "web-pages.connect.report.patrolOnNote\u{1e}" +
 "web-pages.connect.report.patrolUntold\u{1e}" +
 "web-pages.connect.report.post\u{1e}" +
-"web-pages.connect.report.posted\u{1e}" +
-"web-pages.connect.report.postedDirect\u{1e}" +
-"web-pages.connect.report.postedNote\u{1e}" +
 "web-pages.connect.report.preparing\u{1e}" +
 "web-pages.connect.report.preparingNote\u{1e}" +
+"web-pages.connect.report.reading\u{1e}" +
+"web-pages.connect.report.readingAny\u{1e}" +
+"web-pages.connect.report.readingNote\u{1e}" +
+"web-pages.connect.report.silent\u{1e}" +
+"web-pages.connect.report.silentAsk\u{1e}" +
+"web-pages.connect.report.silentNote\u{1e}" +
 "web-pages.connect.report.title\u{1e}" +
+"web-pages.connect.report.unchosen\u{1e}" +
 "web-pages.connect.report.untaken\u{1e}" +
 "web-pages.connect.report.untakenAsk\u{1e}" +
 "web-pages.connect.report.untakenNote\u{1e}" +
+"web-pages.connect.report.wrote\u{1e}" +
 "web-pages.connect.retrying\u{1e}" +
 "web-pages.connect.run\u{1e}" +
 "web-pages.connect.runtimeChanges\u{1e}" +
@@ -9322,6 +9336,7 @@ let zh_packed : String =
 "app 已创建。将其安装到工作区：在 Slack 中点击「允许」，bot token 会自动发送给 station。\u{1e}" +
 "打开 OAuth 页\u{1e}" +
 "打开 Socket Mode\u{1e}" +
+"{name}的主会话\u{1e}" +
 "在 Slack 中自行创建 app 并粘贴 token\u{1e}" +
 "不使用配置 token，手动创建 app\u{1e}" +
 "频道中它可见的每条消息都会进入会话。\u{1e}" +
@@ -9371,15 +9386,23 @@ let zh_packed : String =
 "可仅更换其中一个，留空的一项将沿用已保存的值。\u{1e}" +
 "更换 Slack token\u{1e}" +
 "更换 token\u{1e}" +
+"去选\u{1e}" +
 "公开频道，同事可以自己加入\u{1e}" +
-"首轮简报\u{1e}" +
+"{name}在等你选：{title}\u{1e}" +
+"主会话所在的站点不在线，上线后自动取回\u{1e}" +
 "被 @ 时才回复\u{1e}" +
-"汇报频道\u{1e}" +
+"Canvas 全文\u{1e}" +
+"汇报去向\u{1e}" +
 "常驻频道\u{1e}" +
 "打开主会话\u{1e}" +
+"等创建者在 Slack 私信里选汇报去向\u{1e}" +
+"选好后开始首轮摸底，报告会出现在这里。\u{1e}" +
 "私信\u{1e}" +
 "只有发起人能看到\u{1e}" +
+"值守安排\u{1e}" +
+"正在取回报告\u{1e}" +
 "不用 @ 也会跟进，有人已经回了就跳过\u{1e}" +
+"在 Slack 查看\u{1e}" +
 "已邀请 {n} 位同事\u{1e}" +
 "没能自动邀请，打开频道就能加入\u{1e}" +
 "在 Slack 打开\u{1e}" +
@@ -9391,15 +9414,20 @@ let zh_packed : String =
 "没人接的在原消息下回复，跨频道汇总发到 {channel}\u{1e}" +
 "已保存，但站点还没收到。过一会儿再切一次。\u{1e}" +
 "查看首帖\u{1e}" +
-"首帖已发到 {channel}\u{1e}" +
-"首帖已发到私信\u{1e}" +
-"简报接在这条帖子的回复里\u{1e}" +
 "正在准备首帖\u{1e}" +
 "发出后会出现在 {channel}\u{1e}" +
+"正在翻看 {n} 个频道的近期消息\u{1e}" +
+"正在翻看近期消息\u{1e}" +
+"只读不发言。写完会直接出现在这里，通常一两分钟。\u{1e}" +
+"还没有写出报告\u{1e}" +
+"打开主会话能看到它做到哪了\u{1e}" +
+"打开主会话能看到它做到哪了，也可以让它重来一次\u{1e}" +
 "入职述职\u{1e}" +
+"待选择\u{1e}" +
 "还没送达\u{1e}" +
 "站点当时没接住，请管理员再试一次\u{1e}" +
 "站点当时没接住，过一会儿再试一次\u{1e}" +
+"{name}写于{time}\u{1e}" +
 "正在重新连接：{error}\u{1e}" +
 "运行方式\u{1e}" +
 "运行于 {runtime}。新会话用新设置，单会话的当前会话下一条起切换。\u{1e}" +
@@ -15358,6 +15386,7 @@ let zh_tw_packed : String =
 "app 已建立。將其安裝至工作區：在 Slack 中點擊「允許」，bot token 會自動傳送給 station。\u{1e}" +
 "開啟 OAuth 頁面\u{1e}" +
 "開啟 Socket Mode\u{1e}" +
+"{name}的主會話\u{1e}" +
 "在 Slack 中自行建立 app 並貼上 token\u{1e}" +
 "不使用設定 token，手動建立 app\u{1e}" +
 "頻道中它可見的每則訊息都會進入會話。\u{1e}" +
@@ -15407,15 +15436,23 @@ let zh_tw_packed : String =
 "可僅更換其中一個，留空的一項將沿用已儲存的值。\u{1e}" +
 "更換 Slack token\u{1e}" +
 "更換 token\u{1e}" +
+"去選\u{1e}" +
 "公開頻道，同事可以自己加入\u{1e}" +
-"首輪簡報\u{1e}" +
+"{name}在等你選：{title}\u{1e}" +
+"主會話所在的站點不在線，上線後自動取回\u{1e}" +
 "被 @ 時才回覆\u{1e}" +
-"匯報頻道\u{1e}" +
+"Canvas 全文\u{1e}" +
+"匯報去向\u{1e}" +
 "常駐頻道\u{1e}" +
 "開啟主會話\u{1e}" +
+"等建立者在 Slack 私訊裡選匯報去向\u{1e}" +
+"選好後開始首輪摸底，報告會出現在這裡。\u{1e}" +
 "私訊\u{1e}" +
 "只有發起人看得到\u{1e}" +
+"值守安排\u{1e}" +
+"正在取回報告\u{1e}" +
 "不用 @ 也會跟進，有人已經回了就略過\u{1e}" +
+"在 Slack 查看\u{1e}" +
 "已邀請 {n} 位同事\u{1e}" +
 "沒能自動邀請，開啟頻道就能加入\u{1e}" +
 "在 Slack 開啟\u{1e}" +
@@ -15427,15 +15464,20 @@ let zh_tw_packed : String =
 "沒人接的在原訊息下回覆，跨頻道彙整發到 {channel}\u{1e}" +
 "已儲存，但站點還沒收到。過一會兒再切換一次。\u{1e}" +
 "查看首則訊息\u{1e}" +
-"首則訊息已發到 {channel}\u{1e}" +
-"首則訊息已發到私訊\u{1e}" +
-"簡報接在這則訊息的回覆裡\u{1e}" +
 "正在準備首則訊息\u{1e}" +
 "發出後會出現在 {channel}\u{1e}" +
+"正在翻閱 {n} 個頻道的近期訊息\u{1e}" +
+"正在翻閱近期訊息\u{1e}" +
+"只讀不發言。寫完會直接出現在這裡，通常一兩分鐘。\u{1e}" +
+"還沒有寫出報告\u{1e}" +
+"開啟主會話能看到進度\u{1e}" +
+"開啟主會話能看到進度，也可以讓它重來一次\u{1e}" +
 "入職述職\u{1e}" +
+"待選擇\u{1e}" +
 "還沒送達\u{1e}" +
 "站點當時沒接住，請管理員再試一次\u{1e}" +
 "站點當時沒接住，過一會兒再試一次\u{1e}" +
+"{name}寫於{time}\u{1e}" +
 "正在重新連線：{error}\u{1e}" +
 "執行方式\u{1e}" +
 "執行於 {runtime}。新會話使用新設定，單會話的目前會話自下一則訊息起切換。\u{1e}" +
@@ -21394,6 +21436,7 @@ let en_packed : String =
 "App created. Install it to the workspace and click “Allow” in Slack; the bot token goes to the station automatically.\u{1e}" +
 "Open OAuth page\u{1e}" +
 "Open Socket Mode\u{1e}" +
+"{name}'s main session\u{1e}" +
 "Create the app in Slack and paste tokens\u{1e}" +
 "Create the app yourself\u{1e}" +
 "Every message it sees in channels goes into the session.\u{1e}" +
@@ -21443,15 +21486,23 @@ let en_packed : String =
 "You can replace just one. Leave the other empty to keep the saved value.\u{1e}" +
 "Replace Slack tokens\u{1e}" +
 "Replace tokens\u{1e}" +
+"Choose\u{1e}" +
 "Public, so teammates can join on their own\u{1e}" +
-"First brief\u{1e}" +
+"{name} is waiting for your choice: {title}\u{1e}" +
+"The station that holds the main session is offline. The report loads when it is back.\u{1e}" +
 "Replies only when someone @mentions it\u{1e}" +
-"Report channel\u{1e}" +
+"Full report in Canvas\u{1e}" +
+"Reports go to\u{1e}" +
 "Channels\u{1e}" +
 "Open main session\u{1e}" +
+"Waiting for the creator to choose where reports go in a Slack DM\u{1e}" +
+"The first look starts once that is chosen. The report appears here.\u{1e}" +
 "Direct messages\u{1e}" +
 "Only the person who set it up can read them\u{1e}" +
+"Day to day\u{1e}" +
+"Getting the report\u{1e}" +
 "Follows up without an @mention, and skips what someone has answered\u{1e}" +
+"View in Slack\u{1e}" +
 "{n} teammates invited\u{1f}{n} teammate invited\u{1e}" +
 "No one was added. Open the channel to join\u{1e}" +
 "Open in Slack\u{1e}" +
@@ -21463,15 +21514,20 @@ let en_packed : String =
 "Replies under what no one has answered, and sums up in {channel}. Nothing new, nothing sent\u{1e}" +
 "Saved, but the station has not heard yet. Switch it again in a moment.\u{1e}" +
 "View post\u{1e}" +
-"First post is in {channel}\u{1e}" +
-"First post is in direct messages\u{1e}" +
-"The brief comes in the replies to it\u{1e}" +
 "Preparing first post\u{1e}" +
 "It will appear in {channel}\u{1e}" +
+"Reading recent messages in {n} channels\u{1f}Reading recent messages in {n} channel\u{1e}" +
+"Reading recent messages\u{1e}" +
+"It only reads. The report appears here when it is written, usually in a minute or two.\u{1e}" +
+"No report yet\u{1e}" +
+"Open the main session to see how far it got\u{1e}" +
+"Open the main session to see how far it got, or have it start again\u{1e}" +
 "Onboarding report\u{1e}" +
+"Not chosen yet\u{1e}" +
 "Not delivered yet\u{1e}" +
 "The station did not take it. Ask an admin to try again\u{1e}" +
 "The station did not take it. Try again in a moment\u{1e}" +
+"Written by {name}, {time}\u{1e}" +
 "Reconnecting: {error}\u{1e}" +
 "Runtime settings\u{1e}" +
 "Runs on {runtime}. New chats use the new settings; a single session switches from its next message.\u{1e}" +
@@ -27430,6 +27486,7 @@ let ja_packed : String =
 "アプリを作成しました。ワークスペースにインストールして Slack で「許可する」をクリックすると、ボットトークンが自動的に station へ送られます。\u{1e}" +
 "OAuth ページを開く\u{1e}" +
 "Socket Mode を開く\u{1e}" +
+"{name} のメインセッション\u{1e}" +
 "Slack でアプリを手動作成してトークンを貼り付ける\u{1e}" +
 "設定トークンを使わず手動でアプリを作成\u{1e}" +
 "チャンネル内の閲覧可能なすべてのメッセージがセッションに入ります。\u{1e}" +
@@ -27479,15 +27536,23 @@ let ja_packed : String =
 "片方だけの更新も可能です。空欄にした項目は保存済みの値が維持されます。\u{1e}" +
 "Slack トークンを更新\u{1e}" +
 "トークンを更新\u{1e}" +
+"選ぶ\u{1e}" +
 "公開チャンネルなので、誰でも参加できます\u{1e}" +
-"最初の報告\u{1e}" +
+"{name} が選択を待っています：{title}\u{1e}" +
+"メインセッションのステーションがオフラインです。接続が戻ると報告を取得します。\u{1e}" +
 "@ で呼ばれたときだけ返信します\u{1e}" +
-"報告チャンネル\u{1e}" +
+"Canvas で全文を読む\u{1e}" +
+"報告先\u{1e}" +
 "常駐チャンネル\u{1e}" +
 "メインセッションを開く\u{1e}" +
+"作成者が Slack の DM で報告先を選ぶのを待っています\u{1e}" +
+"選択後に確認を始め、ここに報告を表示します。\u{1e}" +
 "ダイレクトメッセージ\u{1e}" +
 "設定した本人だけが読めます\u{1e}" +
+"日々の対応\u{1e}" +
+"報告を取得中\u{1e}" +
 "@ なしでも対応し、返信済みのものは飛ばします\u{1e}" +
+"Slack で見る\u{1e}" +
 "{n} 人を招待しました\u{1e}" +
 "自動で招待できませんでした。開けば参加できます\u{1e}" +
 "Slack で開く\u{1e}" +
@@ -27499,15 +27564,20 @@ let ja_packed : String =
 "返事のないものにはその場で返信し、まとめは {channel} へ\u{1e}" +
 "保存しましたが、ステーションにまだ届いていません。少し待ってもう一度切り替えてください。\u{1e}" +
 "投稿を見る\u{1e}" +
-"最初の投稿は {channel} にあります\u{1e}" +
-"最初の投稿は DM にあります\u{1e}" +
-"報告はこの投稿への返信に届きます\u{1e}" +
 "最初の投稿を準備中\u{1e}" +
 "{channel} に届きます\u{1e}" +
+"{n} 件のチャンネルの最近の投稿を確認中\u{1e}" +
+"最近の投稿を確認中\u{1e}" +
+"読むだけで、投稿はしません。通常 1、2 分でここに報告が表示されます。\u{1e}" +
+"報告がまだありません\u{1e}" +
+"メインセッションで進捗を確認できます\u{1e}" +
+"メインセッションで進捗を確認するか、もう一度依頼できます\u{1e}" +
 "着任報告\u{1e}" +
+"未選択\u{1e}" +
 "まだ届いていません\u{1e}" +
 "ステーションが受け取れませんでした。管理者に再試行を頼んでください\u{1e}" +
 "ステーションが受け取れませんでした。少し待ってもう一度お試しください\u{1e}" +
+"{name} が作成（{time}）\u{1e}" +
 "再接続中：{error}\u{1e}" +
 "実行設定\u{1e}" +
 "{runtime} で実行されます。新しいセッションには新しい設定が適用され、単一セッションの現在進行中のセッションは次のメッセージから切り替わります。\u{1e}" +
@@ -33466,6 +33536,7 @@ let ko_packed : String =
 "앱이 생성되었습니다. 워크스페이스에 설치하고 Slack에서 ‘허용’을 클릭하면 봇 토큰이 station으로 자동 전달됩니다.\u{1e}" +
 "OAuth 페이지 열기\u{1e}" +
 "Socket Mode 열기\u{1e}" +
+"{name}의 기본 세션\u{1e}" +
 "Slack에서 직접 앱을 생성하고 토큰 붙여넣기\u{1e}" +
 "구성 토큰 없이 직접 앱 생성\u{1e}" +
 "채널에서 볼 수 있는 모든 메시지가 세션으로 전달됩니다.\u{1e}" +
@@ -33515,15 +33586,23 @@ let ko_packed : String =
 "하나만 교체할 수도 있습니다. 비워 둔 항목은 저장된 값을 그대로 유지합니다.\u{1e}" +
 "Slack 토큰 교체\u{1e}" +
 "토큰 교체\u{1e}" +
+"선택\u{1e}" +
 "공개 채널이라 누구나 참여할 수 있습니다\u{1e}" +
-"첫 보고\u{1e}" +
+"{name}이 선택을 기다리고 있어요. {title}\u{1e}" +
+"기본 세션이 있는 스테이션이 오프라인이에요. 다시 연결되면 보고서를 불러와요.\u{1e}" +
 "@로 부를 때만 답합니다\u{1e}" +
-"보고 채널\u{1e}" +
+"Canvas 전문\u{1e}" +
+"보고 위치\u{1e}" +
 "상주 채널\u{1e}" +
 "메인 세션 열기\u{1e}" +
+"만든 사람이 Slack DM에서 보고 위치를 선택할 때까지 기다리고 있어요\u{1e}" +
+"선택하면 첫 확인을 시작하고 여기에 보고서를 표시해요.\u{1e}" +
 "다이렉트 메시지\u{1e}" +
 "설정한 사람만 볼 수 있습니다\u{1e}" +
+"일상 업무\u{1e}" +
+"보고서를 불러오고 있어요\u{1e}" +
 "@ 없이도 챙기고, 이미 답이 있으면 넘어갑니다\u{1e}" +
+"Slack에서 보기\u{1e}" +
 "동료 {n}명을 초대했습니다\u{1e}" +
 "자동으로 초대하지 못했습니다. 채널을 열면 참여할 수 있습니다\u{1e}" +
 "Slack에서 열기\u{1e}" +
@@ -33535,15 +33614,20 @@ let ko_packed : String =
 "답이 없는 글 아래에 답하고, 요약은 {channel}에 올립니다\u{1e}" +
 "저장했지만 스테이션에 아직 전달되지 않았습니다. 잠시 후 다시 바꿔 주세요.\u{1e}" +
 "글 보기\u{1e}" +
-"첫 글이 {channel}에 있습니다\u{1e}" +
-"첫 글이 다이렉트 메시지에 있습니다\u{1e}" +
-"보고는 이 글의 답글로 올라옵니다\u{1e}" +
 "첫 글을 준비하는 중\u{1e}" +
 "{channel}에 올라옵니다\u{1e}" +
+"채널 {n}개에서 메시지 확인 중\u{1e}" +
+"최근 메시지를 확인하고 있어요\u{1e}" +
+"메시지를 읽기만 해요. 보통 1~2분 후 여기에 보고서가 표시돼요.\u{1e}" +
+"아직 보고서가 없어요\u{1e}" +
+"기본 세션에서 진행 상황을 확인할 수 있어요\u{1e}" +
+"기본 세션에서 진행 상황을 확인하거나 다시 요청할 수 있어요\u{1e}" +
 "온보딩 보고\u{1e}" +
+"선택 대기 중\u{1e}" +
 "아직 전달되지 않음\u{1e}" +
 "스테이션이 받지 못했습니다. 관리자에게 재시도를 부탁하세요\u{1e}" +
 "스테이션이 받지 못했습니다. 잠시 후 다시 시도하세요\u{1e}" +
+"{name} 작성, {time}\u{1e}" +
 "다시 연결하는 중: {error}\u{1e}" +
 "실행 설정\u{1e}" +
 "{runtime}에서 실행됩니다. 새 세션은 새 설정을 사용하며, 단일 세션의 현재 세션은 다음 메시지부터 전환됩니다.\u{1e}" +

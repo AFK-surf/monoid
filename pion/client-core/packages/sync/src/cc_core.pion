@@ -1156,6 +1156,7 @@ pub fn ClientCore::new(
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
     core.minute_clock_made(topic.name)
     match topic.name {
+      "connect" if topic_text(topic, "station") == "hub" => core.evaluate_page_subscription(id, topic)
       "chatOutline" | "chatLetters" | "chatThings" | "imageNear" => core.evaluate_page_subscription(id, topic)
       _ => core.evaluate_view_topic(id, topic)
     }

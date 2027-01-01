@@ -245,14 +245,32 @@ pub struct TypedOnboardingChannel {
   pub name : String
 }
 
+#derive(Eq, Json)
+pub struct TypedOnboardingAsk {
+  pub title : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedOnboardingBrief {
+  pub state : String
+  pub ts : Option[String]
+  pub time : Option[String]
+  pub text : Option[String]
+  pub md : Option[TypedMd]
+  pub canvas_url : Option[String]
+  pub asks : Option[TypedOnboardingAsk]
+}
+
 /// The work a Slack connect of the Hub's was last put to as a colleague (`connect.hubAdmin`'s `joinChannels` with
-/// `startOnboarding`), as the Hub keeps it. `status`: `pending`, `delivered` (a station took it, its first post
+/// `startOnboarding`), as the Hub keeps it. `status`: `choosing`, `pending`, `delivered` (a station took it, its first post
 /// stands) or `retryable`. `mode`: `public_channel`, or `dm` where it reports to one person. `report_thread_ts` ""
 /// where no post stands yet. `invited_count` counts colleagues invited besides the initiator (0 none, < 0 failed). `signal_channels` names public channels alone,
 /// `restricted_channel_count` how many others it follows.
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
 pub struct TypedConnectOnboarding {
+  pub brief : Option[TypedOnboardingBrief]
   pub report_id : String
   pub status : String
   pub triggered_at : Int64

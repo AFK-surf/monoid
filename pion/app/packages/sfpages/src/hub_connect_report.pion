@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "core_bus"
+import "motion"
 import "settings"
 import "sf"
 import "signals"
@@ -8,11 +9,8 @@ import "ui"
 import "utf16"
 import "view"
 
-// What an AI colleague was put to (team_onboarding.pion) and how far it is with it, at the top of its connector's page
-// (hub_connect.pion): where it reports and who was let in there, the channels it is in, its first brief, and whether it
-// looks for itself at what is new. Four facts in a table: a label, what it is, a line on what that means, and at the end
-// what can be done with it. All of it is what the Hub keeps of the onboarding (`TypedConnectOnboarding`), which knows of no
-// page the brief was written on nor of when it looks next: neither is said here.
+// The first exchange in the reporting thread, then the colleague's day-to-day duties.
+// The core reads the thread. The Hub owns the settings and the first post.
 
 /// How long the first post may be in coming. The Hub writes it as it is asked, so one not told of by then never comes: the
 /// Hub or the station stopped in between.
@@ -43,11 +41,16 @@ let hub_fact_name : ui::TextStyle = ui::text_style(wrap=false, w=.Cut)
 
 let hub_fact_untaken : ui::TextStyle = ui::text_style(color=.WarnInk)
 
-/// How far its first brief is: its first post on its way, there, or the work not taken by its station.
+/// The first post and the first reply are separate milestones.
 #derive(Eq)
 enum HubBrief {
   OnItsWay
-  Posted
+  Choosing
+  Reading
+  Loading
+  Away
+  Ready
+  Silent
   Untaken
 }
 
@@ -60,6 +63,7 @@ struct HubReport {
   wide : Bool
   /// Its first post is on its way for longer than one is.
   late : signals::Signal[Bool]
+  fetching : signals::Signal[Bool]
   /// The brief is asked for again; its looking for itself is turned: each till the Hub answers.
   asking : signals::Signal[Bool]
   turning : signals::Signal[Bool]
@@ -67,7 +71,7 @@ struct HubReport {
   refused : signals::Signal[Int64]
 }
 
-/// The table in `b`, while `item`'s connector was put to work as a colleague.
+/// The first report and the current duties of a connected colleague.
 fn hub_report_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView]) -> Unit {
   b.show(fn() { cd_view_flag(item(), fn(v) { v.onboarding is Some(_) }) }, fn(v) {
     let r = HubReport::{
@@ -76,12 +80,16 @@ fn hub_report_node(b : view::View, core : settings::Core, here : () -> settings:
       item,
       wide: sf::look_node(v) is .Wide,
       late: signals::signal(false),
+      fetching: signals::signal(false),
       asking: signals::signal(false),
       turning: signals::signal(false),
       refused: signals::signal(0L),
     }
     r.watches(v)
     sf::section_node(v, fn() { sf::t("web-pages.connect.report.title") }, fn(sec) {
+      sf::group_node(sec, fn(g) { r.report_node(g) }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+    sf::section_node(v, fn() { sf::t("web-pages.connect.report.duty") }, fn(sec) {
       sf::group_node(sec, fn(g) { r.facts_node(g) }, loc="src/sfpages/hub_connect_report.pion@stillfail")
     }, loc="src/sfpages/hub_connect_report.pion@stillfail")
   }, loc="src/sfpages/hub_connect_report.pion@stillfail")
@@ -126,7 +134,15 @@ fn HubReport::channel(self : HubReport) -> String {
 fn HubReport::brief(self : HubReport) -> HubBrief {
   self.of(HubBrief::OnItsWay, fn(o) {
     match o.status {
-      "delivered" => HubBrief::Posted
+      "choosing" => HubBrief::Choosing
+      "delivered" => {
+        let state = match o.brief { Some(b) => b.state; None => "none" }
+        if state == "ready" { return HubBrief::Ready }
+        if state == "away" { return HubBrief::Away }
+        if state == "loading" && !self.fetching.get() { return HubBrief::Reading }
+        if self.late.get() || (self.chat() is Some(b) && b.tone == "red") { return HubBrief::Silent }
+        if state == "loading" { HubBrief::Loading } else { HubBrief::Reading }
+      }
       "pending" if !self.late.get() => HubBrief::OnItsWay
       _ => HubBrief::Untaken
     }
@@ -143,26 +159,41 @@ fn HubReport::channel_link(self : HubReport) -> String {
 fn HubReport::post_link(self : HubReport) -> String {
   self.of("", fn(o) {
     if o.mode == "dm" || o.report_channel_id == "" || o.report_thread_ts == "" { return "" }
-    "https://slack.com/archives/" + o.report_channel_id + "/p" + utf16::replace_first(o.report_thread_ts, old=".", new="")
+    let base = "https://slack.com/archives/" + o.report_channel_id + "/p"
+    if o.brief is Some(b) && b.ts is Some(ts) && ts != "" {
+      return base + utf16::replace_first(ts, old=".", new="") + "?thread_ts=" + o.report_thread_ts
+    }
+    base + utf16::replace_first(o.report_thread_ts, old=".", new="")
   })
 }
 
 /// The chat all of it goes on in, where one of the workspace's stations says it has it.
 fn HubReport::chat(self : HubReport) -> Option[core_bus::TypedConnectSession] {
-  match (self.item)() { Some(v) => v.bound; Option::None => Option::None }
+  cd_main_chat("hub", (self.item)())
 }
 
-/// Counts what the first post takes in coming, from when it was asked for.
+/// Deadlines only. The core pushes the reply and station availability.
 fn HubReport::watches(self : HubReport, v : view::View) -> Unit {
   let unwait = signals::ref_new(fn() { })
-  v.reacts(fn() -> Option[Double] { self.of(Option::None, fn(o) { if o.status == "pending" { Some(o.triggered_at.to_double()) } else { Option::None } }) }, fn(since) {
+  v.reacts(fn() -> Option[Double] {
+    self.of(Option::None, fn(o) {
+      if o.triggered_at <= 0L { return Option::None }
+      if o.status == "pending" { return Some(o.triggered_at.to_double() + hub_brief_due_ms) }
+      if o.status == "delivered" && !(o.brief is Some(b) && b.state == "ready") { return Some(o.triggered_at.to_double() + 600000.0) }
+      Option::None
+    })
+  }, fn(due) {
     (unwait.v)()
     unwait.v = fn() { }
-    let left = match since { Some(at) => at + hub_brief_due_ms - (self.core.now)(); Option::None => 0.0 }
-    self.late.set(since is Some(_) && left <= 0.0)
-    if left > 0.0 {
-      unwait.v = ui::after(v, if left < hub_brief_due_ms { left } else { hub_brief_due_ms }, fn() { self.late.set(true) }, later=true)
-    }
+    let left = match due { Some(at) => at - (self.core.now)(); Option::None => 0.0 }
+    self.late.set(due is Some(_) && left <= 0.0)
+    if left > 0.0 { unwait.v = ui::after(v, left, fn() { self.late.set(true) }, later=true) }
+  })
+  let cancel = signals::ref_new(fn() { })
+  v.reacts(fn() { self.of(false, fn(o) { o.brief is Some(b) && b.state == "loading" }) }, fn(loading) {
+    (cancel.v)()
+    self.fetching.set(false)
+    if loading { cancel.v = ui::after(v, 300.0, fn() { self.fetching.set(true) }, later=true) }
   })
 }
 
@@ -245,7 +276,6 @@ fn HubReport::facts_node(self : HubReport, g : view::View) -> Unit {
   let labels = [
     fn() { sf::t("web-pages.connect.report.channel") },
     fn() { sf::t("web-pages.connect.report.channels") },
-    fn() { sf::t("web-pages.connect.report.brief") },
     fn() { sf::t("web-main.onboarding.patrol.title") },
   ]
   let label_w = fn() {
@@ -259,15 +289,16 @@ fn HubReport::facts_node(self : HubReport, g : view::View) -> Unit {
   }
   // where it reports, and who was let in there
   self.fact_node(g, labels[0], label_w, fn(t) {
-    self.says_node(t, fn() { if self.direct() { sf::t("web-pages.connect.report.direct") } else { self.channel() } })
+    self.says_node(t, fn() { if self.brief() == .Choosing { sf::t("web-pages.connect.report.unchosen") } else if self.direct() { sf::t("web-pages.connect.report.direct") } else { self.channel() } })
   }, fn() {
+    if self.brief() == .Choosing { return "" }
     if self.direct() { return sf::t("web-pages.connect.report.directNote") }
     // (colleagues invited besides the initiator; 0 when none were invited, < 0 when inviting colleagues failed)
     let n = self.of(0L, fn(o) { o.invited_count })
     if n > 0L { return sf::t("web-pages.connect.report.invited", args=[("n", n.to_string())]) }
     sf::t(if n == 0L { "web-pages.connect.report.anyone" } else { "web-pages.connect.report.nobody" })
   }, acts=fn(e) {
-    self.end_node(e, fn() { self.channel_link() != "" }, fn(at) {
+    self.end_node(e, fn() { self.brief() != .Choosing && self.channel_link() != "" }, fn(at) {
       self.act_node(at, fn() { sf::t("web-pages.connect.report.open") }, fn() { (self.core.open_link)(signals::untracked(fn() { self.channel_link() })) }, icon="external")
     })
   })
@@ -275,35 +306,18 @@ fn HubReport::facts_node(self : HubReport, g : view::View) -> Unit {
   self.fact_node(g, labels[1], label_w, fn(t) { self.names_node(t) }, fn() {
     sf::t(if self.called() { "web-pages.connect.report.called" } else { "web-pages.connect.report.hears" })
   })
-  // its first brief, and the chat it is written in
-  self.fact_node(g, labels[2], label_w, fn(t) { self.brief_node(t) }, fn() {
-    match self.brief() {
-      .OnItsWay => { let name = self.channel(); if name == "" { "" } else { sf::t("web-pages.connect.report.preparingNote", args=[("channel", name)]) } }
-      .Posted => sf::t("web-pages.connect.report.postedNote")
-      .Untaken => sf::t(if self.admin() { "web-pages.connect.report.untakenNote" } else { "web-pages.connect.report.untakenAsk" })
-    }
-  }, acts=fn(e) {
-    self.end_node(e, fn() { self.brief() == .Untaken && self.admin() && self.of(false, fn(o) { o.signal_channels.items.length() > 0 }) }, fn(at) {
-      self.act_node(at, fn() { sf::t("common.retry") }, fn() { self.again() }, busy=fn() { self.asking.get() })
-    })
-    self.end_node(e, fn() { self.post_link() != "" }, fn(at) {
-      self.act_node(at, fn() { sf::t("web-pages.connect.report.post") }, fn() { (self.core.open_link)(signals::untracked(fn() { self.post_link() })) }, icon="external")
-    })
-    self.end_node(e, fn() { self.chat() is Some(_) }, fn(at) {
-      self.act_node(at, fn() { sf::t("web-pages.connect.report.chat") }, fn() { cd_open_chat(self.core, "hub", signals::untracked(fn() { self.chat() })) }, chevron=true)
-    })
-  })
   // whether it looks for itself
   let on = fn() { self.of(false, fn(o) { o.proactive_loop }) }
-  self.fact_node(g, labels[3], label_w, fn(t) {
+  self.fact_node(g, labels[2], label_w, fn(t) {
     self.says_node(t, fn() { sf::t(if on() { "web-pages.connect.report.patrolOn" } else { "web-pages.connect.report.patrolOff" }) })
   }, fn() {
     if !on() { return if self.called() { sf::t("web-pages.connect.report.patrolOffNote") } else { "" } }
+    if self.brief() == .Choosing { return "" }
     let name = self.channel()
     if name == "" { sf::t("web-pages.connect.report.patrolOnDirect") } else { sf::t("web-pages.connect.report.patrolOnNote", args=[("channel", name)]) }
   }, acts=fn(e) {
     self.end_node(e, fn() { self.admin() }, fn(at) {
-      sf::switch_node(at, on, fn(to) { self.patrols(to) }, labels[3], busy=fn() { self.turning.get() }, refused=fn() { self.refused.get() }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+      sf::switch_node(at, on, fn(to) { self.patrols(to) }, labels[2], busy=fn() { self.turning.get() }, refused=fn() { self.refused.get() }, loc="src/sfpages/hub_connect_report.pion@stillfail")
     })
   })
 }
@@ -393,22 +407,162 @@ fn HubReport::names_node(self : HubReport, t : view::View) -> Unit {
   |> ignore
 }
 
-/// How far its first brief is, a ring after it while its first post is on its way.
-fn HubReport::brief_node(self : HubReport, t : view::View) -> Unit {
-  t.box(fn(line) {
-    line.row(.Is(true)).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))) |> ignore
-    sf::words_node(line, fn() {
-      match self.brief() {
-        .OnItsWay => sf::t("web-pages.connect.report.preparing")
-        .Posted => { let name = self.channel(); if name == "" { sf::t("web-pages.connect.report.postedDirect") } else { sf::t("web-pages.connect.report.posted", args=[("channel", name)]) } }
-        .Untaken => sf::t("web-pages.connect.report.untaken")
+fn HubReport::name(self : HubReport) -> String {
+  cd_cv_str(cd_cv_of((self.item)()), fn(c) { c.name })
+}
+
+fn HubReport::reply(self : HubReport) -> Option[core_bus::TypedOnboardingBrief] {
+  self.of(Option::None, fn(o) { o.brief })
+}
+
+fn HubReport::headline(self : HubReport) -> String {
+  match self.brief() {
+    .OnItsWay => sf::t("web-pages.connect.report.preparing")
+    .Choosing => sf::t("web-pages.connect.report.choosing")
+    .Loading => sf::t("web-pages.connect.report.fetching")
+    .Away => sf::t("web-pages.connect.report.away")
+    .Reading => {
+      let n = self.of(0L, fn(o) { o.signal_channels.items.length().to_int64() + o.restricted_channel_count })
+      if n == 0L { sf::t("web-pages.connect.report.readingAny") } else { sf::t("web-pages.connect.report.reading", args=[("n", n.to_string())]) }
+    }
+    .Silent => sf::t("web-pages.connect.report.silent")
+    .Untaken => sf::t("web-pages.connect.report.untaken")
+    .Ready => ""
+  }
+}
+
+fn HubReport::help(self : HubReport) -> String {
+  match self.brief() {
+    .OnItsWay => { let name = self.channel(); if name == "" { "" } else { sf::t("web-pages.connect.report.preparingNote", args=[("channel", name)]) } }
+    .Choosing => sf::t("web-pages.connect.report.choosingNote")
+    .Reading => sf::t("web-pages.connect.report.readingNote")
+    .Silent => sf::t(if self.admin() { "web-pages.connect.report.silentNote" } else { "web-pages.connect.report.silentAsk" })
+    .Untaken => sf::t(if self.admin() { "web-pages.connect.report.untakenNote" } else { "web-pages.connect.report.untakenAsk" })
+    _ => ""
+  }
+}
+
+/// The core's Markdown blocks through the first table. Keep the original text
+/// for offsets into it, even when the Canvas link moves to the foot.
+#derive(Eq)
+struct HubBriefBody {
+  words : String
+  tree : Option[codec::Json]
+  intro : Array[codec::Json]
+  table : Bool
+  fit : Bool
+}
+
+fn HubReport::body(self : HubReport) -> Option[HubBriefBody] {
+  guard self.reply() is Some(b) && b.text is Some(words) else { return None }
+  let tree = md_tree(b.md)
+  let lead : Array[codec::Json] = []
+  let mut table = false
+  let mut before_canvas = true
+  let mut fit = false
+  if tree is Some(codec::Json::Array(nodes)) {
+    for node in nodes {
+      if node is codec::Json::Array(parts) && parts.length() > 1 && parts[0] == codec::Json::String("table") {
+        table = true
+        if parts[1] is codec::Json::Array(rows) && rows.length() > 0 &&
+        rows[0] is codec::Json::Array(head) && head.length() > 1 &&
+        head[1] is codec::Json::Array(cells) {
+          fit = cells.length() <= 3
+        }
+        break
       }
-    }, fn() { if self.brief() == .Untaken { self.says_look().then(hub_fact_untaken) } else { self.says_look() } }, loc="src/sfpages/hub_connect_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
-    line.show(fn() { self.brief() == .OnItsWay }, at_once=true, fn(ring) {
-      sf::spinner_node(ring, size=12.0, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
-    }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+      if b.canvas_url is Some(url) && node.stringify().contains(url) { before_canvas = false }
+      if before_canvas { lead.push(node) }
+    }
+  }
+  let intro = if !table && before_canvas && lead.length() > 3 { collections::array_slice_clamp(lead, 0, 3) } else { lead }
+  Some(HubBriefBody::{ words, tree, intro, table, fit })
+}
+
+fn HubReport::report_node(self : HubReport, g : view::View) -> Unit {
+  let ready = fn() { self.brief() == .Ready }
+  let body = signals::computed(fn(_) { self.body() }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+  let words = fn() { match body.get() { Some(b) => b.words; None => "" } }
+  let link = fn(url : String) { (self.core.open_link)(url) }
+  let failed = fn() { self.brief() == .Untaken || self.brief() == .Silent }
+  let open = fn() { cd_open_chat(self.core, "hub", signals::untracked(fn() { self.chat() })) }
+  let question = fn() { if self.reply() is Some(b) && b.asks is Some(q) { q.title } else { "" } }
+  let canvas = fn() { match self.reply() { Some(b) => b.canvas_url.unwrap_or(""); None => "" } }
+  let slack = fn() { self.post_link() != "" && (ready() || self.brief() == .Reading || self.brief() == .Loading || self.brief() == .Away) }
+  let retry = fn() { failed() && self.admin() && self.of(false, fn(o) { o.signal_channels.items.length() > 0 }) }
+  let chat = fn() { (ready() || self.brief() == .Silent) && self.chat().is_some() }
+  sf::item_row_node(g, fn(row) {
+    row.box(fn(t) {
+      t.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).gap(.Is(if self.wide { 12.0 } else { 28.0 })) |> ignore
+      t.box(fn(content) {
+        // Let a wide table scroll up to the card edge inside the fold.
+        content.margin(.Is((-22.0, 0.0, -22.0, 0.0))).gap(.Is(8.0)) |> ignore
+        content.show(fn() { !ready() }, at_once=true, fn(status) {
+          status.gap(.Is(4.0)).padding(.Is((22.0, 0.0, 22.0, 0.0))) |> ignore
+          status.box(fn(line) {
+            line.row(.Is(true)).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))) |> ignore
+            sf::words_node(line, fn() { self.headline() }, fn() { if failed() { self.says_look().then(hub_fact_untaken) } else { self.says_look() } }, loc="src/sfpages/hub_connect_report.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+            line.show(fn() { [HubBrief::OnItsWay, .Reading, .Loading].contains(self.brief()) }, at_once=true, fn(ring) {
+              sf::spinner_node(ring, size=12.0, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
+            }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+          }, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
+          status.show(fn() { self.help() != "" }, at_once=true, fn(n) {
+            sf::words_node(n, fn() { self.help() }, fn() { hub_fact_more }, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
+          }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+        }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+        content.show(ready, at_once=true, fn(byline) {
+          byline.gap(.Is(8.0)).padding(.Is((22.0, 0.0, 22.0, 0.0))) |> ignore
+          sf::words_node(byline, fn() {
+            let time = match self.reply() { Some(b) => b.time.unwrap_or(""); None => "" }
+            sf::t("web-pages.connect.report.wrote", args=[("name", self.name()), ("time", time)])
+          }, fn() { hub_fact_more }, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
+          // Keep the lead in the space occupied by the progress message. Only the new rows expand.
+          byline.pick(words, fn(lead, text) {
+            guard body.get() is Some(b) && (b.tree.is_none() || b.intro.length() > 0) else { return }
+            // A partial tree must not replace the full Markdown cache entry for these words.
+            let nodes : Option[() -> Array[codec::Json]] = if b.tree.is_none() { Option::None } else { Some(fn() { b.intro }) }
+            sf::markdown_node(lead, fn() { text }, nodes?=nodes, on_link=link, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
+          }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+        }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+        let more = fn() { ready() && ((body.get() is Some(b) && b.table) || question() != "") }
+        sf::fold_part_node(content, more, way=motion::tween(200.0, ease=.Move), fn(report) {
+          report.gap(.Is(if self.wide { 8.0 } else { 16.0 })).padding(.Is((22.0, 0.0, 22.0, 0.0))) |> ignore
+          report.pick(words, fn(table, text) {
+            guard body.get() is Some(b) && b.table else { return }
+            sf::table_node(table, fn() { text }, tree=fn() { b.tree }, fill=b.fit, bleed=22.0, on_link=link, loc="src/sfpages/hub_connect_report.pion@stillfail")
+          }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+          report.show(fn() { question() != "" && self.chat().is_some() }, at_once=true, fn(q) {
+            q.gap(.Is(16.0)).padding(.Is((0.0, 4.0, 0.0, if self.wide { 4.0 } else { hub_fact_finger }))) |> ignore
+            if self.wide { q.row(.Is(true)).lines_up(.Is(Some(.Start))) |> ignore }
+            sf::words_node(q, fn() { sf::t("web-pages.connect.report.asks", args=[("name", self.name()), ("title", question())]) }, fn() { self.says_look() }, loc="src/sfpages/hub_connect_report.pion@stillfail").grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+            q.box(fn(end) {
+              end.row(.Is(true)).lies_along(.Is(.End)) |> ignore
+              self.act_node(end, fn() { sf::t("web-pages.connect.report.answer") }, open, chevron=true)
+            }, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
+          }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+        }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+      }, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
+      t.show(fn() { chat() || slack() || retry() }, at_once=true, fn(foot) {
+        foot.row(.Is(true)).gap(.Is(16.0)).wraps(.Is(Some(28.0))) |> ignore
+        foot.show(fn() { slack() || (ready() && canvas() != "") }, at_once=true, fn(links) {
+          links.row(.Is(true)).gap(.Is(16.0)).wraps(.Is(Some(28.0)), reverse=true) |> ignore
+          self.end_node(links, fn() { ready() && canvas() != "" }, fn(at) {
+            self.act_node(at, fn() { sf::t("web-pages.connect.report.canvas") }, fn() { (self.core.open_link)(signals::untracked(canvas)) }, icon="external")
+          })
+          self.end_node(links, slack, fn(at) {
+            self.act_node(at, fn() { sf::t(if ready() || self.brief() == .Away { "web-pages.connect.report.inSlack" } else { "web-pages.connect.report.post" }) }, fn() { (self.core.open_link)(signals::untracked(fn() { self.post_link() })) }, icon="external")
+          })
+        }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+        self.end_node(foot, chat, fn(at) {
+          at.grow(.Is(1.0)).lies_along(.Is(.End)) |> ignore
+          self.act_node(at, fn() { sf::t("web-pages.connect.report.chat") }, open, chevron=true)
+        })
+        self.end_node(foot, retry, fn(at) {
+          self.act_node(at, fn() { sf::t("common.retry") }, fn() { self.again() }, busy=fn() { self.asking.get() })
+        })
+      }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
   }, loc="src/sfpages/hub_connect_report.pion@stillfail")
-  |> ignore
 }
 
 /// What can be done with a fact, in quiet words with a mark of where they lead, a finger's room around them.

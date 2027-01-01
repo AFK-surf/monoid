@@ -209,8 +209,11 @@ fn ClientCore::evaluate_page_subscription(self : ClientCore, id : Int64, topic :
   deps.subscribers.set(id, page)
   deps.evaluating += 1
   deps.reading = Some(page)
-  self.page_read_target(topic_text(topic, "station"), thread, Some(session))
-  if thread.is_none() && session == "" { deps.read("unknown") }
+  // A Hub connect names the real station and thread only once its bound session is known.
+  if topic.name != "connect" {
+    self.page_read_target(topic_text(topic, "station"), thread, Some(session))
+    if thread.is_none() && session == "" { deps.read("unknown") }
+  }
   if state.work.is_some() {
     state.count_work(topic.name, 1)
     state.count_work("sub/" + id.to_string(), 1)
@@ -369,7 +372,9 @@ pub fn ClientCore::dirty_page_names(self : ClientCore) -> Array[String] {
   let deps = self.chat_page_reads.deps
   let out : Array[String] = []
   if deps.dirty.length() == 0 { return out }
-  for name in chat_page_topic_names() {
+  let names = chat_page_topic_names()
+  names.push("connect")
+  for name in names {
     for id in deps.dirty.keys() {
       match deps.subscribers.get(id) {
         Some(reader) if reader.epoch == self.account_epoch && reader.name == name => { out.push(name); break }

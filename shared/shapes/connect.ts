@@ -326,11 +326,24 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
   ConnectAgo: struct([
     ["ago", "String"],
   ]),
+  OnboardingAsk: struct([
+    ["title", "String"],
+  ]),
+  OnboardingBrief: struct([
+    ["state", "String"],
+    ["ts", opt("String")],
+    ["time", opt("String"), { said: true }],
+    ["text", opt("String")],
+    ["md", opt("Value")],
+    ["canvasUrl", opt("String")],
+    ["asks", opt("OnboardingAsk")],
+  ], { doc: "The first exchange in the bound session's reporting thread, read on this device." }),
   ConnectOnboarding: struct([
+    ["brief", opt("OnboardingBrief"), { skipNone: true }],
     ["reportId", "String"],
-    ["status", "String", { doc: "`pending`, `delivered` (a station took it, its first post stands) or `retryable`." }],
+    ["status", "String", { doc: "`choosing`, `pending`, `delivered` (a station took it, its first post stands) or `retryable`." }],
     ["triggeredAt", "i64", { client: "I54" }],
-    ["mode", "String", { doc: "`public_channel`, or `dm` where it reports to one person." }],
+    ["mode", "String", { doc: "`ask_dm` during selection, `public_channel`, or `dm` where it reports to one person." }],
     ["reportChannelId", "String"],
     ["reportChannelName", "String", { said: true }],
     ["reportThreadTs", "String", { doc: "Its first post, \"\" where none stands yet." }],

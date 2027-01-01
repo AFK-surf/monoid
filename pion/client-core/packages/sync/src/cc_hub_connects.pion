@@ -7,6 +7,7 @@ import "present"
 struct HubConnectState {
   mut pool : Option[HubClientPool]
   mut refresh : () -> Unit
+  brief_reads : Map[String, String]
   snapshots : Map[String, HubConnectSnapshot]
   reading : Map[String, Bool]
   read_seq : Map[String, Int64]
@@ -39,7 +40,7 @@ struct HubConnectSnapshot {
 
 fn HubConnectState::new() -> HubConnectState {
   HubConnectState::{
-    pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), read_seq: Map::new(), next_read_seq: 0L, list_seen: Map::new(), moving: Map::new(),
+    brief_reads: Map::new(), pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), read_seq: Map::new(), next_read_seq: 0L, list_seen: Map::new(), moving: Map::new(),
     retry_attempts: Map::new(), retry_timers: Map::new(), list_errors: Map::new(), waiting_shown: Map::new(),
     hub_samplers: Map::new(), hub_turn: 0L, hub_values: Map::new(), hub_last: Map::new(), hub_samples: Map::new(),
     hub_paused: Map::new(),
@@ -69,6 +70,7 @@ fn ClientCore::hub_connects_let_go(self : ClientCore) -> Unit {
   held.retry_timers.clear()
   held.retry_attempts.clear()
   held.read_seq.clear()
+  held.brief_reads.clear()
   held.list_seen.clear()
   held.list_errors.clear()
   held.waiting_shown.clear()
@@ -414,10 +416,11 @@ fn ClientCore::hub_connect_rows(self : ClientCore, ws : String) -> Array[core_bu
 fn hub_connect_onboarding(row : base_codec::Json) -> Option[core_bus::TypedConnectOnboarding] {
   let said = hub_field(hub_field(row, "settings"), "onboarding")
   let report_id = j_str(said, "reportId")
-  if report_id == "" { return None }
+  if report_id == "" && j_str(said, "status") != "choosing" { return None }
   let signal : Array[core_bus::TypedOnboardingChannel] = []
   for c in present::cj_arr(said, "signalChannels") { signal.push(core_bus::TypedOnboardingChannel::{ id: j_str(c, "id"), name: j_str(c, "name") }) }
   Some(core_bus::TypedConnectOnboarding::{
+    brief: None,
     report_id,
     status: j_str(said, "status"),
     triggered_at: j_int64(said, "triggeredAt"),
@@ -489,7 +492,12 @@ fn ClientCore::evaluate_hub_connect(self : ClientCore, id : Int64, topic : proto
       }
       present::present_times(self.session_shown_of(x, c, profile), c)
     })
-    core_bus::TypedView::Connect(core_bus::TypedConnectView::{ ..page, sessions, bound })
+    let onboarding = match (page.onboarding, bound) {
+      (Some(o), Some(b)) if o.status == "delivered" && o.report_thread_ts != "" && o.report_channel_id != "" =>
+      Some(core_bus::TypedConnectOnboarding::{ ..o, brief: Some(self.hub_brief(topic, b, o, infos, c)) })
+      _ => page.onboarding
+    }
+    core_bus::TypedView::Connect(core_bus::TypedConnectView::{ ..page, sessions, bound, onboarding })
   }))
 }
 
@@ -497,6 +505,7 @@ fn ClientCore::evaluate_hub_connect(self : ClientCore, id : Int64, topic : proto
 /// not read this run, or of `only`, whose stream just opened.
 fn ClientCore::hub_connect_shown_lists(self : ClientCore, topic : protocol::Topic, only : Option[String] = None) -> Unit {
   if topic.name != "connect" { return }
+  self.hub_connects.brief_reads.remove(protocol::topic_key(topic))
   let ws = topic_scope(self, topic)
   let wanted = match only {
     Some(st) => if self.membership.station_workspace(st, fallback_ws=self.workspace) == ws { [st] } else { [] }
