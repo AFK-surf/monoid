@@ -27,136 +27,62 @@ fn completion_review_sql(j : String) -> String {
   "json_type(coalesce(" + j + " -> '$.automaticDecisions', " + j + " -> '$.overview.automaticDecisions'), '$.settings.completion.enabled') IS 'true'"
 }
 
+fn array_sql_of(j : String, path : String, alias : String, item : String, cond : String, ind : String = "    ", multi : Bool = false) -> String {
+  let sep = if multi { "\n  " + ind } else { " " }
+  "CASE WHEN json_type(" + j + ", '" + path + "') = 'array'\n" + ind + "THEN json((SELECT json_group_array(" + item + sep + "ORDER BY " + alias + ".key)" + sep + "FROM json_each(" + j + ", '" + path + "') AS " + alias + sep + "WHERE " + cond + "))\n" + ind + "ELSE json_array() END"
+}
+
+fn pick_keys_sql(j : String, keys_json : String, keep_null~ : String = "") -> String {
+  let jt = "json_type(" + j + ", '$.' || k.value)"
+  let extra = if keep_null == "" { "" } else { " AND (k.value IN (" + keep_null + ") OR " + jt + " <> 'null')" }
+  "CASE WHEN json_type(" + j + ") = 'object'\n    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('" + keys_json + "') AS k\n      WHERE " + jt + " IS NOT NULL" + extra + "))\n    END"
+}
+
+fn bool_field_sql(j : String, path : String) -> String { "json(CASE json_type(" + j + ", '" + path + "') WHEN 'true' THEN 'true' ELSE 'false' END)" }
+fn obj_with_text_id(alias : String) -> String { alias + ".type = 'object' AND json_type(" + alias + ".value, '$.id') = 'text'" }
+
 fn part_of(column : String, j : String) -> String {
   match column {
-    "part" =>
-    "json_object(\n" +
-    "  'running', " + j + " -> '$.counts.running',\n" +
-    "  'interrupted', " + j + " -> '$.interrupted',\n" +
-    "  'features', " + j + " -> '$.features',\n" +
-    "  'move', " + j + " -> '$.move',\n" +
-    "  'slackUsers', CASE WHEN json_type(" + j + ", '$.slackUsers') = 'array'\n" +
-    "    THEN json((SELECT json_group_array(u.value ORDER BY u.key) FROM json_each(" + j + ", '$.slackUsers') AS u WHERE u.type = 'text'))\n" +
-    "    ELSE json_array() END,\n" +
-    "  'connects', CASE WHEN json_type(" + j + ", '$.connects') = 'array'\n" +
-    "    THEN json((SELECT json_group_array(CASE c.type WHEN 'object' THEN json_object(\n" +
-    "        'id', c.value -> '$.id',\n" +
-    "        'kind', c.value -> '$.kind',\n" +
-    "        'connection', CASE json_type(c.value, '$.connection') WHEN 'object'\n" +
-    "          THEN json_object('state', c.value -> '$.connection.state', 'workspace', c.value -> '$.connection.workspace')\n" +
-    "          ELSE c.value -> '$.connection' END,\n" +
-    "        'feishu', CASE json_type(c.value, '$.feishu') WHEN 'object'\n" +
-    "          THEN json_object('domain', c.value -> '$.feishu.domain')\n" +
-    "          ELSE c.value -> '$.feishu' END)\n" +
-    "      ELSE " + j + " -> c.fullkey END ORDER BY c.key) FROM json_each(" + j + ", '$.connects') AS c))\n" +
-    "    ELSE json_array() END)"
-    "row" =>
-    "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\",\"profileMode\",\"consoleManaged\",\"scheduling\",\"shareSelector\"]') AS k\n" +
-    "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL AND (k.value IN ('viewer', 'counts') OR json_type(" + j + ", '$.' || k.value) <> 'null')))\n" +
-    "    END"
-    "chat" =>
-    "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"connects\",\"disk\",\"slackUsers\",\"updates\",\"feedback\",\"context\",\"features\",\"move\",\"continueFailed\",\"cancelRefill\"]') AS k\n" +
-    "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL))\n" +
-    "    END"
-    "profiles" =>
-    "CASE WHEN json_type(" + j + ", '$.profiles') = 'array'\n" +
-    "    THEN json((SELECT json_group_object(p.value ->> '$.id', json(p.value)) FROM json_each(" + j + ", '$.profiles') AS p\n" +
-    "      WHERE p.type = 'object' AND json_type(p.value, '$.id') = 'text'))\n" +
-    "    ELSE json_object() END"
-    "formerly" =>
-    "CASE WHEN json_type(" + j + ", '$.copies.formerly') = 'array'\n" +
-    "    THEN json((SELECT json_group_array(f.value ORDER BY f.key) FROM json_each(" + j + ", '$.copies.formerly') AS f WHERE f.type = 'text'))\n" +
-    "    ELSE json_array() END"
-    "profiled" =>
-    "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(o.key, " + j + " -> o.fullkey) FROM json_each(" + j + ") AS o\n" +
-    "      WHERE o.key IN ('profiles', 'sharing', 'shareAllowAuto', 'autoChats', 'mesh', 'machineLogins', 'profileMode')))\n" +
-    "    END"
-    "software" =>
-    "(SELECT json_object('version', u.value -> '$.version', 'latest', u.value -> '$.latest',\n" +
-    "      'newer', u.value -> '$.newer', 'channel', u.value -> '$.channel', 'auto', u.value -> '$.auto', 'updatable', u.value -> '$.updatable', 'state', u.value -> '$.state',\n" +
-    "      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'autoWhen', u.value -> '$.autoWhen', 'builtAt', " + j + " -> '$.builtAt')\n" +
-    "    FROM json_each(CASE json_type(" + j + ", '$.updates') WHEN 'array' THEN " + j + " ELSE '{\"updates\":[]}' END, '$.updates') AS u\n" +
-    "    WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text' AND json_extract(u.value, '$.id') = 'station' LIMIT 1)"
+    "part" => {
+      let opt_obj = fn(key : String, fields_sql : String) -> String { "        '" + key + "', CASE json_type(c.value, '$." + key + "') WHEN 'object'\n          THEN json_object(" + fields_sql + ")\n          ELSE c.value -> '$." + key + "' END" }
+      "json_object(\n  'running', " + j + " -> '$.counts.running',\n  'interrupted', " + j + " -> '$.interrupted',\n  'features', " + j + " -> '$.features',\n  'move', " + j + " -> '$.move',\n  'slackUsers', " + array_sql_of(j, "$.slackUsers", "u", "u.value", "u.type = 'text'") + ",\n" +
+      "  'connects', CASE WHEN json_type(" + j + ", '$.connects') = 'array'\n    THEN json((SELECT json_group_array(CASE c.type WHEN 'object' THEN json_object(\n        'id', c.value -> '$.id',\n        'kind', c.value -> '$.kind',\n" +
+      opt_obj("connection", "'state', c.value -> '$.connection.state', 'workspace', c.value -> '$.connection.workspace'") + ",\n" + opt_obj("feishu", "'domain', c.value -> '$.feishu.domain'") + ")\n      ELSE " + j + " -> c.fullkey END ORDER BY c.key) FROM json_each(" + j + ", '$.connects') AS c))\n    ELSE json_array() END)"
+    }
+    "row" => pick_keys_sql(j, "[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\",\"profileMode\",\"consoleManaged\",\"scheduling\",\"shareSelector\"]", keep_null="'viewer', 'counts'")
+    "chat" => pick_keys_sql(j, "[\"connects\",\"disk\",\"slackUsers\",\"updates\",\"feedback\",\"context\",\"features\",\"move\",\"continueFailed\",\"cancelRefill\"]")
+    "profiles" => "CASE WHEN json_type(" + j + ", '$.profiles') = 'array'\n    THEN json((SELECT json_group_object(p.value ->> '$.id', json(p.value)) FROM json_each(" + j + ", '$.profiles') AS p\n      WHERE " + obj_with_text_id("p") + "))\n    ELSE json_object() END"
+    "formerly" => array_sql_of(j, "$.copies.formerly", "f", "f.value", "f.type = 'text'")
+    "profiled" => "CASE WHEN json_type(" + j + ") = 'object'\n    THEN json((SELECT json_group_object(o.key, " + j + " -> o.fullkey) FROM json_each(" + j + ") AS o\n      WHERE o.key IN ('profiles', 'sharing', 'shareAllowAuto', 'autoChats', 'mesh', 'machineLogins', 'profileMode')))\n    END"
+    "software" => "(SELECT json_object('version', u.value -> '$.version', 'latest', u.value -> '$.latest',\n      'newer', u.value -> '$.newer', 'channel', u.value -> '$.channel', 'auto', u.value -> '$.auto', 'updatable', u.value -> '$.updatable', 'state', u.value -> '$.state',\n      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'autoWhen', u.value -> '$.autoWhen', 'builtAt', " + j + " -> '$.builtAt')\n    FROM json_each(CASE json_type(" + j + ", '$.updates') WHEN 'array' THEN " + j + " ELSE '{\"updates\":[]}' END, '$.updates') AS u\n    WHERE " + obj_with_text_id("u") + " AND json_extract(u.value, '$.id') = 'station' LIMIT 1)"
     // (`connectRuntimeChange` is read by none since every station says it, kept as `completionReview` is: its triggers'
     // text, compared as an account opens, unchanged so none is made again)
-    "connects" =>
-    "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json_object(\n" +
-    "      'connects', json(CASE json_type(" + j + ", '$.connects') WHEN 'array' THEN " + j + " -> '$.connects' ELSE '[]' END),\n" +
-    "      'slackApps', json(CASE json_type(" + j + ", '$.slackApps') WHEN 'array' THEN " + j + " -> '$.slackApps' ELSE '[]' END),\n" +
-    "      'profiled', json(CASE WHEN json_type(" + j + ", '$.profiles') = 'array' AND json_type(" + j + ", '$.profiles[0]') IS NOT NULL THEN 'true' ELSE 'false' END),\n" +
-    "      'connectRuntimeChange', json(CASE json_type(" + j + ", '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END),\n" +
-    "      'directory', json(CASE json_type(" + j + ", '$.connectDirectory') WHEN 'array' THEN " + j + " -> '$.connectDirectory' ELSE '[]' END),\n" +
-    "      'telegramPairings', json(CASE json_type(" + j + ", '$.telegramPairings') WHEN 'array' THEN " + j + " -> '$.telegramPairings' ELSE '[]' END),\n" +
-    "      'platforms', json('[\"slack\"' ||\n" +
-    "        CASE json_type(" + j + ", '$.feishuRegistrations') WHEN 'array' THEN ',\"feishu\"' ELSE '' END ||\n" +
-    "        CASE WHEN json_type(" + j + ", '$.weixin') = 'true' OR json_type(" + j + ", '$.weixinRegistrations') = 'array' THEN ',\"weixin\"' ELSE '' END ||\n" +
-    "        CASE json_type(" + j + ", '$.telegram') WHEN 'true' THEN ',\"telegram\"' ELSE '' END ||\n" +
-    "        CASE json_type(" + j + ", '$.comma') WHEN 'true' THEN ',\"comma\"' ELSE '' END ||\n" +
-    "        CASE json_type(" + j + ", '$.group') WHEN 'true' THEN ',\"group\"' ELSE '' END || ']'))\n" +
-    "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'telegramPairings', json('[]'), 'platforms', json('[\"slack\"]')) END"
-    "settings" =>
-    "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"automaticDecisions\",\"archiving\"]') AS k\n" +
-    "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL))\n" +
-    "    END"
+    "connects" => {
+      let arr_field = fn(key : String, src : String) -> String { "      '" + key + "', json(CASE json_type(" + j + ", '$." + src + "') WHEN 'array' THEN " + j + " -> '$." + src + "' ELSE '[]' END),\n" }
+      let plat_flag = fn(k : String) -> String { "        CASE json_type(" + j + ", '$." + k + "') WHEN 'true' THEN ',\"" + k + "\"' ELSE '' END ||" }
+      "CASE WHEN json_type(" + j + ") = 'object'\n    THEN json_object(\n" +
+      arr_field("connects", "connects") + arr_field("slackApps", "slackApps") +
+      "      'profiled', json(CASE WHEN json_type(" + j + ", '$.profiles') = 'array' AND json_type(" + j + ", '$.profiles[0]') IS NOT NULL THEN 'true' ELSE 'false' END),\n      'connectRuntimeChange', " + bool_field_sql(j, "$.connectRuntimeChange") + ",\n" +
+      arr_field("directory", "connectDirectory") + arr_field("telegramPairings", "telegramPairings") +
+      "      'platforms', json('[\"slack\"' ||\n        CASE json_type(" + j + ", '$.feishuRegistrations') WHEN 'array' THEN ',\"feishu\"' ELSE '' END ||\n        CASE WHEN json_type(" + j + ", '$.weixin') = 'true' OR json_type(" + j + ", '$.weixinRegistrations') = 'array' THEN ',\"weixin\"' ELSE '' END ||\n" +
+      plat_flag("telegram") + "\n" + plat_flag("comma") + "\n" + plat_flag("group") + " ']'))\n    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'telegramPairings', json('[]'), 'platforms', json('[\"slack\"]')) END"
+    }
+    "settings" => pick_keys_sql(j, "[\"automaticDecisions\",\"archiving\"]")
     // (nothing reads it any more. It stays for the triggers' text, which an open compares: without it every account's
     // table would be made again.)
-    "origin" =>
-    "CASE WHEN json_type(" + j + ", '$.mesh.origin') = 'text' AND coalesce(" + j + " ->> '$.mesh.state', '') <> 'removed'\n" +
-    "    THEN " + j + " -> '$.mesh.origin'\n" +
-    "    END"
-    "alerts" =>
-    "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json_object(\n" +
-    "      'connects', CASE WHEN json_type(" + j + ", '$.connects') = 'array'\n" +
-    "        THEN json((SELECT json_group_array(json_object(\n" +
-    "            'id', c.value -> '$.id',\n" +
-    "            'name', c.value -> '$.name',\n" +
-    "            'kind', c.value -> '$.kind',\n" +
-    "            'state', c.value -> '$.connection.state',\n" +
-    "            'error', CASE json_type(c.value, '$.connection.error') WHEN 'text' THEN c.value -> '$.connection.error' ELSE c.value -> '$.connection.lastError' END)\n" +
-    "          ORDER BY c.key)\n" +
-    "          FROM json_each(" + j + ", '$.connects') AS c\n" +
-    "          WHERE c.type = 'object'\n" +
-    "            AND json_type(c.value, '$.enabled') = 'true'\n" +
-    "            AND json_type(c.value, '$.connection') = 'object'\n" +
-    "            AND ((c.value ->> '$.connection.state') = 'error'\n" +
-    "              OR ((c.value ->> '$.connection.state') = 'reconnecting' AND json_type(c.value, '$.connection.lastError') = 'text'))))\n" +
-    "        ELSE json_array() END,\n" +
-    "      'profiles', CASE WHEN json_type(" + j + ", '$.profiles') = 'array'\n" +
-    "        THEN json((SELECT json_group_array(json_object(\n" +
-    "            'id', p.value -> '$.id',\n" +
-    "            'name', p.value -> '$.name',\n" +
-    "            'runtime', p.value -> '$.runtime',\n" +
-    "            'state', p.value -> '$.check.state',\n" +
-    "            'at', CASE WHEN json_type(p.value, '$.check.checkedAt') IN ('integer', 'real') THEN p.value -> '$.check.checkedAt' ELSE p.value -> '$.check.at' END,\n" +
-    "            'reauthAt', CASE WHEN json_type(p.value, '$.check.reauthAt') IN ('integer', 'real') THEN p.value -> '$.check.reauthAt' ELSE p.value -> '$.reauthAt' END)\n" +
-    "          ORDER BY p.key)\n" +
-    "          FROM json_each(" + j + ", '$.profiles') AS p\n" +
-    "          WHERE p.type = 'object'\n" +
-    "            AND coalesce(p.value ->> '$.share.role', '') <> 'user'\n" +
-    "            AND coalesce(json_type(p.value, '$.enabled'), 'true') <> 'false'\n" +
-    "            AND coalesce(json_type(p.value, '$.machine'), 'false') <> 'true'\n" +
-    "            AND (coalesce(json_type(p.value, '$.access'), '') <> 'object'\n" +
-    "              OR (p.value ->> '$.access.kind') IN ('subscription', 'service')\n" +
-    "              OR json_type(p.value, '$.access.login') = 'true')\n" +
-    "            AND ((p.value ->> '$.check.state') = 'login'\n" +
-    "              OR json_type(p.value, '$.check.reauthAt') IN ('integer', 'real')\n" +
-    "              OR json_type(p.value, '$.reauthAt') IN ('integer', 'real'))))\n" +
-    "        ELSE json_array() END)\n" +
-    "    ELSE json_object('connects', json_array(), 'profiles', json_array()) END"
+    "origin" => "CASE WHEN json_type(" + j + ", '$.mesh.origin') = 'text' AND coalesce(" + j + " ->> '$.mesh.state', '') <> 'removed'\n    THEN " + j + " -> '$.mesh.origin'\n    END"
+    "alerts" => {
+      let p_num = fn(path : String) -> String { "json_type(p.value, '" + path + "') IN ('integer', 'real')" }
+      let p_num_or = fn(a : String, b : String) -> String { "CASE WHEN " + p_num(a) + " THEN p.value -> '" + a + "' ELSE p.value -> '" + b + "' END" }
+      let p_reauth = p_num("$.check.reauthAt")
+      "CASE WHEN json_type(" + j + ") = 'object'\n    THEN json_object(\n      'connects', " + array_sql_of(j, "$.connects", "c", "json_object(\n            'id', c.value -> '$.id',\n            'name', c.value -> '$.name',\n            'kind', c.value -> '$.kind',\n            'state', c.value -> '$.connection.state',\n            'error', CASE json_type(c.value, '$.connection.error') WHEN 'text' THEN c.value -> '$.connection.error' ELSE c.value -> '$.connection.lastError' END)", "c.type = 'object'\n            AND json_type(c.value, '$.enabled') = 'true'\n            AND json_type(c.value, '$.connection') = 'object'\n            AND ((c.value ->> '$.connection.state') = 'error'\n              OR ((c.value ->> '$.connection.state') = 'reconnecting' AND json_type(c.value, '$.connection.lastError') = 'text'))", ind="        ", multi=true) + ",\n      'profiles', " + array_sql_of(j, "$.profiles", "p", "json_object(\n            'id', p.value -> '$.id',\n            'name', p.value -> '$.name',\n            'runtime', p.value -> '$.runtime',\n            'state', p.value -> '$.check.state',\n            'at', " + p_num_or("$.check.checkedAt", "$.check.at") + ",\n            'reauthAt', " + p_num_or("$.check.reauthAt", "$.reauthAt") + ")", "p.type = 'object'\n            AND coalesce(p.value ->> '$.share.role', '') <> 'user'\n            AND coalesce(json_type(p.value, '$.enabled'), 'true') <> 'false'\n            AND coalesce(json_type(p.value, '$.machine'), 'false') <> 'true'\n            AND (coalesce(json_type(p.value, '$.access'), '') <> 'object'\n              OR (p.value ->> '$.access.kind') IN ('subscription', 'service')\n              OR json_type(p.value, '$.access.login') = 'true')\n            AND ((p.value ->> '$.check.state') = 'login'\n              OR " + p_reauth + "\n              OR " + p_num("$.reauthAt") + ")", ind="        ", multi=true) + ")\n    ELSE json_object('connects', json_array(), 'profiles', json_array()) END"
+    }
     // (what a workspace's pages read of every station, `station_page_documents`: its `json_object` beside whether it
     // schedules and reviews completions, read without parsing the overview; a field it lacks null, as `->` reads it)
     "brief" => {
       let fields : Array[String] = []
       for k in BRIEF_KEYS { fields.push("'" + k + "', " + j + " -> '$." + k + "'") }
-      "json_object(" + fields.join(", ") + ",\n" +
-      "    'completionReview', json(CASE WHEN " + completion_review_sql(j) + " THEN 'true' ELSE 'false' END), " +
-      "    'schedulingEnforced', json(CASE json_type(" + j + ", '$.schedulingEnforced') WHEN 'true' THEN 'true' ELSE 'false' END))"
+      "json_object(" + fields.join(", ") + ",\n    'completionReview', json(CASE WHEN " + completion_review_sql(j) + " THEN 'true' ELSE 'false' END),     'schedulingEnforced', " + bool_field_sql(j, "$.schedulingEnforced") + ")"
     }
     _ => "NULL"
   }
@@ -280,18 +206,13 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
         if sql::col_text(row, 1) == "made" { verified = true }
       }
       if verified || rows.length() == 0 || attempt == 1 { break }
-      match tx.exec("ALTER TABLE station ADD COLUMN made INTEGER") {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
+      if tx.exec("ALTER TABLE station ADD COLUMN made INTEGER") is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
+    let post : Array[String] = []
     for cold in [false, true] {
       let table = parts_table(cold)
       let initial = if cold { "address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER" } else { part_columns_whole() }
-      match tx.exec("CREATE TABLE IF NOT EXISTS " + table + " (" + initial + ")") {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
+      if tx.exec("CREATE TABLE IF NOT EXISTS " + table + " (" + initial + ")") is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       let cols : Map[String, Bool] = Map::new()
       match tx.all("PRAGMA table_info(" + table + ")") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -302,26 +223,16 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
       for col in part_fields(cold) {
         for spec in [(col, " TEXT"), (col + "_rev", " INTEGER")] {
           if !cols.contains(spec.0) {
-            match tx.exec("ALTER TABLE " + table + " ADD COLUMN " + spec.0 + spec.1) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              _ => ()
-            }
+            post.push("ALTER TABLE " + table + " ADD COLUMN " + spec.0 + spec.1)
             if names.contains(table) { remade[i] = true }
           }
         }
       }
-      if remade[i] {
-        match tx.exec("DELETE FROM " + table) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-      }
+      if remade[i] { post.push("DELETE FROM " + table) }
     }
-    for stmt in fix {
-      match tx.exec(stmt) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
+    for stmt in fix { post.push(stmt) }
+    for stmt in post {
+      if tx.exec(stmt) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
     for cold in [false, true] {
       let rows = match tx.all("SELECT s.address" + part_missing(cold)) {
@@ -331,10 +242,7 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
       let (put, count) = part_put(cold, "s.j", "s.address", "FROM (SELECT s.address, " + overview_source(db, binary=true) + " AS j FROM station s WHERE s.address = ? AND s.kind = 'overview' AND json_valid(s.json) LIMIT 1 OFFSET 0) AS s WHERE true", "?")
       for row in rows {
         for stmt in [put, count] {
-          match tx.run(stmt, params=row) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            _ => ()
-          }
+          if tx.run(stmt, params=row) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
         }
       }
     }
@@ -374,10 +282,7 @@ pub fn station_part_revisions(b : sql::Burst, station : String) -> (Map[String, 
     if r.col_count() != names.length() + 1 { return true }
     let revs : Map[String, Int64] = Map::new()
     for i in 0..<names.length() {
-      match r.col_opt_int64(i) {
-        Some(n) => revs.set(names[i], n)
-        None => ()
-      }
+      if r.col_opt_int64(i) is Some(n) { revs.set(names[i], n) }
     }
     read.push((revs, r.col_opt_text(names.length())))
     true
@@ -430,7 +335,7 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   let params = [sql::SqlParam::Text(station)]
   let extract = match profile {
     Some(id) => {
-      params.push(sql::SqlParam::Text("$." + base_codec::json_stringify(base_codec::json_str(id))))
+      params.push(profile_part_path(id))
       " -> ?2"
     }
     None => ""
@@ -462,17 +367,8 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     }
     let cache_key = part_val_key(station, column, profile)
     let stamp = trig_gen.to_string() + "\u{0}"
-    match db.row_caches.get(station_part_val_cache(cold)) {
-      Some((_, map)) =>
-      match map.get(cache_key) {
-        Some((Some(g), v)) if g == part_gen && v.starts_with(stamp) => {
-          let encoded = v.slice(stamp.length(), v.length())
-          if encoded.starts_with("1") { return sql::SqlResult::Ok((Some(encoded.slice(1, encoded.length())), true)) }
-          return sql::SqlResult::Ok((None, true))
-        }
-        _ => ()
-      }
-      None => ()
+    if db.row_caches.get(station_part_val_cache(cold)) is Some((_, map)) {
+      if part_val_hit(map, cache_key, part_gen, stamp) is Some(v) { return sql::SqlResult::Ok((v, true)) }
     }
     Some((cache_key, part_gen, stamp))
   } else {
@@ -483,7 +379,7 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     (Some((cache_key, part_gen, stamp)), Some(id)) if slim_one && part_slim_known(db, station).is_some() =>
     match slim_profile_one(db, station, id) {
       sql::SqlResult::Ok(Some(t)) => {
-        station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + "1" + t))
+        part_val_store(db, cold, cache_key, part_gen, stamp, Some(t))
         return sql::SqlResult::Ok((Some(t), true))
       }
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -491,53 +387,41 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     }
     _ => ()
   }
-  let kept_params = match profile {
-    Some(id) if slim && column == "profiles" =>
-    if use_pi_key {
-      [params[0], params[1], sql::SqlParam::Text(id), sql::SqlParam::Text(profile_item_key)]
-    } else {
-      [params[0], params[1], sql::SqlParam::Text(id)]
-    }
-    _ => params
-  }
+  let kept_params = if slim_one && profile is Some(id) {
+    let ps = [params[0], params[1], sql::SqlParam::Text(id)]
+    if use_pi_key { ps.push(sql::SqlParam::Text(profile_item_key)) }
+    ps
+  } else { params }
   let slim_hit = [false]
   match row_typed(db, kept, kept_params, fn(r : sql::SqlRow) -> (Bool, Option[String]) {
     if !slim { return (r.col_int(0) == 1, if column == "origin" { r.col_opt_text(1) } else { Some(r.col_text(1)) }) }
+    let whole = fn() -> (Bool, Option[String]) { (r.col_int(0) == 1, Some(r.col_text(1))) }
     match (column, profile) {
       // (a profile of a part kept slim: its slot, none where it has none)
-      ("profiles", Some(_)) => if r.col_int(0) == 1 { (true, Some(r.col_text(1))) } else {
+      ("profiles", Some(_)) => if r.col_int(0) == 1 { whole() } else {
         let ok = r.col_opt_int64(2) == Some(1L)
         // (held kept slim where this handle holds what it reads: its next profile read of its slot alone)
-        match (ok, held, r.col_opt_int64(4)) { (true, Some(_), Some(n)) => part_slim_keep(db, station, n); _ => () }
-        if ok { slim_hit[0] = true }
+        if ok {
+          if held.is_some() && r.col_opt_int64(4) is Some(n) { part_slim_keep(db, station, n) }
+          slim_hit[0] = true
+        }
         (ok, Some(r.col_text(3)))
       }
-      ("profiles", None) => match r.col_opt_text(2) { Some(map) => (true, Some(map)); None => (r.col_int(0) == 1, Some(r.col_text(1))) }
-      ("profiled", None) => match (r.col_int(0) == 1, r.col_opt_text(1)) {
-        (true, Some(text)) => match slim_profiled_whole(text, r.col_opt_text(2)) { Some(t) => (true, Some(t)); None => (false, None) }
-        _ => (r.col_int(0) == 1, Some(r.col_text(1)))
-      }
-      _ => (r.col_int(0) == 1, Some(r.col_text(1)))
+      ("profiles", None) => if r.col_opt_text(2) is Some(map) { (true, Some(map)) } else { whole() }
+      ("profiled", None) => if r.col_int(0) == 1 && r.col_opt_text(1) is Some(text) {
+        match slim_profiled_whole(text, r.col_opt_text(2)) { Some(t) => (true, Some(t)); None => (false, None) }
+      } else { whole() }
+      _ => whole()
     }
   }) {
     sql::SqlResult::Ok(Some((true, text))) => {
-      let text = match (slim_hit[0], profile, text) {
-        (true, Some(id), Some(raw)) => match slim_profile_text_checked(db, station, id, raw) {
+      let text = if slim_hit[0] && profile is Some(id) && text is Some(raw) {
+        match slim_profile_text_checked(db, station, id, raw) {
           sql::SqlResult::Ok(checked) => Some(checked)
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         }
-        _ => text
-      }
-      match held {
-        Some((cache_key, part_gen, stamp)) => {
-          let encoded = match text {
-            Some(t) => "1" + t
-            None => "0"
-          }
-          station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + encoded))
-        }
-        None => ()
-      }
+      } else { text }
+      if held is Some((cache_key, part_gen, stamp)) { part_val_store(db, cold, cache_key, part_gen, stamp, text) }
       return sql::SqlResult::Ok((text, true))
     }
     _ => ()
@@ -553,10 +437,7 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
 /// profile) read as another's, and a whole column (`n:`) apart from one profile of it (`i:`).
 fn part_val_key(station : String, column : String, profile : Option[String]) -> String {
   let head = station.length().to_string() + ":" + station + ":" + column
-  match profile {
-    Some(id) => "i:" + head + ":" + id
-    None => "n:" + head
-  }
+  if profile is Some(id) { "i:" + head + ":" + id } else { "n:" + head }
 }
 
 /// Take cached values and remember both generations for the parts that still need a read.
@@ -566,28 +447,19 @@ fn station_part_missing(db : sql::Sql, stations : Array[String], column : String
   // (each station's generations taken before it is read, as `station_part_source` takes them)
   let held : Map[String, (Int64, String)] = Map::new()
   let trusted = !db.is_read_only() && row_cache_trusted(db)
-  let cached = if trusted {
-    match db.row_caches.get(station_part_val_cache(cold)) { Some((_, map)) => Some(map); None => None }
-  } else {
-    None
-  }
+  let cached = if trusted { db.row_caches.get(station_part_val_cache(cold)) } else { None }
   for st in stations {
     if seen.contains(st) { continue }
     seen.set(st, true)
     if trusted {
       let part_gen = station_part_col_gen_sync(db, st, column)
       let stamp = station_part_trig_gen_sync(db, st).to_string() + "\u{0}"
-      match cached {
-        Some(map) =>
-        match map.get(part_val_key(st, column, None)) {
-          Some((Some(g), v)) if g == part_gen && v.starts_with(stamp) => {
-            let encoded = v.slice(stamp.length(), v.length())
-            if encoded.starts_with("1") { out.set(st, (encoded.slice(1, encoded.length()), true)) }
-            continue
-          }
-          _ => ()
+      if cached is Some((_, map)) {
+        match part_val_hit(map, part_val_key(st, column, None), part_gen, stamp) {
+          Some(Some(t)) => { out.set(st, (t, true)); continue }
+          Some(None) => continue
+          None => ()
         }
-        None => ()
       }
       held.set(st, (part_gen, stamp))
     }
@@ -601,7 +473,7 @@ pub fn preload_station_row_parts(db : sql::Sql, stations : Array[String]) -> Uni
   if stations.length() < 2 || !row_cache_trusted(db) || !db.verified_tables.contains("station_part") { return }
   let (missing, held) = station_part_missing(db, stations, "row", false, Map::new())
   if missing.length() < 2 { return }
-  let addresses : Array[base_codec::Json] = []
+  let addresses : Array[String] = []
   let cache = db.row_caches.get(station_part_val_cache(false))
   // (`software`'s own generation, each taken before the read as `row`'s is: never `row`'s held for it)
   let sw_gens : Map[String, Int64] = Map::new()
@@ -609,20 +481,14 @@ pub fn preload_station_row_parts(db : sql::Sql, stations : Array[String]) -> Uni
     if held.get(st) is Some((_, stamp)) {
       let sw_gen = station_part_col_gen_sync(db, st, "software")
       sw_gens.set(st, sw_gen)
-      match cache {
-        Some((_, map)) => match map.get(part_val_key(st, "software", None)) {
-          Some((Some(g), v)) if g == sw_gen && v.starts_with(stamp) => continue
-          _ => ()
-        }
-        None => ()
-      }
+      if cache is Some((_, map)) && part_val_raw(map, part_val_key(st, "software", None), sw_gen, stamp).is_some() { continue }
     }
-    addresses.push(base_codec::json_str(st))
+    addresses.push(st)
   }
   if addresses.length() < 2 { return }
   let read = match rows_typed(db,
     "SELECT p.address, p.row, p.software FROM json_each(?1) CROSS JOIN station_part AS p ON p.address = json_each.value",
-    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addresses)))],
+    [sql::SqlParam::Text(json_str_array(addresses))],
     fn(r : sql::SqlRow) -> (String, Option[String], Option[String]) { (r.col_text(0), r.col_opt_text(1), r.col_opt_text(2)) }) {
     sql::SqlResult::Err(_) => return
     sql::SqlResult::Ok(rows) => rows
@@ -630,11 +496,8 @@ pub fn preload_station_row_parts(db : sql::Sql, stations : Array[String]) -> Uni
   for item in read {
     let (st, row, software) = item
     if held.get(st) is Some((row_gen, stamp)) {
-      if row is Some(t) { station_part_val_put(db, false, part_val_key(st, "row", None), (Some(row_gen), stamp + "1" + t)) }
-      match (software, sw_gens.get(st)) {
-        (Some(t), Some(sw_gen)) => station_part_val_put(db, false, part_val_key(st, "software", None), (Some(sw_gen), stamp + "1" + t))
-        _ => ()
-      }
+      if row is Some(_) { part_val_store(db, false, part_val_key(st, "row", None), row_gen, stamp, row) }
+      if software is Some(_) && sw_gens.get(st) is Some(sw_gen) { part_val_store(db, false, part_val_key(st, "software", None), sw_gen, stamp, software) }
     }
   }
 }
@@ -643,8 +506,24 @@ fn station_part_val_cache(cold : Bool) -> String {
   if cold { "station_part_cold_val" } else { "station_part_hot_val" }
 }
 
-fn station_part_val_put(db : sql::Sql, cold : Bool, key : String, value : (Option[Int64], String)) -> Unit {
-  let name = station_part_val_cache(cold)
+fn part_val_raw(map : Map[String, (Option[Int64], String)], key : String, gen : Int64, stamp : String) -> Option[String] {
+  match map.get(key) {
+    Some((Some(g), v)) => if g == gen && v.starts_with(stamp) { Some(v) } else { None }
+    _ => None
+  }
+}
+
+fn part_val_hit(map : Map[String, (Option[Int64], String)], key : String, gen : Int64, stamp : String) -> Option[Option[String]] {
+  match part_val_raw(map, key, gen, stamp) {
+    Some(v) => {
+      let enc = v.slice(stamp.length(), v.length())
+      Some(if enc.starts_with("1") { Some(enc.slice(1, enc.length())) } else { None })
+    }
+    None => None
+  }
+}
+
+fn row_cache_put_entry(db : sql::Sql, name : String, key : String, value : (Option[Int64], String)) -> Unit {
   match db.row_caches.get(name) {
     Some((_, map)) => row_cache_bounded_set(map, key, value)
     None => {
@@ -653,6 +532,10 @@ fn station_part_val_put(db : sql::Sql, cold : Bool, key : String, value : (Optio
       db.row_caches.set(name, (0L, map))
     }
   }
+}
+
+fn part_val_store(db : sql::Sql, cold : Bool, key : String, gen : Int64, stamp : String, text : Option[String]) -> Unit {
+  row_cache_put_entry(db, station_part_val_cache(cold), key, (Some(gen), match text { Some(t) => stamp + "1" + t; None => stamp + "0" }))
 }
 
 /// What `station_view_part` reads, as its text, before it is parsed (none where none is kept or read).
@@ -664,7 +547,7 @@ pub fn station_view_part_text(db : sql::Sql, station : String, column : String, 
 }
 
 fn ultra_overview_project(jb : String, u : String) -> String {
-  "json_object('updates', CASE WHEN json_type(" + u + ") = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(" + u + ") AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
+  "json_object('updates', CASE WHEN json_type(" + u + ") = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(" + u + ") AS u WHERE " + obj_with_text_id("u") + ")) ELSE json_array() END, " +
   "'ultraRuntimes', CASE WHEN json_type(" + jb + ", '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(" + jb + ", '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END)"
 }
 
@@ -672,11 +555,12 @@ fn ultra_overview_project(jb : String, u : String) -> String {
 /// materialized `station_model_head` row (maintained by SQLite triggers on `station` and `station_overview_field`),
 /// falling back to `station` (and staging backfill in `fills`) when the head row is absent, stale (missing `ultraRuntimes`), or unavailable.
 pub fn station_ultra_overview(db : sql::Sql, station : String, fills : Option[ModelRowFills] = None) -> base_codec::Json {
+  let read_ov = fn(sql : String) -> sql::SqlResult[Option[String]] { row_typed(db, sql, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) }
   let mut head_err = false
   if can_use_model_head(db) {
     let head_q = "WITH head AS MATERIALIZED (SELECT CASE WHEN json_valid(json) AND json_type(json) = 'object' AND json_type(json, '$.ultraRuntimes') IS NOT NULL THEN jsonb(json) END AS jb FROM station_model_head WHERE address = ?1) SELECT " +
     ultra_overview_project("head.jb", "head.jb -> '$.updates'") + " FROM head WHERE head.jb IS NOT NULL"
-    match row_typed(db, head_q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    match read_ov(head_q) {
       sql::SqlResult::Ok(Some(text)) =>
       match base_codec::json_parse(text) {
         base_codec::JsonParseResult::Ok(v) => return v
@@ -695,7 +579,7 @@ pub fn station_ultra_overview(db : sql::Sql, station : String, fills : Option[Mo
   } else {
     raw_head + " SELECT " + ultra_overview_project("raw.jb", "raw.jb -> '$.updates'") + " FROM raw WHERE raw.jb IS NOT NULL"
   }
-  match row_typed(db, q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+  match read_ov(q) {
     sql::SqlResult::Ok(Some(text)) => {
       if !head_err { model_head_stage(db, fills, station, text) }
       match base_codec::json_parse(text) {
@@ -716,10 +600,7 @@ pub fn station_usage_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit 
 fn mesh_origin(value : base_codec::Json) -> Option[String] {
   let mesh = base_codec::json_get(value, "mesh").unwrap_or(base_codec::Json::Null)
   if base_codec::json_get(mesh, "state") is Some(base_codec::Json::Str("removed")) { return None }
-  match base_codec::json_get(mesh, "origin") {
-    Some(base_codec::Json::Str(o)) => Some(o)
-    _ => None
-  }
+  if base_codec::json_get(mesh, "origin") is Some(base_codec::Json::Str(o)) { Some(o) } else { None }
 }
 
 /// Logical generation of `station(kind='overview')` rows on `db`.
@@ -873,17 +754,9 @@ pub fn station_part_row_preserved(db : sql::Sql, cold : Bool, before_gen : Int64
 pub fn station_alerts_gen_sync(db : sql::Sql) -> Int64 {
   let ov = station_overview_gen_sync(db)
   let sp = db.table_generation("station_part")
-  if db.is_read_only() {
-    return ov + sp
-  }
-  match db.row_caches.get("station_alerts_gen") {
-    Some((cached_sp, map)) if cached_sp == sp => {
-      match (map.get("ov"), map.get("v")) {
-        (Some((Some(cached_ov), _)), Some((Some(logical), _))) if cached_ov == ov => return logical
-        _ => ()
-      }
-    }
-    _ => ()
+  if db.is_read_only() { return ov + sp }
+  if db.row_caches.get("station_alerts_gen") is Some((cached_sp, map)) && cached_sp == sp {
+    if map.get("ov") is Some((Some(cached_ov), _)) && cached_ov == ov && map.get("v") is Some((Some(logical), _)) { return logical }
   }
   let map : Map[String, (Option[Int64], String)] = Map::new()
   map.set("ov", (Some(ov), ""))
@@ -896,37 +769,23 @@ pub fn station_alerts_gen_sync(db : sql::Sql) -> Int64 {
 /// station's `alerts` as they were, given both generations read before it. Where anything else moved either since
 /// they were read, nothing is kept.
 pub fn station_alerts_preserved(db : sql::Sql, before_ov_gen : Int64, before_sp_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get("station_alerts_gen") {
-    Some((cached_sp, map)) if cached_sp == before_sp_gen => {
-      match map.get("ov") {
-        Some((Some(cached_ov), _)) if cached_ov == before_ov_gen => {
-          map.set("ov", (Some(station_overview_gen_sync(db)), ""))
-          db.row_caches.set("station_alerts_gen", (db.table_generation("station_part"), map))
-        }
-        _ => ()
-      }
+  if db.is_read_only() { return }
+  if db.row_caches.get("station_alerts_gen") is Some((cached_sp, map)) && cached_sp == before_sp_gen {
+    if map.get("ov") is Some((Some(cached_ov), _)) && cached_ov == before_ov_gen {
+      map.set("ov", (Some(station_overview_gen_sync(db)), ""))
+      db.row_caches.set("station_alerts_gen", (db.table_generation("station_part"), map))
     }
-    _ => ()
   }
 }
 
 /// Check whether `db`'s `station` table has had no untracked writes since the last sync.
 /// When false, caller must discard cached `kind='usage'` documents; arms the guard at current gen.
 pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {
-  if db.is_read_only() {
-    return false
-  }
+  if db.is_read_only() { return false }
   let gen = station_page_cache_gen(db)
-  match db.row_caches.get("station_usage_gen") {
-    Some((cached_gen, _)) if cached_gen == gen => true
-    _ => {
-      db.row_caches.set("station_usage_gen", (gen, Map::new()))
-      false
-    }
-  }
+  if db.row_caches.get("station_usage_gen") is Some((cached_gen, _)) && cached_gen == gen { return true }
+  db.row_caches.set("station_usage_gen", (gen, Map::new()))
+  false
 }
 
 fn station_page_cache_gen(db : sql::Sql) -> Int64 {

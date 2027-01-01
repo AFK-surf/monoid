@@ -681,6 +681,19 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   for sql in [store::WS_RECORD_STAMPS, store::WS_RECORD_VISIBLES] {
     asked.push(StoreStatement::{ file: "ws_records.pion", line: 0, sql })
   }
+  // (`elsewhere_reads.pion` and `chat_opened_pack.pion` build these from shared SQL fragments: register them here so EQP covers all 7)
+  for sql in [
+    store::SQL_ELSEWHERE_MEMBERS_JOIN_ONE,
+    store::SQL_ELSEWHERE_MEMBERS_JOIN_MANY,
+    store::SQL_ELSEWHERE_FALLBACK_ONE,
+    store::SQL_ELSEWHERE_FALLBACK_MANY,
+    store::SQL_ELSEWHERE_THREADS_BY_ID,
+  ] {
+    asked.push(StoreStatement::{ file: "elsewhere_reads.pion", line: 0, sql })
+  }
+  for sql in [store::SQL_OPENED_EDGE_ADD_HAD, store::SQL_OPENED_EDGE_ADD_NEW] {
+    asked.push(StoreStatement::{ file: "chat_opened_pack.pion", line: 0, sql })
+  }
   for db in g.dbs {
     for sql in db.gs.seen.keys() {
       asked.push(StoreStatement::{ file: "ran", line: 0, sql })

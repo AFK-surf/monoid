@@ -309,7 +309,7 @@ fn json_str_array(items : Array[String]) -> String {
   sb.write_char('[')
   for i in 0..<items.length() {
     if i > 0 { sb.write_char(',') }
-    sb.write_string(base_codec::json_stringify(base_codec::json_str(items[i])))
+    base_codec::json_write_string_to(sb, items[i])
   }
   sb.write_char(']')
   sb.to_string()

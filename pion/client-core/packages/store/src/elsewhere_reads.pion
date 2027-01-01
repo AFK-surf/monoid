@@ -175,11 +175,16 @@ fn elsewhere_legacy(db : sql::Sql, st : String, key : String, check : Bool, own 
   ElsewhereProbe::{ has_detail: detail.is_some(), heard, thread_ids: [] }
 }
 
+let THREAD_SURFACE_SQL : String = "COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END)"
+pub let SQL_ELSEWHERE_MEMBERS_JOIN_ONE : String = "SELECT tm.thread, " + THREAD_SURFACE_SQL + ", (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
+pub let SQL_ELSEWHERE_MEMBERS_JOIN_MANY : String = "SELECT tm.session, tm.thread, " + THREAD_SURFACE_SQL + ", (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM json_each(?1) AS k CROSS JOIN thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value"
+pub let SQL_ELSEWHERE_FALLBACK_ONE : String = "SELECT " + THREAD_SURFACE_SQL + " FROM thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
+pub let SQL_ELSEWHERE_FALLBACK_MANY : String = "SELECT tm.session, " + THREAD_SURFACE_SQL + " FROM json_each(?1) AS k CROSS JOIN thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value"
+pub let SQL_ELSEWHERE_THREADS_BY_ID : String = "SELECT t.id, " + THREAD_SURFACE_SQL + " FROM json_each(?1) AS k CROSS JOIN thread AS t WHERE t.station = ?2 AND t.id = k.value"
+
 fn elsewhere_params(st : String, keys : Array[String]) -> Array[sql::SqlParam] {
   if keys.length() == 1 { return tr_params_typed(st, keys[0]) }
-  let values : Array[base_codec::Json] = []
-  for k in keys { values.push(base_codec::json_str(k)) }
-  [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(values))), sql::SqlParam::Text(st)]
+  [sql::SqlParam::Text(json_str_array(keys)), sql::SqlParam::Text(st)]
 }
 
 /// A valid summary replaces the detail's session even when it has no connect. Without a detail
@@ -238,11 +243,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
     let one = cold_members.length() == 1
     let warm_threads = trusted && warm_map is Some(map) && elsewhere_station_has_any(map, st)
     let members_sql = if !warm_threads {
-      if one {
-        "SELECT tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END), (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
-      } else {
-        "SELECT tm.session, tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END), (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM json_each(?1) AS k CROSS JOIN thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value"
-      }
+      if one { SQL_ELSEWHERE_MEMBERS_JOIN_ONE } else { SQL_ELSEWHERE_MEMBERS_JOIN_MANY }
     } else if one {
       "SELECT thread, (typeof(thread) = 'integer' AND thread BETWEEN -2147483648 AND 2147483647) FROM thread_member WHERE station = ?1 AND session = ?2"
     } else {
@@ -260,10 +261,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
         let surface = r.col_opt_text(i + 1)
         if r.col_int(i + 2) == 1 {
           let tid = r.col_int(i)
-          match pending_members.get(key) {
-            Some(xs) => xs.push(tid)
-            None => ()
-          }
+          if pending_members.get(key) is Some(xs) { xs.push(tid) }
           pending_surfaces.set(tid, surface)
         } else {
           pending_unexact_keys.set(key, true)
@@ -272,11 +270,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
           }
         }
       } else if r.col_int(i + 1) == 1 {
-        let tid = r.col_int(i)
-        match pending_members.get(key) {
-          Some(xs) => xs.push(tid)
-          None => ()
-        }
+        if pending_members.get(key) is Some(xs) { xs.push(r.col_int(i)) }
       } else {
         pending_unexact_keys.set(key, true)
       }
@@ -305,11 +299,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
         }
         if fallback_keys.length() > 0 {
           let fb_one = fallback_keys.length() == 1
-          let fb_sql = if fb_one {
-            "SELECT COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
-          } else {
-            "SELECT tm.session, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM json_each(?1) AS k CROSS JOIN thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value"
-          }
+          let fb_sql = if fb_one { SQL_ELSEWHERE_FALLBACK_ONE } else { SQL_ELSEWHERE_FALLBACK_MANY }
           let fb_heard : Map[String, Bool] = Map::new()
           let fb_res = db.query_each(fb_sql, elsewhere_params(st, fallback_keys), fn(r : sql::SqlRow) -> Bool {
             let key = if fb_one { fallback_keys[0] } else { r.col_text(0) }
@@ -319,12 +309,9 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
             }
             true
           })
-          match fb_res {
-            sql::SqlResult::Ok(_) => {
-              for key in fallback_keys { member_ids.set(key, []) }
-              for key in fb_heard.keys() { unexact_heard.set(key, true) }
-            }
-            _ => ()
+          if fb_res is sql::SqlResult::Ok(_) {
+            for key in fallback_keys { member_ids.set(key, []) }
+            for key in fb_heard.keys() { unexact_heard.set(key, true) }
           }
         }
       }
@@ -349,28 +336,15 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
     let check_id = fn(id : Int) -> Bool {
       if known.contains(id) { return false }
       known.set(id, true)
-      match fetched_surfaces.get(id) {
-        Some(surface) => {
-          if elsewhere_external(surface, is_own_surface) {
-            probe.heard = true
-            return true
-          }
+      if fetched_surfaces.get(id) is Some(surface) {
+        if elsewhere_external(surface, is_own_surface) { probe.heard = true; return true }
+        return false
+      }
+      if cached_threads is Some(map) {
+        if elsewhere_thread_hit(map, st, id) is Some(surface) {
+          if elsewhere_external(surface, is_own_surface) { probe.heard = true; return true }
           return false
         }
-        None => ()
-      }
-      match cached_threads {
-        Some(map) => match elsewhere_thread_hit(map, st, id) {
-          Some(surface) => {
-            if elsewhere_external(surface, is_own_surface) {
-              probe.heard = true
-              return true
-            }
-            return false
-          }
-          None => ()
-        }
-        None => ()
       }
       misses.push(id)
       false
@@ -398,7 +372,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
   if ids.length() > 0 {
     let found : Map[Int, String] = Map::new()
     let result = db.query_each(
-      "SELECT t.id, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM json_each(?1) AS k CROSS JOIN thread AS t WHERE t.station = ?2 AND t.id = k.value",
+      SQL_ELSEWHERE_THREADS_BY_ID,
       [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(st)],
       fn(r : sql::SqlRow) -> Bool {
         match r.col_opt_text(1) { Some(s) => found.set(r.col_int(0), s); None => () }

@@ -1,0 +1,127 @@
+// Byte-identity regression tests for deduplicated SQL builders in `station_parts`, `station_parts_slim`, `elsewhere_reads`, and `chat_opened_pack`.
+
+fn pe_eq(label : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic("parts_elsewhere_sql_dedup_test: " + label + " mismatch:\n  got:  " + got + "\n  want: " + want)
+  }
+}
+
+fn pe_fnv64_len(s : String) -> String {
+  let b = s.to_bytes()
+  let mut h : UInt64 = 14695981039346656037UL
+  for i in 0..<b.length() {
+    h = (h ^ b[i].to_int().to_int64().to_uint64()) * 1099511628211UL
+  }
+  h.to_string() + ":" + b.length().to_string()
+}
+
+fn pe_hash_eq(label : String, got : String, want_hash_len : String) -> Unit {
+  let h = pe_fnv64_len(got)
+  if h != want_hash_len {
+    panic("parts_elsewhere_sql_dedup_test: " + label + " hash mismatch: got " + h + ", want " + want_hash_len)
+  }
+}
+
+test "station_parts all 12 part_of columns, all 6 triggers, and ultra_overview_project stay byte-identical" {
+  pe_hash_eq("part_of(part)", part_of("part", "s.j"), "14410033887874740889:1127")
+  pe_hash_eq("part_of(row)", part_of("row", "s.j"), "17668586121440372107:400")
+  pe_hash_eq("part_of(chat)", part_of("chat", "s.j"), "6101115496109607176:313")
+  pe_hash_eq("part_of(profiles)", part_of("profiles", "s.j"), "2682775015533082686:261")
+  pe_hash_eq("part_of(formerly)", part_of("formerly", "s.j"), "14799820717000381631:214")
+  pe_hash_eq("part_of(profiled)", part_of("profiled", "s.j"), "12202021537971002729:251")
+  pe_hash_eq("part_of(software)", part_of("software", "s.j"), "15801648177287114925:722")
+  pe_hash_eq("part_of(connects)", part_of("connects", "s.j"), "1323868560276935582:1581")
+  pe_hash_eq("part_of(settings)", part_of("settings", "s.j"), "14825510474107322591:234")
+  pe_hash_eq("part_of(origin)", part_of("origin", "s.j"), "5682619485782295597:144")
+  pe_hash_eq("part_of(alerts)", part_of("alerts", "s.j"), "12341621578237040681:2457")
+  pe_hash_eq("part_of(brief)", part_of("brief", "s.j"), "9613174773740431580:612")
+  pe_eq(
+    "part_of(settings) literal",
+    part_of("settings", "s.j"),
+    "CASE WHEN json_type(s.j) = 'object'\n    THEN json((SELECT json_group_object(k.value, s.j -> ('$.' || k.value)) FROM json_each('[\"automaticDecisions\",\"archiving\"]') AS k\n      WHERE json_type(s.j, '$.' || k.value) IS NOT NULL))\n    END",
+  )
+  pe_eq(
+    "part_of(formerly) literal",
+    part_of("formerly", "s.j"),
+    "CASE WHEN json_type(s.j, '$.copies.formerly') = 'array'\n    THEN json((SELECT json_group_array(f.value ORDER BY f.key) FROM json_each(s.j, '$.copies.formerly') AS f WHERE f.type = 'text'))\n    ELSE json_array() END",
+  )
+  let trigs = part_triggers()
+  if trigs.length() != 6 {
+    panic("parts_elsewhere_sql_dedup_test: expected 6 triggers, got " + trigs.length().to_string())
+  }
+  pe_eq("trig[0].name", trigs[0].0, "station_part_put")
+  pe_hash_eq("trig[0]", trigs[0].1, "139817661220157609:10013")
+  pe_eq("trig[1].name", trigs[1].0, "station_part_profiles_put")
+  pe_hash_eq("trig[1]", trigs[1].1, "6820720347498278420:1547")
+  pe_eq("trig[2].name", trigs[2].0, "station_part_set")
+  pe_hash_eq("trig[2]", trigs[2].1, "2641285605441257659:10054")
+  pe_eq("trig[3].name", trigs[3].0, "station_part_profiles_set")
+  pe_hash_eq("trig[3]", trigs[3].1, "11863982510917616208:2831")
+  pe_eq("trig[4].name", trigs[4].0, "station_part_drop")
+  pe_hash_eq("trig[4]", trigs[4].1, "11145863384398428789:167")
+  pe_eq("trig[5].name", trigs[5].0, "station_part_profiles_drop")
+  pe_hash_eq("trig[5]", trigs[5].1, "4659693287242758671:185")
+  pe_hash_eq("ultra_overview_project", ultra_overview_project("head.jb", "head.jb -> '$.updates'"), "15437677919410423658:496")
+}
+
+test "station_parts_slim deduplicated SQL builders stay byte-identical" {
+  pe_hash_eq("cold_slim_bounds", cold_slim_bounds("p"), "3172396653888891186:538")
+  pe_hash_eq("cold_slim", cold_slim("p"), "15746896024316858630:264")
+  pe_hash_eq("cold_slim_one", cold_slim_one("p"), "16186364976542743585:834")
+  pe_hash_eq("cold_slim_profiles(true)", cold_slim_profiles("p", true), "7753424865835880656:545")
+  pe_hash_eq("cold_slim_profiles(false)", cold_slim_profiles("p", false), "5702796562813459846:637")
+  pe_hash_eq("slim_profile_part_sql(false)", slim_profile_part_sql(profile_item_key_bound=false), "16372236508167303389:1364")
+  pe_hash_eq("slim_profile_part_sql(true)", slim_profile_part_sql(profile_item_key_bound=true), "13628558932277135688:1581")
+  pe_hash_eq("chat_gpus_slim_count_expr", chat_gpus_slim_count_expr("p"), "15521331696893790798:265")
+  pe_hash_eq("CHAT_GPUS_KEPT_SQL", CHAT_GPUS_KEPT_SQL, "17733458821424198945:1536")
+  pe_hash_eq("CHAT_GPUS_KEPT_BATCH_SQL", CHAT_GPUS_KEPT_BATCH_SQL, "15822800847090387908:1345")
+  pe_hash_eq("liked_slots_sql", liked_slots_sql(), "1522455923294846933:516")
+  pe_eq("slim_slot_count_eq", slim_slot_count_eq("p"), "count(*)=json_extract(p.profiled,'$.profiles')")
+  pe_eq(
+    "chat_gpus_slim_count_expr literal",
+    chat_gpus_slim_count_expr("p"),
+    "CASE WHEN p.profiles IS NULL AND p.profiles_rev IS NOT NULL THEN CASE WHEN instr(p.profiled,'\"profiles\":')>0 THEN CASE WHEN json_valid(p.profiled) THEN CASE WHEN json_type(p.profiled,'$.profiles')='integer' THEN json_extract(p.profiled,'$.profiles') END END END END",
+  )
+}
+
+test "elsewhere_reads all 5 SQL statements stay byte-identical" {
+  let surf = "COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END)"
+  pe_eq(
+    "SQL_ELSEWHERE_MEMBERS_JOIN_ONE",
+    SQL_ELSEWHERE_MEMBERS_JOIN_ONE,
+    "SELECT tm.thread, " + surf + ", (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2",
+  )
+  pe_eq(
+    "SQL_ELSEWHERE_MEMBERS_JOIN_MANY",
+    SQL_ELSEWHERE_MEMBERS_JOIN_MANY,
+    "SELECT tm.session, tm.thread, " + surf + ", (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM json_each(?1) AS k CROSS JOIN thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value",
+  )
+  pe_eq(
+    "SQL_ELSEWHERE_FALLBACK_ONE",
+    SQL_ELSEWHERE_FALLBACK_ONE,
+    "SELECT " + surf + " FROM thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2",
+  )
+  pe_eq(
+    "SQL_ELSEWHERE_FALLBACK_MANY",
+    SQL_ELSEWHERE_FALLBACK_MANY,
+    "SELECT tm.session, " + surf + " FROM json_each(?1) AS k CROSS JOIN thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value",
+  )
+  pe_eq(
+    "SQL_ELSEWHERE_THREADS_BY_ID",
+    SQL_ELSEWHERE_THREADS_BY_ID,
+    "SELECT t.id, " + surf + " FROM json_each(?1) AS k CROSS JOIN thread AS t WHERE t.station = ?2 AND t.id = k.value",
+  )
+}
+
+test "chat_opened_pack edge INSERT SQL statements stay byte-identical" {
+  pe_eq(
+    "SQL_OPENED_EDGE_ADD_HAD",
+    SQL_OPENED_EDGE_ADD_HAD,
+    "INSERT INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) SELECT w.st, w.req, ?1, ?2, w.d FROM (SELECT e.st, e.req, CASE e.allowed WHEN 1 THEN NOT EXISTS (SELECT 1 FROM chat_opened_named WHERE station=e.st AND req_id=e.req) WHEN 0 THEN 0 ELSE 1 END AS d FROM (SELECT json_extract(k.value,'$[0]') AS st, json_extract(k.value,'$[1]') AS req, json_extract(k.value,'$[2]') AS allowed FROM json_each(?3) AS k) AS e LIMIT -1) AS w WHERE (w.d = 0 AND ((w.st, w.req) NOT IN (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2) OR (w.st, w.req) IN (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 AND dirty=1))) OR (w.d = 1 AND (w.st, w.req) NOT IN (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 AND dirty=1)) ON CONFLICT(sub_station, sub_req_id, parent_station, parent_id) DO UPDATE SET dirty = excluded.dirty WHERE chat_opened_edge.dirty IS NOT excluded.dirty",
+  )
+  pe_eq(
+    "SQL_OPENED_EDGE_ADD_NEW",
+    SQL_OPENED_EDGE_ADD_NEW,
+    "INSERT INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) SELECT e.st, e.req, ?1, ?2, CASE e.allowed WHEN 1 THEN NOT EXISTS (SELECT 1 FROM chat_opened_named WHERE station=e.st AND req_id=e.req) WHEN 0 THEN 0 ELSE 1 END FROM (SELECT json_extract(k.value,'$[0]') AS st, json_extract(k.value,'$[1]') AS req, json_extract(k.value,'$[2]') AS allowed FROM json_each(?3) AS k) AS e WHERE true ON CONFLICT(sub_station, sub_req_id, parent_station, parent_id) DO UPDATE SET dirty = excluded.dirty WHERE chat_opened_edge.dirty IS NOT excluded.dirty",
+  )
+}
