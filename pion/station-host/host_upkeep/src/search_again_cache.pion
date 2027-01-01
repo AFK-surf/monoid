@@ -488,6 +488,8 @@ fn search_summary_fields(
           ("spotDeadlineHit", base_codec::json_bool(fs.spot_deadline_hit)),
           ("hitVisitCap", base_codec::json_bool(fs.hit_visit_cap)),
           ("cut", base_codec::json_bool(fs.cut)),
+          ("sidecarUsed", base_codec::json_bool(fs.sidecar_used)),
+          ("sidecarFallback", base_codec::json_str(fs.sidecar_fallback)),
         ]),
       ))
     }

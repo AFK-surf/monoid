@@ -19,6 +19,7 @@ let MAY_BE_LEFT : Array[(String, String)] = [
   ("memory_answers", "passes on"), ("memory_hub", "passes on"), ("memory_peers", "passes on"),
   ("memory_rosters", "passes on"), ("memory_watch", "reads"),
   ("cloud_back", "how far it came is in the store"), ("cloud_deletes", "noted before it is deleted"),
+  ("file_sidecar", "rebuildable Linux file search sidecar; interrupted cold builds drop staging generation and interrupted refreshes resume from mtime_ns=0 dirs"),
   ("garden_chat_sync", "how far it came is in the store"),
   ("garden_social_sync", "dedup and wake-budget state live in social-sync.db; un-acked items redeliver on next start"),
   ("garden_social_sse", "reads SSE routing hints only; reconnect catches up via resync"),
