@@ -61,7 +61,7 @@ fn burst_disk_pair(
     // a marks fetch after commit, which would hold only the separately delivered tail.
     core.events.set_missed_hook(fn() { missed[0] += 1 })
     core.events.marks_pending = hold
-    core.events.on_chat_client_key = fn(_tx, id, key) {
+    core.events.on_chat_client_key = fn(_tx, id, key, _s, _t) {
       calls.push(id + "/" + key)
       sql::SqlResult::Ok(())
     }

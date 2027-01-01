@@ -175,8 +175,8 @@ fn ClientCore::wire_station_hooks(
       }
       local_outbox.reconcile_entry_in_burst(b, th, n, ck, station=Some(station))
     },
-    fn(b : sql::Burst, cid : String, ck : String) -> sql::SqlResult[Unit] {
-      local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station))
+    fn(b : sql::Burst, cid : String, ck : String, sess : String, th : Int64) -> sql::SqlResult[Unit] {
+      local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station), session=sess, thread=th)
     },
     fn() -> Unit {
       self.on_station_connected(station, target_ws, sync, events)

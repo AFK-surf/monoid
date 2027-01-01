@@ -138,7 +138,7 @@ fn hpl_events(rt : effect::Runtime, name : String, alive : Array[Bool], paths : 
   let ev = StationEvents::new("ws", "ws/st1", db, ob, tr)
   ev.set_event_stream(Some(es))
   ev.hub_alive = Some(fn() -> Bool { alive[0] })
-  ev.set_hooks(fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, fn(_b : sql::Burst, _c : String, _k : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, fn() -> Unit {
+  ev.set_hooks(fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, fn(_b : sql::Burst, _c : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, fn() -> Unit {
     opens[0] = opens[0] + 1
   }, fn(_p : base_codec::Json) -> Unit {})
   ev.start(rt)
@@ -292,7 +292,7 @@ fn review_r7_events(rt : effect::Runtime, name : String, alive : Array[Bool], pa
   let ev = StationEvents::new("ws", "ws/st1", db, ob, tr)
   ev.set_event_stream(Some(es))
   ev.hub_alive = Some(fn() -> Bool { alive[0] })
-  ev.set_hooks(fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, fn(_b : sql::Burst, _c : String, _k : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, fn() -> Unit {
+  ev.set_hooks(fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, fn(_b : sql::Burst, _c : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, fn() -> Unit {
     opens[0] = opens[0] + 1
   }, fn(_p : base_codec::Json) -> Unit {})
   ev.start(rt)

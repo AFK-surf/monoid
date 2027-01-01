@@ -65,6 +65,10 @@ struct ChatsWindows {
   known : Array[ListKnown]
   /// The Arc top's pins read last (`arc_top_named`'s): of which record and stations, their keys and its cache key.
   mut top_named : Option[ArcTopNamed]
+  /// Monotonic sequence counter for `FocusWindow::open_seq`.
+  mut focus_open_seq : Int64
+  /// Workspaces whose winning window open choice currently differs from `prefs.openChat`.
+  window_open_shown : Map[String, Option[(String, String)]]
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
@@ -74,6 +78,8 @@ fn ChatsWindows::new() -> ChatsWindows {
     arc_folders: store::DbKeyedCache::new(["chat"], max_entries=128), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
     arc_pinned: store::DbKeyedCache::new(["chat"], max_entries=8),
     folder_docs: Map::new(), folder_docs_now: store::DbKeyedCache::new(["moved"], max_entries=FOLDER_DOCS_KEPT), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], filed_whole: false, top_named: None,
+    focus_open_seq: 0L,
+    window_open_shown: Map::new(),
   }
 }
 
@@ -85,6 +91,8 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.bases.clear()
   self.made.clear()
   self.turns.clear()
+  self.focus_open_seq = 0L
+  self.window_open_shown.clear()
   self.filed_whole = false
   self.forget_made()
 }
@@ -259,7 +267,8 @@ fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::C
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(_) => base_codec::Json::Null
   }
-  let (collapsed, open) = chats_collapsed_of(prefs, ws)
+  let (collapsed, prefs_open) = chats_collapsed_of(prefs, ws)
+  let open = self.effective_open_chat_for_ws(ws, prefs_open)
   let basis = self.chats_windows.bases.get(chats_window_key(topic))
   Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=mine_only || filter.unread, basis?=basis, folder_order=self.chats_folder_order_of(ws), folder_sort=store::folder_sort_text(prefs)))
 }
@@ -790,9 +799,176 @@ fn ClientCore::cc_drop_workspace(self : ClientCore, ws : String, stations : Arra
   for k in kept {
     self.chat_cc.push(k)
   }
+  self.chats_windows.window_open_shown.remove(ws)
   for key in self.chats_windows.scopes.keys() {
     if self.chats_windows.scopes.get(key) == Some(ws) {
       self.chats_windows.forget(key)
     }
   }
+}
+
+fn ClientCore::resolve_focus_window_pending(self : ClientCore, st : String, sess : String, ws : String) -> Option[(String, String)] {
+  let eff_raw_st = match self.resolve_pending_station(st, sess) {
+    Some(s) if s.length() > 0 && self.can_read_station(s) => s
+    _ => return None
+  }
+  if self.membership.station_workspace(eff_raw_st, fallback_ws=self.workspace) != ws {
+    return None
+  }
+  let canon_st = canonical_station(ws, eff_raw_st)
+  let use_st = if canon_st.length() > 0 { canon_st } else { eff_raw_st }
+  match self.resolve_made_pending_session(eff_raw_st, sess) {
+    Some((_, mth)) if mth > 0 => return Some((use_st, "thread:" + mth.to_string()))
+    Some((made_sess, _)) if made_sess.length() > 0 && !made_sess.starts_with("new:") =>
+    return Some((use_st, self.upgrade_to_formal_session(eff_raw_st, made_sess)))
+    _ => ()
+  }
+  match self.local_outbox.pending_of(sess) {
+    Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == self.membership.canonicalize(eff_raw_st, fallback_ws=self.workspace) =>
+    return Some((use_st, sess))
+    _ => ()
+  }
+  for row in self.local_outbox.made_here.get(eff_raw_st).unwrap_or([]) {
+    if row.2 == sess {
+      if row.0 > 0 { return Some((use_st, "thread:" + row.0.to_string())) }
+      if row.1.length() > 0 && !row.1.starts_with("new:") { return Some((use_st, self.upgrade_to_formal_session(eff_raw_st, row.1))) }
+    }
+  }
+  if use_st != eff_raw_st {
+    for row in self.local_outbox.made_here.get(use_st).unwrap_or([]) {
+      if row.2 == sess {
+        if row.0 > 0 { return Some((use_st, "thread:" + row.0.to_string())) }
+        if row.1.length() > 0 && !row.1.starts_with("new:") { return Some((use_st, self.upgrade_to_formal_session(eff_raw_st, row.1))) }
+      }
+    }
+  }
+  None
+}
+
+fn ClientCore::focus_window_ws(self : ClientCore, f : FocusWindow) -> Option[String] {
+  match f.chat {
+    Some(ch) => {
+      let sess = ch.session.unwrap_or("")
+      if sess.starts_with("new:") {
+        match self.resolve_pending_station(ch.station, sess) {
+          Some(eff_st) if eff_st.length() > 0 && self.can_read_station(eff_st) =>
+          Some(self.membership.station_workspace(eff_st, fallback_ws=self.workspace))
+          _ => f.open_ws
+        }
+      } else {
+        Some(self.membership.station_workspace(ch.station, fallback_ws=self.workspace))
+      }
+    }
+    None => f.open_ws
+  }
+}
+
+fn ClientCore::other_window_focused_in_ws(self : ClientCore, window : Int64, ws : String) -> Bool {
+  match self.notices.windows.get(window) {
+    Some(cur) if cur.focused && cur.open_epoch == self.account_epoch => return false
+    _ => ()
+  }
+  for win in self.notices.windows.keys() {
+    if win == window { continue }
+    match self.notices.windows.get(win) {
+      Some(other) if other.open_epoch == self.account_epoch && other.focused && self.focus_window_ws(other) == Some(ws) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Winning window's effective open chat for `ws` (current account epoch only):
+/// `None` = no participating window; `Some(None)` = winning window cleared to `newChat`;
+/// `Some(Some((canon_st, eff_key)))` = winning window's live `new:` or formal chat.
+fn ClientCore::window_open_choice_for_ws(self : ClientCore, ws : String) -> Option[Option[(String, String)]] {
+  if self.notices.windows.length() == 0 { return None }
+  let mut has_winner = false
+  let mut best_focused = false
+  let mut best_seq = -1L
+  let mut best_choice : Option[(String, String)] = None
+  for win in self.notices.windows.keys() {
+    let f = match self.notices.windows.get(win) {
+      Some(f) if f.open_epoch == self.account_epoch => f
+      _ => continue
+    }
+    let cand : Option[Option[(String, String)]] = match f.chat {
+      Some(ch) => {
+        let sess = ch.session.unwrap_or("")
+        if sess.starts_with("new:") {
+          match self.resolve_focus_window_pending(ch.station, sess, ws) {
+            Some(ov) => Some(Some(ov))
+            None => None
+          }
+        } else if sess.length() > 0 && self.can_read_station(ch.station) && self.membership.station_workspace(ch.station, fallback_ws=self.workspace) == ws {
+          let canon_st = canonical_station(ws, ch.station)
+          let use_st = if canon_st.length() > 0 { canon_st } else { ch.station }
+          Some(Some((use_st, sess)))
+        } else {
+          None
+        }
+      }
+      None => if f.open_ws == Some(ws) { Some(None) } else { None }
+    }
+    match cand {
+      Some(choice) => {
+        let beats = !has_winner || (f.focused && !best_focused) || (f.focused == best_focused && f.open_seq > best_seq)
+        if beats {
+          has_winner = true
+          best_focused = f.focused
+          best_seq = f.open_seq
+          best_choice = choice
+        }
+      }
+      None => ()
+    }
+  }
+  if has_winner { Some(best_choice) } else { None }
+}
+
+fn ClientCore::effective_open_chat_for_ws(self : ClientCore, ws : String, prefs_open : Option[(String, String)]) -> Option[(String, String)] {
+  match self.window_open_choice_for_ws(ws) {
+    Some(choice) => choice
+    None => prefs_open
+  }
+}
+
+fn ClientCore::sync_pending_open_ws(self : ClientCore, workspaces : Array[String], skip_notify : Array[String], keep_last_group_ws : Option[String]) -> Unit {
+  let check : Array[String] = []
+  let add = fn(ws : String) {
+    if ws.length() > 0 && !check.contains(ws) { check.push(ws) }
+  }
+  for ws in workspaces { add(ws) }
+  for ws in self.chats_windows.window_open_shown.keys() { add(ws) }
+  for win in self.notices.windows.keys() {
+    match self.notices.windows.get(win) {
+      Some(f) if f.open_epoch == self.account_epoch =>
+      match self.focus_window_ws(f) { Some(ws) => add(ws); None => () }
+      _ => ()
+    }
+  }
+  for ws in check {
+    let now_choice = self.window_open_choice_for_ws(ws)
+    let prev_choice = self.chats_windows.window_open_shown.get(ws)
+    if now_choice == prev_choice { continue }
+    match now_choice {
+      Some(choice) => self.chats_windows.window_open_shown.set(ws, choice)
+      None => self.chats_windows.window_open_shown.remove(ws)
+    }
+    match self.chats_windows.last_group {
+      Some(g) if g.ws == ws && keep_last_group_ws != Some(ws) => self.chats_windows.last_group = None
+      _ => ()
+    }
+    if !skip_notify.contains(ws) { self.chats_grouped_said_again(ws, open_only=true) }
+  }
+}
+
+fn ClientCore::sync_pending_open_stations(self : ClientCore, stations : Array[String]) -> Unit {
+  let wss : Array[String] = []
+  for st in stations {
+    if st.length() == 0 { continue }
+    let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+    if ws.length() > 0 && !wss.contains(ws) { wss.push(ws) }
+  }
+  self.sync_pending_open_ws(wss, [], None)
 }

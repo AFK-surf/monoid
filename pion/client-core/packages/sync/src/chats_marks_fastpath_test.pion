@@ -225,7 +225,7 @@ test "chats marks keep pending callbacks in order and forget rows they change" {
   cm_stage(ev, rows)
   let _ = cm_answer(ev, cm_marks(0, 0, 0))
   let seen : Array[String] = []
-  ev.on_chat_client_key = fn(b : sql::Burst, id : String, key : String) -> sql::SqlResult[Unit] {
+  ev.on_chat_client_key = fn(b : sql::Burst, id : String, key : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] {
     seen.push(id + key)
     if id == "c-1" {
       let _ = pcb_ok(b.run_typed("DELETE FROM chat WHERE id = 'c-2'"))

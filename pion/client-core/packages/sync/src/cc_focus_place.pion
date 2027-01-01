@@ -3,39 +3,153 @@ import "base_codec"
 import "sql"
 import "store"
 
+fn resolve_record_formal_session(rec : store::ChatRecord) -> String {
+  let (sess, _) = parse_chat_session_thread(rec.id, rec.json)
+  if sess.length() > 0 && !sess.starts_with("new:") {
+    sess
+  } else if rec.id.length() > 0 && !rec.id.starts_with("new:") {
+    rec.id
+  } else {
+    ""
+  }
+}
+
+fn ClientCore::upgrade_to_formal_session(self : ClientCore, station : String, id_or_sess : String) -> String {
+  match store::get_chat_by_key(self.db, station, 0, id_or_sess) {
+    sql::SqlResult::Ok(Some(rec)) => {
+      let s = resolve_record_formal_session(rec)
+      if s.length() > 0 { return s }
+    }
+    _ => ()
+  }
+  id_or_sess
+}
+
+fn ClientCore::resolve_pending_focus_made(self : ClientCore, ws : String, eff_st : String, key : String, chat_json : base_codec::Json) -> Option[(String, String, String)] {
+  // 1. Prefer an already-resolved formal session from outbox/DB.
+  match self.resolve_made_pending_session(eff_st, key) {
+    Some((made_sess, _)) if made_sess.length() > 0 && !made_sess.starts_with("new:") =>
+    return Some((ws, eff_st, self.upgrade_to_formal_session(eff_st, made_sess)))
+    _ => ()
+  }
+  // 2. Look up by thread: prefer stored formal `session` via parse_chat_session_thread, then made_here, then rec.id.
+  match base_codec::json_get(chat_json, "thread") {
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => {
+      let th = n.to_int64()
+      match store::get_chat_by_thread_i64(self.db, eff_st, th) {
+        sql::SqlResult::Ok(Some(rec)) => {
+          let s = resolve_record_formal_session(rec)
+          if s.length() > 0 { return Some((ws, eff_st, s)) }
+        }
+        _ => ()
+      }
+      for row in self.local_outbox.made_here.get(eff_st).unwrap_or([]) {
+        if row.0.to_int64() == th && row.1.length() > 0 && !row.1.starts_with("new:") {
+          return Some((ws, eff_st, self.upgrade_to_formal_session(eff_st, row.1)))
+        }
+      }
+    }
+    _ => ()
+  }
+  // 3. Fallback to chat.id, resolving its stored formal session first if present.
+  let id_param = proto_str(chat_json, "id").unwrap_or("")
+  if id_param.length() > 0 && !id_param.starts_with("new:") {
+    return Some((ws, eff_st, self.upgrade_to_formal_session(eff_st, id_param)))
+  }
+  None
+}
+
 fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json, defer_marks_push : Bool = false) -> Unit {
-  if j_bool(params, "closed") { return }
+  let window = focus_window_of(params)
+  let touched : Array[String] = []
+  let touch_ws = fn(ws : String) {
+    if ws.length() > 0 && !touched.contains(ws) { touched.push(ws) }
+  }
+  match self.notices.windows.get(window) {
+    Some(f) => match self.focus_window_ws(f) { Some(ws) => touch_ws(ws); None => () }
+    None => ()
+  }
+  if j_bool(params, "closed") {
+    self.sync_pending_open_ws(touched, [], None)
+    return
+  }
   let chat = present_focus_place(params)
   let opened = match chat {
     Some((station, key)) if self.can_read_station(station) => {
-      let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-      Some((ws, canonical_station(ws, station), key))
+      if key.starts_with("new:") {
+        match self.resolve_pending_station(station, key) {
+          Some(eff_raw_st) if eff_raw_st.length() > 0 && self.can_read_station(eff_raw_st) => {
+            let ws = self.membership.station_workspace(eff_raw_st, fallback_ws=self.workspace)
+            Some((ws, canonical_station(ws, eff_raw_st), key))
+          }
+          _ => None
+        }
+      } else {
+        let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+        Some((ws, canonical_station(ws, station), key))
+      }
     }
     _ => None
   }
   let clear = proto_str(params, "newChat").unwrap_or("")
-  let may_clear = clear.length() > 0 && self.can_read_workspace(clear)
-  if opened.is_none() && !may_clear { return }
+  let may_clear = clear.length() > 0 && self.can_read_workspace(clear) && !self.other_window_focused_in_ws(window, clear)
+  if may_clear { touch_ws(clear) }
+  match opened {
+    Some((ws, _, _)) => touch_ws(ws)
+    None => ()
+  }
+  if opened.is_none() && !may_clear {
+    self.sync_pending_open_ws(touched, [], None)
+    return
+  }
+  let mut persist_open : Option[(String, String, String)] = None
+  let chat_json = base_codec::json_get(params, "chat").unwrap_or(base_codec::Json::Null)
+  match opened {
+    Some((ws, station, key)) if station != "" && !self.other_window_focused_in_ws(window, ws) => {
+      if key.starts_with("new:") {
+        match self.resolve_pending_focus_made(ws, station, key, chat_json) {
+          Some((mws, mst, formal)) => {
+            touch_ws(mws)
+            persist_open = Some((mws, mst, formal))
+          }
+          None => ()
+        }
+      } else {
+        persist_open = Some((ws, station, key))
+      }
+    }
+    _ => ()
+  }
+  if persist_open.is_none() && !may_clear {
+    self.sync_pending_open_ws(touched, [], None)
+    return
+  }
   let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
-    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Err(_) => {
+      self.sync_pending_open_ws(touched, [], None)
+      return
+    }
   }
   let before = base_codec::json_get(prefs, "openChat").unwrap_or(base_codec::json_obj([]))
   let paths = base_codec::json_get(prefs, "lastChat").unwrap_or(base_codec::json_obj([]))
   let mut kept = before
-  match opened {
-    Some((ws, station, key)) if station != "" => {
+  match persist_open {
+    Some((ws, station, key)) => {
       let place = base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(key))])
       kept = with_field(kept, ws, Some(place))
     }
-    _ => ()
+    None => ()
   }
   let mut legacy = paths
   if may_clear {
     if base_codec::json_get(kept, clear).is_some() { kept = with_field(kept, clear, None) }
     if base_codec::json_get(legacy, clear).is_some() { legacy = with_field(legacy, clear, None) }
   }
-  if base_codec::json_eq(kept, before) && base_codec::json_eq(legacy, paths) { return }
+  if base_codec::json_eq(kept, before) && base_codec::json_eq(legacy, paths) {
+    self.sync_pending_open_ws(touched, [], None)
+    return
+  }
   let next = if base_codec::json_eq(kept, before) { prefs } else { j_set_field(prefs, "openChat", kept) }
   let next = if base_codec::json_eq(legacy, paths) { next } else { j_set_field(next, "lastChat", legacy) }
   let before_group : Option[Array[Int64]] = match self.chats_windows.last_group {
@@ -48,13 +162,18 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   let _ = doc_guard.settle(self.db)
   let plain = self.pending_device_meta.is_none() && self.prefs_override.is_none()
   match self.commit_prefs_doc(next, defer_commit=true) {
-    Err(_) => return
+    Err(_) => {
+      self.sync_pending_open_ws(touched, [], None)
+      return
+    }
     Ok(_) => ()
   }
+  let mut keep_last_group_ws : Option[String] = None
   if plain && self.prefs_override.is_none() && pref_guard.is_current(self.db) && doc_guard.step(self.db, 1L) {
     if self.advance_group_account_doc(before_group, doc_guard.gens[0]) && self.chats_windows.last_group is Some(g) {
       let (_, place) = chats_collapsed_of(next, g.ws)
-      g.place = place
+      g.place = self.effective_open_chat_for_ws(g.ws, place)
+      keep_last_group_ws = Some(g.ws)
     }
   } else { self.chats_windows.last_group = None }
   // The router holds both the primary subscription and each peer shadow.
@@ -64,22 +183,25 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
     self.push_topic_changes("workspaceMarks")
   }
   // (the chat open stays kept alive in its project group — collapsed or uncollapsed — so lists grouped by project are said again)
+  let notified : Array[String] = []
   if !base_codec::json_eq(kept, before) {
-    match opened {
-      Some((ws, _, _)) => self.chats_grouped_said_again(ws, open_only=true)
+    match persist_open {
+      Some((ws, _, _)) => { notified.push(ws); self.chats_grouped_said_again(ws, open_only=true) }
       None => ()
     }
-    if may_clear && !(match opened { Some((ws, _, _)) => ws == clear; None => false }) {
+    if may_clear && !notified.contains(clear) {
+      notified.push(clear)
       self.chats_grouped_said_again(clear, open_only=true)
     }
   }
+  self.sync_pending_open_ws(touched, notified, keep_last_group_ws)
 }
 
 fn present_focus_place(params : base_codec::Json) -> Option[(String, String)] {
   let chat = base_codec::json_get(params, "chat").unwrap_or(base_codec::Json::Null)
   let key = proto_str(chat, "session").unwrap_or("")
   let station = proto_str(chat, "station").unwrap_or("")
-  if station.length() == 0 || key.length() == 0 || key.starts_with("new:") {
+  if station.length() == 0 || key.length() == 0 {
     None
   } else {
     Some((station, key))

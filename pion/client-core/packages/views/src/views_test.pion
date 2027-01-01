@@ -683,20 +683,33 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         rows.push(base_codec::json_arr([base_codec::json_str(pk), base_codec::json_str(pst), base_codec::json_str(pj)]))
       }
     }
-  } else if stmt == store::sql_chat_by_thread() {
+  } else if stmt == store::sql_chat_by_thread() || stmt == store::sql_chat_by_thread_any() {
+    let any = stmt == store::sql_chat_by_thread_any()
     let st = vt_param_str(p, 0)
     let th = vt_param_int(p, 1)
     if self.fail_by_thread.contains(st + ":" + th.to_string()) {
       return shell::AskResult::Err(shell::ShellError::{ message: "injected transient sql error" })
     }
+    let mut best : Option[FakeChatEntry] = None
     for c in self.chats {
-      if c.station == st && c.archived == 0 && c.thread == Some(th) {
+      if c.station == st && (any || c.archived == 0) && c.thread == Some(th) {
+        let take = match best {
+          None => true
+          Some(b) =>
+          c.archived < b.archived ||
+          (c.archived == b.archived && (c.ord < b.ord || (c.ord == b.ord && c.id < b.id)))
+        }
+        if take { best = Some(c) }
+      }
+    }
+    match best {
+      Some(c) => {
         let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), base_codec::json_str(c.json), unread_j,
         ]))
-        break
       }
+      None => ()
     }
   } else if stmt == store::sql_changing_all() {
     for i in 0..<self.changing.length() {

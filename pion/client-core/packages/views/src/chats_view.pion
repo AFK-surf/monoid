@@ -930,6 +930,7 @@ pub fn project_chats(
 
   let selected : Array[(store::ChatWindowRow, Bool, String)] = []
   let seen_rows : Map[String, Bool] = Map::new()
+  let seen_threads : Map[String, Bool] = Map::new()
   let read_rows : Array[store::ChatWindowRow] = []
   let payloads : Map[String, (String, Option[Int])] = Map::new()
   let by_source : Map[String, Bool] = Map::new()
@@ -1229,6 +1230,10 @@ pub fn project_chats(
       Some(ck) => seen_client_keys.set(wr.station + "\u{01}" + ck, true)
       None => ()
     }
+    match entry.row.thread {
+      Some(th) if th > 0L => seen_threads.set(memo_key(wr.station, th.to_string()), true)
+      _ => ()
+    }
     let shown = shown_tags(entry.row, tag_changes, wr.station)
     let entry = if physical_equal(shown, entry.row) { entry } else { MemoEntry::{ ..entry, row: shown } }
     if !entry.archived && chat_row_matches(entry.row, filter) {
@@ -1291,6 +1296,7 @@ pub fn project_chats(
         continue
       }
       seen_rows.set(dk, true)
+      match r_th { Some(th) if th > 0L => seen_threads.set(memo_key(st_brief.address, th.to_string()), true); _ => () }
       let r_last = j_opt_int64(restore_raw, "lastActiveAt").unwrap_or(now_ms)
       let r_pin = match base_codec::json_get(restore_raw, "pinned") {
         Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
@@ -1333,7 +1339,7 @@ pub fn project_chats(
   // or un-sent empty `chat.create` drafts (`ask` present, `made` null, empty `queue`).
   for st_brief in stations {
     let pends = pending_by_station.get(st_brief.address).unwrap_or([])
-    let ready = match pending_ready_for_station(db, memo, trusted, st_brief.address, pends, seen_client_keys, seen_rows) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
+    let ready = match pending_ready_for_station(db, memo, trusted, st_brief.address, pends, seen_client_keys, seen_rows, seen_threads) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
     for item in ready {
       let (pr, pj, made) = item
       let (row_id, is_pending, p_at, row0) = pending_list_row(st_brief, multi_station, pr.key, pj, made, lang, now_ms)
@@ -1345,7 +1351,7 @@ pub fn project_chats(
       }
       total += 1
       if filter.group_by_project { group_totals_add_row(totals, row, p_at, Some(false)) }
-      if loose_sum is Some(s) { s.extra.set(st_brief.address + "/" + row_id, (Some(false), None)) }
+      if loose_sum is Some(s) && row.pin_folder.is_none() { s.extra.set(st_brief.address + "/" + row_id, (Some(false), None)) }
       projected.push(ProjectedItem::{
         station: st_brief.address,
         id: row_id,
