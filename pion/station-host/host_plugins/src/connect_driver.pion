@@ -128,8 +128,11 @@ pub struct ConnectDriver {
   pub mut memory_released : Bool
   // (non-blocking long-poll state for `run()`)
   mut generation : Int64
-  mut inflight_async : Int
+  mut inflight_inbound_async : Int
+  mut inflight_outbound_async : Int
+  outbound_inflight_counts : Map[Int64, Int]
   mut async_stop : host_runtime::CancelToken
+  mut run_stop : Option[host_runtime::CancelToken]
   mut async_inbox : Option[ConnectInbox]
   mut in_drain : Bool
   // (single-active FIFO outbound RPC queue for non-blocking `v1alpha2`/`v1.0` outbound ops in `run_loop`)
@@ -189,8 +192,11 @@ pub fn ConnectDriver::new(
     init_count: 0,
     memory_released: false,
     generation: 0L,
-    inflight_async: 0,
+    inflight_inbound_async: 0,
+    inflight_outbound_async: 0,
+    outbound_inflight_counts: Map::new(),
     async_stop: host_runtime::CancelToken::new(),
+    run_stop: None,
     async_inbox: None,
     in_drain: false,
     next_rpc_id: 0L,
@@ -248,7 +254,7 @@ pub fn ConnectDriver::pending_timers(self : ConnectDriver) -> Int {
   self.timers.length()
 }
 
-/// When the driver is next due (a timer, a restart), -1 for none.
+/// When the driver is next due (a timer, an active outbound deadline, a restart), -1 for none.
 pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
   if self.auth_stopped {
     return -1L
@@ -258,6 +264,10 @@ pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
     if due < 0L || t.due < due {
       due = t.due
     }
+  }
+  match self.active_outbound {
+    Some(p) => if due < 0L || p.deadline < due { due = p.deadline }
+    None => ()
   }
   due
 }
@@ -326,7 +336,9 @@ fn ConnectDriver::trim_given(self : ConnectDriver) -> Unit {
 fn ConnectDriver::let_go(self : ConnectDriver) -> Unit {
   self.generation = self.generation + 1L
   host_runtime::cancel(self.async_stop)
-  self.inflight_async = 0
+  self.inflight_inbound_async = 0
+  self.inflight_outbound_async = 0
+  self.outbound_inflight_counts.clear()
   let abort_why = if self.auth_stopped {
     self.stopped_err()
   } else if self.quarantined {
@@ -735,6 +747,7 @@ pub fn ConnectDriver::fire_due(self : ConnectDriver, stop : host_runtime::Cancel
 }
 
 fn ConnectDriver::fire_due_with_bg(self : ConnectDriver, stop : host_runtime::CancelToken, bg : Option[Scope]) -> Unit {
+  self.expire_active_outbound(bg)
   let set_before = self.seq
   while self.started && !self.auth_stopped && !host_runtime::cancelled(stop) {
     let now = self.now()

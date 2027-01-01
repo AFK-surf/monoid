@@ -390,10 +390,15 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
     }
 
     // While job1 is held open, OP_CONNECT_MEDIA_DOWNLOAD consumes the exact emitted `tg-file:F1` ref;
-    // `getFile` uses timeoutMs=0 (sync on `net_t`), then the `stage_media` download dispatches on `async_ch`!
+    // both `getFile` (timeoutMs=0) and the `stage_media` download now dispatch on `async_ch` with `rpc_id > 0L`!
     inbox.media_download("{\"ref\":\"" + emitted_ref + "\"}", "1048576", media_res_ch)
+    let gf_job = match async_ch.recv() { Some(j) => j; None => panic("missing async getFile job") }
+    ck(gf_job.rpc_id > 0L && gf_job.requests.length() == 1 && gf_job.requests[0].url.ends_with("/getFile"), "getFile dispatched as outbound async job")
+    let gfr = gf_job.requests[0]
+    got_urls.with_lock(fn(xs) { xs.push(gfr.url) })
+    finish_async_http_job(gf_job, [proto::AsyncResult::HttpResponse(gfr.id, 200, [], "{\"ok\":true,\"result\":{\"file_id\":\"F1\",\"file_path\":\"photos/file_7.png\"}}")], [].to_imm())
     let dl_job = match async_ch.recv() { Some(j) => j; None => panic("missing async file download job") }
-    ck(dl_job.rpc_id > 0L && dl_job.requests.length() == 1 && dl_job.requests[0].stage_media, "download dispatched as outbound async job with stage_media")
+    ck(dl_job.rpc_id == gf_job.rpc_id && dl_job.requests.length() == 1 && dl_job.requests[0].stage_media, "download dispatched as outbound async job with stage_media")
     let dlr = dl_job.requests[0]
     ck(dlr.url.contains("/file/bot" + E2E_TG_TOK + "/photos/file_7.png"), "download URL contains secret path")
     got_urls.with_lock(fn(xs) { xs.push(dlr.url) })

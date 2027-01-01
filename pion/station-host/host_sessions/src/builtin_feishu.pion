@@ -459,13 +459,13 @@ pub fn run_builtin_feishu_driver(
     }
     if own_async {
       scope(w, fn(s : Scope) -> Unit {
-        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_async_http", fn(hs : Scope) -> Unit {
-          while let Some(job) = async_ch.recv() {
-            spawn(hs, fn() -> Unit { host_upkeep::sessions_thread(hs, "feishu_async_http_job", fn(_js : Scope) -> Unit {
+        for _ in 0..<host_plugins::MAX_INFLIGHT_ASYNC {
+          spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_async_http", fn(_hs : Scope) -> Unit {
+            while let Some(job) = async_ch.recv() {
               builtin_fs_run_async_http_job(job, ca_pem, media_dir, override_origin, host_tok_cache, ws_override, bot_oid=Some(bot_oid_box))
-            }) })
-          }
-        }) })
+            }
+          }) })
+        }
         spawn_tok_prefetch(s)
         spawn_catch_up(s)
         driver.run(inbox, stop, drained)

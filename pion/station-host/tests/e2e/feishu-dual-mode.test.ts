@@ -255,13 +255,16 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
       assert.ok(ackLive < 3000, `${mode}/${kase}: om_live blocked by hanging token refresh (${ackLive}ms >= 3000ms)`);
       assert.ok((await waitForTrue("fake claude asked-live", () => existsSync(join(out, "asked-live")), s.err, 15_000)) !== null, `${mode}/${kase}: fake claude must emit asked-live`);
       assert.ok((await waitForTrue("reply token request held", () => hangAfterAskedLive, s.err, 15_000)) !== null, `${mode}/${kase}: reply token request must actually be held`);
+      const heldBeforeOther = hangReleases.length;
       const o = live_("om_other", "oc_other", 61, "another group meanwhile");
       const ackOther = await acked(o, 25_000);
       assert.ok(ackOther !== null && ackOther < 3000, `${mode}/${kase}: oc_other blocked by hanging token refresh (${ackOther}ms >= 3000ms)`);
       assert.equal(hangStarted, true, `${mode}/${kase}: token request must actually be held`);
+      assert.ok(hangReleases.length >= heldBeforeOther && heldBeforeOther >= 1, `${mode}/${kase}: held token request must still be pending during om_other ACK`);
       assert.equal(hangResolved, false, `${mode}/${kase}: ACKs completed while token request remained held`);
       refuse = null;
       releaseHangs();
+      assert.ok((await waitForTrue("live reply delivered after release", () => answers().length >= 2, s.err, 20_000)) !== null, `${mode}/${kase}: live reply must complete after releasing held token request`);
     }
     assert.ok((await waitForTrue("om_live stored", () => has("om_live"), s.err, 5000)) !== null, `${mode}/${kase}: om_live stored`);
 

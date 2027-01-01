@@ -121,11 +121,36 @@ fn r3_run_tg(
   let stats : Mutex[R3Stats] = Mutex::new(R3Stats::{ compile_count: 0, init_count: 0, quarantined: false })
   let polls : Array[String] = []
   let async_ch : Channel[AsyncHttpJob] = Channel::new(16)
+  let poll_ch : Channel[AsyncHttpJob] = Channel::new(16)
   let inbox = ConnectInbox::new()
   let drained : Channel[String] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
   let wasm_imm = wasm.to_imm()
   scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      while let Some(job) = async_ch.recv() {
+        if job.rpc_id == 0L {
+          let _ = poll_ch.send(job)
+          continue
+        }
+        let replies : Array[proto::AsyncResult] = []
+        for req in job.requests {
+          let body_s = match req.body { Some(b) => b.to_bytes().to_string(); None => "" }
+          let meth = r3_method(req.url)
+          reqs.with_lock(fn(xs) { xs.push((meth, body_s)) })
+          let resp = if meth == "getMe" {
+            "{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"monoid_tg_bot\"}}"
+          } else if meth == "sendMessage" {
+            "{\"ok\":true,\"result\":{\"message_id\":77}}"
+          } else {
+            "{\"ok\":true,\"result\":true}"
+          }
+          replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], resp))
+        }
+        finish_async_http_job(job, replies, [].to_imm())
+      }
+      poll_ch.close()
+    })
     spawn(sc, fn() -> Unit {
       let m_t = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("manifest") }
       let cfg_t = match proto::parse_json(config) { Ok(v) => v; Err(_) => panic("config") }
@@ -206,7 +231,7 @@ fn r3_run_tg(
     })
     let mut n = 0
     while n < max_polls {
-      match async_ch.recv_timeout(2000L) {
+      match poll_ch.recv_timeout(2000L) {
         Ok(Some(job)) => {
           let body = match job.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
           n = n + 1
@@ -238,6 +263,7 @@ fn r3_run_tg(
     }
     host_runtime::cancel(stop)
     inbox.nudge()
+    async_ch.close()
     ck(drained.recv() == Some(E2E_TG_ID), "telegram driver drained")
   })
   let st_out = stats.with_lock(fn(s) { (s.compile_count, s.init_count, s.quarantined) })

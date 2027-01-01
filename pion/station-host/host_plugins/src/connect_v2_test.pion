@@ -932,12 +932,12 @@ test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and asy
   ck(d_trap.start() is Ok(_), "trap driver started")
   let gen_before = d_trap.generation
   let old_job = match trap_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected background job") }
-  ck(d_trap.inflight_async == 1, "inflight_async == 1")
+  ck(d_trap.inflight_inbound_async == 1, "inflight_inbound_async == 1")
   // Set a timer and advance clock to fire it -> traps once (not quarantined yet).
   let _ = d_trap.perform(proto::Effect::SetTimer(9L, 100L))
   trap_clock.now = 1100L
   d_trap.fire_due()
-  ck(!d_trap.quarantined && d_trap.memory_released && d_trap.generation > gen_before && d_trap.inflight_async == 0 && d_trap.next_due() >= 0L, "single trap bumped gen, released memory, reset inflight, scheduled restart")
+  ck(!d_trap.quarantined && d_trap.memory_released && d_trap.generation > gen_before && d_trap.inflight_inbound_async == 0 && d_trap.inflight_outbound_async == 0 && d_trap.next_due() >= 0L, "single trap bumped gen, released memory, reset inflight, scheduled restart")
   ck(host_runtime::cancelled(old_job.stop), "old job cancelled on single trap")
   // Deliver stale AsyncDone from old generation: ignored cleanly.
   d_trap.handle_async_done(old_job.generation, "s1", "[]", [].to_imm(), 1, None)
@@ -945,7 +945,7 @@ test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and asy
   // Advancing to restart deadline starts a fresh instance via OP_CONNECT_START.
   trap_clock.now = d_trap.next_due()
   d_trap.fire_due()
-  ck(d_trap.init_count == 2 && d_trap.inflight_async == 1 && !d_trap.memory_released, "restart rebuilt instance via OP_CONNECT_START")
+  ck(d_trap.init_count == 2 && d_trap.inflight_inbound_async == 1 && !d_trap.memory_released, "restart rebuilt instance via OP_CONNECT_START")
   // (e) Full async_transport fails fast with concurrency without incrementing inflight_async.
   let full_ch : Channel[AsyncHttpJob] = Channel::new(1)
   let _ = full_ch.try_send(old_job)
@@ -968,7 +968,7 @@ test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and asy
     async_transport=Some(full_ch),
   )
   d_full.async_inbox = Some(ConnectInbox::new())
-  ck(d_full.start() is Ok(_) && d_full.inflight_async == 0, "full async_transport did not block or leak inflight_async")
+  ck(d_full.start() is Ok(_) && d_full.inflight_inbound_async == 0, "full async_transport did not block or leak inflight_inbound_async")
 }
 
 // 8. R2 regressions: STOP_BUDGET_MS clamps 90s ConnectHttp, maxBytes + finish Err abort, dotfile rejected,
@@ -1136,7 +1136,7 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   d_sa.async_inbox = Some(ConnectInbox::new())
   ck(d_sa.start() is Ok(_), "stopped_auth start ok")
   sa_c.now = 1200L
-  ck(d_sa.auth_stopped && d_sa.pending_timers() == 0 && d_sa.next_due() == -1L && d_sa.inflight_async == 0, "stopped_auth aborted batch: no timer, no next_due, no inflight")
+  ck(d_sa.auth_stopped && d_sa.pending_timers() == 0 && d_sa.next_due() == -1L && d_sa.inflight_inbound_async == 0 && d_sa.inflight_outbound_async == 0, "stopped_auth aborted batch: no timer, no next_due, no inflight")
   ck(sa_ch.try_recv() is Err(_), "stopped_auth did not dispatch trailing long-poll")
   // (b) Single START trap doubles backoff exactly once; post_v2 and drain during backoff do not create instance.
   let st_wasm = cv2_wasm([], trap_on_op=proto::OP_CONNECT_START)
@@ -1230,23 +1230,23 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   let two_in = ConnectInbox::new()
   let d_two = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-two"), SyncBox::new()), WS, CV2_ID, two_m, two_sha, two_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(two_ch))
   d_two.async_inbox = Some(two_in)
-  ck(d_two.start() is Ok(_) && d_two.inflight_async == 2, "two trailing long-polls set inflight_async == 2")
+  ck(d_two.start() is Ok(_) && d_two.inflight_inbound_async == 2, "two trailing long-polls set inflight_inbound_async == 2")
   let two_job = match two_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected 2-req job") }
   ck(two_job.requests.length() == 2, "job holds 2 requests")
   finish_async_http_job(two_job, [proto::AsyncResult::HttpResponse(1L, 200, [], "{}"), proto::AsyncResult::HttpResponse(2L, 200, [], "{}")], [].to_imm())
   let done_items = two_in.waiting()
   ck(done_items.length() == 1, "finish_async_http_job posted AsyncDone to inbox")
   match done_items[0] {
-    InboxItem::AsyncDone(_, _, _, _, cnt, _) => ck(cnt == 2, "finish_async_http_job passed count=2")
+    InboxItem::AsyncDone(_, _, _, _, cnt, _, _, _, _) => ck(cnt == 2, "finish_async_http_job passed count=2")
     _ => panic("expected AsyncDone item")
   }
   d_two.take(done_items[0])
-  ck(d_two.inflight_async == 0, "inflight_async returned to 0 via real inbox AsyncDone")
+  ck(d_two.inflight_inbound_async == 0, "inflight_inbound_async returned to 0 via real inbox AsyncDone")
   let closed_ch : Channel[AsyncHttpJob] = Channel::new(1)
   closed_ch.close()
   let d_cls = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-cls"), SyncBox::new()), WS, CV2_ID, two_m, two_sha, two_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(closed_ch))
   d_cls.async_inbox = Some(ConnectInbox::new())
-  ck(d_cls.start() is Ok(_) && d_cls.inflight_async == 0, "closed async_transport did not leak inflight_async")
+  ck(d_cls.start() is Ok(_) && d_cls.inflight_inbound_async == 0, "closed async_transport did not leak inflight_inbound_async")
   // (g) Sync batch stopped_auth aborts subsequent KvPut & ConnectHttp(timeout=0) and returns Err(auth_stopped) for post_v2.
   let sa_kv = "{\"id\":2,\"kind\":\"kv_put\",\"key\":\"k\",\"value\":\"v\"}"
   let sa_http = "{\"id\":3,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/after\",\"headers\":[],\"body\":\"no\",\"secretRef\":\"\",\"timeoutMs\":0}"
@@ -1294,7 +1294,7 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   d_mix3.async_inbox = Some(ConnectInbox::new())
   ck(d_mix3.start() is Ok(_), "mix3 start ok")
   ck(mix3_order == ["#1", "#2"], "mix3 sync prefix preserved [#1, #2] order")
-  ck(d_mix3.inflight_async == 1, "only trailing GET #3 went async")
+  ck(d_mix3.inflight_inbound_async == 1, "only trailing GET #3 went async")
   let mix3_job = match mix3_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected mix3 tail job") }
   ck(mix3_job.requests.length() == 1 && mix3_job.requests[0].url == "https://api.example.com/3", "only GET #3 queued in async_transport")
   match d_mix3.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "fast", card: "", attachments: [].to_imm() }) {
@@ -1743,7 +1743,7 @@ test "connect v2 (13): non-blocking outbound RPC FIFO queue, abort safety, budge
   let r_del : Channel[Result[Unit, String]] = Channel::new(1)
   let r_card : Channel[Result[Unit, String]] = Channel::new(1)
   d_a.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "1", card: "", attachments: [].to_imm() }, r_post1), None)
-  ck(d_a.active_outbound.is_some() && d_a.inflight_async == 1, "post1 parked non-blockingly")
+  ck(d_a.active_outbound.is_some() && d_a.inflight_outbound_async == 1 && d_a.inflight_inbound_async == 0, "post1 parked non-blockingly")
   d_a.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "2", card: "", attachments: [].to_imm() }, r_post2), None)
   d_a.take_with_bg(InboxItem::Edit("c1", "m1", "new", "", r_edit), None)
   d_a.take_with_bg(InboxItem::Delete("c1", "m1", "", r_del), None)
@@ -1760,30 +1760,41 @@ test "connect v2 (13): non-blocking outbound RPC FIFO queue, abort safety, budge
   clock_a.now = 1100L
   d_a.fire_due()
   ck(seen_status == ["connected"], "inbound timer fired while outbound RPC parked")
-  // Inbound AsyncDone (rpc_id == 0) decrements only its own inflight slot and does NOT affect active_outbound.
-  d_a.inflight_async = d_a.inflight_async + 1
-  d_a.take_with_bg(InboxItem::AsyncDone(d_a.generation, "s-in", "[]", [].to_imm(), 1, 0L), None)
-  ck(d_a.active_outbound.is_some() && d_a.inflight_async == 1, "inbound AsyncDone did not disturb active_outbound")
+  // Inbound AsyncDone (rpc_id == 0) decrements only its own inbound inflight slot and does NOT affect active_outbound.
+  d_a.inflight_inbound_async = d_a.inflight_inbound_async + 1
+  d_a.take_with_bg(InboxItem::AsyncDone(d_a.generation, "s-in", "[]", [].to_imm(), 1, 0L, "", [].to_imm(), [].to_imm()), None)
+  ck(d_a.active_outbound.is_some() && d_a.inflight_inbound_async == 0 && d_a.inflight_outbound_async == 1, "inbound AsyncDone did not disturb active_outbound")
 
-  // Complete FIFO chain: post1 -> post2 -> edit -> delete -> card_v2.
+  // Complete FIFO chain: post1 -> post2 -> edit -> delete -> card_v2, verifying each reply lands on its exact caller channel.
   let mut cur_job = j1
   let mut prev_rpc = j1.rpc_id
   finish_async_http_job(cur_job, [proto::AsyncResult::HttpResponse(cur_job.requests[0].id, 200, [], "{}")], [].to_imm())
   for item in in_a.waiting() { d_a.take_with_bg(item, None) }
   ck(r_post1.try_recv() is Ok(Some(Ok(_))), "post1 completed")
+  ck(r_post2.try_recv() is Err(_) && r_edit.try_recv() is Err(_) && r_del.try_recv() is Err(_) && r_card.try_recv() is Err(_), "only post1 answered after step 1")
 
-  for step_idx in 0..<4 {
-    cur_job = match ch_a.try_recv() { Ok(Some(j)) => j; _ => panic("expected queued job " + step_idx.to_string()) }
+  let mut step_idx = 0
+  for want in ["post2", "edit", "delete", "card_v2"] {
+    cur_job = match ch_a.try_recv() { Ok(Some(j)) => j; _ => panic("expected queued job " + want) }
     ck(cur_job.rpc_id > prev_rpc, "rpc_id strictly increases in FIFO order")
     prev_rpc = cur_job.rpc_id
     finish_async_http_job(cur_job, [proto::AsyncResult::HttpResponse(cur_job.requests[0].id, 200, [], "{}")], [].to_imm())
     for item in in_a.waiting() { d_a.take_with_bg(item, None) }
+    if step_idx == 0 {
+      ck(r_post2.try_recv() is Ok(Some(Ok(_))), "post2 answered second")
+      ck(r_edit.try_recv() is Err(_) && r_del.try_recv() is Err(_) && r_card.try_recv() is Err(_), "later items still queued after post2")
+    } else if step_idx == 1 {
+      ck(r_edit.try_recv() is Ok(Some(Ok(()))), "edit answered third")
+      ck(r_del.try_recv() is Err(_) && r_card.try_recv() is Err(_), "later items still queued after edit")
+    } else if step_idx == 2 {
+      ck(r_del.try_recv() is Ok(Some(Ok(()))), "delete answered fourth")
+      ck(r_card.try_recv() is Err(_), "card_v2 still queued after delete")
+    } else {
+      ck(r_card.try_recv() is Ok(Some(Ok(()))), "card_v2 answered fifth")
+    }
+    step_idx = step_idx + 1
   }
-  ck(r_post2.try_recv() is Ok(Some(Ok(_))), "post2 completed")
-  ck(r_edit.try_recv() is Ok(Some(Ok(()))), "edit completed")
-  ck(r_del.try_recv() is Ok(Some(Ok(()))), "delete completed")
-  ck(r_card.try_recv() is Ok(Some(Ok(()))), "card_v2 completed")
-  ck(d_a.active_outbound.is_none() && d_a.outbound_queue.length() == 0 && d_a.inflight_async == 0, "queue fully drained")
+  ck(d_a.active_outbound.is_none() && d_a.outbound_queue.length() == 0 && d_a.inflight_outbound_async == 0 && d_a.inflight_inbound_async == 0, "queue fully drained")
 
   // media_download parks non-blockingly too.
   let wasm_dl = cv2_wasm([
@@ -1962,4 +1973,116 @@ test "connect v2 (13): non-blocking outbound RPC FIFO queue, abort safety, budge
   d_mh.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "mh", card: "", attachments: [].to_imm() }, r_mh), None)
   ck(mh_calls == 1 && ch_mh.try_recv() is Err(_), "media_hook intercepted stage_media without bypassing to async_transport")
   ck(r_mh.try_recv() is Ok(Some(Ok(r))) && r.message_id == "mh-1", "media_hook post completed synchronously")
+}
+
+// 14. R2 P1/P2 regressions: staged download handle cleanup on close/stale/abort, active outbound deadline expiry,
+//     run_stop blocks queue pumping, timeoutMs=0 ConnectHttp & HttpRequest dispatch non-blockingly, and maybe_down ignores outbound.
+test "connect v2 (14): R2 staged handle cleanup, deadline expiry, run_stop, timeoutMs=0 & HttpRequest async, maybe_down" (w : World) {
+  station_sys::set_world(w)
+  let ok_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  let http_zero = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/zero\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":0}],\"state\":\"s1\"}"
+  let http_legacy = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"http\",\"method\":\"POST\",\"url\":\"https://api.example.com/legacy\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\"}],\"state\":\"s1\"}"
+  let http_pend = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/dl\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":15000,\"responseMode\":\"stage_media\"}],\"state\":\"s1\"}"
+
+  // (a) Staged media handles from MediaStaged are deleted on inbox.close(), closed async_done(), and stale-gen drop.
+  let mdir = temp_data("cv2-r2-staged")
+  ck(station_sys::write_file_atomic(mdir + "/sh-closed", "1".to_bytes(), mode=384), "wrote sh-closed")
+  ck(station_sys::write_file_atomic(mdir + "/sh-queued", "2".to_bytes(), mode=384), "wrote sh-queued")
+  ck(station_sys::write_file_atomic(mdir + "/sh-stale", "3".to_bytes(), mode=384), "wrote sh-stale")
+  let closed_in = ConnectInbox::new()
+  closed_in.async_done(1L, "s1", "[]", [].to_imm(), count=1, rpc_id=1L, media_dir=mdir, staged_handles=["sh-queued"].to_imm())
+  closed_in.close()
+  ck(station_sys::read_file_strict_capped(mdir + "/sh-queued", 16L) is Err(_), "inbox.close released AsyncDone staged handle")
+  closed_in.async_done(1L, "s1", "[]", [].to_imm(), count=1, rpc_id=1L, media_dir=mdir, staged_handles=["sh-closed"].to_imm())
+  ck(station_sys::read_file_strict_capped(mdir + "/sh-closed", 16L) is Err(_), "closed inbox.async_done released staged handle immediately")
+
+  let dl_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, http_pend),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"mediaHandle\":\"sh-keep\",\"size\":1,\"contentType\":\"image/png\"}}"),
+  ])
+  let dl_sha = crypto::sha256_hex(dl_wasm)
+  let m_dl = cv2_parse_manifest(cv2_manifest_json(dl_sha, connect_caps="[\"attachments_in\"]"))
+  let ch_st : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_st = ConnectInbox::new()
+  let d_st = ConnectDriver::new(PluginTools::new(temp_data("cv2-r2-stale"), SyncBox::new()), WS, CV2_ID, m_dl, dl_sha, dl_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, media=Some(disk_media_hooks(mdir)), async_transport=Some(ch_st), media_dir=mdir)
+  d_st.async_inbox = Some(in_st)
+  ck(d_st.start() is Ok(_), "stale driver started")
+  let r_st : Channel[Result[ConnectMediaResult, String]] = Channel::new(1)
+  d_st.take_with_bg(InboxItem::MediaDownload("{\"id\":\"f1\"}", "1024", r_st), None)
+  let j_st = match ch_st.try_recv() { Ok(Some(j)) => j; _ => panic("expected dl job") }
+  ck(j_st.media_dir == mdir && j_st.deadline_mono_ms > 0L, "job carries media_dir and monotonic deadline")
+  d_st.generation = d_st.generation + 1L
+  finish_async_http_job(j_st, [proto::AsyncResult::MediaStaged(j_st.requests[0].id, 200, [], "sh-stale", 1L, "aa", "image/png")], [].to_imm())
+  for item in in_st.waiting() { d_st.take_with_bg(item, None) }
+  ck(station_sys::read_file_strict_capped(mdir + "/sh-stale", 16L) is Err(_), "stale-gen AsyncDone released staged handle")
+
+  // (b) Silent transport: active_outbound deadline expires in fire_due(), cancelling job and waking PostSlot (zero hang).
+  let z_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_WS_FRAME, "{\"status\":\"pending\",\"effects\":[{\"id\":2,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"c1\",\"externalUid\":\"u1\",\"messageId\":\"m1\",\"text\":\"ws-ok\"}}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_POST, http_zero),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"ok-1\"}}"),
+  ])
+  let z_sha = crypto::sha256_hex(z_wasm)
+  let m_z = cv2_parse_manifest(cv2_manifest_json(z_sha))
+  let ch_z : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_z = ConnectInbox::new()
+  let clk_z = TestClock::{ now: 1000L }
+  let got_ws : Array[String] = []
+  let d_z = ConnectDriver::new(PluginTools::new(temp_data("cv2-r2-exp"), SyncBox::new()), WS, CV2_ID, m_z, z_sha, z_wasm, FakeWire::new().wire(), cv2_env(ok_net, clk_z, host_runtime::CancelToken::new()), fn(_m) { () }, on_event=Some(fn(ev) { if ev.event_type == "message" { got_ws.push(proto::jstr_or(ev.payload, "text", "")) }; Ok(()) }), async_transport=Some(ch_z))
+  d_z.async_inbox = Some(in_z)
+  ck(d_z.start() is Ok(_) && d_z.conns().length() == 1, "zero driver started")
+  let slot_exp = PostSlot::new()
+  let slot_q = PostSlot::new()
+  d_z.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "slow", card: "", attachments: [].to_imm() }, "", [].to_imm(), None, false, slot_exp), None)
+  d_z.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "next", card: "", attachments: [].to_imm() }, "", [].to_imm(), None, false, slot_q), None)
+  let j_z = match ch_z.try_recv() { Ok(Some(j)) => j; _ => panic("timeoutMs=0 ConnectHttp dispatched async for outbound") }
+  d_z.take_with_bg(InboxItem::Frame(d_z.conns()[0], "{}", false), None)
+  ck(got_ws == ["ws-ok"], "ws_frame not blocked by timeoutMs=0 outbound")
+  let due_z = d_z.next_due()
+  ck(due_z == 1000L + CONNECT_OP_MS, "next_due includes active_outbound deadline: " + due_z.to_string())
+  clk_z.now = due_z
+  d_z.fire_due()
+  ck(host_runtime::cancelled(j_z.stop), "expired outbound job cancelled via its own CancelToken")
+  ck(slot_exp.recv_timeout(0L) is Err(ee) && ee.contains("timeout"), "expired PostSlot woke with timeout")
+  let j_next = match ch_z.try_recv() { Ok(Some(j)) => j; _ => panic("queued next started after expiry") }
+  // Late same-gen completion reconciles inflight_outbound_async to 0!
+  finish_async_http_job(j_z, [proto::AsyncResult::Failed(j_z.requests[0].id, "cancelled", "cancelled")], [].to_imm())
+  for item in in_z.waiting() { d_z.take_with_bg(item, None) }
+  ck(d_z.inflight_outbound_async == 1, "late expired AsyncDone reconciled count without affecting active next")
+  // run_stop blocks pumping subsequent queued item after next finishes.
+  let stop_tok = host_runtime::CancelToken::new()
+  d_z.run_stop = Some(stop_tok)
+  let slot_after_stop = PostSlot::new()
+  d_z.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "after", card: "", attachments: [].to_imm() }, "", [].to_imm(), None, false, slot_after_stop), None)
+  host_runtime::cancel(stop_tok)
+  finish_async_http_job(j_next, [proto::AsyncResult::HttpResponse(j_next.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_z.waiting() { d_z.take_with_bg(item, None) }
+  ck(slot_after_stop.recv_timeout(0L) is Err(se) && se.contains("stopped"), "run_stop aborted queued item instead of starting it")
+
+  // (c) Outbound legacy Effect::HttpRequest dispatches non-blockingly AND maybe_down is NOT delayed by outbound RPC.
+  let leg_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_WS_CLOSED, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, http_legacy),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"leg-1\"}}"),
+  ])
+  let leg_sha = crypto::sha256_hex(leg_wasm)
+  let m_leg = cv2_parse_manifest(cv2_manifest_json(leg_sha))
+  let ch_leg : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_leg = ConnectInbox::new()
+  let d_leg = ConnectDriver::new(PluginTools::new(temp_data("cv2-r2-leg"), SyncBox::new()), WS, CV2_ID, m_leg, leg_sha, leg_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_leg))
+  d_leg.async_inbox = Some(in_leg)
+  ck(d_leg.start() is Ok(_) && d_leg.conns().length() == 1, "leg driver started")
+  let r_leg : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_leg.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "leg", card: "", attachments: [].to_imm() }, r_leg), None)
+  let j_leg = match ch_leg.try_recv() { Ok(Some(j)) => j; _ => panic("outbound Effect::HttpRequest dispatched async") }
+  ck(j_leg.rpc_id > 0L && d_leg.inflight_outbound_async == 1 && d_leg.inflight_inbound_async == 0, "outbound HttpRequest tracked in inflight_outbound_async only")
+  d_leg.dropped(d_leg.conns()[0])
+  ck(d_leg.next_due() >= 1000L && d_leg.restart_at >= 1000L, "maybe_down scheduled reconnect even while outbound RPC is in flight")
 }

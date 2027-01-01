@@ -199,25 +199,23 @@ enum LongPollDispatch {
   Immediate(Array[proto::AsyncResult])
 }
 
-fn ConnectDriver::can_bg_effect(self : ConnectDriver, e : proto::Effect) -> Bool {
+fn ConnectDriver::can_bg_effect(self : ConnectDriver, e : proto::Effect, is_outbound~ : Bool = false) -> Bool {
   match e {
     proto::Effect::ConnectHttp(_, creq) => {
-      if creq.timeout_ms <= 0L {
-        return false
-      }
       // Keep `media_hook` interception synchronous for built-in connectors (e.g. Weixin/Slack encrypted CDN).
       if self.media_hook.is_some() && (creq.body_file.is_some() || creq.response_mode == "stage_media") {
         return false
       }
-      true
+      if is_outbound { true } else { creq.timeout_ms > 0L }
     }
+    proto::Effect::HttpRequest(_, _, _, _, _, _, _) => is_outbound
     _ => false
   }
 }
 
-fn ConnectDriver::trailing_bg_start(self : ConnectDriver, effects : Array[proto::Effect]) -> Int {
+fn ConnectDriver::trailing_bg_start(self : ConnectDriver, effects : Array[proto::Effect], is_outbound~ : Bool = false) -> Int {
   let mut i = effects.length()
-  while i > 0 && self.can_bg_effect(effects[i - 1]) {
+  while i > 0 && self.can_bg_effect(effects[i - 1], is_outbound~) {
     i = i - 1
   }
   i
@@ -365,7 +363,7 @@ fn ConnectDriver::drive_v2_loop_inner(
       Some(_) => self.async_transport.is_some() || (self.async_wake >= 0 && bg.is_some())
       None => false
     }
-    let sync_end = if can_bg { self.trailing_bg_start(effects) } else { effects.length() }
+    let sync_end = if can_bg { self.trailing_bg_start(effects, is_outbound=outbound.is_some()) } else { effects.length() }
     let pre_results : Array[proto::AsyncResult] = []
     let mut awaiting = 0L
     let plugin_id = self.id
@@ -485,7 +483,7 @@ fn ConnectDriver::dispatch_long_poll_tail(
         pre_results.push(proto::AsyncResult::Failed(id, pe.code, pe.message))
       }
       (None, proto::Effect::ConnectHttp(_, creq)) =>
-      if self.inflight_async + asks.length() >= MAX_INFLIGHT_ASYNC {
+      if self.inflight_inbound_async + self.inflight_outbound_async + asks.length() >= MAX_INFLIGHT_ASYNC {
         if id != 0L {
           pre_results.push(proto::AsyncResult::Failed(id, "concurrency", "too many async operations in flight"))
         }
@@ -522,6 +520,49 @@ fn ConnectDriver::dispatch_long_poll_tail(
           }
         }
       }
+      (None, proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref, enc)) if rpc_id > 0L =>
+      if self.inflight_inbound_async + self.inflight_outbound_async + asks.length() >= MAX_INFLIGHT_ASYNC {
+        if id != 0L {
+          pre_results.push(proto::AsyncResult::Failed(id, "concurrency", "too many async operations in flight"))
+        }
+      } else if run.deadline - self.now() <= 0L {
+        if id != 0L {
+          pre_results.push(proto::AsyncResult::Failed(id, "timeout", "the request took too long"))
+        }
+      } else {
+        let creq = proto::ConnectHttpReq::{
+          method,
+          url,
+          headers: hs,
+          body,
+          secret_ref,
+          body_encoding: enc,
+          timeout_ms: 0L,
+          body_file: None,
+          response_mode: "text",
+        }
+        let slot = if id != 0L { pre_results.length() } else { -1 }
+        match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=run.max_media_bytes) {
+          Ok(ask) => {
+            let rem = run.deadline - self.now()
+            if rem <= 0L {
+              if id != 0L {
+                pre_results.push(proto::AsyncResult::Failed(id, "timeout", "the request took too long"))
+              }
+            } else {
+              let capped = if ask.timeout_ms > rem { rem } else { ask.timeout_ms }
+              if id != 0L {
+                pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
+              }
+              asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped })
+            }
+          }
+          Err(pe) =>
+          if id != 0L {
+            pre_results.push(proto::AsyncResult::Failed(id, pe.code, proto::redact_secrets(self.given, pe.message)))
+          }
+        }
+      }
       (None, _) =>
       if id != 0L {
         pre_results.push(run.perform_single(e, secret))
@@ -532,24 +573,43 @@ fn ConnectDriver::dispatch_long_poll_tail(
     return LongPollDispatch::Immediate(pre_results)
   }
   let req_count = asks.length()
+  let base_stop = host_runtime::CancelToken::any(self.env.stop, self.async_stop)
+  let job_stop = match outbound {
+    Some(p) => host_runtime::CancelToken::any(base_stop, p.cancel)
+    None => base_stop
+  }
+  let deadline_mono_ms = if rpc_id > 0L {
+    let rem = run.deadline - self.now()
+    let eff_rem = if rem > 0L { rem } else { 1L }
+    clock_monotonic_us() / 1000L + eff_rem
+  } else {
+    0L
+  }
   let job = AsyncHttpJob::{
     generation: self.generation,
     rpc_id,
     state,
     inbox,
-    stop: host_runtime::CancelToken::any(self.env.stop, self.async_stop),
+    stop: job_stop,
     given: self.given.to_imm(),
     pre_results_json: encode_async_results(pre_results),
     requests: asks.to_imm(),
+    media_dir: self.media_dir,
+    deadline_mono_ms,
   }
   match self.async_transport {
     Some(ch) => {
       match outbound {
-        Some(p) => self.active_outbound = Some(PendingOutbound::{ ..p, steps })
+        Some(p) => self.active_outbound = Some(PendingOutbound::{ ..p, steps, signalled: run.signalled })
         None => ()
       }
       if ch.try_send(job) is Ok(true) {
-        self.inflight_async = self.inflight_async + req_count
+        if rpc_id > 0L {
+          self.inflight_outbound_async = self.inflight_outbound_async + req_count
+          self.outbound_inflight_counts.set(rpc_id, req_count)
+        } else {
+          self.inflight_inbound_async = self.inflight_inbound_async + req_count
+        }
         LongPollDispatch::Dispatched
       } else {
         if rpc_id > 0L {
@@ -567,10 +627,15 @@ fn ConnectDriver::dispatch_long_poll_tail(
     match bg {
       Some(sc) if self.async_wake >= 0 => {
         match outbound {
-          Some(p) => self.active_outbound = Some(PendingOutbound::{ ..p, steps })
+          Some(p) => self.active_outbound = Some(PendingOutbound::{ ..p, steps, signalled: run.signalled })
           None => ()
         }
-        self.inflight_async = self.inflight_async + req_count
+        if rpc_id > 0L {
+          self.inflight_outbound_async = self.inflight_outbound_async + req_count
+          self.outbound_inflight_counts.set(rpc_id, req_count)
+        } else {
+          self.inflight_inbound_async = self.inflight_inbound_async + req_count
+        }
         let ca_pem = if self.ca_pem != "" { self.ca_pem } else { env_ca().unwrap_or("") }
         let media_dir = self.media_dir
         spawn(sc, fn() -> Unit {
@@ -590,16 +655,31 @@ fn ConnectDriver::dispatch_long_poll_tail(
   }
 }
 
-fn ConnectDriver::handle_async_done(self : ConnectDriver, gen : Int64, state : String, results_json : String, added_given : ImmArray[String], count : Int, bg : Option[Scope], rpc_id~ : Int64 = 0L) -> Unit {
+fn ConnectDriver::handle_async_done(
+  self : ConnectDriver,
+  gen : Int64,
+  state : String,
+  results_json : String,
+  added_given : ImmArray[String],
+  count : Int,
+  bg : Option[Scope],
+  rpc_id~ : Int64 = 0L,
+  media_dir~ : String = "",
+  staged_handles~ : ImmArray[String] = [].to_imm(),
+  job_given~ : ImmArray[String] = [].to_imm(),
+) -> Unit {
   if rpc_id > 0L {
-    self.handle_outbound_async_done(gen, rpc_id, state, results_json, added_given, count, bg)
+    self.handle_outbound_async_done(gen, rpc_id, state, results_json, added_given, count, bg, media_dir, staged_handles, job_given)
     return
   }
+  let eff_dir = if media_dir != "" { media_dir } else { self.media_dir }
   if gen != self.generation || !self.started || self.quarantined || self.auth_stopped {
+    release_staged_media(eff_dir, staged_handles)
     return
   }
   let dec = if count > 0 { count } else { 1 }
-  self.inflight_async = if self.inflight_async >= dec { self.inflight_async - dec } else { 0 }
+  self.inflight_inbound_async = if self.inflight_inbound_async >= dec { self.inflight_inbound_async - dec } else { 0 }
+  let echo_given = merge_echo_given(self.given, job_given, added_given)
   for v in added_given {
     if !self.given.contains(v) {
       self.given.push(v)
@@ -607,16 +687,19 @@ fn ConnectDriver::handle_async_done(self : ConnectDriver, gen : Int64, state : S
   }
   self.trim_given()
   let results = decode_async_results(results_json)
-  let (withheld, _) = proto::withhold_secret_echoes(self.given, results)
+  let (withheld, _) = proto::withhold_secret_echoes(echo_given, results)
   match self.op_v2_resume(state, withheld, bg) {
     Ok(_) => ()
-    Err(e) => (self.said)("async_done resume failed: " + e)
+    Err(e) => {
+      release_staged_media(eff_dir, staged_handles)
+      (self.said)("async_done resume failed: " + e)
+    }
   }
   self.maybe_down()
 }
 
 fn ConnectDriver::maybe_down(self : ConnectDriver) -> Unit {
-  if self.auth_stopped || !self.started || self.quarantined || self.signals || self.inflight_async > 0 {
+  if self.auth_stopped || !self.started || self.quarantined || self.signals || self.inflight_inbound_async > 0 {
     return
   }
   if self.is_v2() && proto::connect_has_transport(self.m, "http_poll") {

@@ -62,7 +62,8 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     InboxItem::MediaDownloadOwned(file_json, max_bytes, slot) => {
       slot.deliver(self.media_download(file_json, max_bytes, bg=bg))
     }
-    InboxItem::AsyncDone(gen, state, results_json, added_given, count, rpc_id) => self.handle_async_done(gen, state, results_json, added_given, count, bg, rpc_id=rpc_id)
+    InboxItem::AsyncDone(gen, state, results_json, added_given, count, rpc_id, media_dir, staged_handles, job_given) =>
+    self.handle_async_done(gen, state, results_json, added_given, count, bg, rpc_id=rpc_id, media_dir=media_dir, staged_handles=staged_handles, job_given=job_given)
     InboxItem::Card(channel, card, choice) => {
       let _ = self.card_with_bg(channel, card, choice, bg)
     }
@@ -74,6 +75,7 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
 pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : host_runtime::CancelToken, drained : Channel[String]) -> Unit {
   inbox.allow_binary(self.is_v2())
   self.async_inbox = Some(inbox)
+  self.run_stop = Some(stop)
   match host_shim::world() {
     Some(w) =>
     scope(w, fn(s : Scope) -> Unit {
@@ -91,6 +93,7 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
       self.drain()
     }
   }
+  self.run_stop = None
   let _ = drained.send(self.id)
 }
 

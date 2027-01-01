@@ -541,6 +541,7 @@ pub fn run_builtin_slack_driver(
     team_slot: team_id_slot,
     inbound,
   }
+  let slack_async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(host_plugins::MAX_INFLIGHT_ASYNC + 2)
   let drive_with = fn(wire : host_plugins::Wire) -> Unit {
     let driver = host_plugins::ConnectDriver::new(
       tools,
@@ -559,6 +560,8 @@ pub fn run_builtin_slack_driver(
         builtin_slack_finish_frame_unsubmitted(ack_gate, frame_taken, conn, data, binary)
       }),
       media=Some(media_hooks),
+      async_transport=Some(slack_async_ch),
+      async_wake=-1,
       ca_pem=ca_pem,
       media_dir=media_dir,
       enforce_emit_rate_limit=false,
@@ -570,6 +573,74 @@ pub fn run_builtin_slack_driver(
   }
   let oc_bg = match on_change { Some(oc) => oc; None => host_runtime::BoundedChan::new(1) }
   scope(w, fn(ps : Scope) -> Unit {
+    for _ in 0..<host_plugins::MAX_INFLIGHT_ASYNC {
+      let sl_api = api_base
+      let sl_ca = ca_pem
+      let sl_media = media_dir
+      let sl_cid = cfg_id
+      spawn(ps, fn() -> Unit { host_upkeep::sessions_thread(ps, "connect:slack-async-http", fn(_ws : Scope) -> Unit {
+        let is_override = sl_api != "https://slack.com/api"
+        while let Some(job) = slack_async_ch.recv() {
+          let wake_j = host_runtime::subscribe(job.stop)
+          if wake_j < 0 {
+            let fails : Array[proto::AsyncResult] = []
+            for r in job.requests {
+              fails.push(proto::AsyncResult::Failed(r.id, "network", "cannot subscribe cancel wake for async connect http"))
+            }
+            host_plugins::finish_async_http_job(job, fails, [].to_imm())
+            continue
+          }
+          let eff_ca = if is_override {
+            ""
+          } else if sl_ca != "" {
+            sl_ca
+          } else {
+            match host_plugins::env_ca() {
+              Ok(pem) => pem
+              Err(e) => {
+                let given_e = job.given.to_array()
+                let fails : Array[proto::AsyncResult] = []
+                for r in job.requests {
+                  fails.push(proto::AsyncResult::Failed(r.id, "network", proto::redact_secrets(given_e, e)))
+                }
+                host_runtime::detach_and_close(job.stop, wake_j)
+                host_plugins::finish_async_http_job(job, fails, [].to_imm())
+                continue
+              }
+            }
+          }
+          let given_j = job.given.to_array()
+          let replies : Array[proto::AsyncResult] = []
+          for req in job.requests {
+            let eff_req_res = if is_override {
+              match proto::parse_url(req.url) {
+                Ok(u) if slack_is_trusted_plugin_host(u.host) =>
+                Ok(host_plugins::AsyncHttpAsk::{ ..req, url: builtin_slack_rewrite_url(req.url, sl_api), ips: ["127.0.0.1"].to_imm(), proxy: "" })
+                _ => Err("builtin slack refused untrusted host")
+              }
+            } else {
+              Ok(req)
+            }
+            let res = match eff_req_res {
+              Ok(eff_req) => host_plugins::run_async_http_ask_shell(eff_req, given_j, job.stop, wake_j, eff_ca, sl_media, job_deadline_ms=job.deadline_mono_ms)
+              Err(msg) => proto::AsyncResult::Failed(req.id, "egress_denied", msg)
+            }
+            match res {
+              proto::AsyncResult::HttpResponse(_, _, headers, _) if sl_cid != "" => {
+                let d = slack_extract_http_date(headers)
+                if d != "" {
+                  let _ = host_connects::slack_record_http_date(sl_cid, d, host_plugins::wall_clock())
+                }
+              }
+              _ => ()
+            }
+            replies.push(res)
+          }
+          host_runtime::detach_and_close(job.stop, wake_j)
+          host_plugins::finish_async_http_job(job, replies, [].to_imm())
+        }
+      }) })
+    }
     let pool = SlackBuiltinPool::new()
     for _ in 0..<SLACK_BUILTIN_EVENT_WORKERS {
       let pool_w = pool
@@ -683,6 +754,7 @@ pub fn run_builtin_slack_driver(
         ack_gate=Some(ack_gate),
       )
     }
+    slack_async_ch.close()
     pool.close()
     pool_slot.with_lock(fn(o) { o.inner = None })
     bg_prio.with_lock(fn(bp) {
