@@ -1091,19 +1091,6 @@ fn store_put_vault_took(
   }
 }
 
-fn vault_next_untried_priors_station(self : ClientCore, ws : String, h : VaultHeldEdit, vid : String, tried : Array[String]) -> String {
-  let host = self.vault_host_of(ws, vid)
-  if host.length() > 0 && !tried.contains(host) && !self.station_down(ws + "/" + host) && vault_serves_priors(h, host) {
-    return host
-  }
-  for o in vj_fields(h.get_in("on", vid)) {
-    if !tried.contains(o.0) && !self.station_down(ws + "/" + o.0) && vault_serves_priors(h, o.0) {
-      return o.0
-    }
-  }
-  ""
-}
-
 // ── §3.4 Path 1: `vault_open_k` with prior fallback, single `box_key` read, and guarded carry ──
 
 fn ClientCore::vault_open_with_priors_k(
@@ -1171,11 +1158,15 @@ fn ClientCore::vault_open_with_priors_k(
     (self.vault_kept_key(ws, v).is_some() && any_priors_station)
   )
   if need_refresh {
-    let st = self.vault_open_refresh_station(ws, h, vid)
+    let st = self.vault_open_next_refresh_station(ws, h, vid, tried_init)
     if st.length() > 0 {
-      if !tried_init.contains(st) { tried_init.push(st) }
-      self.vault_read_station_k(ws + "/" + st, true, fn() -> Unit {
-        self.vault_open_with_priors_k(ws, item, declared, vid, device, reason, cap, epoch, true, k, tried_stations=tried_init)
+      tried_init.push(st)
+      self.vault_read_station_within_k(ws + "/" + st, true, fn(answered : Bool) -> Unit {
+        if !self.vault_cap_ok(cap, epoch) {
+          k(Err(self.vault_stale()))
+          return
+        }
+        self.vault_open_with_priors_k(ws, item, declared, vid, device, reason, cap, epoch, answered, k, tried_stations=tried_init)
       })
       return
     }
@@ -1199,7 +1190,11 @@ fn ClientCore::vault_open_with_priors_k(
     let next_st = vault_next_untried_priors_station(self, ws, h, vid, tried_init)
     if next_st.length() > 0 {
       tried_init.push(next_st)
-      self.vault_read_station_k(ws + "/" + next_st, true, fn() -> Unit {
+      self.vault_read_station_within_k(ws + "/" + next_st, true, fn(_answered : Bool) -> Unit {
+        if !self.vault_cap_ok(cap, epoch) {
+          k(Err(self.vault_stale()))
+          return
+        }
         self.vault_open_with_priors_k(ws, item, declared, vid, device, reason, cap, epoch, true, k, tried_stations=tried_init)
       })
       return
@@ -1480,7 +1475,12 @@ fn ClientCore::vault_open_priors_unlocked_k(
   if next_st.length() > 0 {
     let next_tried = tried_stations.copy()
     next_tried.push(next_st)
-    self.vault_read_station_k(ws + "/" + next_st, true, fn() -> Unit {
+    self.vault_read_station_within_k(ws + "/" + next_st, true, fn(_answered : Bool) -> Unit {
+      if !self.vault_cap_ok(cap, epoch) {
+        vault_core::zero_bytes(priv_key)
+        k(Err(self.vault_stale()))
+        return
+      }
       self.vault_open_priors_unlocked_k(ws, item, declared, vid, device, cap, epoch, priv_key, next_tried, k)
     })
     return

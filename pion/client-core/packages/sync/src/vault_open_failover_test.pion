@@ -1,0 +1,457 @@
+// Deterministic zero-sleep regression tests for `vault.open` refresh failover (`VAULT_WRITE_TRY_MS`):
+// covers `need_refresh` (first < second frozen, queued behind a hung `station_reads` single-flight entry, healthy
+// primary doing 1 request with 0 spillover, all stations hung terminating in N * VAULT_WRITE_TRY_MS), `!any_for_device`
+// `servesPriors` failover, `vault_open_priors_unlocked_k` `servesPriors` failover, and `auth_stale` on cap/epoch change.
+
+import "base_codec"
+import "effect"
+import "form"
+import "protocol"
+import "vault_core"
+
+let VOF_ST3 : String = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+/// Wraps a `StationTransport` so every request (including `/vault/boxes`) can be held silently in `held` and
+/// optionally released later to prove late replies are ignored without double callbacks.
+fn vof_gate_transport(
+  under : StationTransport,
+  hold : Array[Bool],
+  held : Array[() -> Unit],
+  hits : Array[String],
+) -> StationTransport {
+  StationTransport::{
+    ..under,
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      hits.push(m + " " + p)
+      if hold[0] {
+        held.push(fn() -> Unit { (under.request_k)(m, p, h, b, k) })
+        return
+      }
+      (under.request_k)(m, p, h, b, k)
+    },
+  }
+}
+
+fn vof_take_replies(core : ClientCore, id : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for e in core.drain_pending_wire_events() {
+    match base_codec::json_parse(e.0) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match base_codec::json_get(j, "id") {
+        Some(base_codec::Json::Num(n, _)) => if n.to_int() == id { out.push(j) }
+        _ => ()
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+  out
+}
+
+fn vof_release(held : Array[() -> Unit]) -> Unit {
+  let todo = held.copy()
+  held.clear()
+  for f in todo { f() }
+}
+
+fn vof_get_count(hits : Array[String]) -> Int {
+  let mut n = 0
+  for h in hits {
+    if h.starts_with("GET ") { n += 1 }
+  }
+  n
+}
+
+fn vof_add_stations(core : ClientCore, keys : LwKeys, ids : Array[String]) -> Unit {
+  let g = lw_genesis(keys, LW_WS)
+  let chain : Array[form::Json] = [g]
+  let mut prev = lw_hash(g)
+  let mut seq = 1
+  for sid in ids {
+    let e = lw_entry(keys.a1_sign, LW_WS, seq, Some(prev), seq.to_double(), "station", form::Json::Obj([
+      ("key", lw_s(sid)),
+      ("name", lw_s("St" + seq.to_string())),
+    ]))
+    chain.push(e)
+    prev = lw_hash(e)
+    seq += 1
+  }
+  vt_must(core.apply_lock_chain(chain, lw_hash(g)).is_ok(), "add stations to lock chain")
+}
+
+struct VofWorld {
+  rt : effect::Runtime
+  core : ClientCore
+  s1 : L2Station
+  s2 : L2Station
+  h1 : Array[Bool]
+  q1 : Array[() -> Unit]
+  hits1 : Array[String]
+  h2 : Array[Bool]
+  q2 : Array[() -> Unit]
+  hits2 : Array[String]
+  vid : String
+  iid : String
+  v0 : base_codec::Json
+  v1 : base_codec::Json
+  i0 : base_codec::Json
+  i1 : base_codec::Json
+  k0 : Bytes
+  k1 : Bytes
+  c_alice : base_codec::Json
+}
+
+fn vof_setup(name : String, secret : String) -> VofWorld {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  vt_must(LW_ST < LW_ST2, "test invariant: first station id < second station id")
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, name, keys)
+  vof_add_stations(core, keys, [LW_ST2])
+  let vid = "v_01J00000000000000000000FA1"
+  let iid = "i_01J00000000000000000000FA1"
+  let c_alice = vt_cert(keys, 100)
+  s1.st.boxes.push(c_alice)
+  s2.st.boxes.push(c_alice)
+  let k0 = lw_seed(101)
+  let k1 = lw_seed(102)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="Failover", at=100L)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="Failover", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, secret)
+  let i1 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 1L, 1L, k1, secret)
+
+  // Initial online read so both stations hold `on[vid]` and `servesPriors = true`, and core holds `v0` + `i0`.
+  s1.st.vaults.set(vid, v0)
+  s1.st.items.set(vid + "/" + iid, i0)
+  s2.st.vaults.set(vid, v0)
+  s2.st.items.set(vid + "/" + iid, i0)
+  let h1 : Array[Bool] = [false]
+  let q1 : Array[() -> Unit] = []
+  let hits1 : Array[String] = []
+  let h2 : Array[Bool] = [false]
+  let q2 : Array[() -> Unit] = []
+  let hits2 : Array[String] = []
+  core.attach_station_transport(LW_WS + "/" + LW_ST, vof_gate_transport(s1.transport(), h1, q1, hits1), workspace=LW_WS)
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, vof_gate_transport(s2.transport(), h2, q2, hits2), workspace=LW_WS)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  // Drain initial subscription events.
+  let _ = core.drain_pending_wire_events()
+
+  // Advance local vault header to `v1` (epoch 1) while keeping item `i0` (epoch 0) locally so `vault.open` hits
+  // `need_refresh` (`i_ep != v_ep`) on entry.
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid, Some(v1))
+  })
+  // Put `v1` + `i1` (epoch 1) on both stations so whichever station answers first refreshes cleanly.
+  s1.st.vaults.set(vid, v1)
+  s1.st.items.set(vid + "/" + iid, i1)
+  s2.st.vaults.set(vid, v1)
+  s2.st.items.set(vid + "/" + iid, i1)
+  hits1.clear()
+  hits2.clear()
+  VofWorld::{ rt, core, s1, s2, h1, q1, hits1, h2, q2, hits2, vid, iid, v0, v1, i0, i1, k0, k1, c_alice }
+}
+
+test "vault.open failover: frozen first station (first < second) fails over to second at VAULT_WRITE_TRY_MS" {
+  let w = vof_setup("vof-basic", "failover-ok-secret")
+  w.h1[0] = true
+  let _ = w.core.handle_wire("{\"id\":90,\"call\":\"vault.open\",\"params\":{" + vt_ws() + ",\"vault\":\"" + w.vid + "\",\"item\":\"" + w.iid + "\"}}")
+  let _ = w.rt.run_ready()
+  vt_must(w.hits1.length() > 0, "first station must be tried first when first < second (hits1=" + w.hits1.length().to_string() + ", s1.seen=" + w.s1.st.seen.join(",") + ", replies=" + vof_take_replies(w.core, 90).length().to_string() + ")")
+  vt_must(w.hits2.length() == 0, "second station must not be touched before timeout")
+  vt_must(vof_take_replies(w.core, 90).length() == 0, "must still be waiting before deadline")
+
+  w.rt.advance(VAULT_WRITE_TRY_MS - 1)
+  let _ = w.rt.run_ready()
+  vt_must(w.hits2.length() == 0, "second station must not be touched at VAULT_WRITE_TRY_MS - 1")
+  vt_must(vof_take_replies(w.core, 90).length() == 0, "must still be waiting at VAULT_WRITE_TRY_MS - 1")
+
+  w.rt.advance(1)
+  let _ = w.rt.run_ready()
+  vt_must(w.hits2.length() > 0, "second station must be tried exactly at VAULT_WRITE_TRY_MS")
+  let replies = vof_take_replies(w.core, 90)
+  vt_must(replies.length() == 1, "expected exactly 1 reply, got " + replies.length().to_string())
+  let opened = vt_ok(replies[0])
+  vt_must(base_codec::json_stringify(opened).contains("failover-ok-secret"), "opened plaintext from second station: " + base_codec::json_stringify(opened))
+
+  // Late reply from frozen first station must be swallowed without emitting a second callback/reply.
+  w.h1[0] = false
+  vof_release(w.q1)
+  let _ = w.rt.run_ready()
+  vt_must(vof_take_replies(w.core, 90).length() == 0, "late reply from first station must not fire a second callback")
+  vault_core::zero_bytes(w.k0)
+  vault_core::zero_bytes(w.k1)
+}
+
+test "vault.open failover: queued behind hung station_reads entry fails over in one VAULT_WRITE_TRY_MS" {
+  let w = vof_setup("vof-queued", "queued-failover-secret")
+  w.h1[0] = true
+  // Simulate `vault_level_k` leaving a hung single-flight read in `self.vault.station_reads[ws/first]`.
+  let pre_done = [0]
+  w.core.vault_read_station_k(LW_WS + "/" + LW_ST, false, fn() -> Unit { pre_done[0] += 1 })
+  let _ = w.rt.run_ready()
+  vt_must(w.core.vault.station_reads.get(LW_WS + "/" + LW_ST).is_some(), "pre-existing hung read must occupy station_reads")
+
+  let _ = w.core.handle_wire("{\"id\":91,\"call\":\"vault.open\",\"params\":{" + vt_ws() + ",\"vault\":\"" + w.vid + "\",\"item\":\"" + w.iid + "\"}}")
+  let _ = w.rt.run_ready()
+  vt_must(w.hits2.length() == 0, "second station must not be touched while queued behind first")
+
+  w.rt.advance(VAULT_WRITE_TRY_MS - 1)
+  let _ = w.rt.run_ready()
+  vt_must(w.hits2.length() == 0, "must stay waiting at VAULT_WRITE_TRY_MS - 1")
+  vt_must(vof_take_replies(w.core, 91).length() == 0, "no reply before single VAULT_WRITE_TRY_MS")
+
+  w.rt.advance(1)
+  let _ = w.rt.run_ready()
+  vt_must(w.hits2.length() > 0, "must fail over to second after a single VAULT_WRITE_TRY_MS (not 2x)")
+  let replies = vof_take_replies(w.core, 91)
+  vt_must(replies.length() == 1, "expected 1 reply")
+  let opened = vt_ok(replies[0])
+  vt_must(base_codec::json_stringify(opened).contains("queued-failover-secret"), "opened from second station")
+
+  // Release the hung `vault_level_k` read and the coalesced `again` read; no double reply on `vault.open`.
+  w.h1[0] = false
+  vof_release(w.q1)
+  let _ = w.rt.run_ready()
+  vof_release(w.q1)
+  let _ = w.rt.run_ready()
+  vt_must(pre_done[0] == 1, "pre-existing read callback completes once")
+  vt_must(vof_take_replies(w.core, 91).length() == 0, "late queued read must not fire a second vault.open reply")
+  vault_core::zero_bytes(w.k0)
+  vault_core::zero_bytes(w.k1)
+}
+
+test "vault.open failover: healthy first station finishes in one refresh with zero second-station requests" {
+  let w = vof_setup("vof-healthy", "healthy-primary-secret")
+  let _ = w.core.handle_wire("{\"id\":92,\"call\":\"vault.open\",\"params\":{" + vt_ws() + ",\"vault\":\"" + w.vid + "\",\"item\":\"" + w.iid + "\"}}")
+  let _ = w.rt.run_ready()
+  let replies = vof_take_replies(w.core, 92)
+  vt_must(replies.length() == 1, "expected 1 immediate reply")
+  let opened = vt_ok(replies[0])
+  vt_must(base_codec::json_stringify(opened).contains("healthy-primary-secret"), "opened from healthy first station")
+  vt_must(vof_get_count(w.hits1) > 0, "first station handled refresh")
+  vt_must(vof_get_count(w.hits2) == 0, "healthy first station must produce 0 refresh GET requests to second station, hits2=" + w.hits2.join(","))
+  vault_core::zero_bytes(w.k0)
+  vault_core::zero_bytes(w.k1)
+}
+
+test "vault.open failover: all holding stations hung terminates after N * VAULT_WRITE_TRY_MS" {
+  let w = vof_setup("vof-all-hung", "unreachable-secret")
+  // Also make local `v1` unreadable by removing `v0` prior and keeping `i0` at epoch 0 so fallback completes with an
+  // explicit error once all holding stations time out.
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("priors", w.vid, None)
+    h.set_in("before", w.vid, None)
+  })
+  w.h1[0] = true
+  w.h2[0] = true
+  let _ = w.core.handle_wire("{\"id\":93,\"call\":\"vault.open\",\"params\":{" + vt_ws() + ",\"vault\":\"" + w.vid + "\",\"item\":\"" + w.iid + "\"}}")
+  let _ = w.rt.run_ready()
+  vt_must(w.hits1.length() > 0 && w.hits2.length() == 0, "only first station tried initially")
+
+  w.rt.advance(VAULT_WRITE_TRY_MS - 1)
+  let _ = w.rt.run_ready()
+  vt_must(w.hits2.length() == 0 && vof_take_replies(w.core, 93).length() == 0, "still waiting on first")
+
+  w.rt.advance(1)
+  let _ = w.rt.run_ready()
+  vt_must(w.hits2.length() > 0 && vof_take_replies(w.core, 93).length() == 0, "now trying second station")
+
+  w.rt.advance(VAULT_WRITE_TRY_MS - 1)
+  let _ = w.rt.run_ready()
+  vt_must(vof_take_replies(w.core, 93).length() == 0, "still waiting on second")
+
+  w.rt.advance(1)
+  let _ = w.rt.run_ready()
+  let replies = vof_take_replies(w.core, 93)
+  vt_must(replies.length() == 1, "must terminate gracefully after 2 * VAULT_WRITE_TRY_MS")
+  vt_must(vt_code(replies[0]).length() > 0, "falls back to local state and returns explicit error: " + base_codec::json_stringify(replies[0]))
+  vault_core::zero_bytes(w.k0)
+  vault_core::zero_bytes(w.k1)
+}
+
+test "vault.open failover: !any_for_device refreshes next untried servesPriors station within VAULT_WRITE_TRY_MS" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "vof-no-key-priors", keys)
+  let s3_raw = VtStation::new()
+  let s3 = l2_station(s3_raw, core, true)
+  l2_promote_bob(core, keys)
+  let g = lw_genesis(keys, LW_WS)
+  let e_bob = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "member", form::Json::Obj([
+    ("sub", lw_s("u-bob")),
+    ("email", lw_s("bob@example.com")),
+    ("role", lw_s("admin")),
+  ]))
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(e_bob)), 2.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  let e_st3 = lw_entry(keys.a1_sign, LW_WS, 3, Some(lw_hash(e_st2)), 3.0, "station", form::Json::Obj([("key", lw_s(VOF_ST3)), ("name", lw_s("Three"))]))
+  vt_must(core.apply_lock_chain([g, e_bob, e_st2, e_st3], lw_hash(g)).is_ok(), "add bob and 3 stations")
+  wvt_roster(core, [LW_ST, LW_ST2, VOF_ST3])
+
+  let vid = "v_01J00000000000000000000NP1"
+  let iid = "i_01J00000000000000000000NP1"
+  let c_alice = vt_cert(keys, 100)
+  let c_bob = vs_cert(keys.b_sign, vs_bob_device(), 61, 101)
+  for st in [s1, s2, s3] {
+    st.st.boxes.push(c_alice)
+    st.st.boxes.push(c_bob)
+  }
+  let k0 = lw_seed(201)
+  let k1 = lw_seed(202)
+  // `v0` wraps Alice + Bob; `v1` wraps ONLY Bob (no key for Alice's device).
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice", "u-bob"], k0, [c_alice, c_bob], name="NP", at=100L)
+  let v1 = l2_vault(vid, keys.b_sign, "u-alice", "workspace", 1L, 1L, ["u-alice", "u-bob"], k1, [c_bob], name="NP", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "prior-wrap-secret")
+
+  s1.st.vaults.set(vid, v1)
+  s1.st.items.set(vid + "/" + iid, i0)
+  s2.st.vaults.set(vid, v1)
+  s2.st.items.set(vid + "/" + iid, i0)
+  s3.st.vaults.set(vid, v1)
+  s3.st.items.set(vid + "/" + iid, i0)
+
+  let h1 : Array[Bool] = [false]
+  let q1 : Array[() -> Unit] = []
+  let hits1 : Array[String] = []
+  let h2 : Array[Bool] = [false]
+  let q2 : Array[() -> Unit] = []
+  let hits2 : Array[String] = []
+  let h3 : Array[Bool] = [false]
+  let q3 : Array[() -> Unit] = []
+  let hits3 : Array[String] = []
+  core.attach_station_transport(LW_WS + "/" + LW_ST, vof_gate_transport(s1.transport(), h1, q1, hits1), workspace=LW_WS)
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, vof_gate_transport(s2.transport(), h2, q2, hits2), workspace=LW_WS)
+  core.attach_station_transport(LW_WS + "/" + VOF_ST3, vof_gate_transport(s3.transport(), h3, q3, hits3), workspace=LW_WS)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+
+  // Now `s1` is healthy with no prior; `s2` hangs; `s3` holds prior `v0` with Alice's wrap.
+  let _ = s3.archive_prior(vid, v0, 1L)
+  h2[0] = true
+  hits1.clear(); hits2.clear(); hits3.clear()
+
+  let _ = core.handle_wire("{\"id\":94,\"call\":\"vault.open\",\"params\":{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"item\":\"" + iid + "\"}}")
+  let _ = rt.run_ready()
+  // `need_refresh` finishes on `s1`, then `!any_for_device` probes `s2` (ordered before `s3`) and waits.
+  vt_must(vof_get_count(hits1) > 0 && vof_get_count(hits2) > 0 && vof_get_count(hits3) == 0, "s1 refreshed, s2 tried next, s3 untouched (hits1=" + hits1.join(",") + ", hits2=" + hits2.join(",") + ", hits3=" + hits3.join(",") + ")")
+  vt_must(vof_take_replies(core, 94).length() == 0, "still waiting on hung s2")
+
+  rt.advance(VAULT_WRITE_TRY_MS - 1)
+  let _ = rt.run_ready()
+  vt_must(vof_get_count(hits3) == 0, "s3 untouched before VAULT_WRITE_TRY_MS")
+
+  rt.advance(1)
+  let _ = rt.run_ready()
+  vt_must(vof_get_count(hits3) > 0, "s3 probed immediately after VAULT_WRITE_TRY_MS timeout on s2")
+  let replies = vof_take_replies(core, 94)
+  vt_must(replies.length() == 1, "expected 1 reply")
+  let opened = vt_ok(replies[0])
+  vt_must(base_codec::json_stringify(opened).contains("prior-wrap-secret"), "opened via s3 prior wrap: " + base_codec::json_stringify(opened))
+  vault_core::zero_bytes(k0)
+  vault_core::zero_bytes(k1)
+}
+
+test "vault.open failover: vault_open_priors_unlocked_k fails over across servesPriors and returns auth_stale" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = l2_setup_workspace(rt, "vof-unlocked", keys)
+  vof_add_stations(core, keys, [LW_ST2])
+  let vid = "v_01J00000000000000000000CA1"
+  let iid = "i_01J00000000000000000000CA1"
+  let c_alice = vt_cert(keys, 100)
+  s1.st.boxes.push(c_alice)
+  s2.st.boxes.push(c_alice)
+  let k0 = lw_seed(301)
+  let k1 = lw_seed(302)
+  let v0 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 0L, 0L, ["u-alice"], k0, [c_alice], name="UL", at=100L)
+  let v1 = l2_vault(vid, keys.a1_sign, "u-alice", "workspace", 1L, 1L, ["u-alice"], k1, [c_alice], name="UL", at=110L)
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, vid, iid, 0L, 0L, k0, "unlocked-prior-secret")
+
+  s1.st.vaults.set(vid, v1)
+  s1.st.items.set(vid + "/" + iid, i0)
+  s2.st.vaults.set(vid, v1)
+  s2.st.items.set(vid + "/" + iid, i0)
+  let h1 : Array[Bool] = [false]
+  let q1 : Array[() -> Unit] = []
+  let hits1 : Array[String] = []
+  let h2 : Array[Bool] = [false]
+  let q2 : Array[() -> Unit] = []
+  let hits2 : Array[String] = []
+  core.attach_station_transport(LW_WS + "/" + LW_ST, vof_gate_transport(s1.transport(), h1, q1, hits1), workspace=LW_WS)
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, vof_gate_transport(s2.transport(), h2, q2, hits2), workspace=LW_WS)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+
+  // Put prior `v0` only on `s2` and hang `s1` so `vault_open_priors_unlocked_k` tries `s1`, times out, then opens via `s2`.
+  let _ = s2.archive_prior(vid, v0, 1L)
+  h1[0] = true
+  hits1.clear(); hits2.clear()
+  let cap1 = core.vault_cap(LW_WS, vid)
+  let ep1 = core.account_epoch
+  let got1 : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  core.vault_open_priors_unlocked_k(LW_WS, iid, Some(vid), vid, lw_pub_hex(keys.a1_base), cap1, ep1, vault_bytes_copy(vt_box_priv()), [], fn(r) {
+    got1.push(r)
+  })
+  let _ = rt.run_ready()
+  vt_must(hits1.length() > 0 && hits2.length() == 0 && got1.length() == 0, "waiting on hung s1 (h1=" + hits1.length().to_string() + ", h2=" + hits2.length().to_string() + ", got=" + got1.length().to_string() + (if got1.length() > 0 { match got1[0] { Err(e) => " err=" + e.code; Ok(_) => " ok" } } else { "" }) + ")")
+  rt.advance(VAULT_WRITE_TRY_MS - 1)
+  let _ = rt.run_ready()
+  vt_must(hits2.length() == 0 && got1.length() == 0, "still waiting on s1 before deadline")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  vt_must(vof_get_count(hits2) > 0, "failed over read to s2 exactly at VAULT_WRITE_TRY_MS")
+  // Carry write after opening prior `v0` also fails over from hung `s1` to `s2` within `VAULT_WRITE_TRY_MS`.
+  if got1.length() == 0 {
+    rt.advance(VAULT_WRITE_TRY_MS)
+    let _ = rt.run_ready()
+  }
+  vt_must(got1.length() == 1, "completed open from s2 prior while s1 stayed hung")
+  match got1[0] {
+    Ok(j) => vt_must(base_codec::json_stringify(j).contains("unlocked-prior-secret"), "opened from s2 prior")
+    Err(e) => panic("expected Ok from s2 prior, got " + e.code + ": " + e.message)
+  }
+
+  // Now verify `cap`/`epoch` invalidation during the wait returns `auth_stale` and does not probe `s2`
+  // on a clean core where `i0` has not been carried to `epoch 1`.
+  let rt_s = effect::Runtime::new()
+  let keys_s = lw_keys()
+  let (core_s, s1_s, s2_s, _host_s) = l2_setup_workspace(rt_s, "vof-unlocked-stale", keys_s)
+  vof_add_stations(core_s, keys_s, [LW_ST2])
+  s1_s.st.boxes.push(c_alice)
+  s2_s.st.boxes.push(c_alice)
+  s1_s.st.vaults.set(vid, v1)
+  s1_s.st.items.set(vid + "/" + iid, i0)
+  s2_s.st.vaults.set(vid, v1)
+  s2_s.st.items.set(vid + "/" + iid, i0)
+  let h1_s : Array[Bool] = [false]
+  let q1_s : Array[() -> Unit] = []
+  let hits1_s : Array[String] = []
+  let h2_s : Array[Bool] = [false]
+  let q2_s : Array[() -> Unit] = []
+  let hits2_s : Array[String] = []
+  core_s.attach_station_transport(LW_WS + "/" + LW_ST, vof_gate_transport(s1_s.transport(), h1_s, q1_s, hits1_s), workspace=LW_WS)
+  core_s.attach_station_transport(LW_WS + "/" + LW_ST2, vof_gate_transport(s2_s.transport(), h2_s, q2_s, hits2_s), workspace=LW_WS)
+  let _ = vt_topic(core_s, 1, "vaults", "")
+  let _ = rt_s.run_ready()
+  h1_s[0] = true
+  hits1_s.clear(); hits2_s.clear()
+  let cap2 = core_s.vault_cap(LW_WS, vid)
+  let ep2 = core_s.account_epoch
+  let got2 : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  core_s.vault_open_priors_unlocked_k(LW_WS, iid, Some(vid), vid, lw_pub_hex(keys_s.a1_base), cap2, ep2, vault_bytes_copy(vt_box_priv()), [], fn(r) {
+    got2.push(r)
+  })
+  let _ = rt_s.run_ready()
+  vt_must(hits1_s.length() > 0 && hits2_s.length() == 0 && got2.length() == 0, "waiting on hung s1 before invalidation")
+  core_s.account_epoch += 1L
+  rt_s.advance(VAULT_WRITE_TRY_MS)
+  let _ = rt_s.run_ready()
+  vt_must(hits2_s.length() == 0, "must not probe s2 after epoch changed")
+  vt_must(got2.length() == 1, "expected exactly 1 stale callback")
+  match got2[0] {
+    Err(e) => vt_must(e.code == "auth_stale", "expected auth_stale, got " + e.code)
+    Ok(_) => panic("expected auth_stale Err")
+  }
+  vault_core::zero_bytes(k0)
+  vault_core::zero_bytes(k1)
+}
