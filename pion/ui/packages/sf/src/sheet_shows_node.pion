@@ -241,7 +241,8 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
 ///|
 /// A menu's rows in `col` of its sheet (menu_rows'): each of `items()` by its place and its kind, a row pressed while
 /// its sheet is `open()` closing it (`close`) and then doing what it does (chosen in the sheet presented as `serial`:
-/// what it waits for may hold it open, choice_held); a heading a sheet's title, None a line between parts.
+/// what it waits for may hold it open, choice_held); a heading a sheet's title, on the line the rows under it begin on,
+/// None a line between parts.
 
 fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], close : () -> Unit, open : () -> Bool, serial~ : Int, loc~ : String = "") -> Unit {
   let take = fn(it : MenuItem) {
@@ -357,7 +358,7 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
         0 => cell.box(fn(r) { style_node(r, fn() { sheet_rule_across() }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         1 =>
         cell.box(fn(h) {
-          style_node(h, fn() { sheet_heading_across() }, loc="src/controls/sheet_shows_node.pion@ui")
+          style_node(h, fn() { sheet_title_row() }, loc="src/controls/sheet_shows_node.pion@ui")
           // (a part of it in the accent where it is marked so: title_accent.mbt, as a sheet's title)
           if title_marked(signals::untracked(fn() { item().label })) {
             h.box(fn(w) {
@@ -540,11 +541,6 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
 /// its S2 in from the sheet's sides as the host's.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sheet_rule_across
-
-///|
-/// A menu's heading across its column (sheet_title_row's, in the host's rows' room in: sheet_row_sides past it).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: sheet_heading_across
 
 ///|
 /// A long pick's search on a sheet (sheet_search_at's: as far in as the host's rows, 10 under it).
