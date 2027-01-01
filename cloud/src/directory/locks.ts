@@ -59,9 +59,9 @@ export const testMovedPolicy: { isAllowed: (env: unknown) => boolean } = {
 /** What DirectoryLocks reads of the Directory's db, its Env narrowed to the bindings read here. */
 export type LocksDb = Pick<DirectoryDb, "ctx" | "fullStationsIn" | "one" | "relays" | "role" | "rows" | "run"> & { env: Pick<Env, "DIRECTORY_SOCKETS"> };
 /**
- * What DirectoryLocks needs of the Directory, and two optional checks: `beforeLockChange`, run before a write to a
- * workspace's lock and throwing to refuse it; `excludedCapStations`, the stations of a workspace its station cap does
- * not count (#withinStationCap).
+ * What DirectoryLocks needs of the Directory, and two optional checks: `beforeLockChange`, run before entries are
+ * appended to a workspace's lock or its moved chain is replaced (not before a lock is cleared), throwing to refuse it;
+ * `excludedCapStations`, the stations of a workspace its station cap does not count (#withinStationCap).
  */
 export type LocksHost = Pick<DirectoryHost, "changed" | "meshRelays" | "sendPrimaryAccount" | "stationCap" | "wakePersonLocks"> & {
   beforeLockChange?(workspace: string): void;

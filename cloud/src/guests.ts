@@ -1,7 +1,7 @@
 // One cloud answering as the other product too (the user, 2026-11-12: still.fail's accounts move into monoid's cloud,
 // in the company's Cloudflare account; both apps stay, each its own name). still.fail's hosts stay in still.fail's
 // account, where its API Worker forwards what reaches it (FORWARD_TO: `forward`), saying the origin it came to and
-// the client's address and location under FORWARD_SECRET. This cloud takes such a request as one made on that origin (`served`),
+// the client's address (and, where asked, its location) under FORWARD_SECRET. This cloud takes such a request as one made on that origin (`served`),
 // and answers it as that origin's product: its links on that origin and its test channel's, its name in what it says,
 // its Google client. GUESTS lists those origins; a forwarded origin not listed, or a wrong secret, is not taken.
 // Tokens and station signatures made on any of them are good on all (compat.ts publicOrigins), as one cloud's.
@@ -127,9 +127,10 @@ export function served(request: Request, env: Pick<Env, "FORWARD_SECRET" | "GUES
 
 /**
  * What a cloud forwards to the one it moved into (FORWARD_TO, under FORWARD_SECRET): the same request there, saying
- * the origin it came to and the client's address and location. A WebSocket's upgrade goes through as it is.
+ * the origin it came to and the client's address, and its location too only where `opts.geo` asks (`requestGeo`); a
+ * location the client sent is never passed on. A WebSocket's upgrade goes through as it is.
  */
-export function forward(request: Request, env: Pick<Env, "FORWARD_TO" | "FORWARD_SECRET">): Promise<Response> {
+export function forward(request: Request, env: Pick<Env, "FORWARD_TO" | "FORWARD_SECRET">, opts?: { geo?: boolean }): Promise<Response> {
   const url = new URL(request.url);
   const headers = new Headers(request.headers);
   headers.set(FORWARDED_ORIGIN, url.origin);
@@ -137,10 +138,12 @@ export function forward(request: Request, env: Pick<Env, "FORWARD_TO" | "FORWARD
   const from = request.headers.get("cf-connecting-ip");
   if (from) headers.set(FORWARDED_FOR, from);
   else headers.delete(FORWARDED_FOR);
-  const { country, regionCode } = requestGeo(request);
-  if (country) headers.set(FORWARDED_COUNTRY, country);
-  else headers.delete(FORWARDED_COUNTRY);
-  if (regionCode) headers.set(FORWARDED_REGION, regionCode);
-  else headers.delete(FORWARDED_REGION);
+  headers.delete(FORWARDED_COUNTRY);
+  headers.delete(FORWARDED_REGION);
+  if (opts?.geo) {
+    const { country, regionCode } = requestGeo(request);
+    if (country) headers.set(FORWARDED_COUNTRY, country);
+    if (regionCode) headers.set(FORWARDED_REGION, regionCode);
+  }
   return fetch(new Request(`${env.FORWARD_TO!.replace(/\/+$/, "")}${url.pathname}${url.search}`, { method: request.method, headers, body: request.body, redirect: "manual" }));
 }

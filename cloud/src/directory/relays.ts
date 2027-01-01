@@ -12,7 +12,10 @@ import { fail, type Attachment } from "./types";
 
 /** What DirectoryRelays reads of the Directory's db, its Env narrowed to the bindings read here. */
 export type RelaysDb = Pick<DirectoryDb, "ctx" | "meshRelays" | "one" | "relays" | "rows" | "run"> & { env: Pick<Env, "PUBLIC_ORIGIN" | "RELAY_URL"> };
-/** What it needs of the Directory: and `relaysChanged`, told once the relays listed or their unused tokens changed. */
+/**
+ * What it needs of the Directory, and `relaysChanged`: told after the stations and devices are told the relays changed
+ * (#relaysChanged), and after a relay's unused token is revoked, only where one was.
+ */
 export type RelaysHost = Pick<DirectoryHost, "meshRelays" | "sendState" | "tellAll"> & { relaysChanged?(): void };
 
 export class DirectoryRelays {

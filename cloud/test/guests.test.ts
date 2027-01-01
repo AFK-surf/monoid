@@ -284,18 +284,21 @@ test("a forwarded request's location is the client's it says under the secret, e
   // A request with no forwarding header is passed on as it is.
   const plain = from({});
   assert.equal(served(plain, env), plain);
-  // Forwarding says the location the edge gave this request, never one the client sent.
+  // Forwarding says no location unless asked, and then the one the edge gave this request: never one the client sent.
   const sent: Request[] = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (request: Request) => (sent.push(request), new Response("{}"))) as typeof fetch;
+  const to = { FORWARD_TO: "https://host.example", FORWARD_SECRET: secret };
+  const spoofed = { "x-stillfail-forwarded-country": "CN", "x-stillfail-forwarded-region": "09" };
   try {
-    await forward(from({ "x-stillfail-forwarded-country": "CN" }, { country: "FR", regionCode: "IDF" }), { FORWARD_TO: "https://host.example", FORWARD_SECRET: secret });
-    await forward(from({ "x-stillfail-forwarded-country": "CN", "x-stillfail-forwarded-region": "09" }), { FORWARD_TO: "https://host.example", FORWARD_SECRET: secret });
+    await forward(from(spoofed, { country: "FR", regionCode: "IDF" }), to);
+    await forward(from(spoofed, { country: "FR", regionCode: "IDF" }), to, { geo: true });
+    await forward(from(spoofed), to, { geo: true });
   } finally {
     globalThis.fetch = realFetch;
   }
-  assert.equal(sent[0]!.headers.get("x-stillfail-forwarded-country"), "FR");
-  assert.equal(sent[0]!.headers.get("x-stillfail-forwarded-region"), "IDF");
-  assert.equal(sent[1]!.headers.has("x-stillfail-forwarded-country"), false);
-  assert.equal(sent[1]!.headers.has("x-stillfail-forwarded-region"), false);
+  const located = (i: number) => [sent[i]!.headers.get("x-stillfail-forwarded-country"), sent[i]!.headers.get("x-stillfail-forwarded-region")];
+  assert.deepEqual(located(0), [null, null]);
+  assert.deepEqual(located(1), ["FR", "IDF"]);
+  assert.deepEqual(located(2), [null, null]);
 });
