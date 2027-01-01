@@ -13,22 +13,80 @@ pub let JOBS_SIDECAR_CURRENT_FILE : String = "jobs-current"
 pub let JOBS_SIDECAR_EPOCH_TABLE : String = "search_jobs_sidecar_epoch"
 pub let JOBS_SIDECAR_EPOCH_DELETE_TRIGGER : String = "search_jobs_sidecar_epoch_jobs_delete"
 pub let JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER : String = "search_jobs_sidecar_epoch_jobs_update"
+pub let JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER : String = "search_jobs_sidecar_epoch_jobs_update_started_at"
+pub let JOBS_SIDECAR_STARTED_AT_INSTALLED_TABLE : String = "search_jobs_sidecar_started_at_installed"
+pub let JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL : String = "CREATE TRIGGER search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END"
 
-/// Atomically installs `search_jobs_sidecar_epoch` and its tail-only `DELETE` / searchable-column
-/// `UPDATE` triggers on `jobs` without altering `station_store::init_schema` or bumping
-/// `schema_version` on already-upgraded databases. Seeds newly created tables from a monotonic
-/// millisecond timestamp (`>= 2`) so a dropped-and-recreated table never resets to `1`.
-/// Fast path performs zero writes.
+fn is_jobs_started_at_token(s : String) -> Bool {
+  if s.length() != 16 { return false }
+  for i in 0..<16 {
+    let cu = s.code_unit_at(i)
+    let ok = (cu >= 48 && cu <= 57) || (cu >= 97 && cu <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+/// Reads the random 64-bit lowercase hex installation token (exactly 16 `[0-9a-f]` chars)
+/// from `search_jobs_sidecar_started_at_installed`. Returns `Ok(None)` when absent or invalid.
+pub fn read_jobs_started_at_installed_token(main_db : sql_db::Db) -> Result[Option[String], sql_db::SqlError] {
+  if !main_db.has_schema("table", JOBS_SIDECAR_STARTED_AT_INSTALLED_TABLE)? {
+    return Ok(None)
+  }
+  let mut tok : Option[String] = None
+  let mut bad = false
+  main_db.each_row_args(
+    "SELECT token FROM search_jobs_sidecar_started_at_installed WHERE id = 1",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match cur.opt_str(0) {
+        Some(s) if is_jobs_started_at_token(s) => tok = Some(s)
+        _ => bad = true
+      }
+    },
+  )?
+  if bad { Ok(None) } else { Ok(tok) }
+}
+
+/// Returns whether the canonical v3 `jobs.started_at` update epoch trigger is installed.
+pub fn has_jobs_sidecar_started_at_update_trigger(main_db : sql_db::Db) -> Result[Bool, String] {
+  match main_db.sqlite_master_sql("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER) {
+    Ok(Some(sql)) => Ok(sql == JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Atomically installs `search_jobs_sidecar_epoch`, its tail-only `DELETE`, searchable-column
+/// `UPDATE`, and canonical `UPDATE OF started_at` triggers on `jobs` (plus the
+/// `search_jobs_sidecar_started_at_installed` marker table carrying a random 64-bit hex token)
+/// without altering `station_store::init_schema` or bumping `schema_version` on already-upgraded
+/// databases. First-time installation of `UPDATE OF started_at` on a healthy legacy v2 DB
+/// preserves `search_jobs_sidecar_epoch.epoch` so online v2 indexes keep serving during v3 builds;
+/// once the marker table exists, a missing token or missing/tampered `UPDATE OF started_at`
+/// trigger rotates the token and bumps `epoch` on reinstall. Fast path performs zero writes.
 pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
   match main_db.has_schemas([
     ("table", JOBS_SIDECAR_EPOCH_TABLE),
     ("trigger", JOBS_SIDECAR_EPOCH_DELETE_TRIGGER),
     ("trigger", JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER),
+    ("table", JOBS_SIDECAR_STARTED_AT_INSTALLED_TABLE),
+    ("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER),
   ]) {
-    Ok(xs) if xs.length() == 3 && xs[0] && xs[1] && xs[2] => {
-      match read_jobs_sidecar_epoch_row(main_db) {
-        Ok(_) => return Ok(())
-        Err(_) => ()
+    Ok(xs) if xs.length() == 5 && xs[0] && xs[1] && xs[2] && xs[3] && xs[4] => {
+      let trig_ok = match has_jobs_sidecar_started_at_update_trigger(main_db) {
+        Ok(v) => v
+        Err(_) => false
+      }
+      let token_ok = match read_jobs_started_at_installed_token(main_db) {
+        Ok(Some(_)) => true
+        _ => false
+      }
+      if trig_ok && token_ok {
+        match read_jobs_sidecar_epoch_row(main_db) {
+          Ok(_) => return Ok(())
+          Err(_) => ()
+        }
       }
     }
     Ok(_) => ()
@@ -39,10 +97,17 @@ pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit,
       ("table", JOBS_SIDECAR_EPOCH_TABLE),
       ("trigger", JOBS_SIDECAR_EPOCH_DELETE_TRIGGER),
       ("trigger", JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER),
+      ("table", JOBS_SIDECAR_STARTED_AT_INSTALLED_TABLE),
     ])?
-    let has_table = pre.length() == 3 && pre[0]
-    let has_del = pre.length() == 3 && pre[1]
-    let has_upd = pre.length() == 3 && pre[2]
+    let has_table = pre.length() == 4 && pre[0]
+    let has_del = pre.length() == 4 && pre[1]
+    let has_upd = pre.length() == 4 && pre[2]
+    let has_at_tbl = pre.length() == 4 && pre[3]
+    let at_token_opt = if has_at_tbl { read_jobs_started_at_installed_token(tx)? } else { None }
+    let valid_upd_at = match tx.sqlite_master_sql("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER)? {
+      Some(sql) => sql == JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL
+      None => false
+    }
     tx.exec(
       "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)",
     )?;
@@ -55,7 +120,25 @@ pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit,
     tx.exec(
       "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update AFTER UPDATE OF rowid, _rowid_, oid, name, command, cwd, port ON jobs WHEN OLD.rowid IS NOT NEW.rowid OR OLD.name IS NOT NEW.name OR OLD.command IS NOT NEW.command OR OLD.cwd IS NOT NEW.cwd OR OLD.port IS NOT NEW.port BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
     )?;
-    if has_table && (!has_del || !has_upd) {
+    if !valid_upd_at {
+      tx.exec(
+        "DROP TRIGGER IF EXISTS search_jobs_sidecar_epoch_jobs_update_started_at",
+      )?;
+      tx.exec(
+        "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+      )?;
+    }
+    tx.exec(
+      "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_started_at_installed (id INTEGER PRIMARY KEY CHECK(id = 1), token TEXT NOT NULL)",
+    )?;
+    let need_rotate = has_at_tbl && (!valid_upd_at || at_token_opt.is_none())
+    if need_rotate {
+      tx.exec("DELETE FROM search_jobs_sidecar_started_at_installed WHERE id = 1")?;
+      tx.exec("INSERT INTO search_jobs_sidecar_started_at_installed(id, token) VALUES(1, lower(hex(randomblob(8))))")?;
+    } else {
+      tx.exec("INSERT OR IGNORE INTO search_jobs_sidecar_started_at_installed(id, token) VALUES(1, lower(hex(randomblob(8))))")?;
+    }
+    if has_table && (!has_del || !has_upd || need_rotate) {
       tx.exec("UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1")?;
     }
     Ok(())

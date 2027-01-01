@@ -87,7 +87,7 @@ test "read_index_jobs_sidecar: v1 to v2 upgrade rebuilds cleanly without corrupt
   let _ = v1.wal_checkpoint_truncate()
   let v1_fid = v1.opened_file_id().unwrap_or("")
   v1.close()
-  debug_assert(builders_search::write_jobs_sidecar_seal(gen1_path, v1_fid, "0").is_ok(), "write v1 seal")
+  debug_assert(builders_search::write_sidecar_seal(gen1_path, v1_fid, "0").is_ok(), "write v1 seal")
   debug_assert(
     station_sys::write_file_atomic(
       builders_search::jobs_sidecar_current_path(sc_dir),
@@ -122,7 +122,7 @@ test "read_index_jobs_sidecar: v1 to v2 upgrade rebuilds cleanly without corrupt
   }
   debug_assert(saw_fv_rebuild && !saw_corrupt, "expected format_version_changed rebuild log without corrupt_sidecar")
 
-  // Subsequent steps build gen 2 (v2), switch jobs-current atomically, and remove gen 1.
+  // Subsequent steps build gen 2 (v3), switch jobs-current atomically, and remove gen 1.
   let mut done = false
   for _ in 0..<20 {
     if b.step_jobs_search_sidecar(db, st, log_fn=Some(fn(line : String) -> Unit { logs.push(line) })) is Ok(true) {
@@ -135,7 +135,7 @@ test "read_index_jobs_sidecar: v1 to v2 upgrade rebuilds cleanly without corrupt
   debug_assert(sql_db::file_stat_of(gen1_path).is_none(), "old v1 gen cleaned up")
   let gen2_path = builders_search::jobs_sidecar_gen_path(sc_dir, 2L)
   let r2 = match builders_search::open_jobs_sidecar_reader(gen2_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
-  debug_assert(builders_search::verify_jobs_sidecar_integrity(r2) is Ok(true), "gen 2 v2 integrity valid")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(r2) is Ok(true), "gen 2 v3 integrity valid")
   let mut got_fv = ""
   debug_assert(
     r2.each_row_args("SELECT value FROM meta WHERE key='format_version'", [], fn(cur : sql_db::RowCursor) -> Unit {
@@ -143,7 +143,7 @@ test "read_index_jobs_sidecar: v1 to v2 upgrade rebuilds cleanly without corrupt
     }).is_ok(),
     "read gen 2 format_version",
   )
-  debug_assert(got_fv == "2", "gen 2 format_version=2")
+  debug_assert(got_fv == "3", "gen 2 format_version=3")
   r2.close()
 
   b.stop()

@@ -52,6 +52,8 @@ pub struct SearchReadConn {
   mut jobs_sidecar_db : Option[sql_db::Db]
   mut jobs_sidecar_path : String
   mut jobs_sidecar_file_id : Option[String]
+  mut jobs_sidecar_data_version : Option[Int64]
+  mut jobs_sidecar_seal_crc : String
   mut jobs_sidecar_status : String
   mut jobs_sidecar_needs_build : Bool
   mut history_sidecar_reader : Option[builders_search::HistorySegmentReader]
@@ -111,6 +113,8 @@ fn SearchReadConn::new_with_budget(
     jobs_sidecar_db: None,
     jobs_sidecar_path: "",
     jobs_sidecar_file_id: None,
+    jobs_sidecar_data_version: None,
+    jobs_sidecar_seal_crc: "",
     jobs_sidecar_status: "disabled",
     jobs_sidecar_needs_build: false,
     history_sidecar_reader: None,
@@ -254,6 +258,9 @@ pub fn SearchReadConn::jobs_sidecar_needs_build(self : SearchReadConn) -> Bool {
   self.jobs_sidecar_needs_build
 }
 
+pub fn SearchReadConn::jobs_sidecar_expected_dv(self : SearchReadConn) -> Option[Int64] { self.jobs_sidecar_data_version }
+pub fn SearchReadConn::jobs_sidecar_seal_crc(self : SearchReadConn) -> String { self.jobs_sidecar_seal_crc }
+
 pub fn SearchReadConn::history_sidecar_status(self : SearchReadConn) -> String {
   self.history_sidecar_status
 }
@@ -299,6 +306,8 @@ pub fn SearchReadConn::invalidate_jobs_sidecar(self : SearchReadConn, evict_veri
   self.jobs_sidecar_db = None
   self.jobs_sidecar_path = ""
   self.jobs_sidecar_file_id = None
+  self.jobs_sidecar_data_version = None
+  self.jobs_sidecar_seal_crc = ""
 }
 
 /// Whether persistent history search sidecar reads and background builds are enabled.
@@ -449,27 +458,60 @@ fn SearchReadConn::acquire_jobs_sidecar_with_fid(
   data : String,
   file_id_fn : (String) -> Option[String] = sqlite_ffi::file_id,
 ) -> Option[sql_db::Db] {
-  let (sdb, path, fid, status, needs_build) = acquire_sidecar_slot(
-    self.jobs_sidecar_db,
-    self.jobs_sidecar_path,
-    self.jobs_sidecar_file_id,
-    data,
-    builders_search::jobs_sidecar_current_path,
-    builders_search::is_valid_jobs_sidecar_gen_filename,
-    builders_search::try_verify_jobs_sidecar_seal_res,
-    fn(p : String) -> Result[sql_db::Db, String] { self.held(builders_search::open_jobs_sidecar_reader(p, verify=false)?) },
-    fn() -> Unit { self.invalidate_jobs_sidecar() },
-    file_id_fn,
-  )
-  self.jobs_sidecar_db = sdb
-  self.jobs_sidecar_path = path
-  self.jobs_sidecar_file_id = fid
-  self.jobs_sidecar_status = status
-  self.jobs_sidecar_needs_build = needs_build
-  if sdb.is_some() {
-    self.touch()
+  let fail = fn(status : String, needs_build : Bool) -> Option[sql_db::Db] {
+    self.invalidate_jobs_sidecar()
+    self.jobs_sidecar_status = status
+    self.jobs_sidecar_needs_build = needs_build
+    None
   }
-  sdb
+  if data == "" { return fail("disabled", false) }
+  let dir = builders_search::sidecar_dir_for_db(data + "/stillfail.db")
+  let name = match station_sys::read_file_strict_capped(builders_search::jobs_sidecar_current_path(dir), 128L) {
+    Ok(bytes) => bytes.to_string().trim()
+    Err(station_sys::StrictReadErr::NotFound) => return fail("no_sidecar", true)
+    Err(_) => return fail("open_failed", true)
+  }
+  if !builders_search::is_valid_jobs_sidecar_gen_filename(name) { return fail("no_sidecar", true) }
+  let path = dir + "/" + name
+  let cur_fid = file_id_fn(path)
+  let held_ok = match self.jobs_sidecar_db {
+    Some(sdb) => self.jobs_sidecar_path == path && !sdb.is_closed() && sdb.autocommit() && sdb.iter_depth() == 0 && !sdb.is_handle_exposed() && self.jobs_sidecar_file_id == cur_fid && cur_fid == sdb.opened_file_id()
+    None => false
+  }
+  let cached_ok = builders_search::is_sidecar_verified(path, cur_fid.unwrap_or(""))
+  if held_ok && cached_ok && self.jobs_sidecar_seal_crc != "" {
+    match (self.jobs_sidecar_db, self.jobs_sidecar_data_version) {
+      (Some(sdb), Some(prev_dv)) if (match sdb.data_version() { Ok(v) => v == prev_dv; Err(_) => false }) => {
+        self.jobs_sidecar_status = "ok"
+        self.jobs_sidecar_needs_build = false
+        self.touch()
+        return Some(sdb)
+      }
+      _ => ()
+    }
+  }
+  let held_opt = if held_ok && cached_ok {
+    self.jobs_sidecar_db
+  } else {
+    if !held_ok { self.invalidate_jobs_sidecar() }
+    None
+  }
+  let (sdb, dv, exp_crc) = match builders_search::acquire_jobs_sidecar_checked(
+    held_opt, path, cur_fid, fn(d : sql_db::Db) -> Result[sql_db::Db, String] { self.held(d) }, file_id_fn,
+  ) {
+    Ok(v) => v
+    Err((status, needs_build)) => return fail(status, needs_build)
+  }
+  if held_ok && held_opt.is_none() { self.invalidate_jobs_sidecar() }
+  self.jobs_sidecar_db = Some(sdb)
+  self.jobs_sidecar_path = path
+  self.jobs_sidecar_file_id = cur_fid
+  self.jobs_sidecar_data_version = Some(dv)
+  self.jobs_sidecar_seal_crc = exp_crc
+  self.jobs_sidecar_status = "ok"
+  self.jobs_sidecar_needs_build = false
+  self.touch()
+  Some(sdb)
 }
 
 /// Acquires (or hot-reuses) the resident read-only `HistorySegmentReader` for
