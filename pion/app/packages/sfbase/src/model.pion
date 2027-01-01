@@ -93,6 +93,9 @@ pub struct ChatItem {
   pub origin_text : String
   pub origin_kind : String
   pub origin_thread : Option[Double]
+  /// A single-session connect's one chat, which every channel's messages come to (the core's `router`): its row says
+  /// Router after its title.
+  pub router : Bool
   pub people_text : String
   pub pending : Bool
   /// Whether no one named it yet: its `title` is the core's new-chat words (`untitled`).
@@ -539,6 +542,7 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
       Some(codec::Json::Number(n, _)) => Some(n)
       _ => Option::None
     },
+    router: settings::flag(s, "router"),
     people_text: settings::text(s, "peopleText"),
     pending: settings::flag(s, "pending"),
     untitled: settings::flag(s, "untitled"),

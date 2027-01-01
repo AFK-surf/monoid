@@ -69,9 +69,11 @@ pub struct Known {
   pub local_page : Option[String]
   pub admin : Option[String]
   pub now : Double
+  routers : Map[String, RouterConnect]
   mut cached_places : Option[Map[String, Place]]
   books : Map[String, js_json::JValue]
   book_indexes : Map[String, Map[String, js_json::JValue]]
+  mut cached_raw_config : Option[js_json::JValue]
   mut cached_config : Option[Array[(String, String)]]
   mut has_runtime_sessions_ordered : Option[Bool]
   pub original_runtimes : Map[String, base_codec::Json]
@@ -139,9 +141,11 @@ pub fn Known::of(
     local_page: get_word("localPage"),
     admin: get_word("admin"),
     now: now,
+    routers: Map::new(),
     cached_places: None,
     books: Map::new(),
     book_indexes: Map::new(),
+    cached_raw_config: None,
     cached_config: None,
     has_runtime_sessions_ordered: None,
     original_runtimes: Map::new(),
@@ -168,7 +172,42 @@ fn has_lone_surrogate_units(u : Array[Int]) -> Bool {
   false
 }
 
-fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[String, Place] {
+/// A single-session connect as a chat list names it. `workspace` is what the connect says ("" for the station's
+/// home workspace) until `sidebar_routers` puts the home's own id there.
+pub struct RouterConnect {
+  pub id : String
+  pub kind : String
+  pub name : String
+  pub workspace : String
+}
+
+fn remember_router(routers : Map[String, RouterConnect], id : String, d : Option[js_json::JValue]) -> Unit {
+  if str_of(jget(d, "mode")) != Some("single-session") { return }
+  let kind = str_of(jget(d, "kind")).unwrap_or("")
+  let mut name = if kind != "" { kind } else { id }
+  let identity = jget(d, "identity")
+  for field in [jget(d, "botNameSaid"), jget(d, "botName"), jget(jget(d, kind), "botName"),
+    jget(identity, "botName"), jget(d, "name"), jget(d, "displayName"), jget(identity, "team")] {
+    if let Some(v) = str_of(field) {
+      if v.trim() != "" { name = v.trim(); break }
+    }
+  }
+  routers.set(id, RouterConnect::{ id, kind, name, workspace: router_workspace(d) })
+}
+
+/// The workspace a connect says it is of, as the host's `connect_workspace` reads it: its `workspace`, else the
+/// `ws` a local `config.json` keeps. "" is the station's home workspace, never any workspace.
+fn router_workspace(d : Option[js_json::JValue]) -> String {
+  let said = str_of(jget(d, "workspace")).unwrap_or("").trim()
+  if said != "" { said } else { str_of(jget(d, "ws")).unwrap_or("").trim() }
+}
+
+pub fn Known::router_connects(self : Known) -> Result[Map[String, RouterConnect], ReadError] {
+  let _ = self.places()?
+  Ok(self.routers)
+}
+
+fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue, routers~ : Map[String, RouterConnect] = Map::new()) -> Map[String, Place] {
   let out : Map[String, Place] = Map::new()
   // Remote connects: match raw UTF-16 object keys without sanitizing lone surrogates into U+FFFD,
   // so a `\uD800` key never collides with or clobbers a real `U+FFFD` key (MB `people.mbt`).
@@ -181,6 +220,7 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
         }
         let ek = js_json::sanitize_str(ek_units)
         let d = jget(Some(ev), "described")
+        remember_router(routers, ek, d)
         match str_of(jget(d, "kind")) {
           Some("feishu") => {
             let nm = match str_of(jget(jget(d, "identity"), "team")) {
@@ -225,6 +265,7 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
       for i in 0..<items.length() {
         let ek = i.to_string()
         let d = jget(Some(items[i]), "described")
+        remember_router(routers, ek, d)
         match str_of(jget(d, "kind")) {
           Some("feishu") => {
             let nm = match str_of(jget(jget(d, "identity"), "team")) {
@@ -276,6 +317,7 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
           Some(s) => s
           None => continue
         }
+        remember_router(routers, id, Some(c))
         match str_of(jget(Some(c), "kind")) {
           Some("feishu") => {
             let nm = match str_of(jget(jget(jget(Some(c), "feishu"), "tenant"), "name")) {
@@ -334,11 +376,8 @@ pub fn Known::places(self : Known) -> Result[Map[String, Place], ReadError] {
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  let own = match read_json(self.client, join_path(self.sep, self.data, "config.json")) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let out = places_from_jvals(remote, own)
+  let own = self.raw_config()?
+  let out = places_from_jvals(remote, own, routers=self.routers)
   self.cached_places = Some(out)
   Ok(out)
 }
@@ -414,49 +453,26 @@ fn Known::book_entry(self : Known, platform : String, key : String) -> Result[Op
   Ok(idx.get(key))
 }
 
+fn Known::raw_config(self : Known) -> Result[js_json::JValue, ReadError] {
+  if let Some(raw) = self.cached_raw_config { return Ok(raw) }
+  let raw = read_json(self.client, join_path(self.sep, self.data, "config.json"))?
+  self.cached_raw_config = Some(raw)
+  Ok(raw)
+}
+
 pub fn Known::config(self : Known) -> Result[Array[(String, String)], ReadError] {
   match self.cached_config {
     Some(c) => return Ok(c)
     None => ()
   }
   let connects : Array[(String, String)] = []
-  match read_text(self.client, join_path(self.sep, self.data, "config.json"), false) {
-    Ok(Some(t)) => {
-      match js_json::parse(t) {
-        Ok(raw) => {
-          let is_non_null = match raw {
-            js_json::JValue::Null => false
-            _ => true
-          }
-          if is_non_null {
-            match jget(Some(raw), "connects") {
-              Some(js_json::JValue::Arr(cs)) => {
-                for i in 0..<cs.length() {
-                  let c = cs[i]
-                  let id = match str_of(jget(Some(c), "id")) {
-                    Some(s) => s
-                    None => continue
-                  }
-                  let bot = match str_of(jget(jget(Some(c), "slack"), "botName")) {
-                    Some(b) => if b != "" { Some(b) } else { None }
-                    None => None
-                  }
-                  let label = match bot {
-                    Some(b) => b
-                    None => id
-                  }
-                  connects.push((id, label))
-                }
-              }
-              _ => ()
-            }
-          }
-        }
-        Err(_) => ()
+  if let Some(js_json::JValue::Arr(cs)) = jget(Some(self.raw_config()?), "connects") {
+    for c in cs {
+      if let Some(id) = str_of(jget(Some(c), "id")) {
+        let bot = str_of(jget(jget(Some(c), "slack"), "botName")).unwrap_or("")
+        connects.push((id, if bot != "" { bot } else { id }))
       }
     }
-    Ok(None) => ()
-    Err(e) => return Err(e)
   }
   self.cached_config = Some(connects)
   Ok(connects)

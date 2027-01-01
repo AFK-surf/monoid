@@ -1149,6 +1149,96 @@ fn shared_created_at(source : Map[String, base_codec::Json]) -> base_codec::Json
   if created > 0.0 { base_codec::json_num(created) } else { base_codec::json_null() }
 }
 
+// Look up each single-session connect once, never once per thread. The binding
+// takes precedence over an earlier session the connect started. A moved connect
+// may have arrived with only its all-threads session and no binding yet.
+fn sidebar_routers(db : sql_db::Db, known : readops_core::Known) -> Result[SidebarRouters, readops_core::ReadError] {
+  // A missing connection description must not hide a person's other chats.
+  let routers = match known.router_connects() {
+    Ok(rs) => rs
+    Err(_) => Map::new()
+  }
+  sidebar_routers_of(db, routers)
+}
+
+/// The sessions a chat list marks as a connect's Router, by session key, and the station's home workspace they
+/// were read under. Each connect's `workspace` here is its effective one: its own, else the home.
+pub struct SidebarRouters {
+  home : String
+  by_session : Map[String, readops_core::RouterConnect]
+}
+
+/// The connect that marks the row of session `key`, whose workspace column is `ws`: only a row of the connect's own
+/// effective workspace (the row's `ws`, else the station's home). Neither a `NULL` `ws` nor a connect that says no
+/// workspace matches another workspace's row.
+pub fn SidebarRouters::marks(self : SidebarRouters, key : String, ws : base_codec::Json) -> Option[readops_core::RouterConnect] {
+  match self.by_session.get(key) {
+    Some(router) => if effective_ws(ws, self.home) == router.workspace { Some(router) } else { None }
+    None => None
+  }
+}
+
+/// The workspace a session's row is of: its own `ws`, else the station's home. Never any workspace.
+fn effective_ws(ws : base_codec::Json, home : String) -> String {
+  match ws {
+    base_codec::Json::Str(s) => if s != "" { s } else { home }
+    _ => home
+  }
+}
+
+/// The station's home workspace as its store keeps it (`station_home_ws`), "" where it keeps none yet.
+fn station_home_ws(db : sql_db::Db) -> Result[String, readops_core::ReadError] {
+  let kept = readops_core::exists_in(db, "table", "station_home_ws")?
+  if !kept { return Ok("") }
+  match db.first("SELECT home FROM station_home_ws WHERE id = 1", []) {
+    Ok(Some(r)) => Ok(readops_core::js_text(readops_core::field(r, "home")))
+    Ok(None) => Ok("")
+    Err(e) => Err(readops_core::map_sql_err(e))
+  }
+}
+
+/// `sidebar_routers` of the connects `routers` describes. A connect's session is looked for only among the sessions
+/// of the connect's effective workspace (`COALESCE(s.ws, home)`, as the host's connects door reads a session's), so a
+/// connect of one workspace never marks a chat of another, whichever was made first.
+pub fn sidebar_routers_of(
+  db : sql_db::Db,
+  routers : Map[String, readops_core::RouterConnect],
+) -> Result[SidebarRouters, readops_core::ReadError] {
+  let by_session : Map[String, readops_core::RouterConnect] = Map::new()
+  if routers.length() == 0 { return Ok(SidebarRouters::{ home: "", by_session }) }
+  let home = station_home_ws(db)?
+  let ids : Array[String] = []
+  for id in routers.keys() {
+    ids.push(id)
+  }
+  ids.sort()
+  let wanted : Array[(String, base_codec::Json)] = []
+  for id in ids {
+    let said = routers[id].workspace
+    wanted.push((id, base_codec::json_str(if said != "" { said } else { home })))
+  }
+  let in_ws = "COALESCE(NULLIF(s.ws, ''), ?2) = j.value"
+  let sql = "SELECT j.key AS connect, j.value AS ws, COALESCE(b.session_key, " +
+  "(SELECT s.key FROM sessions s WHERE s.connect=j.key AND s.scope='all' AND " + in_ws + " ORDER BY s.created_at LIMIT 1)) AS session " +
+  "FROM json_each(?1) j LEFT JOIN bindings b ON b.connect=j.key AND EXISTS " +
+  "(SELECT 1 FROM sessions s WHERE s.key=b.session_key AND " + in_ws + ") ORDER BY j.key"
+  let asked = base_codec::json_str(sql_db::stringify_json(base_codec::json_obj(wanted)))
+  let rows = match db.all(sql, [asked, base_codec::json_str(home)]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  for r in rows {
+    let key = readops_core::js_text(readops_core::field(r, "session"))
+    let connect = readops_core::js_text(readops_core::field(r, "connect"))
+    if key != "" && !by_session.contains(key) && routers.contains(connect) {
+      let c = routers[connect]
+      let ws = readops_core::js_text(readops_core::field(r, "ws"))
+      by_session.set(key, readops_core::RouterConnect::{ id: c.id, kind: c.kind, name: c.name, workspace: ws })
+    }
+  }
+  Ok(SidebarRouters::{ home, by_session })
+}
+
 pub fn shared_rows(
   db : sql_db::Db,
   known : readops_core::Known,
@@ -2536,6 +2626,7 @@ pub fn shared_rows(
     Ok(v) => v
     Err(e) => return Err(e)
   }
+  let routers = sidebar_routers(db, known)?
   let out : Array[base_codec::Json] = []
   for i in 0..<rows.length() {
     let key = ids[i]
@@ -2548,6 +2639,11 @@ pub fn shared_rows(
       _ => continue
     }
     let row = obj_entries(r)
+    if let Some(router) = routers.marks(key, readops_core::json_val_or_null(r, "ws")) {
+      obj_set(row, "connect", base_codec::json_str(router.id))
+      obj_set(row, "routerName", base_codec::json_str(router.name))
+      obj_set(row, "routerKind", base_codec::json_str(router.kind))
+    }
     obj_set(row, "pinned", base_codec::json_null())
     let mkeys = row_members[i]
     for j in 0..<mkeys.length() {
