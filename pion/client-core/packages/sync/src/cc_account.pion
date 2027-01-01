@@ -245,6 +245,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (the chat lists' windows and the threads ticked to copy to are the account's)
   self.chats_windows.clear()
   self.chat_cc.clear()
+  self.chat_sub_targets.chat_cc_gen += 1L
   self.profile_models.clear()
   self.pc.clear()
   // (the writes shown at once let go of here, their callers told below, after what waited to go out was dropped)

@@ -196,7 +196,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
   self.station_cards.drop_stations(stations)
   for k in self.screens.names.keys() {
     if self.screens.names.get(k) is Some(e) {
-      if owns(e.station) { self.screens.names.remove(k) }
+      if owns(e.station) { self.screens.names.remove(k); self.screens.gen += 1L }
     }
   }
   map_fifo_remove_where(self.transcripts.listed_sessions_cache, self.transcripts.listed_sessions_order, owns)
@@ -249,6 +249,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
       let key = screens_key(kind, st)
       self.screens.held.remove(key)
       self.screens.kept.remove(key)
+      self.screens.gen += 1L
     }
     self.screens.let_go_link(st)
     self.station_presets.remove(st)

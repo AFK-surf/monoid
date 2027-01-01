@@ -1126,10 +1126,18 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
     cp_assert_older_step("volatile lastTurn.detail miss", cp_older_steps_since(fg, f_mv), "miss_volatile")
 
     // Item (1a): Rolled-back transaction touching `chat` MUST invalidate frame (never read stale frame!).
-    let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      let _ = b.run("UPDATE chat SET json = json_set(json, '$.title', 'RolledBack') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'")
+    let mut rb_upd_ok = false
+    let rb_tx = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.run("UPDATE chat SET json = json_set(json, '$.title', 'RolledBack') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'") {
+        sql::SqlResult::Ok(_) => rb_upd_ok = true
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
       sql::SqlResult::Err(shell::ShellError::{ message: "forced_rollback" })
     })
+    match rb_tx {
+      sql::SqlResult::Err(e) if rb_upd_ok && e.message == "forced_rollback" => ()
+      _ => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("rollback precondition failed") }
+    }
     let f_rb = fg.length()
     let _ = cp_wire_ok(core, "{\"id\":12,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_rb")
     let v_rb = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
@@ -1137,13 +1145,28 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
     cp_assert_older_step("rollback miss_db_guard", cp_older_steps_since(fg, f_rb), "miss_db_guard")
 
     // Item (1b): Rolled-back nested savepoint inside committed outer tx touching `chat` MUST invalidate frame.
-    let _ = sql::Burst::new(core.db).in_tx(fn(outer : sql::Burst) -> sql::SqlResult[Unit] {
-      let _ = outer.in_tx(fn(inner : sql::Burst) -> sql::SqlResult[Unit] {
-        let _ = inner.run("UPDATE chat SET json = json_set(json, '$.title', 'SavepointRolled') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'")
+    let mut sp_upd_ok = false
+    let mut sp_inner_rolled = false
+    let sp_tx = sql::Burst::new(core.db).in_tx(fn(outer : sql::Burst) -> sql::SqlResult[Unit] {
+      let inner_res = outer.in_tx(fn(inner : sql::Burst) -> sql::SqlResult[Unit] {
+        match inner.run("UPDATE chat SET json = json_set(json, '$.title', 'SavepointRolled') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'") {
+          sql::SqlResult::Ok(_) => sp_upd_ok = true
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
         sql::SqlResult::Err(shell::ShellError::{ message: "forced_sp_rollback" })
       })
+      match inner_res {
+        sql::SqlResult::Err(e) if e.message == "forced_sp_rollback" => sp_inner_rolled = true
+        sql::SqlResult::Err(e) => { sp_inner_rolled = e.message.contains("forced_sp_rollback") }
+        _ => ()
+      }
       sql::SqlResult::Ok(())
     })
+    match sp_tx {
+      sql::SqlResult::Ok(_) if sp_upd_ok && sp_inner_rolled => ()
+      sql::SqlResult::Err(e) if sp_upd_ok && sp_inner_rolled && e.message.contains("rolled back") => ()
+      other => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("savepoint precondition failed: upd=" + sp_upd_ok.to_string() + " inner=" + sp_inner_rolled.to_string() + " outer=" + (match other { sql::SqlResult::Ok(_) => "ok"; sql::SqlResult::Err(e) => e.message })) }
+    }
     let f_sp = fg.length()
     let _ = cp_wire_ok(core, "{\"id\":13,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_sp")
     let v_sp = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
@@ -1151,6 +1174,8 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
     cp_assert_older_step("savepoint miss_db_guard", cp_older_steps_since(fg, f_sp), "miss_db_guard")
 
     // Item (3): Eviction (`older_frame = None` via `chat_entry_changed`) -> `miss_no_frame` -> next page hits again!
+    let _ = cp_wire_ok(core, "{\"id\":139,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "latest_pre_ev")
+    let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
     core.chat_entry_changed(primary, 1001, 290)
     let f_ev = fg.length()
     let _ = cp_wire_ok(core, "{\"id\":14,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_ev")
@@ -1685,18 +1710,19 @@ test "gate: R3 P1-3 cross-page card and P1-4 tail-trim inlinePreviews/pending ca
   }
   let opt_card = [("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("title", base_codec::json_str("Approve")), ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Yes"))])]))]))]
 
-  // P1-3: 120 entries — seq 70 card + seq 71 person reply + seq 120 quotes 70 -> fail-closed & full JSON parity.
+  // P1-3: 120 entries — seq 70 card + seq 71 person reply + seq 120 `quotes` 70 -> fail-closed, `queued`, & full JSON parity.
   let rows120 : Array[(Int, String)] = []
   for n in 1..=120 {
     if n == 70 { rows120.push(mk_msg(n, "agent", "ag-1", "Pick", opt_card)) }
     else if n == 71 { rows120.push(mk_msg(n, "person", "lin@example.com", "Yes", [])) }
-    else if n == 120 { rows120.push(mk_msg(n, "person", "lin@example.com", "Ref 70", [("replyTo", base_codec::json_int(70))])) }
+    else if n == 120 { rows120.push(mk_msg(n, "person", "lin@example.com", "Ref 70", [("quotes", base_codec::json_arr([base_codec::json_obj([("role", base_codec::json_str("agent")), ("ts", base_codec::json_str((base_ts + 70_000L).to_string())), ("text", base_codec::json_str("Pick"))])]))])) }
     else { rows120.push(mk_msg(n, "person", "other@example.com", "m" + n.to_string(), [])) }
   }
   let mut saw_p13_miss = false
-  cp_dual_core_case(dir, "r3_p13_card120", rows120, 120, 2, fn(pg : String, _j : String, steps : Array[(String, Int64)]) -> Unit {
+  cp_dual_core_case(dir, "r3_p13_card120", rows120, 120, 2, fn(pg : String, j : String, steps : Array[(String, Int64)]) -> Unit {
     if pg == "p1" {
       cp_assert_older_step("p13 card120 p1", steps, "miss_boundary")
+      if !j.contains("\"status\":\"queued\"") { phys_test_gone(dir); panic("p13 card120 p1 expected queued status matching oracle") }
       saw_p13_miss = true
     }
   })
@@ -1738,5 +1764,55 @@ test "gate: R3 P1-3 cross-page card and P1-4 tail-trim inlinePreviews/pending ca
     }
   })
   if !saw_card_trim { phys_test_gone(dir); panic("p14 card did not run p3") }
+
+  // P1-4 (#2): Real `draw.held` populated with file_kept attachments (> 0) genuinely shrinks on tail trim and stays <= 150.
+  {
+    let primary = "ws/s0"
+    let p_held = dir + "/r4_held_trim.db"
+    let (tp_h, core_h) = match cp_open_traced(p_held, "ws", primary, [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open r4_held_trim: " + e) }
+    }
+    let h_rows : Array[(Int, String)] = []
+    for n in 1..=160 {
+      let fn_name = "f-" + n.to_string() + ".png"
+      h_rows.push(mk_msg(n, "agent", "ag-1", "att " + n.to_string(), [("attachments", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str(fn_name)), ("path", base_codec::json_str("uploads/" + fn_name)), ("size", base_codec::json_int(128))])]))]))
+    }
+    let _ = store::log_put(core_h.db, "entry", primary, 1001, h_rows)
+    for n in 1..=160 {
+      let fn_name = "f-" + n.to_string() + ".png"
+      let _ = core_h.db.run("INSERT OR REPLACE INTO file_kept(station,session,name,size,at) VALUES (?,?,?,?,?)", params=[
+        base_codec::json_str(primary), base_codec::json_str("ag-1"), base_codec::json_str(fn_name), base_codec::json_int(128), base_codec::json_int64(base_ts),
+      ])
+    }
+    let _ = core_h.events.put_threads_listed([base_codec::json_obj([("id", base_codec::json_int(1001)), ("last", base_codec::json_int(160)), ("read", base_codec::json_int(160)), ("unread", base_codec::json_int(0)), ("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("ag-1"))])]))])])
+    let _ = core_h.events.apply_snapshot(base_codec::json_obj([
+      ("sessions", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("ag-1")), ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm")), ("running", base_codec::json_bool(false))])])),
+      ("chats", base_codec::json_arr([base_codec::json_obj([
+        ("id", base_codec::json_str("c-h")), ("ord", base_codec::json_int(1)), ("thread", base_codec::json_int(1001)), ("session", base_codec::json_str("s-h")),
+        ("title", base_codec::json_str("Held")), ("lastActiveAt", base_codec::json_int64(base_ts)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("ag-1")), ("name", base_codec::json_str("A1")), ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm"))])])),
+      ])])),
+    ]))
+    let _ = rt_flush_all(core_h.db)
+    let _ = cp_wire_ok(core_h, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"s-h\",\"rows\":50}}", "w_h")
+    let _ = core_h.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"s-h\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
+    let sub_h = core_h.router.active_subs_snapshot()[0].1
+    let _ = cp_view_json(core_h.answer_chat_topic(2L, sub_h, core_h.own_topic_host()))
+    let h0 = core_h.chat_draw_held_len(primary, 1001)
+    let _ = cp_wire_ok(core_h, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "oh1")
+    let _ = cp_view_json(core_h.answer_chat_topic(2L, sub_h, core_h.own_topic_host()))
+    let _ = cp_wire_ok(core_h, "{\"id\":11,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "oh2")
+    let _ = cp_view_json(core_h.answer_chat_topic(2L, sub_h, core_h.own_topic_host()))
+    let h_pre_trim = core_h.chat_draw_held_len(primary, 1001)
+    let _ = cp_wire_ok(core_h, "{\"id\":12,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "oh3")
+    let _ = cp_view_json(core_h.answer_chat_topic(2L, sub_h, core_h.own_topic_host()))
+    let h_post_trim = core_h.chat_draw_held_len(primary, 1001)
+    core_h.stop(); tp_h.ps.close()
+    if h0 <= 0 || h_pre_trim <= h0 || h_post_trim > 150 || h_post_trim <= 0 {
+      phys_test_gone(dir)
+      panic("held trim check failed: h0=" + h0.to_string() + " pre=" + h_pre_trim.to_string() + " post=" + h_post_trim.to_string())
+    }
+  }
   phys_test_gone(dir)
 }

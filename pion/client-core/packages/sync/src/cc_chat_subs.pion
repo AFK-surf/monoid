@@ -304,7 +304,9 @@ pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit
   self.chat_row_dest_ws.remove(id)
   if let Some((wst, wth)) = prev_wide {
     if !self.has_open_chat_sub_for_thread_i64(wst, wth) {
-      self.read_recovery.wide_chat_windows.remove(rr_thread_key_i64(wst, wth))
+      let wk = rr_thread_key_i64(wst, wth)
+      self.chat_sub_targets.wide_sub_gen.set(wk, self.chat_sub_targets.wide_sub_gen.get(wk).unwrap_or(0L) + 1L)
+      self.read_recovery.wide_chat_windows.remove(wk)
       self.clear_older_pending(wst, wth)
       self.close_chat_open_slot_i64(wst, wth)
     }

@@ -1248,6 +1248,8 @@ fn ClientCore::call_chat_older_wide_i64(self : ClientCore, id : Int64, st : Stri
   let path = "/threads/" + th64.to_string() + "/entries?before=" + before_n.to_string() + "&limit=" + limit.to_string()
   let db0 = self.db
   let epoch0 = self.account_epoch
+  let wk = rr_thread_key_i64(st, th64)
+  let sub_gen0 = self.chat_sub_targets.wide_sub_gen.get(wk).unwrap_or(0L)
   let replied = [false]
   let fail_offline = fn() -> Unit {
     if !replied[0] && physical_equal(db0, self.db) && self.account_epoch == epoch0 && self.auth.workspace_auth_gen(ws) == auth_gen0 {
@@ -1265,10 +1267,11 @@ fn ClientCore::call_chat_older_wide_i64(self : ClientCore, id : Int64, st : Stri
         } else {
           match ev.apply_thread_entries_i64(th64, body, quiet=true, cut=cut) {
             sql::SqlResult::Ok(count) => {
-              let wk = rr_thread_key_i64(st, th64)
-              let (cur_r, cur_a) = self.read_recovery.wide_chat_windows.get(wk).unwrap_or((CHAT_PAGE, None))
-              self.read_recovery.wide_chat_windows.set(wk, (cur_r + limit, cur_a))
-              if count > 0 { self.note_older_pending(st, th64, "skip_wide_thread") }
+              if self.has_open_chat_sub_for_thread_i64(st, th64) && self.chat_sub_targets.wide_sub_gen.get(wk).unwrap_or(0L) == sub_gen0 {
+                let (cur_r, cur_a) = self.read_recovery.wide_chat_windows.get(wk).unwrap_or((CHAT_PAGE, None))
+                self.read_recovery.wide_chat_windows.set(wk, (cur_r + limit, cur_a))
+                if count > 0 { self.note_older_pending(st, th64, "skip_wide_thread") }
+              }
               self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th64.to_string(), "chat_window"))
               self.reply_later(page_more(id, count >= limit))
             }

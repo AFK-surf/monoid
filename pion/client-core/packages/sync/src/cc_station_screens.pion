@@ -50,6 +50,8 @@ struct ScreensStore {
   wanted : Map[String, Bool]
   /// When each was last asked of its station (`GET`), by the core's clock (`screens_shown_again`).
   asked : Map[String, Int64]
+  /// Monotonic generation bumped on any change to held/names/denied/clear.
+  mut gen : Int64
 }
 
 /// A station follows its adb's devices for ten minutes after its screens were asked for, until it once listed one
@@ -71,6 +73,7 @@ fn ScreensStore::new() -> ScreensStore {
     owed: Map::new(),
     wanted: Map::new(),
     asked: Map::new(),
+    gen: 0L,
   }
 }
 
@@ -88,6 +91,7 @@ fn ScreensStore::clear(self : ScreensStore) -> Unit {
   self.owed.clear()
   self.wanted.clear()
   self.asked.clear()
+  self.gen += 1L
 }
 
 /// A station's link let go of: what its stream's opening owed and what was asked before it opened go with it.
@@ -153,6 +157,7 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
   self.screens.confirms.set(k, self.screens.confirms.get(k).unwrap_or(0L) + 1L)
   let held = MemoryList::{ list, outdated, browser, phones, gen: self.station_gen(st) }
   self.screens.held.set(k, held)
+  self.screens.gen += 1L
   self.station_memory_keep(kind, st, held)
   self.push_station_memory(kind, st)
   if kind == "terminals" {
@@ -179,6 +184,7 @@ fn ClientCore::read_station_memory(self : ClientCore, kind : String, st : String
           // nothing of it kept and the refusal counted
           self.screens.held.remove(k)
           self.screens.denied.set(k, self.station_gen(st))
+          self.screens.gen += 1L
           self.station_memory_refused(kind, st)
           self.push_station_memory(kind, st)
           if kind == "terminals" {

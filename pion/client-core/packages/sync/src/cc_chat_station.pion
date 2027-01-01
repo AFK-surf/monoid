@@ -406,6 +406,10 @@ fn ClientCore::chat_again_in(self : ClientCore, ms : Double, now : Int64) -> Uni
     return
   }
   let at = now + ms.ceil().to_int64()
+  self.chat_sub_targets.chat_again_deadline = match self.chat_sub_targets.chat_again_deadline {
+    Some(prev) if prev <= at => Some(prev)
+    _ => Some(at)
+  }
   match self.device_pages.cold_at {
     Some(was) => if was <= at && was >= now { return }
     None => ()

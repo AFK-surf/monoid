@@ -179,6 +179,7 @@ struct DrawnMsgCache {
 pub struct DrawReads {
   // Each pass replaces its map, retaining at most one window.
   mut msg_hrefs : Map[Int, (core_bus::TypedChatMessage, String, Array[String])]
+  mut msg_link_keys : Map[Int, Array[String]]
   mut msg_drawn : Map[Int, DrawnMsgCache]
   mut msg_cards : Map[Int, (core_bus::TypedChatMessage, core_bus::TypedMessageCard, core_bus::TypedChatMessage)]
   mut msg_placed : Map[Int, PlacedMsgCache]
@@ -207,14 +208,12 @@ pub struct DrawReads {
   mut stations : Map[String, String]
   mut held : Map[String, Bool]
   mut originals : Map[String, String]
-  /// `jump_gen` of a `chat.older` prepend whose `older_frame` was absent (`-1` when none pending).
-  mut older_miss_no_frame_jump : Int
   mut older_topic_key : String
   mut older_skip_reason : String
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_missing: Map::new(), opened_missing_id: -1L, opened_missing_gen: -1L, opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_db: None, linked_meta_guard: store::DbGuard::new([store::CHAT_LINKED_META]), held: Map::new(), originals: Map::new(), older_miss_no_frame_jump: -1, older_topic_key: "", older_skip_reason: "" }
+  DrawReads::{ msg_hrefs: Map::new(), msg_link_keys: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_missing: Map::new(), opened_missing_id: -1L, opened_missing_gen: -1L, opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_db: None, linked_meta_guard: store::DbGuard::new([store::CHAT_LINKED_META]), held: Map::new(), originals: Map::new(), older_topic_key: "", older_skip_reason: "" }
 }
 
 /// The chats `targets` name, as `chat.draw`'s links (`links`: their columns alone) or `chat.with_opened`'s opened list
@@ -823,6 +822,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedCha
   let stations : Map[String, String] = Map::new()
   let messages = view.messages.items
   let next_hrefs : Map[Int, (core_bus::TypedChatMessage, String, Array[String])] = Map::new()
+  let next_link_keys : Map[Int, Array[String]] = Map::new()
   let next_drawn : Map[Int, DrawnMsgCache] = Map::new()
   let refs : Array[Array[String]] = []
   let named_links : Array[(String, String, String)] = []
@@ -943,13 +943,16 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedCha
     let author = if m.author_kind == "agent" { Some(m.author) } else { None }
     let patches = collect_patches(files, author)
     let links : Array[DrawnLink] = []
+    let msg_keys : Array[String] = []
     for href in refs[i] {
       let k = match linked.get(href) { Some(s) => s; None => continue }
+      if k.length() > 0 && !msg_keys.contains(k) { msg_keys.push(k) }
       let c = match found.get(k) { Some(c) => c; None => continue }
       if c.archived && !c.marked { continue }
       let (agents, status) = memo.meta_of(k, c.json, lang, Some(self.linked_agents_cache))
       links.push(DrawnLink::{ href, key: k, chat: c, agents, status: if c.archived { None } else { status } })
     }
+    if msg_keys.length() > 0 { next_link_keys.set(m.seq.to_int(), msg_keys) }
     if patches.length() == 0 && links.length() == 0 { continue }
     let n = m.seq.to_int()
     let item = if !next_drawn.contains(n) {
@@ -996,6 +999,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedCha
   }
   if let Some(arr) = drawn_outbox { next_outbox = core_bus::Rows::of(arr) }
   memo.msg_hrefs = next_hrefs
+  memo.msg_link_keys = next_link_keys
   memo.msg_drawn = next_drawn
   memo.stations = stations
   memo.held = held

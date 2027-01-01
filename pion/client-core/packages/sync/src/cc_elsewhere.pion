@@ -758,6 +758,7 @@ pub fn ClientCore::sent_elsewhere_of(
   if !self.can_read_station(st) {
     return []
   }
+  self.chat_sub_targets.elsewhere_own.set(ident, own)
   let first = if messages.length() > 0 && messages[0].created_at >= 0L { Some(messages[0].created_at.to_double()) } else { None }
   let last = if messages.length() > 0 && messages[messages.length() - 1].created_at >= 0L { Some(messages[messages.length() - 1].created_at.to_double()) } else { None }
   let skip_said = (more || newer) && (first.is_none() || last.is_none())

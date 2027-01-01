@@ -272,6 +272,7 @@ fn ClientCore::answer_chat_view(
   sub_ident : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   // (what it asks before its page is read: its station, thread and session, its gates, a move, its window)
+  self.chat_sub_targets.chat_again_deadline = None
   let gate_from = self.spent_begin()
   let orig_st = topic.param_nonempty_str("station").unwrap_or(self.station)
   let st = orig_st

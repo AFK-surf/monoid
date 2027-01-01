@@ -172,6 +172,10 @@ struct ChatTargets {
   /// Out-of-frame pending `chat.older` telemetry keyed by `chat_page_key_i64(st, th64)` -> default skip/miss reason.
   /// Survives `ChatPage` eviction and covers wide threads (`> Int32`) so denominator stays 1:1 with real `chat.older`.
   older_telemetry : Map[String, String]
+  mut chat_cc_gen : Int64
+  mut chat_again_deadline : Option[Int64]
+  wide_sub_gen : Map[String, Int64]
+  elsewhere_own : Map[String, Option[String]]
 }
 
 /// How many letters a `chat` page said, and the thread's record its count was last read of (`gen`, -1 not read);
@@ -184,7 +188,7 @@ struct LettersShown {
 }
 
 fn ChatTargets::new() -> ChatTargets {
-  ChatTargets::{ runtime: protocol::SubOrder::new(), waiting: protocol::SubOrder::new(), by_thread: Map::new(), values: Map::new(), wide_targets: Map::new(), letters: Map::new(), counts: ChatCounts::new(), older_telemetry: Map::new() }
+  ChatTargets::{ runtime: protocol::SubOrder::new(), waiting: protocol::SubOrder::new(), by_thread: Map::new(), values: Map::new(), wide_targets: Map::new(), letters: Map::new(), counts: ChatCounts::new(), older_telemetry: Map::new(), chat_cc_gen: 0L, chat_again_deadline: None, wide_sub_gen: Map::new(), elsewhere_own: Map::new() }
 }
 
 fn ChatTargets::get(self : ChatTargets, id : Int64) -> Option[(String, Option[Int])] {
@@ -224,5 +228,9 @@ fn ChatTargets::clear(self : ChatTargets) -> Unit {
   self.counts.clear()
   self.by_thread.clear()
   self.older_telemetry.clear()
+  self.chat_cc_gen += 1L
+  self.chat_again_deadline = None
+  self.wide_sub_gen.clear()
+  self.elsewhere_own.clear()
   for id in self.runtime.ids() { self.waiting.append(id) }
 }

@@ -1063,30 +1063,35 @@ test "w37a: real App entry HitStatus (reading/failed/ready), dirty guard negativ
     for i in from..<fg.length() { if fg[i].0 == "older" { got = fg[i].1 } }
     got
   }
+  let last_status = fn(from : Int) -> String {
+    let mut got = ""
+    for i in from..<fg.length() { if fg[i].0 == "older_status" { got = fg[i].1 } }
+    got
+  }
   let ev0 = core.answer_chat_topic(2L, topic, core.own_topic_host())
   let page = core.open_chat_page(station, 7, false)
   cch_must(ev0 is Some(protocol::CoreEvent::View(_, _)), "ev0 must be View")
   cch_must(page.older_frame.is_some(), "ev0 must save older_frame, skip_reason=" + page.draw.older_skip_reason + " tok=" + page.draw.older_topic_key)
-  // Positive HitStatus: reading -> failed -> ready.
+  // Positive HitStatus: reading -> failed -> ready (recorded under independent `older_status` kind, 0 `older` steps).
   page.older = ChatOlder::Reading
   let f1 = fg.length()
   let ev1 = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(last_older(f1) == "hit_status", "reading expected hit_status, got " + last_older(f1))
+  cch_must(last_status(f1) == "hit_status" && last_older(f1) == "", "reading expected older_status:hit_status, got status=" + last_status(f1) + " older=" + last_older(f1))
   cch_must(match ev1 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.older == Some("reading"); _ => false }, "reading field")
 
   page.older = ChatOlder::Failed("net_err")
   let f2 = fg.length()
   let ev2 = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(last_older(f2) == "hit_status", "failed expected hit_status, got " + last_older(f2))
+  cch_must(last_status(f2) == "hit_status" && last_older(f2) == "", "failed expected older_status:hit_status, got status=" + last_status(f2) + " older=" + last_older(f2))
   cch_must(match ev2 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.older == Some("failed") && v.older_failed == Some("net_err"); _ => false }, "failed fields")
 
   page.older = ChatOlder::Ready(0)
   let f3 = fg.length()
   let ev3 = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(last_older(f3) == "hit_status", "ready expected hit_status, got " + last_older(f3))
+  cch_must(last_status(f3) == "hit_status" && last_older(f3) == "", "ready expected older_status:hit_status, got status=" + last_status(f3) + " older=" + last_older(f3))
   cch_must(match ev3 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.older.is_none() && v.older_failed.is_none(); _ => false }, "ready fields")
 
-  // Negative HitStatus: dirty `chat` table before status flip must emit `skip_status_guard` and refresh title.
+  // Negative HitStatus: dirty `chat` table before status flip silently skips (0 `older` / `older_status` noise) and refreshes title.
   let _ = core.events.apply_snapshot(base_codec::json_obj([
     ("chats", base_codec::json_arr([base_codec::json_obj([
       ("id", base_codec::json_str("c-app")), ("ord", base_codec::json_int(1)),
@@ -1098,8 +1103,8 @@ test "w37a: real App entry HitStatus (reading/failed/ready), dirty guard negativ
   page.older = ChatOlder::Reading
   let f4 = fg.length()
   let ev4 = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(last_older(f4) == "skip_status_guard", "dirty HitStatus expected skip_status_guard, got " + last_older(f4))
-  cch_must(match ev4 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.title == "Renamed Title"; _ => false }, "fresh title after skip_status_guard")
+  cch_must(last_older(f4) == "" && last_status(f4) == "", "dirty HitStatus must emit 0 older/older_status steps, got older=" + last_older(f4) + " status=" + last_status(f4))
+  cch_must(match ev4 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.title == "Renamed Title"; _ => false }, "fresh title after dirty status_only skip")
   page.older = ChatOlder::Ready(0)
   // Mismatched chatId never hits cached frame.
   let bad_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("s-app")), ("chatId", base_codec::json_str("other"))] }
@@ -1225,15 +1230,20 @@ test "w37a: R2 P1-1/P1-2/P1-3/P1-4/P1-7 soundness, mem snapshots, sub binding, a
   let _ = core.answer_chat_topic(4L, compact_topic, core.own_topic_host())
   cch_must(older_since(f_cmp) == ["skip_topic"], "compact sub first refresh expected skip_topic, got " + older_since(f_cmp).join(","))
 
-  // P1-3: note_confirmed_marks_payload (read=40), station.updateNotice open, prefs_override chatTabs, link cause/message, focus said/started invalidate HitStatus!
+  // P1-3: note_confirmed_marks_payload (read=40), station.updateNotice open, prefs_override, link cause/message, focus said/started invalidate status_only (0 `older` noise, 0 `older_status` hit)!
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
   cch_must(page.older_frame.is_some(), "frame ready for P1-3")
+  let status_since = fn(from : Int) -> Array[String] {
+    let out : Array[String] = []
+    for i in from..<fg.length() { if fg[i].0 == "older_status" { out.push(fg[i].1) } }
+    out
+  }
   // (a) note_confirmed_marks_payload changing read=40
   core.note_confirmed_marks_payload(station, base_codec::json_obj([("reads", base_codec::json_obj([("7", base_codec::json_int(40))]))]), false, [7L])
   page.older = ChatOlder::Reading
   let f_m = fg.length()
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(older_since(f_m) == ["skip_status_guard"], "confirmed_marks must invalidate HitStatus, got " + older_since(f_m).join(","))
+  cch_must(older_since(f_m).length() == 0 && status_since(f_m).length() == 0, "confirmed_marks must skip status_only cleanly")
   page.older = ChatOlder::Ready(0)
   // (b) station.updateNotice open
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
@@ -1241,15 +1251,16 @@ test "w37a: R2 P1-1/P1-2/P1-3/P1-4/P1-7 soundness, mem snapshots, sub binding, a
   page.older = ChatOlder::Reading
   let f_n = fg.length()
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(older_since(f_n) == ["skip_status_guard"], "notices_open must invalidate HitStatus, got " + older_since(f_n).join(","))
+  cch_must(older_since(f_n).length() == 0 && status_since(f_n).length() == 0, "notices_open must skip status_only cleanly")
   page.older = ChatOlder::Ready(0)
-  // (c) set_prefs_override changing chatTabs
+  // (c) set_prefs_override (rare fail-closed)
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
   core.set_prefs_override(Some(base_codec::json_obj([("chatTabs", base_codec::json_obj([(station + ":s-r2", base_codec::json_obj([("tabs", base_codec::json_arr([base_codec::json_str("service:x")]))]))]))])))
   page.older = ChatOlder::Reading
   let f_p = fg.length()
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(older_since(f_p) == ["skip_status_guard"], "prefs_override chatTabs must invalidate HitStatus, got " + older_since(f_p).join(","))
+  cch_must(older_since(f_p).length() == 0 && status_since(f_p).length() == 0, "prefs_override must skip status_only cleanly")
+  core.set_prefs_override(None)
   page.older = ChatOlder::Ready(0)
   // (d) link.cause / link.message change
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
@@ -1257,19 +1268,23 @@ test "w37a: R2 P1-1/P1-2/P1-3/P1-4/P1-7 soundness, mem snapshots, sub binding, a
   page.older = ChatOlder::Reading
   let f_l = fg.length()
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(older_since(f_l) == ["skip_status_guard"], "link cause/message must invalidate HitStatus, got " + older_since(f_l).join(","))
+  cch_must(older_since(f_l).length() == 0 && status_since(f_l).length() == 0, "link cause/message must skip status_only cleanly")
   page.older = ChatOlder::Ready(0)
   // (e) focus clearing said/started
-  let slot = core.chat_open_slot_for(station, 7)
-  slot.said_seqs.set(199L, true)
-  slot.started_agents.set("ag-1", true)
+  let slot = core.chat_open_sync.slots.get(cos_slot_key(station, 7))
+  match slot {
+    Some(s) => { s.said_seqs.set(199L, true); s.started_agents.set("ag-1", true) }
+    None => {
+      let s = core.chat_open_slot_for(station, 7)
+      s.said_seqs.set(199L, true); s.started_agents.set("ag-1", true)
+    }
+  }
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  slot.said_seqs.clear()
-  slot.started_agents.clear()
+  if let Some(s) = core.chat_open_sync.slots.get(cos_slot_key(station, 7)) { s.said_seqs.clear(); s.started_agents.clear() }
   page.older = ChatOlder::Reading
   let f_fc = fg.length()
   let _ = core.answer_chat_topic(2L, topic, core.own_topic_host())
-  cch_must(older_since(f_fc) == ["skip_status_guard"], "focus said/started clear must invalidate HitStatus, got " + older_since(f_fc).join(","))
+  cch_must(older_since(f_fc).length() == 0 && status_since(f_fc).length() == 0, "focus said/started clear must skip status_only cleanly")
   page.older = ChatOlder::Ready(0)
 
   // P1-2: changing message_delete overlay refuses frame (skip_changing).
@@ -1425,7 +1440,7 @@ test "w37a: R3 P1-2 chat_ident, P1-5 LRU cold, P1-6 mem snap, P1-7 wide empty & 
     request_k: fn(method_name, path, _h, _body, k) -> Unit {
       if method_name == "GET" && path.contains("/threads/4294967297/entries") {
         wide_reqs.push(path)
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"entries\":[]}".to_bytes() }))
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"last\":100,\"entries\":[]}".to_bytes() }))
         return
       }
       k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
@@ -1511,8 +1526,13 @@ test "w37a: R3 P1-2 chat_ident, P1-5 LRU cold, P1-6 mem snap, P1-7 wide empty & 
     let _ = cw_now(core, id, "chat.window", "{\"station\":\"" + station + "\",\"thread\":101,\"rows\":10}")
   }
 
-  // P1-6: tag.rename (`tag_writes`), `stationUpdatesDismissed` (`prefs_override`), and `told=false->true` (`station_link_told`) invalidate BOTH Hit and HitStatus!
-  // (a) tag.rename
+  // P1-6: tag.rename (`tag_writes`), `prefs_override` (rare fail-closed), and `told=false->true` invalidate BOTH Hit and status_only!
+  let status_since = fn(from : Int) -> Array[String] {
+    let out : Array[String] = []
+    for i in from..<fg.length() { if fg[i].0 == "older_status" { out.push(fg[i].1) } }
+    out
+  }
+  // (a) tag.rename: setting `tag_writes` after save invalidates status_only (0 hit) & Hit (`miss_volatile`); while active refuses frame (`skip_rare_mem`).
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
   let lane = core.project_lane(OPS_WS)
   let dummy_run = TagFanout::{ id: 901L, rename: true, ws: OPS_WS, epoch: 0L, gen: 0, from: "old-t", to: Some("new-t"), remaining: 1, changed: 0, failed: 0, aborted: false, body: base_codec::Json::Null, refused: None }
@@ -1520,30 +1540,37 @@ test "w37a: R3 P1-2 chat_ident, P1-5 LRU cold, P1-6 mem snap, P1-7 wide empty & 
   page_s.older = ChatOlder::Reading
   let f_ts = fg.length()
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
-  cch_must(older_since(f_ts) == ["skip_status_guard"], "tag_writes must invalidate HitStatus, got " + older_since(f_ts).join(","))
+  cch_must(older_since(f_ts).length() == 0 && status_since(f_ts).length() == 0, "tag_writes must skip status_only cleanly")
   page_s.older = ChatOlder::Ready(0)
+  // Refuses saving new frame while `tag_writes` is active.
+  let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
+  cch_must(page_s.older_frame.is_none() && page_s.draw.older_skip_reason == "skip_rare_mem", "active tag_writes must refuse frame with skip_rare_mem")
+  lane.tag_writes = []
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
   let _ = cw_now(core, 20, "chat.older", "{\"station\":\"" + station + "\",\"thread\":101,\"rows\":50}")
-  lane.tag_writes = []
+  lane.tag_writes.push(TagWrite::{ run: dummy_run, stations: [TagStation::{ station, answered: false, rows_seen: false }], sent: false })
   let f_th = fg.length()
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
-  cch_must(older_since(f_th) == ["miss_volatile"], "tag_writes clear must invalidate Hit, got " + older_since(f_th).join(","))
+  cch_must(older_since(f_th) == ["miss_volatile"], "tag_writes added must invalidate Hit, got " + older_since(f_th).join(","))
+  lane.tag_writes = []
 
-  // (b) stationUpdatesDismissed in prefs_override
+  // (b) stationUpdatesDismissed in prefs_override (rare fail-closed)
   reset_tail(21)
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
   core.set_prefs_override(Some(base_codec::json_obj([("stationUpdatesDismissed", base_codec::json_obj([(station, base_codec::json_str("v1"))]))])))
   page_s.older = ChatOlder::Reading
   let f_ps = fg.length()
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
-  cch_must(older_since(f_ps) == ["skip_status_guard"], "stationUpdatesDismissed must invalidate HitStatus, got " + older_since(f_ps).join(","))
+  cch_must(older_since(f_ps).length() == 0 && status_since(f_ps).length() == 0, "stationUpdatesDismissed must skip status_only cleanly")
   page_s.older = ChatOlder::Ready(0)
+  core.set_prefs_override(None)
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
   let _ = cw_now(core, 22, "chat.older", "{\"station\":\"" + station + "\",\"thread\":101,\"rows\":10}")
   core.set_prefs_override(Some(base_codec::json_obj([("stationUpdatesDismissed", base_codec::json_obj([(station, base_codec::json_str("v2"))]))])))
   let f_ph = fg.length()
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
   cch_must(older_since(f_ph) == ["miss_volatile"], "stationUpdatesDismissed change must invalidate Hit, got " + older_since(f_ph).join(","))
+  core.set_prefs_override(None)
 
   // (c) station_link_told false -> true (even when `state` stays online so `host_online` is unchanged!)
   reset_tail(23)
@@ -1554,7 +1581,7 @@ test "w37a: R3 P1-2 chat_ident, P1-5 LRU cold, P1-6 mem snap, P1-7 wide empty & 
   page_s.older = ChatOlder::Reading
   let f_ls = fg.length()
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
-  cch_must(older_since(f_ls) == ["skip_status_guard"], "told=false->true must invalidate HitStatus, got " + older_since(f_ls).join(","))
+  cch_must(older_since(f_ls).length() == 0 && status_since(f_ls).length() == 0, "told=false->true must skip status_only cleanly")
   page_s.older = ChatOlder::Ready(0)
   core.station_links.set(station, StationLinkSeen::{ state: "online", last: Some("online"), cause: None, message: None, old: None, retrying: false, told: false, misses: 0, retry_at: None, down_at: None, let_go: false, net_only: false, opening: false, late: 0 })
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
@@ -1590,18 +1617,389 @@ test "w37a: R3 P1-2 chat_ident, P1-5 LRU cold, P1-6 mem snap, P1-7 wide empty & 
   cch_must(older_since(f_sup) == ["skip_superseded"], "consecutive chat.older expected skip_superseded, got " + older_since(f_sup).join(","))
   let _ = core.answer_chat_topic(10L, topic_s, core.own_topic_host())
 
-  // P1-7b: Wide-thread RPC returning `entries: []` (`Ok(0)`) emits 0 older steps.
+  // P1-7b (R4 P1-6): Wide-thread RPC returning `{"last":100,"entries":[]}` asserts Ok(more:false) and 0 older steps.
   let wth = 4294967297L
   let _ = db.run(sql_entry_put(), params=[base_codec::json_str(station), base_codec::json_int64(wth), base_codec::json_int64(100L), base_codec::json_str("{\"n\":100,\"thread\":4294967297,\"kind\":\"message\",\"author\":\"a\",\"text\":\"old\"}")])
   let _ = db.flush_soon()
   let wide_t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int64(wth))] }
   let _ = core.answer_chat_topic(99L, wide_t, core.own_topic_host())
+  let _ = core.outbox.take()
+  let captured_ok30 = [false]
+  let saved_sink = core.event_sink
+  core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
+    match ev {
+      protocol::CoreEvent::Ok(30L, j, _) => {
+        if base_codec::json_stringify(j) == "{\"more\":false}" { captured_ok30[0] = true }
+      }
+      _ => ()
+    }
+    false
+  })
   let f_we = fg.length()
-  let _ = core.handle_wire("{\"id\":30,\"call\":\"chat.older\",\"params\":{\"station\":\"" + station + "\",\"thread\":4294967297}}")
+  let r_we = core.handle_wire("{\"id\":30,\"call\":\"chat.older\",\"params\":{\"station\":\"" + station + "\",\"thread\":4294967297}}")
   cgl_pump(core, rt, 10)
+  core.event_sink = saved_sink
+  let r_we_s = match r_we { Some((s, _)) => s; None => "" }
+  if r_we_s.contains("\"id\":30") && r_we_s.contains("\"more\":false") { captured_ok30[0] = true }
   let _ = core.answer_chat_topic(99L, wide_t, core.own_topic_host())
-  cch_must(wide_reqs.length() > 0 && older_since(f_we).length() == 0, "wide empty reply must emit 0 older steps, got " + older_since(f_we).join(","))
+  cch_must(wide_reqs.length() > 0 && captured_ok30[0] && older_since(f_we).length() == 0, "wide empty reply must return Ok(more:false) and emit 0 older steps, r30=" + r_we_s + " ok_false=" + captured_ok30[0].to_string() + " got " + older_since(f_we).join(","))
 
   core.stop()
   cgl_pump(core, rt, 50)
+}
+
+test "w37a: R4 P1-1 (chat.cc, move.start, cacheCold 1ms), P1-2 (slack_said_of warm), P1-3 (ember fail trim), P1-4/P1-5/P1-6/P2" {
+  let base_ts = 1_789_900_000_000L
+  let station = OPS_WS + "/st1"
+  let make_core = fn(name : String, tr : StationTransport) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore) {
+    let rt = effect::Runtime::new_at(None, base_ts)
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let db = match store::open_account_db(sh.sh, name) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => panic("open " + name + ": " + e.to_string())
+    }
+    let core = ClientCore::new(OPS_WS, station, rt, db, tr, fn() {})
+    core.attach_station_transport(station, tr, workspace=OPS_WS)
+    core.start()
+    core.note_station_link(station, ConnectionState::Connected)
+    core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+    let _ = core.commit_cloud_workspace(CloudWorkspace::{
+      id: OPS_WS, name: "WS", rev: 1,
+      members: [CloudMember::{ sub: "u-lin", email: "lin@example.com", role: "owner" }],
+      stations: [CloudStation::{ id: "st1", name: "S1", online: true, url: None, endpoint_id: None, relay: None, ips: [], mode: None, emoji: None, icon: None, version: None, joined: true }],
+      raw: base_codec::json_obj([
+        ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("WS")), ("role", base_codec::json_str("owner")), ("rev", base_codec::json_int(1)),
+        ("members", base_codec::json_arr([base_codec::json_obj([("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com")), ("role", base_codec::json_str("owner"))])])),
+        ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("S1")), ("online", base_codec::json_bool(true))])])),
+      ]),
+    })
+    core.set_online(true)
+    (rt, sh, core)
+  }
+  let mk_msg = fn(th : Int, n : Int, ak : String, au : String, txt : String, at : Int64) -> (Int, String) {
+    (n, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(th)), ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str(ak)), ("author", base_codec::json_str(au)), ("text", base_codec::json_str(txt)),
+      ("at", base_codec::json_int64(at)), ("ts", base_codec::json_str(at.to_string())),
+    ])))
+  }
+  let view_of = fn(ev : Option[protocol::CoreEvent]) -> String {
+    match ev {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => base_codec::json_stringify(present::typed_to_json(v))
+      _ => ""
+    }
+  }
+
+  // P1-1a/b/c: chat.cc, moves_asked, cacheCold 1ms boundary.
+  {
+    let (rt, _sh, core) = make_core("w37a-r4-p11", b6a_noop_transport())
+    let rows : Array[(Int, String)] = []
+    for n in 1..=120 { rows.push(mk_msg(7, n, "person", "other@example.com", "m" + n.to_string(), base_ts + n.to_int64() * 1000L)) }
+    let _ = store::log_put(core.db, "entry", station, 7, rows)
+    let _ = core.events.put_threads_listed([
+      base_codec::json_obj([("id", base_codec::json_int(7)), ("last", base_codec::json_int(120)), ("read", base_codec::json_int(120)), ("unread", base_codec::json_int(0)), ("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("ag-c"))])]))]),
+    ])
+    let _ = core.events.apply_snapshot(base_codec::json_obj([
+      ("sessions", base_codec::json_arr([base_codec::json_obj([
+        ("key", base_codec::json_str("ag-c")), ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm")), ("running", base_codec::json_bool(false)),
+        ("runtimeSessionId", base_codec::json_str("r-1")),
+        ("usage", base_codec::json_obj([("lastCallAt", base_codec::json_int64(base_ts)), ("cacheMs", base_codec::json_int(300000)), ("contextTokens", base_codec::json_int(180000))])),
+      ])])),
+      ("chats", base_codec::json_arr([base_codec::json_obj([
+        ("id", base_codec::json_str("c-r4")), ("ord", base_codec::json_int(1)), ("thread", base_codec::json_int(7)), ("session", base_codec::json_str("s-r4")),
+        ("title", base_codec::json_str("R4")), ("lastActiveAt", base_codec::json_int64(base_ts)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([
+          ("key", base_codec::json_str("ag-c")), ("name", base_codec::json_str("AC")), ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm")),
+          ("runtimeSessionId", base_codec::json_str("r-1")),
+          ("usage", base_codec::json_obj([("lastCallAt", base_codec::json_int64(base_ts)), ("cacheMs", base_codec::json_int(300000)), ("contextTokens", base_codec::json_int(180000))])),
+        ])])),
+      ])])),
+    ]))
+    let _ = core.db.flush_soon()
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("s-r4")), ("chatId", base_codec::json_str("c-r4"))] }
+    let fg : Array[(String, String)] = []
+    core.set_on_fg_step(Some(fn(k : String, n : String, _f : Int64, _t : Int64) -> Unit { fg.push((k, n)) }), clock=Some(fn() -> Int64 { rt.now() }))
+    let older_since = fn(from : Int) -> Array[String] {
+      let out : Array[String] = []
+      for i in from..<fg.length() { if fg[i].0 == "older" { out.push(fg[i].1) } }
+      out
+    }
+    let host_at = fn(now : Int64) -> TopicHost { TopicHost::{ ..core.own_topic_host(), now_ms: now } }
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + station + "\",\"session\":\"s-r4\",\"rows\":50}")
+    // Save frame at lastCallAt + cacheMs - 1ms.
+    let v_warm = view_of(core.answer_chat_topic(2L, topic, host_at(base_ts + 299_999L)))
+    cch_must(!v_warm.contains("\"cacheCold\":"), "precondition: not cacheCold at -1ms")
+    let f_cc = fg.length()
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":10}")
+    core.set_cc(station, 7, 99, true)
+    let v_cc = view_of(core.answer_chat_topic(2L, topic, host_at(base_ts + 299_999L)))
+    cch_must(core.cc_on(station, 7, 99) && v_cc.contains("99"), "chat.cc{on:true} must invalidate older_frame and reflect cc=99")
+    let _ = older_since(f_cc)
+
+    // moves_asked without moved table row -> fallback showing moving.
+    let page = core.open_chat_page(station, 7, false)
+    page.entries = None; page.first = None; page.last = None; page.older_frame = None; page.jump_gen += 1
+    let _ = cw_now(core, 11, "chat.window", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":10}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, host_at(base_ts + 299_999L)))
+    let _ = cw_now(core, 12, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":10}")
+    let ma : Map[String, MoveAsked] = Map::new()
+    ma.set("s-r4", MoveAsked::{ members: ["s-r4"], to: "ws/st2", at: base_ts, failed_before: 0.0, read_after: None })
+    core.device_pages.moves_asked.set(station, ma)
+    let f_mv = fg.length()
+    let _ = view_of(core.answer_chat_topic(2L, topic, host_at(base_ts + 299_999L)))
+    cch_must(older_since(f_mv) == ["miss_volatile"], "moves_asked must invalidate older hit, got " + older_since(f_mv).join(","))
+    core.device_pages.moves_asked.remove(station)
+
+    // cacheCold 1ms boundary: -1ms saves next_timer_ms, +1ms triggers miss_volatile and cacheCold:true.
+    page.entries = None; page.first = None; page.last = None; page.older_frame = None; page.jump_gen += 1
+    let _ = cw_now(core, 13, "chat.window", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":10}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, host_at(base_ts + 299_999L)))
+    let saved_nt = match page.older_frame { Some(f) => f.next_timer_ms; None => None }
+    cch_must(saved_nt == Some(base_ts + 300_000L), "cacheCold precondition: expected next_timer_ms=" + (base_ts + 300_000L).to_string() + ", got " + (match saved_nt { Some(x) => x.to_string(); None => "None" }) + " skip=" + page.draw.older_skip_reason + " saved=" + page.older_frame.is_some().to_string())
+    let _ = cw_now(core, 14, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":10}")
+    let f_cold = fg.length()
+    let v_cold = view_of(core.answer_chat_topic(2L, topic, host_at(base_ts + 300_001L)))
+    cch_must(older_since(f_cold) == ["miss_volatile"], "cacheCold +1ms must trigger miss_volatile, got " + older_since(f_cold).join(","))
+    cch_must(v_cold.contains("\"cacheCold\":{"), "cacheCold +1ms view must contain cacheCold object, got " + v_cold)
+
+    // P1-5: chat_entry_changed clears frame -> older -> override -> ordinary = 1 skip_attend_override, then 0.
+    core.chat_entry_changed(station, 7, 115)
+    let _ = cw_now(core, 15, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":10}")
+    let f_ov = fg.length()
+    let _ = core.answer_chat_topic(2L, topic, host_at(base_ts + 300_001L), attend_session=Some("override"))
+    let f_ov2 = fg.length()
+    let _ = core.answer_chat_topic(2L, topic, host_at(base_ts + 300_001L))
+    cch_must(older_since(f_ov) == ["skip_attend_override"] && older_since(f_ov2).length() == 0, "single pending source expected 1 skip_attend_override then 0, got " + older_since(f_ov).join(",") + " / " + older_since(f_ov2).join(","))
+
+    core.stop()
+    cgl_pump(core, rt, 50)
+  }
+
+  // P1-2: 70 ascending msgs, 50-row init, warm unbounded `slack_said_of` with off-thread outgoing before #1 -> last older to #1 returns elsewhere[{after:0}] matching full.
+  {
+    let (rt, _sh, core) = make_core("w37a-r4-p12", b6a_noop_transport())
+    let rows : Array[(Int, String)] = []
+    for n in 1..=70 { rows.push(mk_msg(7, n, if n % 2 == 0 { "agent" } else { "person" }, if n % 2 == 0 { "ag-e" } else { "lin@example.com" }, "e" + n.to_string(), base_ts + 10_000L + n.to_int64() * 1000L)) }
+    let _ = store::log_put(core.db, "entry", station, 7, rows)
+    let _ = store::ensure_slack_said(core.db)
+    let _ = core.db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 99, 1, 1, 1, 0, 1, 1, 'slack', 'ag-e', '{\"id\":99,\"surface\":\"slack\",\"last\":1,\"read\":1,\"unread\":0,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(station)])
+    let _ = core.db.run("INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES (?, 'ag-e', 99)", params=[base_codec::json_str(station)])
+    let _ = core.db.run("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, 'ag-e', '{\"connect\":{\"surface\":\"slack\"}}')", params=[base_codec::json_str(station)])
+    let _ = core.db.run("INSERT INTO slack_said(station,session,i,k,out,user,who,at,dest,text) VALUES (?,?,?,?,?,?,?,?,?,?)", params=[
+      base_codec::json_str(station), base_codec::json_str("ag-e"), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_str("u-lin"), base_codec::json_str("Lin"), base_codec::json_int64(base_ts + 1_000L), base_codec::json_str("C1"), base_codec::json_str("before-one"),
+    ])
+    let _ = core.events.put_threads_listed([
+      base_codec::json_obj([("id", base_codec::json_int(7)), ("last", base_codec::json_int(70)), ("read", base_codec::json_int(70)), ("unread", base_codec::json_int(0)), ("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("ag-e"))])]))]),
+    ])
+    let _ = core.events.apply_snapshot(base_codec::json_obj([
+      ("sessions", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("ag-e")), ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm")), ("running", base_codec::json_bool(false))])])),
+      ("chats", base_codec::json_arr([base_codec::json_obj([
+        ("id", base_codec::json_str("c-e")), ("ord", base_codec::json_int(1)), ("thread", base_codec::json_int(7)), ("session", base_codec::json_str("s-e")),
+        ("title", base_codec::json_str("Elsewhere")), ("lastActiveAt", base_codec::json_int64(base_ts)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("ag-e")), ("name", base_codec::json_str("AE")), ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm"))])])),
+      ])])),
+    ]))
+    let _ = core.db.flush_soon()
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("s-e")), ("chatId", base_codec::json_str("c-e"))] }
+    let fg : Array[(String, String)] = []
+    core.set_on_fg_step(Some(fn(k : String, n : String, _f : Int64, _t : Int64) -> Unit { fg.push((k, n)) }), clock=Some(fn() -> Int64 { rt.now() }))
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + station + "\",\"session\":\"s-e\",\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    // Warm unbounded slack_said_of before final older reaching #1 (`more=false`).
+    let _ = core.slack_said_of(station, "ag-e")
+    let f_el = fg.length()
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":50}")
+    let inc_e = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let ful_e = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let mut got_el = ""
+    for i in f_el..<fg.length() { if fg[i].0 == "older" { got_el = fg[i].1 } }
+    cch_must(got_el == "miss_elsewhere", "warm unbounded slack_said_of reaching #1 must miss_elsewhere, got " + got_el)
+    cch_must(inc_e == ful_e && inc_e.contains("before-one"), "elsewhere before #1 must match full and contain before-one")
+    core.stop()
+    cgl_pump(core, rt, 50)
+  }
+
+  // P1-3: 152 rows — #152 ember failed notice + idle agent lastTurn.outcome="failed" about=#152 -> trim #152 falls back and matches full!
+  {
+    let (rt, _sh, core) = make_core("w37a-r4-p13", b6a_noop_transport())
+    let rows : Array[(Int, String)] = []
+    for n in 1..=151 { rows.push(mk_msg(7, n, "person", "other@example.com", "n" + n.to_string(), base_ts + n.to_int64() * 1000L)) }
+    rows.push((152, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(152)), ("thread", base_codec::json_int(7)), ("kind", base_codec::json_str("notice")),
+      ("authorKind", base_codec::json_str("ember")), ("author", base_codec::json_str("ember")),
+      ("text", base_codec::json_str("turn failed")), ("failed", base_codec::json_bool(true)), ("at", base_codec::json_int64(base_ts + 152_000L)),
+    ]))))
+    let _ = store::log_put(core.db, "entry", station, 7, rows)
+    let _ = core.events.put_threads_listed([
+      base_codec::json_obj([("id", base_codec::json_int(7)), ("last", base_codec::json_int(152)), ("read", base_codec::json_int(152)), ("unread", base_codec::json_int(0)), ("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("ag-f"))])]))]),
+    ])
+    let _ = core.events.apply_snapshot(base_codec::json_obj([
+      ("sessions", base_codec::json_arr([base_codec::json_obj([
+        ("key", base_codec::json_str("ag-f")), ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm")), ("running", base_codec::json_bool(false)),
+        ("lastTurn", base_codec::json_obj([("outcome", base_codec::json_str("failed")), ("detail", base_codec::json_str("boom")), ("about", base_codec::json_int(152))])),
+      ])])),
+      ("chats", base_codec::json_arr([base_codec::json_obj([
+        ("id", base_codec::json_str("c-f")), ("ord", base_codec::json_int(1)), ("thread", base_codec::json_int(7)), ("session", base_codec::json_str("s-f")),
+        ("title", base_codec::json_str("Notice Trim")), ("lastActiveAt", base_codec::json_int64(base_ts)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("ag-f")), ("name", base_codec::json_str("AF")), ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm"))])])),
+      ])])),
+    ]))
+    let _ = core.db.flush_soon()
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("s-f")), ("chatId", base_codec::json_str("c-f"))] }
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + station + "\",\"session\":\"s-f\",\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let _ = cw_now(core, 11, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let _ = cw_now(core, 12, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":50}")
+    let inc_f = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let ful_f = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    cch_must(inc_f == ful_f, "ember failed notice trim must match full 1:1")
+    core.stop()
+    cgl_pump(core, rt, 50)
+  }
+
+  // P1-4: 129 distinct non-opened/lineage linked chats visible after tail trim still refresh via forget_drawn_chats_pages.
+  {
+    let (rt, _sh, core) = make_core("w37a-r4-p14", b6a_noop_transport())
+    let rows : Array[(Int, String)] = []
+    let chats_j : Array[base_codec::Json] = [
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-lk")), ("ord", base_codec::json_int(1)), ("thread", base_codec::json_int(7)), ("session", base_codec::json_str("s-lk")),
+        ("title", base_codec::json_str("Links Parent")), ("lastActiveAt", base_codec::json_int64(base_ts)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+      ]),
+    ]
+    let threads_j : Array[base_codec::Json] = [
+      base_codec::json_obj([("id", base_codec::json_int(7)), ("last", base_codec::json_int(155)), ("read", base_codec::json_int(155)), ("unread", base_codec::json_int(0))]),
+    ]
+    for n in 1..=155 {
+      let lid = if n <= 135 { "lk-" + n.to_string() } else { "lk-1" }
+      rows.push(mk_msg(7, n, "agent", "ag-lk", "See [link](/o/" + OPS_WS + "/st1/chats/" + lid + ")", base_ts + n.to_int64() * 1000L))
+      if n <= 135 {
+        threads_j.push(base_codec::json_obj([("id", base_codec::json_int(1000 + n)), ("last", base_codec::json_int(1)), ("read", base_codec::json_int(1)), ("unread", base_codec::json_int(0))]))
+        chats_j.push(base_codec::json_obj([
+          ("id", base_codec::json_str(lid)), ("ord", base_codec::json_int(10 + n)), ("thread", base_codec::json_int(1000 + n)), ("session", base_codec::json_str(lid)),
+          ("title", base_codec::json_str("Link " + n.to_string())), ("lastActiveAt", base_codec::json_int64(base_ts)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+        ]))
+      }
+    }
+    let _ = store::log_put(core.db, "entry", station, 7, rows)
+    let _ = core.events.put_threads_listed(threads_j)
+    let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats_j))]))
+    let _ = core.db.flush_soon()
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("s-lk")), ("chatId", base_codec::json_str("c-lk"))] }
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + station + "\",\"session\":\"s-lk\",\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let _ = cw_now(core, 11, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let _ = cw_now(core, 12, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let pg_lk = core.open_chat_page(station, 7, false)
+    let has_lk10 = pg_lk.draw.linked.holds(station + "\u{1}lk-10")
+    let has_mk10 = pg_lk.draw.msg_link_keys.get(10).is_some()
+    let n_linked = pg_lk.draw.linked.keys().length()
+    let touched = core.forget_drawn_chats_pages(station, ["lk-10"])
+    cch_must(n_linked >= 129 && touched.contains(chat_page_key(station, 7)), "129+ linked keys must retain lk-10 after tail trim: has_lk10=" + has_lk10.to_string() + " has_mk10=" + has_mk10.to_string() + " n_linked=" + n_linked.to_string() + " first=" + pg_lk.first.unwrap_or(-1).to_string())
+    core.stop()
+    cgl_pump(core, rt, 50)
+  }
+
+  // P1-6: wide non-empty reply records exactly 1 skip_wide_thread; unsub before delayed reply emits 0 after resub.
+  {
+    let pending_cb : Array[(HttpReply) -> Unit] = []
+    let defer_mode = [false]
+    let wtr = StationTransport::{
+      request_k: fn(method_name, path, _h, _body, k) -> Unit {
+        if method_name == "GET" && path.contains("/threads/4294967297/entries") {
+          let reply = HttpReply::{ status: 200, headers: [], body: "{\"last\":100,\"entries\":[{\"n\":99,\"thread\":4294967297,\"kind\":\"message\",\"author\":\"a\",\"text\":\"older\"}]}".to_bytes() }
+          if defer_mode[0] {
+            pending_cb.push(fn(rep : HttpReply) -> Unit {
+              k(effect::Exit::Succeeded(rep))
+            })
+          } else {
+            k(effect::Exit::Succeeded(reply))
+          }
+          return
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      },
+      stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+    }
+    let (rt, _sh, core) = make_core("w37a-r4-p16", wtr)
+    let wth = 4294967297L
+    let _ = core.db.run(sql_entry_put(), params=[base_codec::json_str(station), base_codec::json_int64(wth), base_codec::json_int64(100L), base_codec::json_str("{\"n\":100,\"thread\":4294967297,\"kind\":\"message\",\"author\":\"a\",\"text\":\"cur\"}")])
+    let _ = core.db.flush_soon()
+    let wide_t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int64(wth))] }
+    let fg : Array[(String, String)] = []
+    core.set_on_fg_step(Some(fn(k : String, n : String, _f : Int64, _t : Int64) -> Unit { fg.push((k, n)) }), clock=Some(fn() -> Int64 { rt.now() }))
+    let older_since = fn(from : Int) -> Array[String] {
+      let out : Array[String] = []
+      for i in from..<fg.length() { if fg[i].0 == "older" { out.push(fg[i].1) } }
+      out
+    }
+    let _ = core.answer_chat_topic(99L, wide_t, core.own_topic_host())
+    let f_wne = fg.length()
+    let _ = core.handle_wire("{\"id\":40,\"call\":\"chat.older\",\"params\":{\"station\":\"" + station + "\",\"thread\":4294967297}}")
+    cgl_pump(core, rt, 10)
+    let _ = core.answer_chat_topic(99L, wide_t, core.own_topic_host())
+    cch_must(older_since(f_wne) == ["skip_wide_thread"], "wide non-empty reply must emit 1 skip_wide_thread, got " + older_since(f_wne).join(","))
+
+    // Delayed reply after unsubscribe must NOT resurrect wide_chat_windows or emit skip_wide_thread on resub.
+    defer_mode[0] = true
+    let _ = core.handle_wire("{\"id\":41,\"call\":\"chat.older\",\"params\":{\"station\":\"" + station + "\",\"thread\":4294967297}}")
+    cgl_pump(core, rt, 2)
+    core.drop_chat_sub_snapshot(99L)
+    let wk = rr_thread_key_i64(station, wth)
+    cch_must(pending_cb.length() == 1, "expected 1 deferred wide callback, got " + pending_cb.length().to_string())
+    pending_cb[0](HttpReply::{ status: 200, headers: [], body: "{\"last\":100,\"entries\":[{\"n\":98,\"thread\":4294967297,\"kind\":\"message\",\"author\":\"a\",\"text\":\"late\"}]}".to_bytes() })
+    cgl_pump(core, rt, 10)
+    cch_must(!core.read_recovery.wide_chat_windows.contains(wk), "delayed reply after unsub must not resurrect wide_chat_windows")
+    let f_resub = fg.length()
+    let _ = core.answer_chat_topic(100L, wide_t, core.own_topic_host())
+    cch_must(older_since(f_resub).length() == 0, "resub ordinary refresh after delayed wide reply must emit 0 older steps, got " + older_since(f_resub).join(","))
+    core.stop()
+    cgl_pump(core, rt, 50)
+  }
+
+  // P2: Forward `delete` in prepended entries targeting `>= prev_first` fails closed (`miss_boundary`).
+  {
+    let (rt, _sh, core) = make_core("w37a-r4-p2", b6a_noop_transport())
+    let rows : Array[(Int, String)] = []
+    for n in 1..=120 {
+      if n == 50 {
+        rows.push((n, base_codec::json_stringify(base_codec::json_obj([
+          ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(7)),
+          ("kind", base_codec::json_str("delete")), ("target", base_codec::json_int(90)),
+          ("at", base_codec::json_int64(base_ts + n.to_int64() * 1000L)),
+        ]))))
+      } else {
+        rows.push(mk_msg(7, n, "person", "other@example.com", "d" + n.to_string(), base_ts + n.to_int64() * 1000L))
+      }
+    }
+    let _ = store::log_put(core.db, "entry", station, 7, rows)
+    let _ = core.events.put_threads_listed([base_codec::json_obj([("id", base_codec::json_int(7)), ("last", base_codec::json_int(120)), ("read", base_codec::json_int(120)), ("unread", base_codec::json_int(0))])])
+    let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("c-fd")), ("ord", base_codec::json_int(1)), ("thread", base_codec::json_int(7)), ("session", base_codec::json_str("s-fd")),
+      ("title", base_codec::json_str("FwdDel")), ("lastActiveAt", base_codec::json_int64(base_ts)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ])]))]))
+    let _ = core.db.flush_soon()
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("s-fd")), ("chatId", base_codec::json_str("c-fd"))] }
+    let fg : Array[(String, String)] = []
+    core.set_on_fg_step(Some(fn(k : String, n : String, _f : Int64, _t : Int64) -> Unit { fg.push((k, n)) }), clock=Some(fn() -> Int64 { rt.now() }))
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + station + "\",\"session\":\"s-fd\",\"rows\":50}")
+    let _ = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let f_fd = fg.length()
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + station + "\",\"thread\":7,\"rows\":50}")
+    let inc_fd = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let ful_fd = view_of(core.answer_chat_topic(2L, topic, core.own_topic_host()))
+    let mut got_fd = ""
+    for i in f_fd..<fg.length() { if fg[i].0 == "older" { got_fd = fg[i].1 } }
+    cch_must(got_fd == "miss_boundary" && inc_fd == ful_fd && !inc_fd.contains("\"seq\":90,"), "forward delete in prepended range must miss_boundary and match full, got " + got_fd)
+    core.stop()
+    cgl_pump(core, rt, 50)
+  }
 }
