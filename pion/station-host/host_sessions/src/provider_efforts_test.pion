@@ -324,6 +324,36 @@ test "provider efforts: non-Anthropic custom provider omits claude while Anthrop
   rl_rm_tree(dir)
 }
 
+test "provider efforts: unknown-only explicit reasoning_efforts are not overwritten by model-catalog.json" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("provider-efforts-unknown-explicit")
+  let catalog = "{\"etag\":\"\\\"cat-3\\\"\",\"models\":{\"kimi-k3.2-flash\":{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}},\"aliases\":{\"kimi-k3p2-flash\":\"kimi-k3.2-flash\"}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", catalog.to_bytes()), "catalog")
+  let fw_body = "{\"data\":[{\"id\":\"accounts/fireworks/models/kimi-k3p2-flash\",\"reasoning_efforts\":[\"future\"]}]}"
+  let fw_get = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Ok((200, fw_body)) }
+  let fw_check = check_api_provider_core(1L, ac_source("fireworks"), None, None, "k", false, ac_en(), None, None, fw_get, data=dir)
+  for rt in ["mar", "pi", "claude"] {
+    debug_assert(prop(prop(prop(fw_check, "modelEfforts"), rt), "accounts/fireworks/models/kimi-k3p2-flash") is Null, "fireworks " + rt + " keeps unknown-only explicit absent")
+  }
+  let cc_body = "{\"data\":[{\"id\":\"accounts/fireworks/models/kimi-k3p2-flash\",\"category\":\"opensource\",\"reasoningEfforts\":[\"future\"]}]}"
+  let cc_get = fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    Ok((200, if u.contains("/models") { cc_body } else { "{}" }))
+  }
+  let cc_check = check_api_provider_core(1L, ac_source("command-code"), None, None, "k", false, ac_en(), Some("http://mock/v1"), None, cc_get, data=dir)
+  for rt in ["mar", "pi", "claude"] {
+    debug_assert(prop(prop(prop(cc_check, "modelEfforts"), rt), "accounts/fireworks/models/kimi-k3p2-flash") is Null, "command-code " + rt + " keeps unknown-only explicit absent")
+  }
+  let oc_body = "{\"data\":[{\"id\":\"accounts/fireworks/models/kimi-k3p2-flash\",\"type\":\"chat\",\"capabilities\":{\"reasoning\":{\"supported\":true,\"effort\":[\"future\"]}}}]}"
+  let oc_get = fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    Ok((200, if u.contains("/models") { oc_body } else { "{}" }))
+  }
+  let oc_check = check_api_provider_core(1L, ac_source("opencode"), None, None, "k", false, ac_en(), None, None, oc_get, data=dir)
+  for rt in ["mar", "pi", "claude"] {
+    debug_assert(prop(prop(prop(oc_check, "modelEfforts"), rt), "accounts/fireworks/models/kimi-k3p2-flash") is Null, "opencode " + rt + " keeps unknown-only explicit absent")
+  }
+  rl_rm_tree(dir)
+}
+
 // Accounts "one" and "two" of one API provider, each on model a by default, and a connect that binds `bind`.
 fn pe_config(bind : String) -> String {
   let account = fn(id : String) -> String {

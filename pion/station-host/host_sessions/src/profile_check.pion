@@ -383,8 +383,9 @@ fn check_api_provider_core(
       Ok((_, body)) => {
         let billing = fetch_command_code_billing_core(command_code_api_origin(Some(list_at)), key, http_fn)
         let levels : Array[(String, base_codec::Json)] = []
-        let models = filter_command_code_models(body, billing, efforts=Some(levels))
-        fill_catalog_efforts(data, models, levels)
+        let reported : Map[String, Bool] = Map::new()
+        let models = filter_command_code_models(body, billing, efforts=Some(levels), reported=Some(reported))
+        fill_catalog_efforts(data, models, levels, reported=Some(reported))
         let plan = match billing { Some(b) => b.plan_name; None => None }
         with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels, claude=at.anthropic.is_some())
       }
@@ -428,12 +429,14 @@ fn check_api_provider_core(
         } else {
           None
         }
-        let models = filter_opencode_models(body, plan, efforts=Some(levels))
-        fill_catalog_efforts(data, models, levels)
+        let reported : Map[String, Bool] = Map::new()
+        let models = filter_opencode_models(body, plan, efforts=Some(levels), reported=Some(reported))
+        fill_catalog_efforts(data, models, levels, reported=Some(reported))
         return with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels, claude=at.anthropic.is_some())
       }
-      let models = parse_model_ids(body, true, efforts=Some(levels))
-      fill_catalog_efforts(data, models, levels)
+      let reported : Map[String, Bool] = Map::new()
+      let models = parse_model_ids(body, true, efforts=Some(levels), reported=Some(reported))
+      fill_catalog_efforts(data, models, levels, reported=Some(reported))
       with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None), levels, claude=at.anthropic.is_some())
     }
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
@@ -466,8 +469,9 @@ fn check_opencode_go_core(
   match http_fn("GET", base + "/v1/models", hdrs, "", 15000) {
     Ok((st, body)) if st >= 200 && st < 300 => {
       let levels : Array[(String, base_codec::Json)] = []
-      let models = filter_opencode_models(body, plan, efforts=Some(levels))
-      fill_catalog_efforts(data, models, levels)
+      let reported : Map[String, Bool] = Map::new()
+      let models = filter_opencode_models(body, plan, efforts=Some(levels), reported=Some(reported))
+      fill_catalog_efforts(data, models, levels, reported=Some(reported))
       with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels, claude=true)
     }
     Ok((st, _)) if is_login && (st == 401 || st == 403) => check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
@@ -488,8 +492,9 @@ fn check_anthropic_api_core(
   match http_fn("GET", base + "/v1/models?limit=100", hdrs, "", 15000) {
     Ok((st, body)) if st >= 200 && st < 300 => {
       let levels : Array[(String, base_codec::Json)] = []
-      let models = parse_model_ids(body, false, efforts=Some(levels))
-      fill_catalog_efforts(data, models, levels)
+      let reported : Map[String, Bool] = Map::new()
+      let models = parse_model_ids(body, false, efforts=Some(levels), reported=Some(reported))
+      fill_catalog_efforts(data, models, levels, reported=Some(reported))
       with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None), levels, claude=true)
     }
     Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "Anthropic"), ("status", st.to_string())]), None, None, http_check_failure(st))

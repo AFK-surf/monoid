@@ -4,7 +4,7 @@ import "sql_db"
 import "station_common"
 import "station_drivers"
 
-fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true, efforts~ : Option[Array[(String, base_codec::Json)]] = None) -> Array[String] {
+fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true, efforts~ : Option[Array[(String, base_codec::Json)]] = None, reported~ : Option[Map[String, Bool]] = None) -> Array[String] {
   let out : Array[String] = []
   match base_codec::json_parse(body) {
     Ok(j) => {
@@ -28,7 +28,7 @@ fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true, eff
         }
         if id != "" && !(drop_batch && id.ends_with(":batch")) {
           out.push(id)
-          if efforts is Some(per_model) { read_provider_efforts(per_model, id, m) }
+          if efforts is Some(per_model) { read_provider_efforts(per_model, id, m, reported=reported) }
         }
       }
     }
@@ -43,8 +43,11 @@ let PROVIDER_EFFORT_ORDER : ImmArray[String] = ["low", "medium", "high", "xhigh"
 // A provider can list different levels for the same model on two accounts. Keep them in the
 // account check, not the station-wide model facts. An empty list means no effort selector.
 // `own` is the field a provider uses when it does not report `reasoning_efforts`.
-fn read_provider_efforts(per_model : Array[(String, base_codec::Json)], id : String, model : base_codec::Json, own~ : base_codec::Json = base_codec::json_null()) -> Unit {
+// When `reported` is supplied, every model with an explicit array field (even unknown-only values)
+// is recorded so catalog fallback never overwrites it.
+fn read_provider_efforts(per_model : Array[(String, base_codec::Json)], id : String, model : base_codec::Json, own~ : base_codec::Json = base_codec::json_null(), reported~ : Option[Map[String, Bool]] = None) -> Unit {
   let raw = match (prop(model, "reasoning_efforts"), own) { (Arr(xs), _) | (_, Arr(xs)) => xs; _ => return }
+  if reported is Some(seen) { seen.set(id, true) }
   let offered = string_items(base_codec::json_arr(raw))
   let levels : Array[String] = []
   for level in PROVIDER_EFFORT_ORDER {
@@ -56,14 +59,20 @@ fn read_provider_efforts(per_model : Array[(String, base_codec::Json)], id : Str
 
 // Fills missing entries in `per_model` from `model-catalog.json` (resolving aliases such as
 // `kimi-k3p2-flash-flex` -> `kimi-k3.2-flash`). Entries already written by the provider's
-// `/models` response (including `[]`) always take precedence and are never overwritten.
-fn fill_catalog_efforts(data : String, models : Array[String], per_model : Array[(String, base_codec::Json)]) -> Unit {
+// `/models` response (including `[]`) or marked in `reported` (e.g. unknown-only explicit arrays)
+// always take precedence and are never overwritten.
+fn fill_catalog_efforts(data : String, models : Array[String], per_model : Array[(String, base_codec::Json)], reported~ : Option[Map[String, Bool]] = None) -> Unit {
   if data == "" || models.is_empty() { return }
   let catalog = match cloud_catalog_in(data) { Some(c) => c; None => return }
   let by_id = catalog_by_id(catalog)
   let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
   let explicit : Map[String, Bool] = Map::new()
   for kv in per_model { explicit.set(kv.0, true) }
+  if reported is Some(seen) {
+    for id in models {
+      if seen.contains(id) { explicit.set(id, true) }
+    }
+  }
   for id in models {
     if explicit.contains(id) { continue }
     let entry = match catalog_lookup(find, id) { Some(e) => e; None => continue }
