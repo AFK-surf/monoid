@@ -109,7 +109,8 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["cache", opt("AgentCardMeter"), { doc: "How much of what it sent was read from the cache." }],
     ["context", opt("AgentCardMeter"), { doc: "The context it carries on with, against its model's window (amber from 80%, red from 95%)." }],
     ["jobs", opt("String"), { said: true, doc: "Its jobs at work now: 服务在线：web · 在盯着：CI." }],
-    ["latest", vec("AgentCardLine"), { doc: "Its latest lines, oldest first (three at most): the things it did, each as its execution history names it, then what it does now while it works." }],
+    ["now", opt("ActivityNow"), { doc: "What it does now while its turn runs, as its `live` topic says it, of the same moment as `latest`. Absent at rest." }],
+    ["latest", vec("AgentCardLine"), { doc: "Its latest lines, oldest first (three at most): the things it did, each as its execution history names it, then, last, what it does now (`now`) while its turn runs." }],
     ["attention", vec("AgentCardNote"), { doc: "What is wrong (an account that cannot run, the disk filling up); a quota running out is its account's windows'." }],
     ["tasks", vec("AgentCardTask"), { doc: "What it has going in the background past its turns (its subagents and commands), as its station says them; none from a station from before." }],
     ["plan", vec("AgentCardStep"), { doc: "Its checklist as it wrote it last (Claude Code's todos or tasks, Codex's plan, an ACP plan), in order." }],
@@ -120,9 +121,9 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["workMarkCount", opt("String"), { said: true, doc: "The mark with less room still, beside an icon: how many tasks (4), else the checklist's done/all (2/6)." }],
   ], { doc: "A chat's agent in brief, for its card (the `agentCard` view, views/brief.ts): each part only when it\nhas one. Its account and what is left of it are the chat's agent's (`ChatAgent::account`)." }),
   AgentCardLine: struct([
-    ["key", "String", { doc: "Its entry in the transcript; `now` for what it does now." }],
+    ["key", "String", { doc: "Its entry in the transcript; `now` for what it does now where that is no entry (it thinks, writes) or not one yet." }],
     ["text", "String", { said: true }],
-    ["now", opt("bool"), { doc: "What it does now, not a thing done." }],
+    ["now", opt("bool"), { doc: "What it does now, not a thing done. Said once: none of the lines before it is that entry." }],
   ]),
   AgentCardTask: struct([
     ["id", "String"],

@@ -426,18 +426,19 @@ test "agent_card_node offers 执行历史 at its foot: pressed, its card closed 
 }
 
 ///|
-/// The fixture's agent at work, its turn begun `turn` seconds before the core's now, at `step` as its line in the chat
-/// reads it (its words, whether it is a call, how many seconds ago it began), its card's latest lines `latest` (each its
-/// entry in its history, "now" for what it does now, and its words).
+/// The fixture's agent at work, its turn begun `turn` seconds before the core's now, at `step` (its words, whether it is a
+/// call, how many seconds ago it began) as its line in the chat and its card say it, its card's latest lines `latest`
+/// (each its entry in its history, "now" for one in none yet, and its words), the last of them the step itself.
 fn agent_step_src(turn : Double, step : (String, Bool, Double), latest : Array[(String, String)]) -> sfbase::Source {
   let now = 10000000.0
   let ago = fn(s : Double) { codec::Json::Number(now - s * 1000.0, Option::None) }
-  let base = agent_src(fn(a) { agent_said_as(a, [("status", settings::str("running")), ("since", ago(turn))]) }, fn(s) { agent_said_as(s, [("statusText", settings::str("进行中")), ("tone", settings::str("amber"))]) }, agent_card_as([("latest", codec::Json::Array(collections::arr_map(latest, fn(l) { settings::obj(collections::arr_concat([("key", settings::str(l.0)), ("text", settings::str(l.1))], if l.0 == "now" { [("now", codec::Json::True)] } else { [] })) })))]))
   let (text, call, since) = step
-  let doing = settings::obj([("activity", settings::obj([("now", settings::obj([("key", settings::str(text)), ("text", settings::str(text)), ("mono", if call { codec::Json::True } else { codec::Json::False }), ("since", ago(since)), ("lastProgressAt", ago(since))]))]))])
+  let doing = settings::obj([("key", settings::str(text)), ("text", settings::str(text)), ("mono", if call { codec::Json::True } else { codec::Json::False }), ("since", ago(since)), ("lastProgressAt", ago(since))])
+  let lines = collections::arr_mapi(latest, fn(i, l) { settings::obj(collections::arr_concat([("key", settings::str(l.0)), ("text", settings::str(l.1))], if i == latest.length() - 1 { [("now", codec::Json::True)] } else { [] })) })
+  let base = agent_src(fn(a) { agent_said_as(a, [("status", settings::str("running")), ("since", ago(turn))]) }, fn(s) { agent_said_as(s, [("statusText", settings::str("进行中")), ("tone", settings::str("amber"))]) }, agent_card_as([("now", doing), ("latest", codec::Json::Array(lines))]))
   sfbase::Source::{ ..base, now: fn() { now }, topic_read: fn(topic, params) {
     let got = (base.topic_read)(topic, params)
-    if topic == "live" { sfbase::Topic::{ ..got, value: Some(doing) } } else { got }
+    if topic == "live" { sfbase::Topic::{ ..got, value: Some(settings::obj([("activity", settings::obj([("now", doing)]))])) } } else { got }
   } }
 }
 
@@ -493,15 +494,17 @@ test "an agent's card says what it does as its sheet does: the step it is at wit
 }
 
 ///|
-test "an agent's card where it made calls at once, the later one over first: the one still at work said once, each pressed to its own place in its history; the same command run again is a step of its own; what is in no history yet, to its end" {
+test "an agent's card where it made calls at once, the later one over first: the one still at work said once, each pressed to its own place in its history, whatever reads the same beside it; the same command run again is a step of its own; what is in no history yet, to its end" {
   sf::presenters_reset()
-  let (call, read) = ("运行 pionc test --release", "读取 output.txt")
+  let (call, read) = ("运行 pionc test --release", "读取 README.md")
   let opened : Array[Option[Int]] = []
   let prev_shell = sfbase::shell.v
   sfbase::shell.v = sfbase::Shell::{ ..prev_shell, open: fn(p) { if p is .History(_, _, entry) { opened.push(entry) } } }
   for c in [
-    ("the later one over first", (call, true, 12.0), [("2", call), ("3", read), ("now", call)], [(call, Some(2)), (read, Some(3))]),
+    ("the later one over first", (call, true, 12.0), [("3", read), ("2", call)], [(call, Some(2)), (read, Some(3))]),
+    ("two files of one name, the later one read first", (read, true, 12.0), [("4", read), ("2", read)], [(read, Some(2)), (read, Some(4))]),
     ("the same command run again", (call, true, 12.0), [("2", call), ("3", call)], [(call, Some(3)), (call, Some(2))]),
+    ("a command in no history yet, run before", (call, true, 12.0), [("2", call), ("3", read), ("now", call)], [(call, Option::None), (read, Some(3)), (call, Some(2))]),
     ("at no call", ("思考中", false, 12.0), [("2", call), ("3", read), ("now", "思考中")], [("思考中", Option::None), (read, Some(3)), (call, Some(2))]),
   ] {
     let (what, step, latest, wanted) = c
@@ -545,13 +548,14 @@ test "where an agent stands is said whole in its card, however long: what it ask
 test "what an agent does in its card, in every language and both looks: a long command on three lines at most, each part of its clock whole on one, nothing of it squeezed or out of its line" {
   sf::presenters_reset()
   let call = "运行 pionc test --release --json pion/app/packages/sfpages --filter agent_card_node > .out/agent_card_node.json && python3 scripts/read.py"
-  let latest = [("10", "先看看列表的测试是怎么写的，再看它在窄屏上怎么排"), ("11", "编辑 src/ui/list.mbt"), ("12", call)]
+  let did = [("10", "先看看列表的测试是怎么写的，再看它在窄屏上怎么排"), ("11", "编辑 src/ui/list.mbt")]
   let prev_look = sf::comma_look_now()
   let faults : Array[String] = []
   for comma in [false, true] {
     for lang in ["zh", "en", "ja", "ko", "zh-TW"] {
       for step in [(call, true, 72.0), ("请求中", false, 725.0)] {
         sf::set_language(Some(lang))
+        let latest = collections::arr_concat(did, [(if step.1 { "12" } else { "now" }, step.0)])
         let t = agent_new(agent_step_src(4025.0, step, latest), fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) }, comma=comma)
         let what = "comma \{comma}, \{lang}, \{if step.1 { "at a command" } else { "stuck" }}"
         let clock = if step.1 { sf::t("web-main.activity.stepClock", args=[("step", "1m 12s"), ("turn", "1h 7m")]) } else { sf::t("web-main.activity.stuck", args=[("minutes", "12")]) }

@@ -20,7 +20,7 @@ fn cm_card(compaction_text : String, compaction_level : String, compaction_tip :
       percent: 85.0, text: "85%", level: "ok", unknown: None, compacted: None,
       compactions: None, compactions_recent: None, compaction_level: None, compaction_text: None, compaction_tip: None,
     }),
-    context: Some(meter), jobs: None,
+    context: Some(meter), jobs: None, now: None,
     latest: core_bus::Rows::of([]), attention: core_bus::Rows::of([]), tasks: core_bus::Rows::of([]), plan: core_bus::Rows::of([]),
     plan_text: None, work_line: None, work_mark: None, work_mark_short: None, work_mark_count: None,
   }

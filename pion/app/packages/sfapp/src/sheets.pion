@@ -815,10 +815,11 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
   let agent = signals::computed(fn(_) { sfbase::chat_agent_raw(chat(), key) }, loc="src/sfapp/sheets.pion@stillfail")
   let a = fn() { agent.get() }
   let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
-  let card_said = fn() {
+  let card_topic = fn() {
     let (topic, p) = sfpages::agent_card_ask(th_st(), key)
-    src.topic(topic, p).get().value
+    src.topic(topic, p).get()
   }
+  let card_said = fn() { card_topic().value }
   let card = fn() { sfbase::agent_card_of(card_said()) }
   let entry = context_entry_node(v, src, r, key, a, close)
   // (one column, its parts as close as they are laid out: not the panel's own gap between them)
@@ -832,7 +833,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     // user: 「好像还存在高度突变的元素」)
     col.box(fn(t) {
       sf::style_node(t, fn() { agent_title_trail() }, loc="src/sfapp/sheets.pion@stillfail")
-      sfpages::agent_trail_node(t, src, r, a, card, marks=(agent_title_mark, agent_title_mark_gap, 0.0))
+      sfpages::agent_trail_node(t, src, r, a, card_topic, marks=(agent_title_mark, agent_title_mark_gap, 0.0))
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     // (its notes out to the panel's cards' sides, as its figures' tiles under them are)

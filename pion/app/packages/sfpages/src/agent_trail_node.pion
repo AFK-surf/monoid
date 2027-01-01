@@ -12,26 +12,23 @@ import "view"
 // the latest first, each a dot on one line.
 
 ///|
-/// The step agent `a` is at, as the core says it (`live`, what its line in the chat reads), else as its card's latest
-/// line does, its clock not known then. None while it is at none: it waits, is queued or at rest, or its station is down
-/// (`offline`) and it may be past the step last heard of.
-fn trail_step(a : Option[core_bus::TypedChatAgent], offline : Bool, live : () -> Option[core_bus::TypedLiveView], card : () -> core_bus::TypedAgentCardView) -> Option[core_bus::TypedActivityNow] {
+/// The step agent `a` is at, as its card says it, of one moment with the lines it took before; while that is not the
+/// core's answer (not read yet, or kept from when it was last shown), as the core's `live` does, what its line in the
+/// chat reads. None while it is at none: it waits, is queued or at rest, or its station is down (`offline`) and it may be
+/// past the step last heard of.
+fn trail_step(a : Option[core_bus::TypedChatAgent], offline : Bool, live : () -> Option[core_bus::TypedLiveView], card : () -> sfbase::TopicState) -> Option[core_bus::TypedActivityNow] {
   guard a is Some(x) && x.status == "running" && !offline && x.wait is None && x.session.status_lead != Some("wait") && x.session.status_lead != Some("watch") else { return Option::None }
-  match working_live_now(live()) {
-    Some(n) if n.text != "" => return Some(n)
-    _ => ()
+  let told = working_live_now(live())
+  let said = card()
+  match sfbase::agent_card_of(said.value).now {
+    Some(n) if n.text != "" && !said.is_retained() => Some(n)
+    _ => collections::opt_filter(told, fn(n) { n.text != "" })
   }
-  for l in card().latest.items.to_array() {
-    if l.now == Some(true) && l.text != "" {
-      return Some(core_bus::TypedActivityNow::{ key: l.key, text: l.text, mono: None, important: None, since: None, last_progress_at: None, last_progress_clock: None })
-    }
-  }
-  Option::None
 }
 
 ///|
-/// What the trail says at one step: the step (None: the agent is at none), the step's entry in its history (None: not
-/// known), what it did before it, the latest first.
+/// What the trail says at one step: the step (None: the agent is at none), the step's entry in its history (None: it has
+/// none there yet, or it is not known), what it did before it, the latest first.
 
 #derive(Eq)
 struct TrailSaid {
@@ -41,23 +38,26 @@ struct TrailSaid {
 }
 
 ///|
-/// The trail of an agent at `step`, its card's latest lines `latest` (the oldest first). A line of the step itself is that
-/// step, not one before it: the last line, or where the card says it is at the step still with others over since (calls
-/// made at once), the last with its words. The same command run twice is two steps.
-fn trail_said(step : Option[core_bus::TypedActivityNow], latest : Array[core_bus::TypedCardLine]) -> TrailSaid {
-  let did = collections::arr_filter(latest, fn(l) { l.now != Some(true) })
+/// The trail of an agent at `step`, its card as it is. Where that says this step (`now`), the line it marks is the step
+/// itself, at its entry, and the others are before it, whatever they read. A card of another step (one kept from when it
+/// was last shown) marks that one: over now, where its history has it. It does not say which of its lines this step is, so
+/// the latest that reads the same is left out and nothing is said of where it is, and no more of them are shown than a
+/// card says before a step.
+fn trail_said(step : Option[core_bus::TypedActivityNow], card : core_bus::TypedAgentCardView) -> TrailSaid {
+  let lines = collections::arr_rev(card.latest.items.to_array())
+  let of_it = step is Some(n) && card.now is Some(m) && m.key == n.key
   let own = match step {
-    Some(n) => {
-      let still = collections::arr_any(latest, fn(l) { l.now == Some(true) && l.text == n.text })
-      let mut at = did.length() - 1
-      while still && at >= 0 && did[at].text != n.text { at -= 1 }
-      if at >= 0 && did[at].text == n.text { Some(at) } else { Option::None }
-    }
+    Some(n) => collections::arr_search_by(lines, fn(l) { if of_it { l.now == Some(true) } else { l.now != Some(true) && l.text == n.text } })
     Option::None => Option::None
   }
-  match own {
-    Some(i) => TrailSaid::{ step: step, entry: line_entry(did[i].key), before: collections::arr_rev(collections::arr_concat(collections::array_slice_clamp(did, 0, i), collections::arr_drop(did, i + 1))) }
-    Option::None => TrailSaid::{ step: step, entry: Option::None, before: collections::arr_rev(did) }
+  let before : Array[core_bus::TypedCardLine] = []
+  for i, l in lines {
+    if own != Some(i) && (l.now != Some(true) || line_entry(l.key) is Some(_)) { before.push(l) }
+  }
+  TrailSaid::{
+    step: step,
+    entry: match own { Some(i) if of_it => line_entry(lines[i].key); _ => Option::None },
+    before: if step is Some(_) { collections::array_slice_clamp(before, 0, trail_before) } else { before },
   }
 }
 
@@ -75,11 +75,12 @@ fn trail_turns(was : Array[TrailSaid], now : TrailSaid, turn : String) -> Array[
 }
 
 ///|
-/// Agent `a` of chat `r` in `v`: where it is (a step while it works, as its line in the chat says it, steadied; else where
-/// it stands, and since when), then what it did before as its `card` says it, each line pressed to its place in its
-/// history (`press`, None: to its end, its place not known; not given: no line is pressed). `marks`: how wide the dots'
-/// column is, how far after it the words start, how far down the first of them; `end`: what is at the first line's end.
-pub fn agent_trail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, a : () -> Option[core_bus::TypedChatAgent], card : () -> core_bus::TypedAgentCardView, marks~ : (Double, Double, Double), end? : (view::View) -> Unit, press? : (Option[Int]) -> Unit) -> Unit {
+/// Agent `a` of chat `r` in `v`, as its `card` says it (its `agentCard` topic): where it is (a step while it works, as its
+/// line in the chat says it, steadied; else where it stands, and since when), then what it did before, each line pressed
+/// to its place in its history (`press`, None: to its end, its place not known; not given: no line is pressed). `marks`:
+/// how wide the dots' column is, how far after it the words start, how far down the first of them; `end`: what is at the
+/// first line's end.
+pub fn agent_trail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, a : () -> Option[core_bus::TypedChatAgent], card : () -> sfbase::TopicState, marks~ : (Double, Double, Double), end? : (view::View) -> Unit, press? : (Option[Int]) -> Unit) -> Unit {
   let (side, gap, top) = marks
   let station = v.memo(fn() { sfbase::chat_station_now(src, r) })
   let offline = fn() { match sfbase::chat_head_raw(src, r) { Some(c) => c.offline; _ => false } }
@@ -97,7 +98,7 @@ pub fn agent_trail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (its words, its clock, where it is pressed to and what was before it read of one value: as a step gives way to the
   // next they all change in one frame)
   let turns = signals::computed(fn(was) {
-    trail_turns(match was { Some(x) => x; Option::None => [] }, trail_said(step.get(), card().latest.items.to_array()), shown().said.key)
+    trail_turns(match was { Some(x) => x; Option::None => [] }, trail_said(step.get(), sfbase::agent_card_of(card().value)), shown().said.key)
   }, loc="src/sfpages/agent_trail_node.pion@stillfail")
   let at = v.memo(fn() { turns.get()[0] })
   let at_step = v.memo(fn() { at().step is Some(_) })
@@ -200,6 +201,10 @@ fn trail_line_node(row : view::View, side : Double, gap : Double, top : Double, 
   }, loc="src/sfpages/agent_trail_node.pion@stillfail")
   |> ignore
 }
+
+///|
+/// How many lines its card says before a step: three in all.
+let trail_before : Int = 2
 
 ///|
 /// The room over and under a line of the trail.

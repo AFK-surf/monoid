@@ -331,13 +331,21 @@ fn live_activity_inputs(end : Int, view : LiveView) -> (Array[base_codec::Json],
   (steps, if unread { base_codec::Json::Null } else { view.phase }, view.rate)
 }
 
-/// Only the activity field crosses the Live wire, built directly as `core_bus::TypedActivity`.
-pub fn live_activity_typed(end : Int, view : LiveView, activity_base : ActivityTimeline, lang : String, offset_min : Int = 0) -> core_bus::TypedActivity {
-  let (steps, phase, rate) = live_activity_inputs(end, view)
-  history_activity_typed_parts(steps, phase, rate, activity_base, lang, offset_min=offset_min)
+/// What a session at work does now, as its `live` topic and its card (`present_brief.pion`) say it, and the entry of its
+/// transcript that is. None: it is at no call (it thinks, writes), or the transcript does not say it yet.
+pub struct StepNow {
+  pub now : core_bus::TypedActivityNow
+  pub entry : Option[Int]
 }
 
-/// Only the activity field crosses the Live wire. Its timeline and its calls are already in the log's activity base.
+/// What it does now, of what is held of its transcript up to `end` and `view`. Its calls are already in the log's
+/// activity base. Only `now` crosses the Live wire.
+pub fn live_step_now(end : Int, view : LiveView, activity_base : ActivityTimeline, lang : String, offset_min : Int = 0) -> StepNow {
+  let (steps, phase, rate) = live_activity_inputs(end, view)
+  StepNow::{ now: history_activity_typed_parts(steps, phase, rate, activity_base, lang, offset_min=offset_min).now, entry: activity_base.entry }
+}
+
+/// As `live_step_now`, as the JSON of the `live` topic's activity.
 pub fn live_activity_value(end : Int, view : LiveView, activity_base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
   let (steps, phase, rate) = live_activity_inputs(end, view)
   let fields : Array[(String, base_codec::Json)] = [("steps", base_codec::json_arr(steps)), ("phase", phase)]

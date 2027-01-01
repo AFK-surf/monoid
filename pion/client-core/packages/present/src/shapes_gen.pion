@@ -21,7 +21,7 @@ let SH_TABLE : ImmArray[String] = [
   "AgentCardNote S0 0:1 0:@Level 2:?1 2:?1", "text", "level", "kind", "more",
   "AgentCardStep S0 0:1 0:1", "text", "status",
   "AgentCardTask S0 0:1 0:1 0:1 0:1 0:4", "id", "kind", "text", "kindText", "since",
-  "AgentCardView S0 2:?1 2:?1 2:?1 2:?@AgentCardMeter 2:?@AgentCardMeter 2:?1 0:*@AgentCardLine 0:*@AgentCardNote 0:*@AgentCardTask 0:*@AgentCardStep 2:?1 2:?1 2:?1 2:?1 2:?1", "work", "cost", "tokens", "cache", "context", "jobs", "latest", "attention", "tasks", "plan", "planText", "workLine", "workMark", "workMarkShort", "workMarkCount",
+  "AgentCardView S0 2:?1 2:?1 2:?1 2:?@AgentCardMeter 2:?@AgentCardMeter 2:?1 2:?@ActivityNow 0:*@AgentCardLine 0:*@AgentCardNote 0:*@AgentCardTask 0:*@AgentCardStep 2:?1 2:?1 2:?1 2:?1 2:?1", "work", "cost", "tokens", "cache", "context", "jobs", "now", "latest", "attention", "tasks", "plan", "planText", "workLine", "workMark", "workMarkShort", "workMarkCount",
   "AgentConnect S0 0:1", "name",
   "AgentProcess S0 0:4 0:4 0:@RuntimeKind 0:1 2:?3", "pgid", "startedAt", "runtime", "label", "rssMb",
   "AgentProfile S0 0:1 2:?@Quota", "name", "quota",

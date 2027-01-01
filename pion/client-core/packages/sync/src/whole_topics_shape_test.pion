@@ -2789,7 +2789,7 @@ test "stationRates evaluates directly to TypedView::StationRates with byte-exact
 
 test "agentCard matches AgentCardView shape when empty and full" {
   let empty = core_bus::TypedAgentCardView::{
-    work: None, cost: None, tokens: None, cache: None, context: None, jobs: None,
+    work: None, cost: None, tokens: None, cache: None, context: None, jobs: None, now: None,
     latest: core_bus::Rows::of([]), attention: core_bus::Rows::of([]), tasks: core_bus::Rows::of([]), plan: core_bus::Rows::of([]),
     plan_text: None, work_line: None, work_mark: None, work_mark_short: None, work_mark_count: None,
   }
@@ -2807,6 +2807,10 @@ test "agentCard matches AgentCardView shape when empty and full" {
       compaction_level: Some("amber"), compaction_text: Some("3x"), compaction_tip: Some("tip"),
     }),
     jobs: Some("web"),
+    now: Some(core_bus::TypedActivityNow::{
+      key: "c1", text: "Running", mono: Some(true), important: Some(true),
+      since: Some(1750000000000L), last_progress_at: Some(1750000040000L), last_progress_clock: Some("15:07"),
+    }),
     latest: core_bus::Rows::of([core_bus::TypedCardLine::{ key: "now", text: "Running", now: Some(true) }]),
     attention: core_bus::Rows::of([core_bus::TypedCardNote::{ text: "fail", level: "red", kind: Some("account"), more: Some("offline") }]),
     tasks: core_bus::Rows::of([core_bus::TypedCardTask::{ id: "t1", kind: "agent", text: "review", kind_text: "Sub", since: 1750000000000L }]),

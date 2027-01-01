@@ -11,7 +11,7 @@ struct RecentLines {
 }
 
 pub fn TimelineLog::card(self : TimelineLog, agent : CardAgent, fields : base_codec::Json,
-  stations : Array[(String, String)], lang : String, now : Double = 0.0) -> core_bus::TypedAgentCardView {
+  stations : Array[(String, String)], lang : String, now : Double = 0.0, step : Option[StepNow] = None) -> core_bus::TypedAgentCardView {
   let end = self.entries.length()
   for i in self.task_end..<end { tasks_of_entry(self.entries[i], self.tasks) }
   self.task_end = end
@@ -40,5 +40,5 @@ pub fn TimelineLog::card(self : TimelineLog, agent : CardAgent, fields : base_co
   if end != prior.through { self.recent = Some(RecentLines::{ through: end, newest: positions }) }
   let recent : Array[core_bus::TypedCardLine] = []
   for j in 0..<lines.length() { recent.push(lines[lines.length() - 1 - j]) }
-  br_card(agent, fields, br_latest(agent, fields, recent), lang, now=now)
+  br_card(agent, fields, recent, br_step(agent, step), lang, now=now)
 }

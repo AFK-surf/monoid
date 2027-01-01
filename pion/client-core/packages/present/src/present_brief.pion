@@ -221,25 +221,28 @@ pub fn recent_of(live : base_codec::Json, stations : Array[(String, String)], la
   out
 }
 
-/// `latestOf`: its latest lines, three at most, oldest first: what it did, then while its turn runs what it does now
-/// (unless that is the last of them already), marked `now`.
-pub fn latest_of(agent : CardAgent, live : base_codec::Json, stations : Array[(String, String)], lang : String) -> Array[core_bus::TypedCardLine] {
-  br_latest(agent, live, recent_of(live, stations, lang))
+/// The step its card says: what it does now while its turn runs, where there are words for it.
+fn br_step(agent : CardAgent, step : Option[StepNow]) -> Option[StepNow] {
+  match step {
+    Some(s) if agent.status == "running" && s.now.text.length() > 0 => step
+    _ => None
+  }
 }
 
-fn br_latest(agent : CardAgent, live : base_codec::Json, recent : Array[core_bus::TypedCardLine]) -> Array[core_bus::TypedCardLine] {
-  match br_str(br_get(br_get(live, "activity"), "now"), "text") {
-    Some(t) => {
-      let last = if recent.length() > 0 { Some(recent[recent.length() - 1].text) } else { None }
-      if agent.status == "running" && t.length() > 0 && last != Some(t) {
-        recent.push(br_line("now", t, true))
-      }
-    }
-    None => ()
+/// `latestOf`: its latest lines, three at most, oldest first: what it did (`recent`), then the step it is at, marked
+/// `now`. That one is keyed by its entry where the transcript says it, and is not said twice: others made at once may have
+/// come after it there, and another may read the same, so it is known by that entry, never by its words or its place.
+fn br_latest(step : Option[StepNow], recent : Array[core_bus::TypedCardLine]) -> Array[core_bus::TypedCardLine] {
+  let now = match step {
+    Some(s) => br_line(match s.entry { Some(n) => n.to_string(); None => "now" }, s.now.text, true)
+    None => return recent
   }
-  if recent.length() <= BR_RECENT { return recent }
+  let lines : Array[core_bus::TypedCardLine] = []
+  for l in recent { if l.key != now.key { lines.push(l) } }
+  lines.push(now)
+  if lines.length() <= BR_RECENT { return lines }
   let out : Array[core_bus::TypedCardLine] = []
-  for j in (recent.length() - BR_RECENT)..<recent.length() { out.push(recent[j]) }
+  for j in (lines.length() - BR_RECENT)..<lines.length() { out.push(lines[j]) }
   out
 }
 
@@ -507,13 +510,13 @@ pub struct CardAgent {
   pub attention : core_bus::Rows[core_bus::TypedAttention]
 }
 
-/// `card`: the card of `agent` (a chat's agent as the core holds it), with its live view (null before it is read):
-/// each part only where it has one.
-pub fn agent_card(agent : CardAgent, live : base_codec::Json, stations : Array[(String, String)], lang : String, now : Double) -> core_bus::TypedAgentCardView {
-  br_card(agent, live, latest_of(agent, live, stations, lang), lang, now=now)
+/// `card`: the card of `agent` (a chat's agent as the core holds it), with its live view (null before it is read) and what
+/// it does now (`step`): each part only where it has one.
+pub fn agent_card(agent : CardAgent, live : base_codec::Json, stations : Array[(String, String)], lang : String, now : Double, step : Option[StepNow] = None) -> core_bus::TypedAgentCardView {
+  br_card(agent, live, recent_of(live, stations, lang), br_step(agent, step), lang, now=now)
 }
 
-fn br_card(agent : CardAgent, live : base_codec::Json, latest : Array[core_bus::TypedCardLine], lang : String, now : Double = 0.0) -> core_bus::TypedAgentCardView {
+fn br_card(agent : CardAgent, live : base_codec::Json, recent : Array[core_bus::TypedCardLine], step : Option[StepNow], lang : String, now : Double = 0.0) -> core_bus::TypedAgentCardView {
   let session = agent.session.as_json()
   let cm = views::compaction_metrics(session, now)
   let tasks = background_of(live, lang)
@@ -632,7 +635,8 @@ fn br_card(agent : CardAgent, live : base_codec::Json, latest : Array[core_bus::
     work: work_text(base_codec::json_arr(agent.turns), session, lang),
     cost, tokens, cache, context,
     jobs: jobs_text(base_codec::json_arr(agent.jobs), lang),
-    latest: core_bus::Rows::of(latest), attention: core_bus::Rows::of(attention),
+    now: match step { Some(s) => Some(s.now); None => None },
+    latest: core_bus::Rows::of(br_latest(step, recent)), attention: core_bus::Rows::of(attention),
     tasks: core_bus::Rows::of(tasks), plan: core_bus::Rows::of(plan),
     plan_text, work_line, work_mark, work_mark_short, work_mark_count,
   }

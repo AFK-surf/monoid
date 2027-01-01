@@ -318,6 +318,13 @@ fn ClientCore::live_fields(self : ClientCore, st : String, key : String, cached 
   present::live_topic_value(cached.from, timeline, cached.end, view, older, self.live_online(st), stations, self.lang, activity_base=activity_base, include_activity=include_activity, offset_min=self.utc_offset_min)
 }
 
+/// What a session at work does now, of what is held of it (`cached`, `view`): what its `live` topic says, and its card.
+fn ClientCore::step_now(self : ClientCore, cached : LiveTimeline, view : present::LiveView, stations : Array[(String, String)]) -> present::StepNow {
+  let (base, scanned) = cached.log.activity(stations, self.lang, calls=view.calls_shown(cached.end))
+  if scanned { self.transcripts.activity_scans += 1 }
+  present::live_step_now(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
+}
+
 /// The `live` topic.
 fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
@@ -331,11 +338,8 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
     None => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: None })))
   }
   let cached = self.live_timeline_of(st, key)
-  let stations = self.station_names(present::choose_scope_of(st))
-  let (base, scanned) = cached.log.activity(stations, self.lang, calls=view.calls_shown(cached.end))
-  if scanned { self.transcripts.activity_scans += 1 }
-  let act = present::live_activity_typed(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
-  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: Some(act) })))
+  let now = self.step_now(cached, view, self.station_names(present::choose_scope_of(st))).now
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: Some(core_bus::TypedActivity::{ now }) })))
 }
 
 /// A session as the clients show it (`present.ts` `session`: its status in words, its model's names), its times in

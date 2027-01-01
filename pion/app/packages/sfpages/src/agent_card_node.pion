@@ -97,7 +97,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
     agent_card_head_node(b, a, tips, runs, hand)
     b.box(fn(t) {
       t.fills_across(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
-      agent_trail_node(t, src, r, a, card, marks=(agent_card_dots, agent_card_words_in - agent_card_dots, agent_card_stop_over), end=fn(row) {
+      agent_trail_node(t, src, r, a, fn() { card_topic.get() }, marks=(agent_card_dots, agent_card_words_in - agent_card_dots, agent_card_stop_over), end=fn(row) {
         row.show(fn() { agent_can_stop(a()) && !sfbase::chat_moving(src, r) }, fn(x) { agent_card_stop_node(x, src, r, key, a, tips) }, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, press=history)
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
