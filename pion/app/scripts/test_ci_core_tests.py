@@ -196,6 +196,97 @@ class CoreTestsTest(unittest.TestCase):
                 for f in files:
                     f.unlink()
 
+    def test_stopped_while_starting_leaves_no_process(self):
+        driver = (
+            "import os, pathlib, signal, subprocess, sys, threading, time\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import ci_core_tests\n"
+            "how, stage = int(sys.argv[2]), sys.argv[3]\n"
+            "pid_files = [pathlib.Path(sys.argv[4]), pathlib.Path(sys.argv[5])]\n"
+            "fired = pathlib.Path(sys.argv[6])\n"
+            "def fire():\n"
+            "    deadline = time.monotonic() + 15\n"
+            "    while not all(f.exists() and len(f.read_text().split()) == 2 for f in pid_files):\n"
+            "        assert time.monotonic() < deadline\n"
+            "        time.sleep(0.01)\n"
+            "    fired.touch()\n"
+            "    os.kill(os.getpid(), how)\n"
+            "orig_popen = subprocess.Popen\n"
+            "def popen(*args, **kwargs):\n"
+            "    p = orig_popen(*args, **kwargs)\n"
+            "    if stage == 'inside_popen' and args and '--package' in args[0]:\n"
+            "        fire()\n"
+            "    return p\n"
+            "orig_start = threading.Thread.start\n"
+            "in_last = False\n"
+            "sent = False\n"
+            "def start(self):\n"
+            "    global sent\n"
+            "    orig_start(self)\n"
+            "    if stage == 'after_first_pump' and in_last and not sent:\n"
+            "        sent = True\n"
+            "        fire()\n"
+            "orig_init = ci_core_tests.Run.__init__\n"
+            "def init(self, command, env, *, nice=0):\n"
+            "    global in_last\n"
+            "    was = in_last\n"
+            "    in_last = '--package' in command\n"
+            "    try:\n"
+            "        orig_init(self, command, env, nice=nice)\n"
+            "    finally:\n"
+            "        in_last = was\n"
+            "subprocess.Popen = popen\n"
+            "threading.Thread.start = start\n"
+            "ci_core_tests.Run.__init__ = init\n"
+            "raise SystemExit(ci_core_tests.main(['ws']))\n"
+        )
+        # (inherit SIG_IGN for SIGINT, matching CI's background shell)
+        def ignore_sigint():
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+        for stage in ("inside_popen", "after_first_pump"):
+            for how in (signal.SIGTERM, signal.SIGINT):
+                with self.subTest(stage=stage, how=how):
+                    (self.dir / "plan.json").write_text(json.dumps({"rest": {"hang": True}, "last": {"hang": True}}))
+                    files = [self.dir / "rest.pids", self.dir / "last.pids"]
+                    fired = self.dir / "fired"
+                    for p in (*files, fired):
+                        p.unlink(missing_ok=True)
+                    proc = subprocess.Popen(
+                        [sys.executable, "-B", "-c", driver, str(HERE), str(int(how)), stage,
+                         str(files[0]), str(files[1]), str(fired)],
+                        text=True, env={**os.environ, "PIONC": str(self.pionc)},
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=ignore_sigint,
+                    )
+                    try:
+                        _, err = proc.communicate(timeout=10)
+                        self.assertTrue(fired.exists(), err)
+                        self.assertEqual(proc.returncode, 128 + how, err)
+                        deadline = time.monotonic() + 10
+                        for pid in [int(p) for f in files for p in f.read_text().split()]:
+                            while Path(f"/proc/{pid}/stat").exists() and \
+                                    Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                                self.assertLess(time.monotonic(), deadline, pid)
+                                time.sleep(0.01)
+                    finally:
+                        for f in files:
+                            if f.exists():
+                                for p in f.read_text().split():
+                                    try:
+                                        os.kill(int(p), signal.SIGKILL)
+                                    except (ProcessLookupError, ValueError):
+                                        pass
+                                f.unlink()
+                        fired.unlink(missing_ok=True)
+                        if proc.poll() is None:
+                            try:
+                                os.kill(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            proc.wait()
+                        proc.stdout.close()
+                        proc.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()
