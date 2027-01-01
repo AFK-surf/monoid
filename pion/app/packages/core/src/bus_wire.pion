@@ -923,12 +923,12 @@ fn sanitize_kept_typed(name : String, value : codec::Json) -> codec::Json {
   match typed_of(value) {
     Some(core_bus::TypedView::Station(sv)) if core_bus::typed_station_needs_sanitize(sv) => {
       let fresh = view_mark()
-      typed_came(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)))
+      typed_came_fresh(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)))
       fresh
     }
     Some(core_bus::TypedView::StationPart(sp)) if core_bus::typed_station_part_needs_sanitize(sp) => {
       let fresh = view_mark()
-      typed_came(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)))
+      typed_came_fresh(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)))
       fresh
     }
     _ => value

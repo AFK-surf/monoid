@@ -57,7 +57,7 @@ let PICK_SPEC : Option[KeyedSpec] = Some(spec_fields([
   ("options", spec_items("model")),
   ("contexts", spec_items("id")),
   ("accounts", spec_items("id")),
-  ("combos", KeyedSpec::{ key: ["model", "runtime", "effort"], item: None, fields: [] }),
+  ("combos", KeyedSpec::{ key: ["model", "runtime", "effort", "fast", "tui", "agyFileInput", "speed", "context"], item: None, fields: [] }),
   ("makers", spec_items("id")),
 ]))
 
