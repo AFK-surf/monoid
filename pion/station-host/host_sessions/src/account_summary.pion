@@ -464,8 +464,9 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
       }
       let account = snap.resolve_account_key(prof)
       let health = snap.health_at(id,Some(owner),now_ms,account_key=account)
-      if station_drivers::quota_unavailable(health) { continue }
-      let circuit = account_circuit(owner,id,account,health.quota,now_ms)
+      let grok = grok_subscription(entry)
+      if !grok && station_drivers::quota_unavailable(health) { continue }
+      let mut circuit = account_circuit(owner,id,account,health.quota,now_ms)
       match health.check { Some(check) if check.state == "login" || (!allow_failed_check && check.state == "failed") => continue; _ => () }
       let eff_prof = snap.live_catalog(prof)
       if ((eff_prof.allowed_models is Some(_)) && eff_prof.models.length() == 0) || agy_all_live_models_disabled(eff_prof, runtime, health.check) { continue }
@@ -478,16 +479,40 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
       // whose own model is spent still runs another group's, and says no model whose quota is spent; any other is
       // judged by its own model's quota alone)
       let spent_models : Array[String] = []
-      let models = match models {
-        Some(ms) if quota_split_by_model(health.quota) => {
-          let left : Array[String] = []
-          for m in ms { if model_quota_out(health.quota,Some(m),circuit.open(),now_ms) { spent_models.push(m) } else { left.push(m) } }
-          if left.length() == 0 { continue }
-          Some(left)
+      let models = if grok {
+        // Keep an open account visible for circuit_open routing. Only split a catalog when one pool can still run.
+        let weekly = owner.failover.is_spent(id, health.quota, now_ms, account_key=account, group="grok")
+        let paid = eff_prof.third_party_models && owner.failover.is_spent(id, None, now_ms, account_key=account, group="grok-3p")
+        let weekly_out = station_drivers::quota_unavailable(health) || model_quota_out(health.quota, None, circuit.open(), now_ms)
+        let visible = models.unwrap_or([eff_prof.model.unwrap_or("")])
+        let left : Array[String] = []
+        let mut cooling = false
+        for m in visible {
+          let hosted = station_drivers::is_grok_third_party_model(m)
+          let limited = if hosted { paid } else { weekly }
+          if limited { cooling = true }
+          if limited || (!hosted && weekly_out) { spent_models.push(m) } else { left.push(m) }
         }
-        _ => {
-          if model_quota_out(health.quota,eff_prof.model,circuit.open(),now_ms) { continue }
+        if left.length() == 0 && cooling { circuit = AccountCircuit::{ word: "open", spent: true } }
+        if circuit.open() {
+          spent_models.clear()
           models
+        } else if left.length() == 0 { continue }
+        else if models.is_some() { Some(left) } else { None }
+      } else {
+        match models {
+          Some(ms) if quota_split_by_model(health.quota) => {
+            let left : Array[String] = []
+            for m in ms {
+              if model_quota_out(health.quota,Some(m),circuit.open(),now_ms) { spent_models.push(m) } else { left.push(m) }
+            }
+            if left.length() == 0 { continue }
+            Some(left)
+          }
+          _ => {
+            if model_quota_out(health.quota,eff_prof.model,circuit.open(),now_ms) { continue }
+            models
+          }
         }
       }
       let cap = match (eff_prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {

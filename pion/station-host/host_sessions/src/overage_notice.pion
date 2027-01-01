@@ -117,9 +117,11 @@ fn note_overage_credits(w : Option[World], db : sql_db::Db, owner : TurnOwner, k
   let entry = match profile_entry_of(cfg, id) { Some(e) => e; None => return }
   let row = match db.first("SELECT model, runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return }
   match failover_profile_config(w, cfg, owner.data, id, text_column(row, "runtime")) { Ok(p) if station_drivers::billed_per_use(p) => return; _ => () }
-  let model = match optional(text_column(row, "model")) { Some(m) => Some(m); None => optional(field(entry, "model")) }
+  let model = match optional(text_column(row, "model")) { Some(m) => Some(m); None => effective_profile_default_model(entry) }
   let account = resolve_account_key_by_id(w, db, cfg, owner.data, id, "", snapshot=Some(status))
-  let health = status.health_at(id, Some(owner), now_ms, account_key=account, agy=entry_runs_agy(entry), model~)
+  let group = spent_scope(entry_runs_agy(entry), status.status(id).quota, model, grok=grok_subscription(entry))
+  if group == "grok-3p" { return }
+  let health = status.health_at(id, Some(owner), now_ms, account_key=account, group~, model~)
   let quota = station_drivers::quota_for_model(match read { Some(q) => Some(q); None => health.quota }, model)
   // (one its limit already stopped goes on elsewhere, or waits)
   if !station_drivers::profile_usable(station_drivers::ProfileHealth::{ ..health, quota }, now_ms) { return }

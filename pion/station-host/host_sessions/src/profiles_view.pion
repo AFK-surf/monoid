@@ -5,6 +5,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_drivers"
+import "station_sessions"
 import "station_tools"
 import "station_ops"
 import "station_sys"
@@ -418,6 +419,7 @@ fn profile_view_with(
     ("models",base_codec::json_arr(models)),("named",base_codec::json_arr(named)),
   ] { out.push(kv) }
   if prop(prop(p,"share"),"policyUpgrade") is Bool(true) { out.push(("sharePolicyUpgrade",base_codec::json_bool(true))) }
+  let hide_hosted = subscription && runtime == "grok" && !(prop(p,"thirdPartyModels") is Bool(true))
   if field(p,"modelPolicy") == "allowlist" {
     out.push(("modelPolicy",base_codec::json_str("allowlist")))
     let excluded = allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models
@@ -427,6 +429,9 @@ fn profile_view_with(
     // (those turned off here alone: what the pool turned off is not told)
     let off = pool_shown_models(entry, values(strs_json(allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models)))
     if off.length() > 0 { out.push(("disabledModels",base_codec::json_arr(off))) }
+  } else if hide_hosted {
+    let disabled = station_sessions::grok_visible_models(string_items(prop(p,"disabledModels")))
+    if disabled.length() > 0 { out.push(("disabledModels",strs_json(disabled))) }
   } else {
     match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
   }
@@ -448,6 +453,9 @@ fn profile_view_with(
   if has_name(string_items(runtimes),"claude") {
     out.push(("claudeArtifacts",base_codec::json_bool(!org_no_claude_artifacts && claude_artifacts_enabled(p))))
   }
+  if subscription && runtime == "grok" {
+    out.push(("thirdPartyModels",base_codec::json_bool(prop(p,"thirdPartyModels") is Bool(true))))
+  }
   if subscription && runtime == "agy" {
     out.push(("directQuota",base_codec::json_bool(prop(p,"directQuota") is Bool(true))))
   }
@@ -468,7 +476,10 @@ fn profile_view_with(
     let runs_mar_fast = mar_fast && subscription && config_runs_fast(base_codec::json_obj([("profiles",base_codec::json_arr([p]))]),"mar",id)
     out.push(("marFast",base_codec::json_bool(runs_mar_fast)))
   }
-  out.push(("check",check))
+  let shown_check = if hide_hosted && (prop(check,"models") is Arr(_)) {
+    with_key(check, "models", strs_json(station_sessions::grok_visible_models(string_items(prop(check, "models")))))
+  } else { check }
+  out.push(("check",shown_check))
   out.push(("login",base_codec::json_null()))
   out.push(("quota",quota))
   out.push(("share",share))

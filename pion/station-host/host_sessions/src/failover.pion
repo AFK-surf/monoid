@@ -185,6 +185,7 @@ fn live_catalog_of(prof : station_drivers::Profile, check : base_codec::Json) ->
   for rk in station_drivers::profile_runtimes(prof) { runtimes.push(station_drivers::runtime_kind_to_str(rk)) }
   let as_json = fn(xs : Array[String]) -> base_codec::Json { let out : Array[base_codec::Json] = []; for x in xs { out.push(base_codec::json_str(x)) }; base_codec::json_arr(out) }
   let fields = [("models", as_json(prof.models)), ("disabledModels", as_json(prof.disabled_models))]
+  if prof.third_party_models { fields.push(("thirdPartyModels", base_codec::json_bool(true))) }
   match prof.allowed_models {
     Some(models) => { fields.push(("modelPolicy", base_codec::json_str("allowlist"))); fields.push(("allowedModels", as_json(models))); fields.push((station_drivers::MODELS_OFF_HERE, as_json(prof.models_off_here))) }
     None => ()
@@ -426,11 +427,13 @@ fn select_profile_with_config(
     accounts.set(id, acc_key)
     let health = snap.health_at(id, Some(owner), now_ms, host_unreachable=host_down, account_key=acc_key)
     let prof = snap.live_catalog(prof_raw)
+    if station_drivers::profile_blocks_grok_model(prof, runtime, model.unwrap_or("")) { pass(id, "third-party models disabled"); continue }
     if (strict || serving_strict || (prof.allowed_models is Some(_))) && !station_drivers::profile_serves_model(prof, model) { pass(id, "does not serve the model"); continue }
     let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
     let eff_model_str = eff_model.unwrap_or("")
     eff_models.set(id, eff_model_str)
-    let group = spent_scope(entry_runs_agy(entry), health.quota, eff_model)
+    let group = spent_scope(entry_runs_agy(entry), health.quota, eff_model, grok=grok_subscription(entry))
+    let health = if group == "grok-3p" { station_drivers::ProfileHealth::{ ..health, quota: None } } else { health }
     if group != "" { scopes.set(id, group) }
     let unsupported = owner.failover.is_model_unsupported(acc_key, eff_model_str, health.check, now_ms)
     if !allow_unhealthy_fallback {
@@ -707,7 +710,9 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
   let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof_raw.model }
   let is_agy = rt == "agy" || (match profile_entry_of(cfg, prof_id) { Some(e) => entry_runs_agy(e); None => false })
   let snap = match snap { Some(s) => s; None => ProfileStatusSnapshot::load_one(db, prof_id) }
-  let health = snap.health_at(prof_id, Some(owner), now_ms, account_key=snap.resolve_account_key(prof_raw), agy=is_agy, model=eff_model)
+  let group = if rt == "grok" && (prof_raw.access_kind is station_drivers::AccessKind::Subscription) { station_drivers::grok_scope_for_model(eff_model) } else { "" }
+  if station_drivers::profile_blocks_grok_model(prof_raw, rt, model.unwrap_or("")) { return true }
+  let health = snap.health_at(prof_id, Some(owner), now_ms, account_key=snap.resolve_account_key(prof_raw), group~, agy=is_agy, model=eff_model)
   if health.spent { return true }
   match health.check {
     Some(check) if check.state == "login" || check.state == "failed" => return true
@@ -991,15 +996,15 @@ fn spend_profile_commit(
     let failed_entry = profile_entry_of(cfg, failed_profile)
     let ran = match model {
       Some(m) if m != "" => Some(m)
-      _ => match failed_entry { Some(e) => optional(field(e, "model")); None => None }
+      _ => match failed_entry { Some(e) => effective_profile_default_model(e); None => None }
     }
-    let group = spent_scope(runtime == "agy" || (match failed_entry { Some(e) => entry_runs_agy(e); None => false }), failed_quota, ran)
-    owner.failover.mark_spent_for_limit(db, failed_acc, false, has_ok_quota, error_msg, now_ms, group~)
+    let group = spent_scope(runtime == "agy" || (match failed_entry { Some(e) => entry_runs_agy(e); None => false }), failed_quota, ran, grok=match failed_entry { Some(e) => grok_subscription(e); None => false })
+    owner.failover.mark_spent_for_limit(db, failed_acc, false, has_ok_quota && group != "grok-3p", error_msg, now_ms, group~)
     match failed_entry {
       Some(e) => refused_note(owner, key, match ws { Some(id) => id; None => failover_home_ws(w, owner.data).unwrap_or("") }, e, runtime, failed_acc, group, now_ms)
       None => ()
     }
-    if !is_api && !owner.failover.spent_admin.contains(spent_key(failed_acc, group)) {
+    if !is_api && group != "grok-3p" && !owner.failover.spent_admin.contains(spent_key(failed_acc, group)) {
       match owner.failover.on_limit_quota_refresh {
         Some(refresh) => refresh(failed_profile, failed_acc, now_ms, failed_entry)
         None => ()
@@ -1033,8 +1038,13 @@ fn spend_profile_commit(
           let to_label = profile_label_in_cfg(cfg, next.id)
           let next_status = ProfileStatusSnapshot::load_one(db, next.id)
           let next_acc = next_status.resolve_account_key(next)
-          let next_health = next_status.health_at(next.id, Some(owner), now_ms, account_key=next_acc)
-          let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, model), now_ms, account_key=next_acc, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, next_acc) })
+          let next_entry = profile_entry_of(cfg, next.id).unwrap_or(base_codec::json_null())
+          let ran = match model { Some(m) if m != "" => Some(m); _ => effective_profile_default_model(next_entry) }
+          let group = spent_scope(entry_runs_agy(next_entry), next_status.status(next.id).quota, ran, grok=grok_subscription(next_entry))
+          if group != "grok-3p" {
+            let next_health = next_status.health_at(next.id, Some(owner), now_ms, account_key=next_acc, group~, model=ran)
+            let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, ran), now_ms, account_key=next_acc, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, next_acc) })
+          }
           return (Switched(from_label, to_label, runtime, next.id), Some((updated, afresh_note)))
         }
         None => return (Exhausted, None)
@@ -1495,7 +1505,7 @@ fn session_refills_at_with_config(
         agy_ok = station_drivers::profile_serves_model(agy_prof, model) && !live_check_omits_model(agy_prof, "agy", health.check, model)
         if agy_ok { prof = agy_prof }
       } else {
-        let group = spent_scope(entry_runs_agy(entry), snap.health_at(id, None, now_ms).quota, eff_model)
+        let group = spent_scope(entry_runs_agy(entry), snap.health_at(id, None, now_ms).quota, eff_model, grok=grok_subscription(entry))
         if group != "" { scopes.set(id, group); ran.set(id, eff_model.unwrap_or("")) }
       }
       let has_non_agy = rts.length() > (if has_agy { 1 } else { 0 })
@@ -1538,10 +1548,10 @@ fn session_refills_at_with_config(
   }
   let own_acc = resolve_account_key_by_id(w_opt, db, cfg, data_dir, own_profile, own_runtime, snapshot=Some(snap))
   let own_entry = profile_entry_of(cfg, own_profile)
-  let own_model = match model { Some(m) if m != "" => Some(m); _ => match own_entry { Some(e) => optional(field(e, "model")); None => None } }
+  let own_model = match model { Some(m) if m != "" => Some(m); _ => match own_entry { Some(e) => effective_profile_default_model(e); None => None } }
   let own_agy = own_runtime == "agy" || (match own_entry { Some(e) => entry_runs_agy(e); None => false })
-  let own_health = snap.health_at(own_profile, owner, now_ms, account_key=own_acc, agy=own_agy, model=own_model)
-  let own_scope = spent_scope(own_agy, own_health.quota, own_model)
+  let own_scope = spent_scope(own_agy, snap.status(own_profile).quota, own_model, grok=match own_entry { Some(e) => grok_subscription(e); None => false })
+  let own_health = snap.health_at(own_profile, owner, now_ms, account_key=own_acc, group=own_scope, model=own_model)
   // (when the mark a limit set on a profile ends: the time the turn goes on by itself, not sooner)
   let spent_until_of = fn(id : String) -> Option[Int64] {
     match owner {

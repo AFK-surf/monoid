@@ -591,9 +591,10 @@ fn cap_decide(
     if id != "" && ran_on(db, key, id, "") != prof_id { return Some(prof_id) }
     let ws = optional(text_column(row, "ws")).unwrap_or(home.unwrap_or(""))
     let model = optional(text_column(row, "model"))
-    let eff_model = if model.is_some() { model } else { prof.model }
-    let is_agy = rt == "agy" || (match profile_entry_of(cfg, prof_id) { Some(e) => entry_runs_agy(e); None => false })
-    let health = snap.health_at(prof_id, Some(owner), now_ms, account_key=account, agy=is_agy, model=eff_model)
+    let entry = profile_entry_of(cfg, prof_id).unwrap_or(base_codec::json_null())
+    let eff_model = if model.is_some() { model } else { effective_profile_default_model(entry) }
+    let group = spent_scope(rt == "agy" || entry_runs_agy(entry), snap.status(prof_id).quota, eff_model, grok=grok_subscription(entry))
+    let health = snap.health_at(prof_id, Some(owner), now_ms, account_key=account, group~, model=eff_model)
     let quota = station_drivers::quota_for_model(health.quota, eff_model)
     let current = station_drivers::ProfileHealth::{ ..health, quota }
     if station_drivers::profile_usable(current, now_ms) && !station_drivers::quota_unavailable(current) && station_drivers::profile_serves_model(snap.live_catalog(prof), model) && sched_route_policy(db, ws) is Ok(None) {

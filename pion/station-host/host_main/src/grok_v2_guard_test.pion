@@ -1,0 +1,53 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+test "grok update keeps the standalone binary on its installed channel" {
+  let exe = "/bin/grok"
+  let f = Found::{ on_path: exe, real: "/opt/grok/unified/grok" }
+  expect_win_command(how_to_update_for_os("", "", "grok", f, "linux"), exe, ["update"])
+}
+
+test "grok update reads the unified latest and preserves npm installs" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/grok-update-" + station_sys::random_hex(8).unwrap_or("0")
+  let exe = root + "/bin/grok"
+  let npm = root + "/bin/npm"
+  um_make_exec(npm, "stub")
+  let f = Found::{ on_path: exe, real: root + "/lib/node_modules/@xai-official/grok/bin/grok" }
+  expect_win_command(how_to_update_for_os("", "", "grok", f, "linux"), npm, ["install", "-g", "@xai-official/grok@latest", "--prefix", root])
+  if station_sys::os_name() != "win32" {
+    um_make_exec(exe, "#!/bin/sh\n[ \"$*\" = 'update --check --json' ] || exit 1\necho '{\"current\":\"2.0.30\",\"latest\":\"2.0.31\",\"update_available\":true,\"channel\":\"unified\"}'\n")
+    if latest_grok(w, host_runtime::CancelToken::new(), exe, root + "/bin") != Ok(Some("2.0.31")) { panic("unified") }
+  }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "grok update leaves package manager shims to their installers" (w : World) {
+  station_sys::set_world(w)
+  for item in [("linux", "/opt/tools/vp"), ("win32", "C:/WinGet/Packages/Xai.Grok_source_hash/grok.exe"), ("win32", "C:/Tools/VP.EXE"), ("win32", "C:/Tools/Grok.CMD"), ("win32", "C:/NODE_MODULES/grok/grok.exe")] {
+    let (os, file) = item
+    let found = Found::{ on_path: file, real: file }
+    match how_to_update_for_os("", "", "grok", found, os) {
+      Do(plan) if plan.args.to_array() == ["update"] => panic(file)
+      _ => ()
+    }
+  }
+}
+
+test "grok update reads the current version past diagnostics when up to date" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/grok-output-" + station_sys::random_hex(8).unwrap_or("0")
+  let exe = root + "/bin/grok"
+  um_make_exec(exe, "#!/bin/sh\necho diagnostic >&2\necho '{\"current\":\"2.0.31\",\"latest\":null,\"update_available\":false}'\n")
+  let result = latest_grok(w, host_runtime::CancelToken::new(), exe, root + "/bin")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  if result != Ok(Some("2.0.31")) { panic("no update") }
+  let current = base_codec::json_str("2.0.31")
+  for available in [true, false] {
+    let reply = base_codec::json_obj([("current", current), ("update_available", base_codec::json_bool(available))])
+    if grok_update_version(reply) != (if available { None } else { Some("2.0.31") }) { panic("missing latest") }
+  }
+}

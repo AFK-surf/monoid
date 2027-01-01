@@ -226,7 +226,7 @@ test "grok_v2 launch uses speed before session Fast before subscription defaults
   let profile = station_drivers::Profile::{ ..station_drivers::Profile::default("g", Some(station_drivers::RuntimeKind::Grok), "/home"), access_kind: station_drivers::AccessKind::Subscription, fast: true }
   let opts = station_drivers::OpenOptions::new("k", profile, "/work", "http://127.0.0.1:1/mcp", "", "/home", fn(_ : String) -> Bool { false }, fn() -> String { "id" })
   let launch = fn(speed : Option[String], fast : Option[Bool], probe : Bool) -> station_drivers::DriverLaunchSpec {
-    match station_drivers::build_grok_launch(station_drivers::OpenOptions::{ ..opts, model: Some("g5"), effort: Some("minimal"), speed, fast, probe }) { Ok(spec) => spec; Err(e) => panic(e) }
+    match station_drivers::build_grok_launch(station_drivers::OpenOptions::{ ..opts, model: Some("grok-5"), effort: Some("minimal"), speed, fast, probe }) { Ok(spec) => spec; Err(e) => panic(e) }
   }
   debug_assert(station_drivers::takes_fast(profile) && launch(None, None, false).setup_json == Some("true"), "profile default")
   debug_assert(launch(None, Some(false), false).setup_json == Some("false"), "explicit off")
@@ -262,14 +262,14 @@ test "grok_v2 profiles_parity reads the login email and opens a session only whe
 test "grok_v2 effort_allowed validates the stored model subset on new chats and handoffs" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("grok-levels")
-  let raw = "{\"profiles\":[{\"id\":\"g\",\"name\":\"Grok\",\"runtime\":\"grok\",\"home\":\"homes/g\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"g5\",\"m\",\"plain\"]}]}"
+  let raw = "{\"profiles\":[{\"id\":\"g\",\"name\":\"Grok\",\"runtime\":\"grok\",\"home\":\"homes/g\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"grok-5\",\"grok-4.7\",\"composer-2.5\"]}]}"
   let db = ccpp_setup(dir, raw)
-  let check = "{\"state\":\"ok\",\"models\":[\"g5\",\"m\",\"plain\"],\"modelEfforts\":{\"grok\":{\"g5\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\"],\"m\":[\"minimal\",\"max\"],\"plain\":[]}}}"
+  let check = "{\"state\":\"ok\",\"models\":[\"grok-5\",\"grok-4.7\",\"composer-2.5\"],\"modelEfforts\":{\"grok\":{\"grok-5\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\"],\"grok-4.7\":[\"minimal\",\"max\"],\"composer-2.5\":[]}}}"
   fo_set_status(db, "g", check, ccpp_quota_ok(clock_now_ms(w), 0, 0))
   let cfg = pjson(raw)
   for level in station_drivers::grok_levels() {
-    for model in ["g5", "m", "plain"] {
-      let allowed = model == "g5" || (model == "m" && (level == "minimal" || level == "max"))
+    for model in ["grok-5", "grok-4.7", "composer-2.5"] {
+      let allowed = model == "grok-5" || (model == "grok-4.7" && (level == "minimal" || level == "max"))
       debug_assert(new_effort_refusal(db, cfg, "grok", Some(model), level, ["g"], "ws1", dir).is_none() == allowed, model + "/" + level)
       debug_assert(cmft_allowed_effort(db, cfg, "grok", Some(model), level, "g").is_some() == allowed, "worker " + model + "/" + level)
     }

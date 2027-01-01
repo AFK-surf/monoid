@@ -590,7 +590,12 @@ pub fn hermes_update(update : Option[js_json::JValue]) -> Option[js_json::JValue
 /// Each runtime's `classifyFailure`: what failed a turn, from what it said of it.
 pub fn classify(flavor : String, text : String) -> String {
   if flavor == "grok" {
-    parse_claude::failure_of(text, auth=["access token", "subscription"])
+    let low = jscase::lower(text)
+    if !parse_claude::has_failure_word(text, "401") && parse_claude::has_failure_word(text, "429") { return "rate_limit" }
+    for phrase in ["usage limit", "rate limit", "credit limit", "spend limit", "spending limit", "billing limit", "allowance", "quota exceeded", "quota reached", "pay-as-you-go", "pay as you go", "out of credits", "insufficient credits", "too many requests"] {
+      if low.contains(phrase) { return "rate_limit" }
+    }
+    parse_claude::failure_of(text, auth=["access token", "no active subscription", "needs an active", "subscription required", "subscription expired", "subscription not found", "invalid subscription", "unauthenticated", "not authenticated"])
   } else if flavor == "fx" {
     // (the one list of fx's own words, both stations': fx 0.0.20 src/gateway/google_gemini.zig, its Google AI Ultra
     // plan's allowance used up ("Monthly Google AI Ultra plan allowance used up; resets in …", :47) and a Google account

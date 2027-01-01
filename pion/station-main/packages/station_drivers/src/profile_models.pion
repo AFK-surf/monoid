@@ -5,6 +5,23 @@ import "js_json"
 import "station_common"
 import "station_sessions"
 
+// The resolver lives below the drivers in the dependency graph. Use its spelling rules here too.
+pub fn grok_base_model_id(model : String) -> String { station_sessions::grok_base_model_id(model) }
+pub fn is_grok_first_party_model(model : String) -> Bool { station_sessions::grok_first_party_base(grok_base_model_id(model)) }
+pub fn is_grok_third_party_model(model : String) -> Bool { !is_grok_first_party_model(model) }
+
+pub fn grok_third_party_blocked(subscription : Bool, runs_grok : Bool, third_party_models : Bool, model : String) -> Bool {
+  subscription && runs_grok && !third_party_models && is_grok_third_party_model(model)
+}
+
+pub fn grok_scope_for_model(model : Option[String]) -> String {
+  match model { Some(m) if is_grok_third_party_model(m) => "grok-3p"; _ => "grok" }
+}
+
+pub fn profile_blocks_grok_model(p : Profile, runtime : String, model : String) -> Bool {
+  grok_third_party_blocked(p.access_kind is AccessKind::Subscription, runtime == "grok" || (p.runtime is Some(RuntimeKind::Grok)), p.third_party_models, model)
+}
+
 pub fn profile_allowed_models(config : base_codec::Json) -> Option[Array[String]] {
   if station_common::json_str_field(config, "modelPolicy") != Some("allowlist") { return None }
   let out : Array[String] = []
@@ -32,6 +49,7 @@ fn concrete_keys(p : Profile, runtime : String, model : String) -> Array[String]
 }
 
 pub fn allowlist_spelling(p : Profile, model : String) -> Option[String] {
+  if profile_blocks_grok_model(p, "", model) { return None }
   let exact = station_sessions::concrete_model_key(model)
   let bare = if exact.contains("/") { None } else { Some(station_sessions::claude_version_key(exact)) }
   let variants = concrete_keys(p, "", model)
@@ -54,6 +72,10 @@ pub fn allowlist_spelling(p : Profile, model : String) -> Option[String] {
 }
 
 pub fn profile_all_models_disabled(p : Profile) -> Bool {
+  if !p.third_party_models && (p.runtime is Some(RuntimeKind::Grok)) && (p.access_kind is AccessKind::Subscription) && p.models.length() > 0 {
+    for m in p.models { if !profile_model_disabled_for(p, "grok", m) { return false } }
+    return true
+  }
   p.models.length() == 0 && ((p.allowed_models is Some(_)) || ((p.model is None) && p.disabled_models.length() > 0))
 }
 
@@ -64,6 +86,7 @@ fn profile_has_agy_runtime(p : Profile) -> Bool {
 }
 
 pub fn profile_model_disabled_for(p : Profile, runtime : String, model : String) -> Bool {
+  if profile_blocks_grok_model(p, runtime, model) { return true }
   match p.allowed_models {
     Some(allowed) => {
       let keys = concrete_keys(p, runtime, model)

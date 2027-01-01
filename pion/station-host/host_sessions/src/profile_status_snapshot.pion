@@ -199,7 +199,7 @@ fn ProfileStatusSnapshot::restricted_blocked(self : ProfileStatusSnapshot, id : 
 
 fn ProfileStatusSnapshot::live_catalog(self : ProfileStatusSnapshot, prof : station_drivers::Profile) -> station_drivers::Profile {
   let st = self.status(prof.id)
-  let from = [station_drivers::access_kind_to_str(prof.access_kind), prof.model.unwrap_or("\u{1}"), (match prof.allowed_models { Some(xs) => xs.join("\u{1}"); None => "\u{2}" }), prof.models_off_here.join("\u{1}"), prof.models.join("\u{1}"), prof.disabled_models.join("\u{1}")]
+  let from = [station_drivers::access_kind_to_str(prof.access_kind), prof.third_party_models.to_string(), prof.model.unwrap_or("\u{1}"), (match prof.allowed_models { Some(xs) => xs.join("\u{1}"); None => "\u{2}" }), prof.models_off_here.join("\u{1}"), prof.models.join("\u{1}"), prof.disabled_models.join("\u{1}")]
   for rt in station_drivers::profile_runtimes(prof) { from.push(station_drivers::runtime_kind_to_str(rt)) }
   let key = from.join("\u{0}")
   let live = match st.catalogs.get(key) {
@@ -257,7 +257,7 @@ fn ParsedProfileStatus::health_at(self : ParsedProfileStatus, id : String, owner
     }
     None => false
   }
-  station_drivers::ProfileHealth::{ check: check, quota: quota, spent: spent, host_unreachable: host_unreachable }
+  station_drivers::ProfileHealth::{ check: check, quota: if group == "grok-3p" { None } else { quota }, spent: spent, host_unreachable: host_unreachable }
 }
 
 /// Whether `prof` supports Codex Ultrafast for `model` (`accounts.ts` `supportsUltrafast` + `model-speed.ts` `ultrafastModel`):

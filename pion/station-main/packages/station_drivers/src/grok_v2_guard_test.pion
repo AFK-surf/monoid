@@ -1,0 +1,24 @@
+test "grok: guard precedes explicit allowlists" {
+  let ids = ["vendor/model"]
+  let p = Profile::{ ..Profile::default("g", Some(RuntimeKind::Grok), ""), access_kind: AccessKind::Subscription, models: ids, allowed_models: Some(ids) }
+  if profile_serves_model(p, Some(ids[0])) || !profile_all_models_disabled(p) { panic("third-party only") }
+  let opts = OpenOptions::new("k", p, "/work", "http://127.0.0.1:1/mcp", "", "/home", fn(_ : String) -> Bool { false }, fn() -> String { "id" })
+  if build_grok_launch(OpenOptions::{ ..opts, model: Some(ids[0]) }).is_ok() { panic("explicit launch") }
+  if build_grok_launch(OpenOptions::{ ..opts, profile: Profile::{ ..p, model: Some(ids[0]) } }).is_ok() { panic("configured default") }
+}
+test "grok: inherited credentials and model URLs are scrubbed" {
+  for k in ["CURSOR_AUTH_TOKEN", "CURSOR_API_KEY", "GROK_MODELS_BASE_URL", "GROK_MODELS_LIST_URL", "GROK_XAI_API_BASE_URL"] {
+    if !grok_scrubbed().contains(k) { panic(k) }
+  }
+}
+
+test "grok: billing groups preserve hosted provider prefixes" {
+  if grok_scope_for_model(None) != "grok" { panic("implicit") }
+  for m in ["", "default", "grok", "grok_5", "grok-5", "grok-5-fast", " XAI/Grok-4.7[fast=true] ", "x-ai/composer-2.5", "composer", "composer_v2"] {
+    if grok_scope_for_model(Some(m)) != "grok" || grok_third_party_blocked(true, true, false, m) { panic(m) }
+  }
+  for m in ["vendor/grok-5", "grokish", "third-party"] {
+    if grok_scope_for_model(Some(m)) != "grok-3p" || !grok_third_party_blocked(true, true, false, m) ||
+    grok_third_party_blocked(false, true, false, m) || grok_third_party_blocked(true, true, true, m) { panic(m) }
+  }
+}

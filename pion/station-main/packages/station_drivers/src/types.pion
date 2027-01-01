@@ -261,6 +261,7 @@ pub struct Profile {
   /// Whether an Antigravity CLI subscription profile may call Google's Cloud Code API directly
   /// beside `agy -p /usage` (`f5bbb1cbf3` #8859: defaults to `false` unless explicitly turned on).
   pub direct_quota : Bool
+  pub third_party_models : Bool
   /// Whether Claude Code sessions on this profile may publish claude.ai Artifacts (default `true`).
   pub claude_artifacts : Bool
   /// Explicit user-configured priority for pay-as-you-go API key profiles (smaller integer = higher priority).
@@ -303,6 +304,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     withheld: [],
     max_concurrent_sessions: None,
     direct_quota: false,
+    third_party_models: false,
     claude_artifacts: true,
     priority: None,
     managed: false,
