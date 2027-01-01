@@ -663,6 +663,7 @@ fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () 
   if h.key.is_none() {
     let file = (h.fs.read_text)(h.data + "/mesh/hub-mldsa87.key")
     let args : Array[(String, base_codec::Json)] = []
+    let mut existing_key_text : Option[String] = None
     match file {
       Ok(None) => ()
       Ok(Some(text)) => {
@@ -676,6 +677,7 @@ fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () 
           stat.record("key_load", clock_ms() - t0)
           return stat
         }
+        existing_key_text = Some(text)
         args.push(("seed", base_codec::json_str(pkcs8.slice(HUB_SEED_PREFIX.length(), pkcs8.length()))))
       }
       Err(_) => {
@@ -686,7 +688,7 @@ fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () 
     }
     // sync: the shell's bounded, in-memory FIPS 204 key derivation, once per station process.
     let json = hub_sync_crypto("crypto.mldsa87Keygen", args)
-    if !self.hub_identity(json) {
+    if !self.hub_identity(json, existing_text=existing_key_text) {
       self.hub_disconnect(now, secs, "Hub key generation failed")
       stat.record("key_load", clock_ms() - t0)
       return stat
@@ -719,7 +721,7 @@ fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_cod
   ws_args
 }
 
-fn Plane::hub_identity(self : Plane, json : base_codec::Json) -> Bool {
+fn Plane::hub_identity(self : Plane, json : base_codec::Json, existing_text~ : Option[String] = None) -> Bool {
   let seed = hub_text(json, "seed")
   let pub_bytes = match base_codec::hex_decode(hub_text(json, "publicKey")) {
     Some(b) if b.length() == 2592 => b
@@ -731,7 +733,10 @@ fn Plane::hub_identity(self : Plane, json : base_codec::Json) -> Bool {
   }
   let h = self.hub
   let file = base_codec::json_obj([("alg", base_codec::json_str("ml-dsa-87")), ("pkcs8", base_codec::json_str(base_codec::base64url_encode(pkcs8)))])
-  if (h.fs.write_private_text)(h.data + "/mesh/hub-mldsa87.key", base_codec::json_stringify(file) + "\n").is_err() { return false }
+  let content = base_codec::json_stringify(file) + "\n"
+  if existing_text != Some(content) {
+    if (h.fs.write_private_text)(h.data + "/mesh/hub-mldsa87.key", content).is_err() { return false }
+  }
   h.key = Some(HubIdentity::{ seed, public_key: base_codec::base64url_encode(pub_bytes), fingerprint: crypto::sha256_hex(pub_bytes) })
   true
 }
@@ -786,7 +791,7 @@ fn Plane::hub_sign(self : Plane, workspaces : Array[String]) -> Unit {
   let signature = hub_sync_crypto("crypto.mldsa87Sign", [
     ("seed", base_codec::json_str(key.seed)), ("message", base_codec::json_str(base_codec::hex_encode(message.to_bytes()))),
   ])
-  if !self.hub_signed(signature) {
+  if !self.hub_signed(signature, cursor_loaded=true) {
     self.hub_disconnect(clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L, "Hub challenge signing failed")
   }
 }
@@ -803,14 +808,14 @@ fn hub_wake_handle(raw : String) -> Option[String] {
   Some(handle)
 }
 
-fn Plane::hub_signed(self : Plane, json : base_codec::Json) -> Bool {
+fn Plane::hub_signed(self : Plane, json : base_codec::Json, cursor_loaded~ : Bool = false) -> Bool {
   let h = self.hub
   let cfg = match h.settings { Some(c) => c; None => return false }
   let key = match h.key { Some(k) => k; None => return false }
   let sig = match base_codec::hex_decode(hub_text(json, "signature")) { Some(b) if b.length() == 4627 => b; _ => return false }
   let token = match cfg.token { Some(v) => Some(v); None => match h.token { Some(t) => Some(t.token); None => None } }
   let wake_handle = h.wake_handle(cfg.mode == "serverless")
-  if !self.hub_load_durable_cursor() {
+  if !cursor_loaded && !self.hub_load_durable_cursor() {
     return false
   }
   h.hello_sent_seq = h.machine.cursor.last_inbox_seq
@@ -886,16 +891,21 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
     return "hub:token"
   }
   if d.id == h.sending {
-    self.flush_hub_sync_dirty()
     h.sending = 0L
     if self.inbox.presence_retired() {
+      self.flush_hub_sync_dirty()
       if h.handle.is_some() { self.hub_disconnect(now, secs, self.retire_reason()) }
       return "hub:send"
     }
-    if d.error != "" { self.hub_disconnect(now, secs, d.error) }
-    else {
+    if d.error != "" {
+      self.flush_hub_sync_dirty()
+      self.hub_disconnect(now, secs, d.error)
+    } else {
       self.hub_send_next()
-      if h.reconfigure_by != 0L && h.sending == 0L { self.hub_on_change(now, secs) }
+      if h.reconfigure_by != 0L && h.sending == 0L {
+        self.flush_hub_sync_dirty()
+        self.hub_on_change(now, secs)
+      }
       if h.reconfigure_by == 0L { self.hub_output_next() }
     }
     return "hub:send"
@@ -953,7 +963,7 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
     match h.handle { Some(id) => h.reading = self.call("ws.next", socket_arg(id)); None => () }
     return kind
   }
-  if d.id != 0L && (h.encoders_opening.contains(d.id) || d.id == h.packing || h.unpacking.contains(d.id)) {
+  if d.id != 0L && h.unpacking.contains(d.id) {
     self.flush_hub_sync_dirty()
   }
   if self.hub_codec_done(d, now, secs) { "hub:codec" } else { "" }

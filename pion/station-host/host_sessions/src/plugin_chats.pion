@@ -58,7 +58,11 @@ fn plugin_chats_sweep(db : sql_db::Db, plugins : Option[host_plugins::PluginTool
       Err(_) => ()
     }
   }
-  match db.exec(PLUGIN_CHATS_SCHEMA) { Ok(_) => (); Err(_) => return }
+  match db.has_schema("table", "plugin_chats") {
+    Ok(true) => ()
+    Ok(false) => match db.exec(PLUGIN_CHATS_SCHEMA) { Ok(_) => (); Err(_) => return }
+    Err(_) => return
+  }
   let held : Array[host_plugins::ChatBinding] = []
   for row in db.all("SELECT session,plugin,ws,member,lang FROM plugin_chats ORDER BY at,session,plugin", []).unwrap_or([]) {
     let b = host_plugins::ChatBinding::{ session: text_column(row, "session"), plugin: text_column(row, "plugin"), ws: text_column(row, "ws"), member: text_column(row, "member"), lang: text_column(row, "lang") }
