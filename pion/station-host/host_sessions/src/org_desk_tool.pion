@@ -362,6 +362,35 @@ fn org_desk_tool_with_post(
   }
 }
 
+let DESK_ALERT_WAKE_MAX_ATTEMPTS : Int = 5
+
+/// Drains pending desk alert wakes from the single bounded inbox in `host_mesh`.
+/// Records always remain in the inbox history for `list_alerts` even after wake, exhaustion, or stop.
+/// Returns `true` if any wake stayed pending after a full mailbox and should retry on the next tick.
+fn flush_desk_alert_notices(box : Option[host_runtime::Mailbox[Request]], data : String) -> Bool {
+  let pending = host_mesh::desk_alert_pending_wakes(data)
+  if pending.length() == 0 { return false }
+  let mut any_left = false
+  for item in pending {
+    match box {
+      Some(b) => match b.try_send_checked(fn() -> Request { Request::StationNotice(item.target_chat, item.notice_text) }) {
+        host_runtime::MailboxTrySend::Sent => {
+          wake()
+          host_mesh::desk_alert_finish_wake(data, item.seq)
+        }
+        host_runtime::MailboxTrySend::Full => {
+          if host_mesh::desk_alert_retry_wake(data, item.seq, DESK_ALERT_WAKE_MAX_ATTEMPTS) {
+            any_left = true
+          }
+        }
+        host_runtime::MailboxTrySend::Stopped => host_mesh::desk_alert_finish_wake(data, item.seq)
+      }
+      None => host_mesh::desk_alert_finish_wake(data, item.seq)
+    }
+  }
+  any_left
+}
+
 fn org_desk_tool(w : World, call : StationTool, _home : Option[String], args : base_codec::Json) -> Result[String, String] {
   org_desk_tool_with_post(call.data, args, fn(state, target, method, params) {
     org_desk_post_cloud(w, call.stop, call.data, state, target, method, params)

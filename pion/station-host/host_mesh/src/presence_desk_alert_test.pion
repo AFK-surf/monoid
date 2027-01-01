@@ -158,7 +158,50 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
   debug_assert(only_rec.length() == 1 && only_rec[0].kind == "health_recovered", "stale turn_errors_spike cancelled on restart")
   d.mark_sent("health_recovered", only_rec[0].event_id, 730000L)
 
-  // 7. Escalation fresh vs stale wait using wall_ms against real escalated_ms.
+  // 7. Partial health_down (2/1/1) followed by recovery MUST emit health_recovered;
+  //    fully failed health_down (2/0/2) followed by recovery MUST NOT emit health_recovered.
+  let d_part = DeskAlertDetector::new()
+  d_part.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 1000L, wall0)
+  d_part.observe(DeskAlertSample::{
+    healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 31000L, wall0 + 30000L)
+  let hd_part_ev = d_part.due_pending(31000L)
+  debug_assert(hd_part_ev.length() == 1 && hd_part_ev[0].kind == "health_down", "health_down queued")
+  let _ = d_part.mark_partial("health_down", hd_part_ev[0].event_id, 31000L)
+  d_part.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 61000L, wall0 + 60000L)
+  let rec_after_partial = d_part.due_pending(61000L)
+  debug_assert(rec_after_partial.length() == 1 && rec_after_partial[0].kind == "health_recovered", "partial health_down emits health_recovered")
+
+  let d_fail = DeskAlertDetector::new()
+  d_fail.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 1000L, wall0)
+  d_fail.observe(DeskAlertSample::{
+    healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 31000L, wall0 + 30000L)
+  let _ = d_fail.mark_failed("health_down", 31000L)
+  d_fail.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 61000L, wall0 + 60000L)
+  debug_assert(d_fail.due_pending(61000L).length() == 0, "0-delivered health_down emits no health_recovered")
+
+  // 8. Escalation fresh vs stale wait using wall_ms against real escalated_ms.
   let wall_now = wall0 + 1000000L
   d.observe(DeskAlertSample::{
     healthy: Some(true),
@@ -239,13 +282,18 @@ test "desk_alert escalation cursor persists across rounds to reach item 82 past 
 test "desk_alert delivery ACK, signing vector, 500-byte summary cap, local chat binding, and byte-bounded inbox" (w : World) {
   station_sys::set_world(w)
 
-  // 1. Response body delivery ACK check.
-  debug_assert(desk_alert_delivery_acked(200, "{\"targets\":0,\"delivered\":0,\"failed\":0}"), "0 targets ACKed")
-  debug_assert(desk_alert_delivery_acked(200, "{\"targets\":2,\"delivered\":2,\"failed\":0}"), "all delivered ACKed")
-  debug_assert(!desk_alert_delivery_acked(200, "{\"targets\":2,\"delivered\":1,\"failed\":1}"), "partial failed NOT ACKed")
-  debug_assert(!desk_alert_delivery_acked(200, "{}"), "missing counts NOT ACKed")
-  debug_assert(!desk_alert_delivery_acked(200, "not-json"), "non-json NOT ACKed")
-  debug_assert(!desk_alert_delivery_acked(500, "{\"targets\":1,\"delivered\":1,\"failed\":0}"), "500 NOT ACKed")
+  // 1. Strict 3-state Cloud receipt classification.
+  debug_assert(desk_alert_classify_ack(200, "{\"ok\":true,\"targets\":0,\"delivered\":0,\"failed\":0}") is DeskAlertAck::Confirmed, "0/0/0 Confirmed")
+  debug_assert(desk_alert_classify_ack(200, "{\"ok\":true,\"targets\":2,\"delivered\":2,\"failed\":0}") is DeskAlertAck::Confirmed, "2/2/0 Confirmed")
+  debug_assert(desk_alert_classify_ack(200, "{\"ok\":true,\"targets\":2,\"delivered\":1,\"failed\":1}") is DeskAlertAck::Partial, "2/1/1 Partial")
+  debug_assert(desk_alert_classify_ack(200, "{\"ok\":true,\"targets\":2,\"delivered\":0,\"failed\":2}") is DeskAlertAck::Failed, "2/0/2 Failed")
+  debug_assert(desk_alert_classify_ack(200, "{\"targets\":2,\"delivered\":2,\"failed\":0}") is DeskAlertAck::Failed, "missing ok:true Failed")
+  debug_assert(desk_alert_classify_ack(200, "{\"ok\":true,\"targets\":2,\"delivered\":0,\"failed\":0}") is DeskAlertAck::Failed, "inconsistent 2/0/0 Failed")
+  debug_assert(desk_alert_classify_ack(200, "{\"ok\":true,\"targets\":0,\"delivered\":0,\"failed\":1}") is DeskAlertAck::Failed, "inconsistent 0/0/1 Failed")
+  debug_assert(desk_alert_classify_ack(200, "{\"ok\":true,\"targets\":1.5,\"delivered\":1.5,\"failed\":0}") is DeskAlertAck::Failed, "non-integer Failed")
+  debug_assert(desk_alert_classify_ack(200, "{}") is DeskAlertAck::Failed, "missing counts Failed")
+  debug_assert(desk_alert_classify_ack(200, "not-json") is DeskAlertAck::Failed, "non-json Failed")
+  debug_assert(desk_alert_classify_ack(500, "{\"ok\":true,\"targets\":1,\"delivered\":1,\"failed\":0}") is DeskAlertAck::Failed, "500 Failed")
 
   // 2. Deterministic Ed25519 signature vector for stillfail-station-desk-alert-v1.
   let seed = match base_codec::hex_decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") {
@@ -329,14 +377,27 @@ test "desk_alert delivery ACK, signing vector, 500-byte summary cap, local chat 
   debug_assert(total_bytes <= DESK_ALERT_INBOX_MAX_BYTES, "total bytes <= 256 KiB")
   debug_assert(all[0].received_ms == 1104L, "newest alert returned first")
 
-  // 6. PlaneSaidLatch carries raw_json for fallback when sessions mailbox is full/stopped.
+  // 6. Atomic event_id dedup (<= 512 entries, 24h TTL) & 1-bit PlaneSaidLatch coalescing.
+  let dedup_dir = "/test/desk-alert-dedup-" + host_shim::wall_ms().to_string()
+  let dup_frame = base_codec::json_obj([
+    ("type", base_codec::json_str("desk_alert")),
+    ("event_id", base_codec::json_str("ev-1")),
+    ("desk_workspace", base_codec::json_str("ws_d1")),
+    ("station", base_codec::json_str("st_1")),
+    ("kind", base_codec::json_str("health_down")),
+  ])
+  debug_assert(record_desk_alert(dedup_dir, dup_frame, 1000000L, wake_chat="s_mon", wake_notice="n1").is_some(), "first insert accepted")
+  debug_assert(record_desk_alert(dedup_dir, dup_frame, 1005000L, wake_chat="s_mon", wake_notice="n1").is_none(), "duplicate event_id dropped")
+  debug_assert(desk_alerts_list(dedup_dir, limit=10).length() == 1, "only 1 inbox record kept")
+  debug_assert(desk_alert_pending_wakes(dedup_dir).length() == 1, "only 1 pending wake kept")
+  // After 24h TTL expires, the same event_id is accepted again.
+  debug_assert(record_desk_alert(dedup_dir, dup_frame, 1000000L + (DESK_ALERT_DEDUP_TTL_SECS + 1L) * 1000L, wake_chat="s_mon", wake_notice="n2").is_some(), "expired TTL accepts replay")
+
   let latch = PlaneSaidLatch::new()
-  let wrapped = org_desk_wrap("Support", "ws_d1", "desk-1", "st_d1", "{\"kind\":\"health_down\"}")
-  latch.notify_desk_alert("s_monitor", wrapped, raw_json="{\"kind\":\"health_down\"}")
+  for _ in 0..<65 { latch.notify_desk_alert() }
   let b1 = latch.take()
-  debug_assert(b1.desk_alerts.length() == 1 && b1.desk_alerts[0].target_chat == "s_monitor", "single targeted alert delivered")
-  debug_assert(b1.desk_alerts[0].raw_json == "{\"kind\":\"health_down\"}", "raw_json preserved")
-  debug_assert(latch.take().desk_alerts.length() == 0, "drained once")
+  debug_assert(b1.desk_alert, "1-bit desk_alert latched across 65 notifications")
+  debug_assert(!latch.take().desk_alert, "drained once")
 }
 
 test "desk_alert exact metric matching ignores unrelated substrings" {

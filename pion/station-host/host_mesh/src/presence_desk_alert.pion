@@ -19,6 +19,8 @@ let DESK_ALERT_PROBE_TIMEOUT_MS : Int64 = 5000L
 let DESK_ALERT_ESCALATION_MAX_PAGES : Int = 5
 let DESK_ALERT_INBOX_MAX : Int = 100
 let DESK_ALERT_INBOX_MAX_BYTES : Int = 262144
+let DESK_ALERT_DEDUP_MAX : Int = 512
+let DESK_ALERT_DEDUP_TTL_SECS : Int64 = 86400L
 let DESK_ALERT_CHATS_FILE : String = "/desk-alert-chats.json"
 
 // ── Shared anti-injection label sanitizer and desk boundary wrapper ──
@@ -57,9 +59,10 @@ pub fn org_desk_wrap(ws_name : String, ws_id : String, st_name : String, st_id :
   "[END EXTERNAL DESK DATA]"
 }
 
-// ── Monitor-side bounded alert inbox (<= 100 entries AND <= 256 KiB total) ──
+// ── Monitor-side single bounded alert inbox + atomic event_id dedup ──
 
 pub struct DeskAlertRecord {
+  pub seq : Int64
   pub received_ms : Int64
   pub desk_workspace : String
   pub desk_workspace_name : String
@@ -67,10 +70,26 @@ pub struct DeskAlertRecord {
   pub station_name : String
   pub kind : String
   pub severity : String
+  pub event_id : String
   pub payload_json : String
+  pub wake_chat : String
+  pub wake_notice : String
+  pub wake_attempts : Int
 }
 
-let DESK_ALERT_INBOX : Mutex[Map[String, Array[DeskAlertRecord]]] = Mutex::new(Map::new())
+pub struct DeskAlertWake {
+  pub seq : Int64
+  pub target_chat : String
+  pub notice_text : String
+}
+
+struct DeskAlertInboxBucket {
+  mut next_seq : Int64
+  mut records : Array[DeskAlertRecord]
+  mut dedup : Array[(String, Int64)]
+}
+
+let DESK_ALERT_INBOX : Mutex[Map[String, DeskAlertInboxBucket]] = Mutex::new(Map::new())
 
 fn desk_alert_record_bytes(r : DeskAlertRecord) -> Int {
   r.payload_json.to_bytes().length() +
@@ -79,7 +98,10 @@ fn desk_alert_record_bytes(r : DeskAlertRecord) -> Int {
   r.station.to_bytes().length() +
   r.station_name.to_bytes().length() +
   r.kind.to_bytes().length() +
-  r.severity.to_bytes().length()
+  r.severity.to_bytes().length() +
+  r.event_id.to_bytes().length() +
+  r.wake_chat.to_bytes().length() +
+  r.wake_notice.to_bytes().length()
 }
 
 fn desk_alert_bounded_payload(frame : base_codec::Json) -> String {
@@ -143,26 +165,77 @@ pub fn desk_alert_resolve_chat(data : String, frame : base_codec::Json, env_chat
   env_chat.trim()
 }
 
-pub fn record_desk_alert(data : String, frame : base_codec::Json, now_ms : Int64) -> DeskAlertRecord {
-  let rec = DeskAlertRecord::{
-    received_ms: now_ms,
-    desk_workspace: station_common::truncate_utf8(station_common::json_str_field(frame, "desk_workspace").unwrap_or(station_common::json_str_field(frame, "workspace").unwrap_or("")), 128),
-    desk_workspace_name: station_common::truncate_utf8(station_common::json_str_field(frame, "desk_workspace_name").unwrap_or(station_common::json_str_field(frame, "workspace_name").unwrap_or("")), 128),
-    station: station_common::truncate_utf8(station_common::json_str_field(frame, "station").unwrap_or(""), 128),
-    station_name: station_common::truncate_utf8(station_common::json_str_field(frame, "station_name").unwrap_or(""), 128),
-    kind: station_common::truncate_utf8(station_common::json_str_field(frame, "kind").unwrap_or("unknown"), 64),
-    severity: station_common::truncate_utf8(station_common::json_str_field(frame, "severity").unwrap_or("warning"), 32),
-    payload_json: desk_alert_bounded_payload(frame),
-  }
+/// Atomically checks `(data, desk_workspace, station, event_id)` dedup (<= 512 entries, 24h TTL)
+/// and appends the alert to the single bounded inbox (<= 100 entries AND <= 256 KiB).
+/// Returns `None` when the `event_id` is a duplicate.
+pub fn record_desk_alert(
+  data : String,
+  frame : base_codec::Json,
+  now_ms : Int64,
+  wake_chat~ : String = "",
+  wake_notice~ : String = "",
+) -> Option[DeskAlertRecord] {
+  let ws_id = station_common::truncate_utf8(station_common::json_str_field(frame, "desk_workspace").unwrap_or(station_common::json_str_field(frame, "workspace").unwrap_or("")), 128)
+  let ws_name = station_common::truncate_utf8(station_common::json_str_field(frame, "desk_workspace_name").unwrap_or(station_common::json_str_field(frame, "workspace_name").unwrap_or("")), 128)
+  let st_id = station_common::truncate_utf8(station_common::json_str_field(frame, "station").unwrap_or(""), 128)
+  let st_name = station_common::truncate_utf8(station_common::json_str_field(frame, "station_name").unwrap_or(""), 128)
+  let kind = station_common::truncate_utf8(station_common::json_str_field(frame, "kind").unwrap_or("unknown"), 64)
+  let severity = station_common::truncate_utf8(station_common::json_str_field(frame, "severity").unwrap_or("warning"), 32)
+  let event_id = station_common::truncate_utf8(station_common::json_str_field(frame, "event_id").unwrap_or("").trim(), 128)
+  let payload_json = desk_alert_bounded_payload(frame)
+  let now_secs = now_ms / 1000L
+  let mut inserted : Option[DeskAlertRecord] = None
   DESK_ALERT_INBOX.with_lock(fn(m) {
-    let list = match m.get(data) {
-      Some(xs) => xs
+    let bucket = match m.get(data) {
+      Some(b) => b
       None => {
-        let fresh : Array[DeskAlertRecord] = []
+        let fresh = DeskAlertInboxBucket::{ next_seq: 1L, records: [], dedup: [] }
         m.set(data, fresh)
         fresh
       }
     }
+    if event_id != "" {
+      let dedup_key = ws_id + "\n" + st_id + "\n" + event_id
+      let fresh_dedup : Array[(String, Int64)] = []
+      let mut dup = false
+      for pair in bucket.dedup {
+        if now_secs - pair.1 < DESK_ALERT_DEDUP_TTL_SECS {
+          if pair.0 == dedup_key { dup = true }
+          fresh_dedup.push(pair)
+        }
+      }
+      if dup {
+        bucket.dedup = fresh_dedup
+        return
+      }
+      fresh_dedup.push((dedup_key, now_secs))
+      if fresh_dedup.length() > DESK_ALERT_DEDUP_MAX {
+        let drop_d = fresh_dedup.length() - DESK_ALERT_DEDUP_MAX
+        let trimmed : Array[(String, Int64)] = []
+        for i in drop_d..<fresh_dedup.length() { trimmed.push(fresh_dedup[i]) }
+        bucket.dedup = trimmed
+      } else {
+        bucket.dedup = fresh_dedup
+      }
+    }
+    let seq = bucket.next_seq
+    bucket.next_seq = seq + 1L
+    let rec = DeskAlertRecord::{
+      seq: seq,
+      received_ms: now_ms,
+      desk_workspace: ws_id,
+      desk_workspace_name: ws_name,
+      station: st_id,
+      station_name: st_name,
+      kind: kind,
+      severity: severity,
+      event_id: event_id,
+      payload_json: payload_json,
+      wake_chat: wake_chat,
+      wake_notice: wake_notice,
+      wake_attempts: 0,
+    }
+    let list = bucket.records
     list.push(rec)
     let mut total_bytes = 0
     for item in list { total_bytes = total_bytes + desk_alert_record_bytes(item) }
@@ -174,18 +247,73 @@ pub fn record_desk_alert(data : String, frame : base_codec::Json, now_ms : Int64
     if drop > 0 {
       let kept : Array[DeskAlertRecord] = []
       for i in drop..<list.length() { kept.push(list[i]) }
-      m.set(data, kept)
+      bucket.records = kept
     }
+    inserted = Some(rec)
   })
-  rec
+  inserted
 }
 
-pub fn record_desk_alert_raw(data : String, raw_json : String, now_ms : Int64) -> Unit {
-  if raw_json == "" { return }
-  match base_codec::json_parse(raw_json) {
-    Ok(j) => { let _ = record_desk_alert(data, j, now_ms) }
-    Err(_) => ()
-  }
+pub fn desk_alert_pending_wakes(data : String) -> Array[DeskAlertWake] {
+  let out : Array[DeskAlertWake] = []
+  DESK_ALERT_INBOX.with_lock(fn(m) {
+    match m.get(data) {
+      Some(bucket) => {
+        for r in bucket.records {
+          if r.wake_chat != "" {
+            out.push(DeskAlertWake::{ seq: r.seq, target_chat: r.wake_chat, notice_text: r.wake_notice })
+          }
+        }
+      }
+      None => ()
+    }
+  })
+  out
+}
+
+pub fn desk_alert_finish_wake(data : String, seq : Int64) -> Unit {
+  DESK_ALERT_INBOX.with_lock(fn(m) {
+    match m.get(data) {
+      Some(bucket) => {
+        let list = bucket.records
+        for i in 0..<list.length() {
+          let r = list[i]
+          if r.seq == seq {
+            list[i] = DeskAlertRecord::{ ..r, wake_chat: "", wake_notice: "", wake_attempts: 0 }
+            return
+          }
+        }
+      }
+      None => ()
+    }
+  })
+}
+
+pub fn desk_alert_retry_wake(data : String, seq : Int64, max_attempts : Int) -> Bool {
+  let mut keep = false
+  DESK_ALERT_INBOX.with_lock(fn(m) {
+    match m.get(data) {
+      Some(bucket) => {
+        let list = bucket.records
+        for i in 0..<list.length() {
+          let r = list[i]
+          if r.seq == seq && r.wake_chat != "" {
+            let next_attempts = r.wake_attempts + 1
+            if next_attempts >= max_attempts {
+              list[i] = DeskAlertRecord::{ ..r, wake_chat: "", wake_notice: "", wake_attempts: next_attempts }
+              keep = false
+            } else {
+              list[i] = DeskAlertRecord::{ ..r, wake_attempts: next_attempts }
+              keep = true
+            }
+            return
+          }
+        }
+      }
+      None => ()
+    }
+  })
+  keep
 }
 
 pub fn desk_alerts_list(data : String, ws_filter~ : String = "", limit~ : Int = 50) -> Array[DeskAlertRecord] {
@@ -194,7 +322,8 @@ pub fn desk_alerts_list(data : String, ws_filter~ : String = "", limit~ : Int = 
   let out : Array[DeskAlertRecord] = []
   DESK_ALERT_INBOX.with_lock(fn(m) {
     match m.get(data) {
-      Some(list) => {
+      Some(bucket) => {
+        let list = bucket.records
         let mut i = list.length() - 1
         while i >= 0 && out.length() < cap {
           let r = list[i]
@@ -376,27 +505,32 @@ fn desk_post_alert_body_signed(
 fn Plane::handle_desk_alert_frame(self : Plane, w : World, alert_j : base_codec::Json, secs : Int64) -> Unit {
   let env_chat = station_sys::env_get("MONOID_DESK_ALERT_CHAT").unwrap_or("")
   let target_chat = desk_alert_resolve_chat(self.tools.data_dir, alert_j, env_chat=env_chat)
-  if target_chat != "" && self.said_watchers.length() > 0 {
+  let will_wake = target_chat != "" && self.said_watchers.length() > 0
+  let wake_notice = if will_wake {
     let ws_id = station_common::json_str_field(alert_j, "desk_workspace").unwrap_or(station_common::json_str_field(alert_j, "workspace").unwrap_or(""))
     let ws_name = station_common::json_str_field(alert_j, "desk_workspace_name").unwrap_or(station_common::json_str_field(alert_j, "workspace_name").unwrap_or(""))
     let st_id = station_common::json_str_field(alert_j, "station").unwrap_or("")
     let st_name = station_common::json_str_field(alert_j, "station_name").unwrap_or("")
-    let bounded = desk_alert_bounded_payload(alert_j)
-    let wrapped = org_desk_wrap(ws_name, ws_id, st_name, st_id, bounded)
-    for latch in self.said_watchers {
-      latch.notify_desk_alert(target_chat, wrapped, raw_json=bounded)
-    }
-    self.emit_mesh_log("WARN", "desk alert routed to monitor chat", [
-      ("deskWorkspace", base_codec::json_str(ws_id)),
-      ("station", base_codec::json_str(st_id)),
-      ("kind", base_codec::json_str(station_common::json_str_field(alert_j, "kind").unwrap_or("unknown"))),
-      ("severity", base_codec::json_str(station_common::json_str_field(alert_j, "severity").unwrap_or("warning"))),
-    ])
-    self.drain_mesh_logs(w)
-    return
+    org_desk_wrap(ws_name, ws_id, st_name, st_id, desk_alert_bounded_payload(alert_j))
+  } else {
+    ""
   }
-  let rec = record_desk_alert(self.tools.data_dir, alert_j, secs * 1000L)
-  self.emit_mesh_log("WARN", "desk alert received", [
+  let rec = match record_desk_alert(
+    self.tools.data_dir,
+    alert_j,
+    secs * 1000L,
+    wake_chat=if will_wake { target_chat } else { "" },
+    wake_notice=wake_notice,
+  ) {
+    Some(r) => r
+    None => return
+  }
+  if will_wake {
+    for latch in self.said_watchers {
+      latch.notify_desk_alert()
+    }
+  }
+  self.emit_mesh_log("WARN", if will_wake { "desk alert routed to monitor chat" } else { "desk alert received" }, [
     ("deskWorkspace", base_codec::json_str(rec.desk_workspace)),
     ("station", base_codec::json_str(rec.station)),
     ("kind", base_codec::json_str(rec.kind)),
@@ -479,10 +613,12 @@ fn Plane::desk_alert_tick(self : Plane, now : Int64, secs : Int64, proc_scope : 
                 let sent = desk_post_alert_body_signed(origin, station, key, secs, body, stop)
                 let done_mono_ms = desk_now_ms()
                 match sent {
-                  Ok((st, resp_body)) if desk_alert_delivery_acked(st, resp_body) => {
-                    detector.with_lock(fn(d) { d.mark_sent(kind, event_id, done_mono_ms) })
+                  Ok((st, resp_body)) => match desk_alert_classify_ack(st, resp_body) {
+                    DeskAlertAck::Confirmed => detector.with_lock(fn(d) { d.mark_sent(kind, event_id, done_mono_ms) })
+                    DeskAlertAck::Partial => { let _ = detector.with_lock(fn(d) { d.mark_partial(kind, event_id, done_mono_ms) }) }
+                    DeskAlertAck::Failed => { let _ = detector.with_lock(fn(d) { d.mark_failed(kind, done_mono_ms) }) }
                   }
-                  _ => { let _ = detector.with_lock(fn(d) { d.mark_failed(kind, done_mono_ms) }) }
+                  Err(_) => { let _ = detector.with_lock(fn(d) { d.mark_failed(kind, done_mono_ms) }) }
                 }
               }
             }

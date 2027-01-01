@@ -214,21 +214,23 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
     Err(e) => panic("expected list_alerts ok, got: " + e)
   }
 
-  // Targeted wake sends exactly one StationNotice to the target chat, none to others.
+  // Targeted wake uses the single bounded inbox + event_id dedup + 1-bit wakeup latch:
+  // 1) Duplicate event_id only records once and sends exactly 1 StationNotice.
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
-  let alert_deliv = host_mesh::DeskAlertDelivery::{
-    target_chat: "s_mon_only",
-    notice_text: wrapped,
-    raw_json: "{\"desk_workspace\":\"ws_d1\",\"kind\":\"health_down\",\"severity\":\"critical\"}",
-  }
-  debug_assert(submit_desk_alert_notice(Some(box), root, alert_deliv, 0, 1700000001000L), "delivered to non-full mailbox")
-  // Full mailbox returns false (retryable) on attempt 0, then falls back to inbox on final retry attempt.
-  let full_dir = root + "-full-fallback"
-  debug_assert(!submit_desk_alert_notice(Some(box), full_dir, alert_deliv, 0, 1700000002000L), "full mailbox asks to retry")
-  debug_assert(host_mesh::desk_alerts_list(full_dir, limit=10).length() == 0, "not fallen back before final attempt")
-  debug_assert(submit_desk_alert_notice(Some(box), full_dir, alert_deliv, DESK_ALERT_DELIVER_MAX_RETRIES - 1, 1700000003000L), "final retry falls back to inbox")
-  debug_assert(host_mesh::desk_alerts_list(full_dir, limit=10).length() == 1, "fallback recorded in inbox")
+  let wake_dir = root + "-wake-dedup"
+  let ev_frame = base_codec::json_obj([
+    ("desk_workspace", base_codec::json_str("ws_d1")),
+    ("station", base_codec::json_str("st_1")),
+    ("event_id", base_codec::json_str("dup-42")),
+    ("kind", base_codec::json_str("health_down")),
+    ("severity", base_codec::json_str("critical")),
+  ])
+  debug_assert(host_mesh::record_desk_alert(wake_dir, ev_frame, 1700000001000L, wake_chat="s_mon_only", wake_notice=wrapped).is_some(), "first alert stored")
+  debug_assert(host_mesh::record_desk_alert(wake_dir, ev_frame, 1700000002000L, wake_chat="s_mon_only", wake_notice=wrapped).is_none(), "duplicate event_id dropped")
+  debug_assert(!flush_desk_alert_notices(Some(box), wake_dir), "single wake drained cleanly")
+  debug_assert(host_mesh::desk_alerts_list(wake_dir, limit=10).length() == 1, "inbox keeps exactly 1 record after wake")
+  debug_assert(host_mesh::desk_alert_pending_wakes(wake_dir).length() == 0, "wake flag cleared after Sent")
   match box.try_recv() {
     Ok(Some(Request::StationNotice(chat, text))) => {
       debug_assert(chat == "s_mon_only", "routed only to target chat")
@@ -238,11 +240,41 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
   }
   debug_assert(match box.try_recv() { Ok(Some(_)) => false; _ => true }, "no extra notices broadcast")
 
-  // Stopped mailbox immediately falls back to the inbox without silent drop.
+  // 2) Full mailbox retries up to DESK_ALERT_WAKE_MAX_ATTEMPTS, then clears wake mark while preserving inbox history.
+  let full_dir = root + "-full-inbox"
+  let _ = host_mesh::record_desk_alert(full_dir, base_codec::json_obj([("desk_workspace", base_codec::json_str("ws_d1")), ("kind", base_codec::json_str("k1"))]), 1700000001000L, wake_chat="s_fill", wake_notice="fill")
+  let _ = flush_desk_alert_notices(Some(box), full_dir) // occupies the 1-slot mailbox
+  let _ = host_mesh::record_desk_alert(full_dir, base_codec::json_obj([("desk_workspace", base_codec::json_str("ws_d1")), ("kind", base_codec::json_str("k2"))]), 1700000002000L, wake_chat="s_wait", wake_notice="wait")
+  for _ in 0..<(DESK_ALERT_WAKE_MAX_ATTEMPTS - 1) {
+    debug_assert(flush_desk_alert_notices(Some(box), full_dir), "full mailbox stays retryable before max attempts")
+    debug_assert(host_mesh::desk_alert_pending_wakes(full_dir).length() == 1, "still pending")
+  }
+  debug_assert(!flush_desk_alert_notices(Some(box), full_dir), "exhausted retry clears pending flag")
+  debug_assert(host_mesh::desk_alerts_list(full_dir, limit=10).length() == 2, "records kept in inbox after full exhaustion")
+
+  // 3) Burst of 65 alerts preserves every entry in the single bounded inbox (zero 64-slot latch eviction).
+  let burst_dir = root + "-burst-65"
+  let burst_latch = host_mesh::PlaneSaidLatch::new()
+  for i in 0..<65 {
+    let f = base_codec::json_obj([
+      ("desk_workspace", base_codec::json_str("ws_d1")),
+      ("station", base_codec::json_str("st_1")),
+      ("event_id", base_codec::json_str("burst-" + i.to_string())),
+      ("kind", base_codec::json_str("turn_errors_spike")),
+    ])
+    debug_assert(host_mesh::record_desk_alert(burst_dir, f, 1700000010000L + i.to_int64(), wake_chat="s_mon_only", wake_notice="n").is_some(), "burst alert kept")
+    burst_latch.notify_desk_alert()
+  }
+  debug_assert(burst_latch.take().desk_alert, "1-bit signal set")
+  debug_assert(host_mesh::desk_alerts_list(burst_dir, limit=100).length() == 65, "all 65 alerts preserved in inbox")
+
+  // 4) Stopped mailbox clears pending wake mark while retaining the record in the inbox.
   box.stop()
-  let stopped_dir = root + "-stopped-fallback"
-  debug_assert(submit_desk_alert_notice(Some(box), stopped_dir, alert_deliv, 0, 1700000004000L), "stopped mailbox handled via fallback")
-  debug_assert(host_mesh::desk_alerts_list(stopped_dir, limit=10).length() == 1, "stopped mailbox recorded in inbox")
+  let stopped_dir = root + "-stopped-inbox"
+  let _ = host_mesh::record_desk_alert(stopped_dir, base_codec::json_obj([("desk_workspace", base_codec::json_str("ws_d1")), ("kind", base_codec::json_str("k_stop"))]), 1700000020000L, wake_chat="s_mon_only", wake_notice="stop")
+  debug_assert(!flush_desk_alert_notices(Some(box), stopped_dir), "stopped mailbox clears pending wake")
+  debug_assert(host_mesh::desk_alert_pending_wakes(stopped_dir).length() == 0, "no stuck pending wake")
+  debug_assert(host_mesh::desk_alerts_list(stopped_dir, limit=10).length() == 1, "stopped mailbox record preserved in inbox")
 
   // 8. Error code translations (including 503 station_disconnected on write -> outcome_unknown).
   debug_assert(org_desk_error_message(503, "{\"error\":\"station_disconnected\"}", is_write=true).contains("outcome_unknown"), "write 503 station_disconnected -> outcome_unknown")

@@ -48,6 +48,13 @@ struct PendingDeskAlert {
   ev : DeskAlertEvent
   attempts : Int
   retry_after_ms : Int64
+  partially_delivered : Bool
+}
+
+pub enum DeskAlertAck {
+  Confirmed
+  Partial
+  Failed
 }
 
 pub struct DeskAlertDetector {
@@ -117,6 +124,7 @@ fn DeskAlertDetector::enqueue(self : DeskAlertDetector, ev : DeskAlertEvent, wal
         ev: DeskAlertEvent::{ ..ev, event_id: event_id },
         attempts: existing.attempts,
         retry_after_ms: existing.retry_after_ms,
+        partially_delivered: existing.partially_delivered,
       })
     }
     None => {
@@ -125,6 +133,7 @@ fn DeskAlertDetector::enqueue(self : DeskAlertDetector, ev : DeskAlertEvent, wal
         ev: DeskAlertEvent::{ ..ev, event_id: event_id },
         attempts: 0,
         retry_after_ms: 0L,
+        partially_delivered: false,
       })
     }
   }
@@ -194,27 +203,9 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
     Some(h) => {
       if !h {
         let _ = self.pending.remove("health_recovered")
-        if self.confirmed_healthy == Some(false) {
-          // Already confirmed unhealthy; emit only if cooldown expired with a new or repeated reason.
-          let reason = station_common::truncate_utf8(sample.health_reason, 128)
-          let sig = "down:" + reason
-          if !self.cooldown_active("health_down", sig, mono_ms) {
-            self.enqueue(DeskAlertEvent::{
-              event_id: "",
-              kind: "health_down",
-              severity: "critical",
-              summary: if reason != "" { "desk health check failed: " + reason } else { "desk health check failed" },
-              counts_json: base_codec::json_stringify(base_codec::json_obj([("healthy", base_codec::json_int(0))])),
-              session_id: "",
-              target_healthy: Some(false),
-              target_escalations: None,
-              target_turn_errors: None,
-              target_webhook_failures: None,
-              sig: sig,
-            }, wall_ms)
-          }
-        } else {
-          let reason = station_common::truncate_utf8(sample.health_reason, 128)
+        let reason = station_common::truncate_utf8(sample.health_reason, 128)
+        let sig = "down:" + reason
+        if self.confirmed_healthy != Some(false) || !self.cooldown_active("health_down", sig, mono_ms) {
           self.enqueue(DeskAlertEvent::{
             event_id: "",
             kind: "health_down",
@@ -226,35 +217,31 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
             target_escalations: None,
             target_turn_errors: None,
             target_webhook_failures: None,
-            sig: "down:" + reason,
+            sig: sig,
           }, wall_ms)
         }
       } else {
-        match self.confirmed_healthy {
-          Some(false) => {
-            let _ = self.pending.remove("health_down")
-            self.enqueue(DeskAlertEvent::{
-              event_id: "",
-              kind: "health_recovered",
-              severity: "info",
-              summary: "desk health check recovered",
-              counts_json: base_codec::json_stringify(base_codec::json_obj([("healthy", base_codec::json_int(1))])),
-              session_id: "",
-              target_healthy: Some(true),
-              target_escalations: None,
-              target_turn_errors: None,
-              target_webhook_failures: None,
-              sig: "up",
-            }, wall_ms)
-          }
-          None => {
-            self.confirmed_healthy = Some(true)
-            let _ = self.pending.remove("health_down")
-          }
-          Some(true) => {
-            // Returning to confirmed healthy cancels any unsent transient down alert.
-            let _ = self.pending.remove("health_down")
-          }
+        let partial_down = match self.pending.get("health_down") {
+          Some(p) => p.partially_delivered
+          None => false
+        }
+        let _ = self.pending.remove("health_down")
+        if self.confirmed_healthy == Some(false) || partial_down {
+          self.enqueue(DeskAlertEvent::{
+            event_id: "",
+            kind: "health_recovered",
+            severity: "info",
+            summary: "desk health check recovered",
+            counts_json: base_codec::json_stringify(base_codec::json_obj([("healthy", base_codec::json_int(1))])),
+            session_id: "",
+            target_healthy: Some(true),
+            target_escalations: None,
+            target_turn_errors: None,
+            target_webhook_failures: None,
+            sig: "up",
+          }, wall_ms)
+        } else if self.confirmed_healthy.is_none() {
+          self.confirmed_healthy = Some(true)
         }
       }
     }
@@ -411,7 +398,7 @@ pub fn DeskAlertDetector::mark_sent(self : DeskAlertDetector, kind : String, eve
   }
 }
 
-pub fn DeskAlertDetector::mark_failed(self : DeskAlertDetector, kind : String, mono_ms : Int64) -> Int64 {
+fn DeskAlertDetector::mark_retry(self : DeskAlertDetector, kind : String, mono_ms : Int64, event_id : String, set_partial : Bool) -> Int64 {
   let item = match self.pending.get(kind) {
     Some(x) => x
     None => return DESK_ALERT_RETRY_BASE_MS
@@ -423,12 +410,22 @@ pub fn DeskAlertDetector::mark_failed(self : DeskAlertDetector, kind : String, m
     i = i + 1
   }
   if delay > DESK_ALERT_RETRY_MAX_MS { delay = DESK_ALERT_RETRY_MAX_MS }
+  let partial = item.partially_delivered || (set_partial && (event_id == "" || item.ev.event_id == event_id))
   self.pending.set(kind, PendingDeskAlert::{
     ev: item.ev,
     attempts: item.attempts + 1,
     retry_after_ms: mono_ms + delay,
+    partially_delivered: partial,
   })
   delay
+}
+
+pub fn DeskAlertDetector::mark_failed(self : DeskAlertDetector, kind : String, mono_ms : Int64) -> Int64 {
+  self.mark_retry(kind, mono_ms, "", false)
+}
+
+pub fn DeskAlertDetector::mark_partial(self : DeskAlertDetector, kind : String, event_id : String, mono_ms : Int64) -> Int64 {
+  self.mark_retry(kind, mono_ms, event_id, true)
 }
 
 // ── Metric & escalation parsers ──
@@ -529,19 +526,38 @@ pub fn desk_alert_build_body(ev : DeskAlertEvent, at_secs : Int64) -> Result[Str
   Ok(body)
 }
 
-/// Only confirm delivery when Cloud returns 2xx with `{ targets: 0 }` or `{ targets: >=0, failed: 0 }`.
-/// Missing/malformed JSON or `failed > 0` (partial delivery) stays unconfirmed so retries continue.
-pub fn desk_alert_delivery_acked(status : Int, body : String) -> Bool {
-  if status < 200 || status >= 300 { return false }
+/// Strict 3-state Cloud receipt classifier:
+/// Requires HTTP 2xx, `ok == true`, and exact non-negative integers `targets`, `delivered`, `failed`
+/// with `delivered <= targets` and `failed == targets - delivered`.
+pub fn desk_alert_classify_ack(status : Int, body : String) -> DeskAlertAck {
+  if status < 200 || status >= 300 { return DeskAlertAck::Failed }
   let parsed = match base_codec::json_parse(body) {
     Ok(j) => j
-    Err(_) => return false
+    Err(_) => return DeskAlertAck::Failed
   }
-  let targets = station_common::json_int_field(parsed, "targets")
-  let failed = station_common::json_int_field(parsed, "failed")
-  match (targets, failed) {
-    (Some(0), _) => true
-    (Some(t), Some(0)) if t >= 0 => true
-    _ => false
+  if station_common::json_bool_field(parsed, "ok") != Some(true) {
+    return DeskAlertAck::Failed
+  }
+  let targets = match station_common::json_strict_int64_field(parsed, "targets") {
+    Some(v) if v >= 0L => v
+    _ => return DeskAlertAck::Failed
+  }
+  let delivered = match station_common::json_strict_int64_field(parsed, "delivered") {
+    Some(v) if v >= 0L => v
+    _ => return DeskAlertAck::Failed
+  }
+  let failed = match station_common::json_strict_int64_field(parsed, "failed") {
+    Some(v) if v >= 0L => v
+    _ => return DeskAlertAck::Failed
+  }
+  if delivered > targets || failed != targets - delivered {
+    return DeskAlertAck::Failed
+  }
+  if targets == 0L || (delivered == targets && failed == 0L) {
+    DeskAlertAck::Confirmed
+  } else if delivered > 0L && failed > 0L {
+    DeskAlertAck::Partial
+  } else {
+    DeskAlertAck::Failed
   }
 }
