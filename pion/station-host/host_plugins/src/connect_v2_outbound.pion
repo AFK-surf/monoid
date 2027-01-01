@@ -31,7 +31,25 @@ struct PendingOutbound {
   signalled : Int
   cancel : host_runtime::CancelToken
   staged_handles : Array[String]
+  rest_effects : Array[proto::Effect]
+  rest_awaiting : Int64
+  rest_state : String
+  rest_given : Array[String]
   reply : OutboundReply
+}
+
+fn record_staged_result(dst : Array[String], r : proto::AsyncResult) -> Unit {
+  match r {
+    proto::AsyncResult::MediaStaged(_, _, _, handle, _, _, _) if handle != "" && !dst.contains(handle) =>
+    dst.push(handle)
+    _ => ()
+  }
+}
+
+fn record_staged_from_results(dst : Array[String], results : Array[proto::AsyncResult]) -> Unit {
+  for r in results {
+    record_staged_result(dst, r)
+  }
 }
 
 fn release_unused_staged(media_dir : String, handles : Array[String], keep : String) -> Unit {
@@ -253,6 +271,7 @@ fn ConnectDriver::abort_all_outbound(self : ConnectDriver, reason : String) -> U
   match self.active_outbound {
     Some(pending) => {
       self.active_outbound = None
+      self.take_outbound_inflight(pending.rpc_id)
       host_runtime::cancel(pending.cancel)
       release_unused_staged(self.media_dir, pending.staged_handles, "")
       reply_outbound_err(pending.reply, reason)
@@ -273,6 +292,7 @@ fn ConnectDriver::expire_active_outbound(self : ConnectDriver, bg : Option[Scope
   match self.active_outbound {
     Some(pending) if self.now() >= pending.deadline => {
       self.active_outbound = None
+      self.take_outbound_inflight(pending.rpc_id)
       host_runtime::cancel(pending.cancel)
       release_unused_staged(self.media_dir, pending.staged_handles, "")
       reply_outbound_err(pending.reply, "timeout: the plugin's connect did not answer in time")
@@ -382,6 +402,10 @@ fn ConnectDriver::start_outbound_item(self : ConnectDriver, it : InboxItem, bg :
     signalled: 0,
     cancel: host_runtime::CancelToken::new(),
     staged_handles: [],
+    rest_effects: [],
+    rest_awaiting: 0L,
+    rest_state: "",
+    rest_given: [],
     reply,
   }
   match self.op_v2_outbound(pending, req_j, bg) {
@@ -508,8 +532,45 @@ fn ConnectDriver::handle_outbound_async_done(
     }
   }
   let results = decode_async_results(results_json)
+  record_staged_from_results(pending.staged_handles, results)
   let (withheld, _) = proto::withhold_secret_echoes(echo_given, results)
   let run = Run::{ ..self.make_run(pending.op, pending.budget_ms, max_media_bytes=pending.max_media_bytes), deadline: pending.deadline, signalled: pending.signalled }
+  if pending.rest_effects.length() > 0 {
+    let rest_effs = pending.rest_effects
+    let rest_aw = pending.rest_awaiting
+    let rest_st = pending.rest_state
+    let merged_given = pending.rest_given.copy()
+    for v in echo_given {
+      if !merged_given.contains(v) {
+        merged_given.push(v)
+      }
+    }
+    let clean_pending = PendingOutbound::{
+      ..pending,
+      rest_effects: [],
+      rest_awaiting: 0L,
+      rest_state: "",
+      rest_given: [],
+    }
+    match self.drive_v2_loop_inner(
+      inst,
+      run,
+      "",
+      bg,
+      true,
+      start_steps=pending.steps,
+      outbound=Some(clean_pending),
+      resume_batch=Some((rest_effs, withheld, rest_aw, rest_st, merged_given)),
+    ) {
+      V2DriveOutcome::Parked => ()
+      V2DriveOutcome::Done(res) => complete_outbound_reply(eff_dir, pending.staged_handles, pending.reply, res)
+    }
+    if self.active_outbound.is_none() {
+      self.pump_outbound_queue(bg)
+    }
+    self.maybe_down()
+    return
+  }
   let next = match proto::async_request_json(state, withheld, run.env.now_ms) {
     proto::Json::Obj(fs) => {
       fs.push(("config", run.config))

@@ -42,7 +42,9 @@ url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\([^"]*
 say() { printf '%s\n' "$1"; }
 post() {
   printf '%s' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"chat_post","arguments":{"to":"'"$to"'","title":"A chat",'"$1"'}}}' > "$FAKE_OUT/ask-$sid-$n$2.json"
-  /usr/bin/curl -s -X POST "$url" -H 'content-type: application/json' -H "authorization: Bearer $STILLFAIL_MCP_TOKEN" --data-binary @"$FAKE_OUT/ask-$sid-$n$2.json" > "$FAKE_OUT/post-$sid-$n$2.json"
+  if /usr/bin/curl -sS -X POST "$url" -H 'content-type: application/json' -H "authorization: Bearer $STILLFAIL_MCP_TOKEN" --data-binary @"$FAKE_OUT/ask-$sid-$n$2.json" > "$FAKE_OUT/post-$sid-$n$2.json.tmp" 2>> "$FAKE_OUT/curl-err"; then
+    /bin/mv "$FAKE_OUT/post-$sid-$n$2.json.tmp" "$FAKE_OUT/post-$sid-$n$2.json"
+  fi
 }
 fetch_file() {
   fid="$1"
@@ -62,7 +64,7 @@ while IFS= read -r line; do
   fin='"kind":"all_done","done":"replied turn '"$n"'"'
   if [ -n "$to" ]; then
     case "$line" in
-      *om_live*|*"said once it was back"*) printf '%s\n' "$sid-$n" > "$FAKE_OUT/asked-live" ;;
+      *om_live_reply*) printf '%s\n' "$sid-$n" > "$FAKE_OUT/asked-live" ;;
     esac
     case "$line" in
       *FETCH_SLOW*)
@@ -124,6 +126,7 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
   let hangStarted = false;
   let hangResolved = false;
   let hangAfterAskedLive = false;
+  let activeHeld = 0;
   let outDir = "";
   const hangReleases: (() => void)[] = [];
   const releaseHangs = () => {
@@ -133,7 +136,7 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
   let tokenExpire = () => (kase === "gapmany" || kase === "gapdrop" || kase === "gapstop" || kase === "gaphang" ? 1 : 7200);
   const wsBootTokens = new Set<string>();
   const live = () => feishu.sockets.filter((x) => x.readyState === 1).length;
-  feishu.answer("POST /open-apis/auth/v3/tenant_access_token/internal", async () => {
+  feishu.answer("POST /open-apis/auth/v3/tenant_access_token/internal", async (_seen, req) => {
     tokenN++;
     const mine = tokenN;
     const no = refuse !== null && refuse();
@@ -142,9 +145,19 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
       if (outDir !== "" && existsSync(join(outDir, "asked-live"))) {
         hangAfterAskedLive = true;
       }
+      let closed = false;
+      activeHeld++;
+      const decHeld = () => {
+        if (!closed) {
+          closed = true;
+          activeHeld--;
+        }
+      };
+      req?.on("close", decHeld);
       await new Promise<void>((r) => {
         hangReleases.push(r);
       });
+      decHeld();
       hangResolved = true;
       return { code: 0, tenant_access_token: `t-${mine}`, expire: 7200 };
     }
@@ -253,18 +266,39 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
     assert.ok(ackLive !== null, `${mode}/${kase}: om_live acked`);
     if (kase === "gaphang") {
       assert.ok(ackLive < 3000, `${mode}/${kase}: om_live blocked by hanging token refresh (${ackLive}ms >= 3000ms)`);
+      // Send a message in a fresh chat (`oc_reply`) so Station #2 spawns a new fake claude with Station #2's live MCP URL
+      // (the pre-restart warm agent for `oc_g` still holds Station #1's dead ephemeral MCP port).
+      const lr = live_("om_live_reply", "oc_reply", 60, "said once it was back");
+      const ackReply = await acked(lr, 25_000);
+      assert.ok(ackReply !== null && ackReply < 3000, `${mode}/${kase}: om_live_reply acked quickly (${ackReply}ms)`);
       assert.ok((await waitForTrue("fake claude asked-live", () => existsSync(join(out, "asked-live")), s.err, 15_000)) !== null, `${mode}/${kase}: fake claude must emit asked-live`);
-      assert.ok((await waitForTrue("reply token request held", () => hangAfterAskedLive, s.err, 15_000)) !== null, `${mode}/${kase}: reply token request must actually be held`);
-      const heldBeforeOther = hangReleases.length;
+      const liveKey = readFileSync(join(out, "asked-live"), "utf8").trim();
+      const livePostPath = join(out, `post-${liveKey}.json`);
+      assert.ok(liveKey.length > 0, `${mode}/${kase}: asked-live must record key`);
+      assert.ok((await waitForTrue("reply token request held", () => hangAfterAskedLive && activeHeld >= 1, s.err, 15_000)) !== null, `${mode}/${kase}: reply token request must actually be held`);
+      const sentBefore = feishu.calls("POST", /^\/open-apis\/im\/v1\/messages(\/[^/]+\/reply)?$/).length;
       const o = live_("om_other", "oc_other", 61, "another group meanwhile");
       const ackOther = await acked(o, 25_000);
       assert.ok(ackOther !== null && ackOther < 3000, `${mode}/${kase}: oc_other blocked by hanging token refresh (${ackOther}ms >= 3000ms)`);
       assert.equal(hangStarted, true, `${mode}/${kase}: token request must actually be held`);
-      assert.ok(hangReleases.length >= heldBeforeOther && heldBeforeOther >= 1, `${mode}/${kase}: held token request must still be pending during om_other ACK`);
+      assert.equal(existsSync(livePostPath), false, `${mode}/${kase}: om_live_reply chat_post must still be pending before release`);
+      assert.ok(activeHeld >= 1, `${mode}/${kase}: at least one held token request must remain open during om_other ACK`);
       assert.equal(hangResolved, false, `${mode}/${kase}: ACKs completed while token request remained held`);
       refuse = null;
       releaseHangs();
-      assert.ok((await waitForTrue("live reply delivered after release", () => answers().length >= 2, s.err, 20_000)) !== null, `${mode}/${kase}: live reply must complete after releasing held token request`);
+      assert.ok((await waitForTrue("live reply delivered after release", () => existsSync(livePostPath), s.err, 20_000)) !== null, `${mode}/${kase}: live reply must complete after releasing held token request`);
+      const livePost = JSON.parse(readFileSync(livePostPath, "utf8"));
+      assert.equal(livePost?.error, undefined, `${mode}/${kase}: live reply MCP error: ${JSON.stringify(livePost?.error)}`);
+      assert.equal(Boolean(livePost?.result?.isError), false, `${mode}/${kase}: live reply tool error: ${JSON.stringify(livePost?.result)}`);
+      assert.ok(
+        (await waitForTrue(
+          "fake feishu received oc_reply outbound reply",
+          () => feishu.calls("POST", /^\/open-apis\/im\/v1\/messages(\/[^/]+\/reply)?$/).slice(sentBefore).some((c) => c.body?.receive_id === "oc_reply" || c.path.includes("/om_live_reply/reply")),
+          s.err,
+          10_000,
+        )) !== null,
+        `${mode}/${kase}: FakeFeishu must receive outbound reply for oc_reply`,
+      );
     }
     assert.ok((await waitForTrue("om_live stored", () => has("om_live"), s.err, 5000)) !== null, `${mode}/${kase}: om_live stored`);
 

@@ -196,7 +196,8 @@ fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ 
 
 enum LongPollDispatch {
   Dispatched
-  Immediate(Array[proto::AsyncResult])
+  Immediate(Array[proto::AsyncResult], Int64)
+  Aborted(String)
 }
 
 fn ConnectDriver::can_bg_effect(self : ConnectDriver, e : proto::Effect, is_outbound~ : Bool = false) -> Bool {
@@ -219,6 +220,22 @@ fn ConnectDriver::trailing_bg_start(self : ConnectDriver, effects : Array[proto:
     i = i - 1
   }
   i
+}
+
+fn ConnectDriver::first_bg_span_from(self : ConnectDriver, effects : Array[proto::Effect], start : Int, is_outbound~ : Bool = false) -> (Int, Int) {
+  let n = effects.length()
+  let mut s = start
+  while s < n && !self.can_bg_effect(effects[s], is_outbound~) {
+    s = s + 1
+  }
+  if s >= n {
+    return (n, n)
+  }
+  let mut e = s
+  while e < n && self.can_bg_effect(effects[e], is_outbound~) {
+    e = e + 1
+  }
+  (s, e)
 }
 
 fn ConnectDriver::auth_stopped_ran(self : ConnectDriver, op : Int) -> Ran {
@@ -346,15 +363,26 @@ fn ConnectDriver::drive_v2_loop_inner(
   allow_bg : Bool,
   start_steps~ : Int64 = 0L,
   outbound~ : Option[PendingOutbound] = None,
+  resume_batch~ : Option[(Array[proto::Effect], Array[proto::AsyncResult], Int64, String, Array[String])] = None,
 ) -> V2DriveOutcome {
   let steps_most = least(self.m.limits.max_async_steps, HOST_STEPS_MOST)
   let mut steps = start_steps
   let mut answer = initial_answer
+  let mut pending_batch = resume_batch
   while true {
-    let (effects, state) = match proto::parse_result(answer) {
-      Ok(proto::InvokeResult::Pending(es, st)) => (es, st)
-      Ok(r) => return V2DriveOutcome::Done(self.finish_op_ran(Ran::Answered(r)))
-      Err(e) => return V2DriveOutcome::Done(self.finish_op_ran(answered("bad_result", e)))
+    let (effects, state, pre_results, awaiting_init, batch_given) = match pending_batch {
+      Some((effs, pre, aw, st, g)) => {
+        pending_batch = None
+        (effs, st, pre, aw, g)
+      }
+      None => {
+        let (es, st) = match proto::parse_result(answer) {
+          Ok(proto::InvokeResult::Pending(es, st)) => (es, st)
+          Ok(r) => return V2DriveOutcome::Done(self.finish_op_ran(Ran::Answered(r)))
+          Err(e) => return V2DriveOutcome::Done(self.finish_op_ran(answered("bad_result", e)))
+        }
+        (es, st, [], 0L, self.given)
+      }
     }
     if state != "" && steps >= steps_most {
       return V2DriveOutcome::Done(self.finish_op_ran(answered("max_async_steps", "more than " + steps_most.to_string() + " continuations")))
@@ -363,59 +391,107 @@ fn ConnectDriver::drive_v2_loop_inner(
       Some(_) => self.async_transport.is_some() || (self.async_wake >= 0 && bg.is_some())
       None => false
     }
-    let sync_end = if can_bg { self.trailing_bg_start(effects, is_outbound=outbound.is_some()) } else { effects.length() }
-    let pre_results : Array[proto::AsyncResult] = []
-    let mut awaiting = 0L
+    let mut eff_idx = 0
+    let mut awaiting = awaiting_init
+    let mut cur_results = pre_results
     let plugin_id = self.id
     let secret = fn(key : String, host : String) { (run.env.secret)(plugin_id, key, host) }
-    for idx in 0..<sync_end {
+    while eff_idx < effects.length() {
+      let (sync_end, bg_end) = if can_bg {
+        if outbound.is_some() {
+          self.first_bg_span_from(effects, eff_idx, is_outbound=true)
+        } else {
+          let t = self.trailing_bg_start(effects, is_outbound=false)
+          (if t < eff_idx { eff_idx } else { t }, effects.length())
+        }
+      } else {
+        (effects.length(), effects.length())
+      }
+      for idx in eff_idx..<sync_end {
+        if self.auth_stopped {
+          return V2DriveOutcome::Done(self.finish_op_ran(self.auth_stopped_ran(run.op)))
+        }
+        let e = effects[idx]
+        let id = proto::effect_id(e)
+        let refused = match run.check_effect_allowed(e) {
+          Err(pe) => Some(pe)
+          Ok(_) =>
+          if proto::effect_awaits(e) {
+            awaiting = awaiting + 1L
+            if awaiting > self.m.limits.max_concurrent_ops { Some(proto::policy_err("concurrency", "too many operations in flight")) } else { None }
+          } else {
+            None
+          }
+        }
+        let r = match refused {
+          Some(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+          None => run.perform_single(e, secret)
+        }
+        match outbound {
+          Some(p) => record_staged_result(p.staged_handles, r)
+          None => ()
+        }
+        if id != 0L {
+          cur_results.push(r)
+        }
+      }
       if self.auth_stopped {
         return V2DriveOutcome::Done(self.finish_op_ran(self.auth_stopped_ran(run.op)))
       }
-      let e = effects[idx]
-      let id = proto::effect_id(e)
-      let refused = match run.check_effect_allowed(e) {
-        Err(pe) => Some(pe)
-        Ok(_) =>
-        if proto::effect_awaits(e) {
-          awaiting = awaiting + 1L
-          if awaiting > self.m.limits.max_concurrent_ops { Some(proto::policy_err("concurrency", "too many operations in flight")) } else { None }
-        } else {
-          None
-        }
-      }
-      let r = match refused {
-        Some(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
-        None => run.perform_single(e, secret)
-      }
-      if id != 0L {
-        pre_results.push(r)
-      }
-    }
-    if self.auth_stopped {
-      return V2DriveOutcome::Done(self.finish_op_ran(self.auth_stopped_ran(run.op)))
-    }
-    let sync_results = if sync_end < effects.length() {
-      match self.async_inbox {
-        Some(inbox) =>
-        match self.dispatch_long_poll_tail(run, effects, sync_end, pre_results, awaiting, state, inbox, bg, steps=steps, outbound=outbound) {
-          LongPollDispatch::Dispatched =>
-          if outbound.is_some() {
-            return V2DriveOutcome::Parked
-          } else {
-            return V2DriveOutcome::Done(self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null))))
+      if sync_end < bg_end {
+        let rest_effects : Array[proto::Effect] = []
+        if outbound.is_some() && bg_end < effects.length() {
+          for ri in bg_end..<effects.length() {
+            rest_effects.push(effects[ri])
           }
-          LongPollDispatch::Immediate(rs) => rs
         }
-        None => pre_results
+        match self.async_inbox {
+          Some(inbox) =>
+          match self.dispatch_long_poll_tail(
+            run,
+            effects,
+            sync_end,
+            cur_results,
+            awaiting,
+            state,
+            inbox,
+            bg,
+            tail_end=bg_end,
+            rest_effects=rest_effects,
+            rest_given=batch_given,
+            steps=steps,
+            outbound=outbound,
+          ) {
+            LongPollDispatch::Dispatched =>
+            if outbound.is_some() {
+              return V2DriveOutcome::Parked
+            } else {
+              return V2DriveOutcome::Done(self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null))))
+            }
+            LongPollDispatch::Aborted(msg) => return V2DriveOutcome::Done(Err(msg))
+            LongPollDispatch::Immediate(rs, next_aw) => {
+              match outbound {
+                Some(p) => record_staged_from_results(p.staged_handles, rs)
+                None => ()
+              }
+              cur_results = rs
+              awaiting = next_aw
+              eff_idx = bg_end
+            }
+          }
+          None => {
+            eff_idx = effects.length()
+          }
+        }
+      } else {
+        eff_idx = sync_end
       }
-    } else {
-      pre_results
     }
     if self.auth_stopped {
       return V2DriveOutcome::Done(self.finish_op_ran(self.auth_stopped_ran(run.op)))
     }
-    let (results, _) = proto::withhold_secret_echoes(self.given, sync_results)
+    let echo_given = merge_echo_given(self.given, batch_given.to_imm(), [].to_imm())
+    let (results, _) = proto::withhold_secret_echoes(echo_given, cur_results)
     if state == "" {
       return V2DriveOutcome::Done(self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null))))
     }
@@ -439,9 +515,9 @@ fn ConnectDriver::drive_v2_loop_inner(
   V2DriveOutcome::Done(self.finish_op_ran(answered("unreachable", "")))
 }
 
-// Prepares the contiguous trailing long-poll `ConnectHttp` slice `effects[tail_start..]` (DNS, SSRF, secret
-// injection, `bodyFile`, `stage_media` checks) into a `Send`-safe `AsyncHttpJob` and dispatches non-blockingly.
-// Reuses `pre_results` and `awaiting` from the synchronous prefix executed immediately before it.
+// Prepares a contiguous `ConnectHttp` (or outbound legacy `HttpRequest`) slice `effects[tail_start..<tail_end]`
+// (DNS, SSRF, secret injection, `bodyFile`, `stage_media` checks) into a `Send`-safe `AsyncHttpJob` and dispatches
+// non-blockingly. Reuses `pre_results` and `awaiting` from the synchronous prefix executed immediately before it.
 fn ConnectDriver::dispatch_long_poll_tail(
   self : ConnectDriver,
   run : Run,
@@ -452,18 +528,34 @@ fn ConnectDriver::dispatch_long_poll_tail(
   state : String,
   inbox : ConnectInbox,
   bg : Option[Scope],
+  tail_end~ : Int = -1,
+  rest_effects~ : Array[proto::Effect] = [],
+  rest_given~ : Array[String] = [],
   steps~ : Int64 = 0L,
   outbound~ : Option[PendingOutbound] = None,
 ) -> LongPollDispatch {
   let m = self.m
   let rpc_id = match outbound { Some(p) => p.rpc_id; None => 0L }
+  let eff_end = if tail_end >= 0 && tail_end <= effects.length() { tail_end } else { effects.length() }
+  let base_stop = match (rpc_id > 0L, self.run_stop) {
+    (true, Some(rs)) => host_runtime::CancelToken::any(host_runtime::CancelToken::any(self.env.stop, self.async_stop), rs)
+    _ => host_runtime::CancelToken::any(self.env.stop, self.async_stop)
+  }
+  let job_stop = match outbound {
+    Some(p) => host_runtime::CancelToken::any(base_stop, p.cancel)
+    None => base_stop
+  }
+  let ask_stop = if rpc_id > 0L { job_stop } else { self.env.stop }
   let asks : Array[AsyncHttpAsk] = []
   let mut awaiting = awaiting_in
   let plugin_id = self.id
   let secret = fn(key : String, host : String) { (run.env.secret)(plugin_id, key, host) }
-  for idx in tail_start..<effects.length() {
+  for idx in tail_start..<eff_end {
     if self.auth_stopped {
-      return LongPollDispatch::Immediate(pre_results)
+      return LongPollDispatch::Immediate(pre_results, awaiting)
+    }
+    if rpc_id > 0L && self.is_run_stopped() {
+      return LongPollDispatch::Aborted("the plugin's connect stopped")
     }
     let e = effects[idx]
     let id = proto::effect_id(e)
@@ -488,26 +580,24 @@ fn ConnectDriver::dispatch_long_poll_tail(
           pre_results.push(proto::AsyncResult::Failed(id, "concurrency", "too many async operations in flight"))
         }
       } else if rpc_id > 0L && run.deadline - self.now() <= 0L {
-        if id != 0L {
-          pre_results.push(proto::AsyncResult::Failed(id, "timeout", "the request took too long"))
-        }
+        return LongPollDispatch::Aborted("timeout: the request took too long")
       } else {
         let slot = if id != 0L { pre_results.length() } else { -1 }
-        match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=run.max_media_bytes) {
+        match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, ask_stop, self.env.clock, self.media, max_media_bytes=run.max_media_bytes) {
           Ok(ask) =>
           if rpc_id > 0L {
+            if self.is_run_stopped() {
+              return LongPollDispatch::Aborted("the plugin's connect stopped")
+            }
             let rem = run.deadline - self.now()
             if rem <= 0L {
-              if id != 0L {
-                pre_results.push(proto::AsyncResult::Failed(id, "timeout", "the request took too long"))
-              }
-            } else {
-              let capped = if ask.timeout_ms > rem { rem } else { ask.timeout_ms }
-              if id != 0L {
-                pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
-              }
-              asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped })
+              return LongPollDispatch::Aborted("timeout: the request took too long")
             }
+            let capped = if ask.timeout_ms > rem { rem } else { ask.timeout_ms }
+            if id != 0L {
+              pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
+            }
+            asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped })
           } else {
             if id != 0L {
               pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
@@ -515,7 +605,11 @@ fn ConnectDriver::dispatch_long_poll_tail(
             asks.push(ask)
           }
           Err(pe) =>
-          if id != 0L {
+          if rpc_id > 0L && self.is_run_stopped() {
+            return LongPollDispatch::Aborted("the plugin's connect stopped")
+          } else if rpc_id > 0L && run.deadline - self.now() <= 0L {
+            return LongPollDispatch::Aborted("timeout: the request took too long")
+          } else if id != 0L {
             pre_results.push(proto::AsyncResult::Failed(id, pe.code, proto::redact_secrets(self.given, pe.message)))
           }
         }
@@ -526,9 +620,7 @@ fn ConnectDriver::dispatch_long_poll_tail(
           pre_results.push(proto::AsyncResult::Failed(id, "concurrency", "too many async operations in flight"))
         }
       } else if run.deadline - self.now() <= 0L {
-        if id != 0L {
-          pre_results.push(proto::AsyncResult::Failed(id, "timeout", "the request took too long"))
-        }
+        return LongPollDispatch::Aborted("timeout: the request took too long")
       } else {
         let creq = proto::ConnectHttpReq::{
           method,
@@ -542,23 +634,27 @@ fn ConnectDriver::dispatch_long_poll_tail(
           response_mode: "text",
         }
         let slot = if id != 0L { pre_results.length() } else { -1 }
-        match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=run.max_media_bytes) {
+        match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, ask_stop, self.env.clock, self.media, max_media_bytes=run.max_media_bytes) {
           Ok(ask) => {
+            if self.is_run_stopped() {
+              return LongPollDispatch::Aborted("the plugin's connect stopped")
+            }
             let rem = run.deadline - self.now()
             if rem <= 0L {
-              if id != 0L {
-                pre_results.push(proto::AsyncResult::Failed(id, "timeout", "the request took too long"))
-              }
-            } else {
-              let capped = if ask.timeout_ms > rem { rem } else { ask.timeout_ms }
-              if id != 0L {
-                pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
-              }
-              asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped })
+              return LongPollDispatch::Aborted("timeout: the request took too long")
             }
+            let capped = if ask.timeout_ms > rem { rem } else { ask.timeout_ms }
+            if id != 0L {
+              pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
+            }
+            asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped })
           }
           Err(pe) =>
-          if id != 0L {
+          if self.is_run_stopped() {
+            return LongPollDispatch::Aborted("the plugin's connect stopped")
+          } else if run.deadline - self.now() <= 0L {
+            return LongPollDispatch::Aborted("timeout: the request took too long")
+          } else if id != 0L {
             pre_results.push(proto::AsyncResult::Failed(id, pe.code, proto::redact_secrets(self.given, pe.message)))
           }
         }
@@ -569,19 +665,27 @@ fn ConnectDriver::dispatch_long_poll_tail(
       }
     }
   }
-  if self.auth_stopped || asks.length() == 0 {
-    return LongPollDispatch::Immediate(pre_results)
+  if self.auth_stopped {
+    return LongPollDispatch::Immediate(pre_results, awaiting)
+  }
+  if rpc_id > 0L {
+    if self.is_run_stopped() {
+      return LongPollDispatch::Aborted("the plugin's connect stopped")
+    }
+    if run.deadline - self.now() <= 0L {
+      return LongPollDispatch::Aborted("timeout: the request took too long")
+    }
+  }
+  if asks.length() == 0 {
+    return LongPollDispatch::Immediate(pre_results, awaiting)
   }
   let req_count = asks.length()
-  let base_stop = host_runtime::CancelToken::any(self.env.stop, self.async_stop)
-  let job_stop = match outbound {
-    Some(p) => host_runtime::CancelToken::any(base_stop, p.cancel)
-    None => base_stop
-  }
   let deadline_mono_ms = if rpc_id > 0L {
     let rem = run.deadline - self.now()
-    let eff_rem = if rem > 0L { rem } else { 1L }
-    clock_monotonic_us() / 1000L + eff_rem
+    if rem <= 0L {
+      return LongPollDispatch::Aborted("timeout: the request took too long")
+    }
+    clock_monotonic_us() / 1000L + rem
   } else {
     0L
   }
@@ -591,7 +695,7 @@ fn ConnectDriver::dispatch_long_poll_tail(
     state,
     inbox,
     stop: job_stop,
-    given: self.given.to_imm(),
+    given: merge_echo_given(self.given, rest_given.to_imm(), [].to_imm()).to_imm(),
     pre_results_json: encode_async_results(pre_results),
     requests: asks.to_imm(),
     media_dir: self.media_dir,
@@ -600,7 +704,15 @@ fn ConnectDriver::dispatch_long_poll_tail(
   match self.async_transport {
     Some(ch) => {
       match outbound {
-        Some(p) => self.active_outbound = Some(PendingOutbound::{ ..p, steps, signalled: run.signalled })
+        Some(p) => self.active_outbound = Some(PendingOutbound::{
+          ..p,
+          steps,
+          signalled: run.signalled,
+          rest_effects,
+          rest_awaiting: awaiting,
+          rest_state: state,
+          rest_given,
+        })
         None => ()
       }
       if ch.try_send(job) is Ok(true) {
@@ -620,14 +732,22 @@ fn ConnectDriver::dispatch_long_poll_tail(
             pre_results[a.slot] = proto::AsyncResult::Failed(a.id, "concurrency", "async transport queue full or closed")
           }
         }
-        LongPollDispatch::Immediate(pre_results)
+        LongPollDispatch::Immediate(pre_results, awaiting)
       }
     }
     None =>
     match bg {
       Some(sc) if self.async_wake >= 0 => {
         match outbound {
-          Some(p) => self.active_outbound = Some(PendingOutbound::{ ..p, steps, signalled: run.signalled })
+          Some(p) => self.active_outbound = Some(PendingOutbound::{
+            ..p,
+            steps,
+            signalled: run.signalled,
+            rest_effects,
+            rest_awaiting: awaiting,
+            rest_state: state,
+            rest_given,
+          })
           None => ()
         }
         if rpc_id > 0L {
@@ -649,7 +769,7 @@ fn ConnectDriver::dispatch_long_poll_tail(
             pre_results[a.slot] = proto::AsyncResult::Failed(a.id, "network", "async transport unavailable")
           }
         }
-        LongPollDispatch::Immediate(pre_results)
+        LongPollDispatch::Immediate(pre_results, awaiting)
       }
     }
   }

@@ -454,25 +454,30 @@ pub fn BuiltinFsTokenCache::retry_left_ms(self : BuiltinFsTokenCache, now_ms : I
   })
 }
 
-pub fn BuiltinFsTokenCache::try_begin_refresh(self : BuiltinFsTokenCache, now_ms : Int64) -> Bool {
+pub fn BuiltinFsTokenCache::try_begin_refresh_seq(self : BuiltinFsTokenCache, now_ms : Int64) -> Option[Int64] {
   self.inner.with_lock(fn(s) {
-    if s.auth_stopped { return false }
+    if s.auth_stopped { return None }
     let stale = s.token == "" || now_ms + s.slack_ms >= s.expire_ms
     if !stale || s.refreshing || now_ms < s.retry_after_ms {
-      false
+      None
     } else {
       s.refreshing = true
-      true
+      Some(s.seq)
     }
   })
 }
 
-pub fn BuiltinFsTokenCache::record_ok(self : BuiltinFsTokenCache, tok : String, now_ms : Int64, ttl_ms~ : Int64 = BUILTIN_FS_TOK_TTL_MS, min_seq~ : Int64 = -1L) -> Unit {
+pub fn BuiltinFsTokenCache::try_begin_refresh(self : BuiltinFsTokenCache, now_ms : Int64) -> Bool {
+  self.try_begin_refresh_seq(now_ms).is_some()
+}
+
+pub fn BuiltinFsTokenCache::record_ok(self : BuiltinFsTokenCache, tok : String, now_ms : Int64, ttl_ms~ : Int64 = BUILTIN_FS_TOK_TTL_MS, min_seq~ : Int64 = -1L) -> Bool {
   let eff_ttl = if ttl_ms > 0L { ttl_ms } else { BUILTIN_FS_TOK_TTL_MS }
   self.inner.with_lock(fn(s) {
-    // Never let an out-of-order token response clear terminal `auth_stopped` or overwrite a newer state.
-    if s.auth_stopped { return }
-    if min_seq >= 0L && min_seq < s.seq { return }
+    // Never let an out-of-order token response clear terminal `auth_stopped`, overwrite a newer state,
+    // or clear a newer in-flight refresh flag.
+    if s.auth_stopped { return false }
+    if min_seq >= 0L && min_seq < s.seq { return false }
     s.seq = s.seq + 1L
     s.token = tok
     s.expire_ms = now_ms + eff_ttl
@@ -481,6 +486,7 @@ pub fn BuiltinFsTokenCache::record_ok(self : BuiltinFsTokenCache, tok : String, 
     s.backoff_ms = BUILTIN_FS_TOK_BACKOFF_MIN_MS
     s.refreshing = false
     s.auth_err = ""
+    true
   })
 }
 
@@ -494,6 +500,9 @@ pub fn BuiltinFsTokenCache::invalidate_if(self : BuiltinFsTokenCache, old_tok : 
       s.slack_ms = 0L
       s.retry_after_ms = 0L
       s.backoff_ms = BUILTIN_FS_TOK_BACKOFF_MIN_MS
+      // Clear `refreshing` so an in-flight pre-invalidation refresh (whose stale `record_ok` will be rejected)
+      // cannot leave callers spinning in `is_refreshing() == true`.
+      s.refreshing = false
       true
     } else {
       false
@@ -513,8 +522,10 @@ pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : 
   })
 }
 
-pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int64) -> Int64 {
+pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int64, min_seq~ : Int64 = -1L) -> Int64 {
   self.inner.with_lock(fn(s) {
+    if s.auth_stopped { return 0L }
+    if min_seq >= 0L && min_seq < s.seq { return 0L }
     let d = s.backoff_ms
     s.retry_after_ms = now_ms + d
     s.backoff_ms = if d * 2L > BUILTIN_FS_TOK_BACKOFF_MAX_MS { BUILTIN_FS_TOK_BACKOFF_MAX_MS } else { d * 2L }
@@ -527,7 +538,9 @@ pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int6
 /// or fatal auth stop) so the host never performs a duplicate auth HTTP call.
 pub fn builtin_fs_tok_from_auth_body(cache : BuiltinFsTokenCache, status : Int, body : String, now_ms : Int64, min_seq~ : Int64 = -1L) -> Unit {
   match host_connects::parse_feishu_tenant_token_detail(Ok((status, body, ""))) {
-    Ok(info) => cache.record_ok(info.token, now_ms, ttl_ms=info.expire_secs * 1000L, min_seq~)
+    Ok(info) => {
+      let _ = cache.record_ok(info.token, now_ms, ttl_ms=info.expire_secs * 1000L, min_seq~)
+    }
     Err(err) => if host_connects::feishu_token_is_fatal(err) {
       cache.record_fatal_auth(err.message)
     }
@@ -554,21 +567,27 @@ pub fn builtin_fs_fetch_host_token(
 ) -> String {
   if app_id == "" || app_secret == "" || cache.is_auth_stopped() { return "" }
   let now = clock_monotonic_us() / 1000L
-  let (valid, _) = cache.peek(now)
-  if !cache.try_begin_refresh(now) { return valid }
-  let start_seq = cache.current_seq()
+  let start_seq = match cache.try_begin_refresh_seq(now) {
+    Some(seq) => seq
+    None => return cache.peek(now).0
+  }
   match host_connects::feishu_tenant_token_detail_cancel(w, stop, base, app_id, app_secret) {
     Ok(info) => {
-      cache.record_ok(info.token, clock_monotonic_us() / 1000L, ttl_ms=info.expire_secs * 1000L, min_seq=start_seq)
-      if cache.is_auth_stopped() { "" } else { info.token }
+      let done_now = clock_monotonic_us() / 1000L
+      if cache.record_ok(info.token, done_now, ttl_ms=info.expire_secs * 1000L, min_seq=start_seq) {
+        info.token
+      } else {
+        cache.peek(done_now).0
+      }
     }
     Err(err) => {
       if host_connects::feishu_token_is_fatal(err) {
         cache.record_fatal_auth(err.message)
         return ""
       }
-      let _ = cache.record_err(clock_monotonic_us() / 1000L)
-      valid
+      let done_now = clock_monotonic_us() / 1000L
+      let _ = cache.record_err(done_now, min_seq=start_seq)
+      cache.peek(done_now).0
     }
   }
 }

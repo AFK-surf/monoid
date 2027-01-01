@@ -1446,4 +1446,27 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
   }
   BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("fs-cfgerr") })
   p_inbox.close()
+
+  // R3 P1-1: invalidate_if during in-flight refresh clears refreshing so stale record_ok/record_err cannot deadlock.
+  let cr = BuiltinFsTokenCache::new()
+  fsdiff_ck(cr.record_ok("tok-old", 1000L, ttl_ms=1000L), "R3 P1-1 seed old token")
+  let old_seq = match cr.try_begin_refresh_seq(1800L) {
+    Some(sq) => sq
+    None => panic("R3 P1-1 expected refresh seq")
+  }
+  fsdiff_ck(cr.is_refreshing(), "R3 P1-1 refreshing is true")
+  fsdiff_ck(cr.invalidate_if("tok-old"), "R3 P1-1 invalidate_if matched tok-old")
+  fsdiff_ck(!cr.is_refreshing(), "R3 P1-1 invalidate_if cleared refreshing")
+  fsdiff_ck(!cr.record_ok("tok-stale", 1850L, ttl_ms=5000L, min_seq=old_seq), "R3 P1-1 stale record_ok rejected")
+  fsdiff_ck(cr.peek(1850L).0 == "", "R3 P1-1 stale token not installed")
+  fsdiff_ck(!cr.is_refreshing(), "R3 P1-1 still not refreshing after stale record_ok")
+  let new_seq = match cr.try_begin_refresh_seq(1850L) {
+    Some(sq) => sq
+    None => panic("R3 P1-1 new refresh must be claimable immediately after invalidate_if")
+  }
+  fsdiff_ck(new_seq > old_seq, "R3 P1-1 new refresh seq advanced")
+  fsdiff_ck(cr.record_err(1860L, min_seq=old_seq) == 0L, "R3 P1-1 stale record_err ignored")
+  fsdiff_ck(cr.is_refreshing() && cr.retry_left_ms(1860L) == 0L, "R3 P1-1 stale record_err did not clear new refresh or add backoff")
+  fsdiff_ck(cr.record_ok("tok-fresh", 1900L, ttl_ms=5000L, min_seq=new_seq), "R3 P1-1 new refresh record_ok accepted")
+  fsdiff_ck(cr.peek(1900L).0 == "tok-fresh", "R3 P1-1 fresh token served")
 }

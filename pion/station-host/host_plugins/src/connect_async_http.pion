@@ -17,6 +17,9 @@ pub struct AsyncHttpAsk {
   pub stage_media : Bool
   pub is_url_path_secret : Bool
   pub max_media_bytes : Int64
+  pub secret_ref : String
+  pub allowed_http : ImmArray[String]
+  pub allow_private_ip : Bool
 }
 
 /// Send-safe background long-poll batch dispatched by `ConnectDriver::run`.
@@ -93,23 +96,115 @@ pub fn finish_async_http_job(job : AsyncHttpJob, replies : Array[proto::AsyncRes
   )
 }
 
-/// Runs a prepared `AsyncHttpAsk` over `shell_send` using only `Send`-safe data (no closures or `self`).
-pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], stop : host_runtime::CancelToken, wake : Int, ca_pem : String, media_dir : String, job_deadline_ms~ : Int64 = 0L) -> proto::AsyncResult {
+fn redirect_manifest(ask_in : AsyncHttpAsk) -> proto::Manifest {
+  proto::Manifest::{
+    id: "",
+    version: "",
+    name: "",
+    summary: "",
+    wasm: proto::WasmRef::{ file: "", sha256: "", profile: "" },
+    contributes: proto::Contributes::{
+      sched: None,
+      views: [],
+      tools: [],
+      connect: None,
+      hook_events: [],
+      provider: None,
+      stt: None,
+      runtime: None,
+      chat: None,
+    },
+    capabilities: proto::Capabilities::{
+      http: proto::NetCap::{ outbound: ask_in.allowed_http.to_array(), allow_private_ip: ask_in.allow_private_ip },
+      ws: proto::NetCap::{ outbound: [], allow_private_ip: false },
+      kv: None,
+      secrets: [],
+      workspace_read: [],
+      sched_signal_prefix: None,
+      identity_claim: false,
+      ui_services: [],
+      ui_files: [],
+      ui_actions: [],
+    },
+    limits: proto::Limits::{ max_memory_pages: 0L, fuel_per_call: 0L, max_async_steps: 0L, max_concurrent_ops: 0L },
+    api_versions: Map::new(),
+    unknown_points: [],
+  }
+}
+
+fn resolve_redirect_ips(
+  m : proto::Manifest,
+  u : proto::ParsedUrl,
+  proxy : String,
+  deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+  given : Array[String],
+  resolve : Option[(String, Int64) -> Result[Array[String], String]],
+) -> Result[Array[String], proto::PolicyError] {
+  let ips = match u.ip {
+    Some(_) => [u.host]
+    None if proxy != "" => []
+    None => {
+      let ms = left(deadline, stop, clock)?
+      let r_ms = if ms < DNS_MS { ms } else { DNS_MS }
+      let got = match resolve {
+        Some(f) => f(u.host, r_ms.to_int64())
+        None =>
+        match NAMES.with_lock(fn(n) { n.get(u.host, mono_ms()) }) {
+          Some(cached) => Ok(cached.to_array())
+          None => {
+            let fresh = host_native::lookup_all_timeout(u.host, r_ms)
+            match fresh {
+              Ok(found) if found.length() > 0 => {
+                let kept = found.to_imm()
+                NAMES.with_lock(fn(n) { n.put(u.host, kept, mono_ms()) })
+              }
+              _ => ()
+            }
+            fresh
+          }
+        }
+      }
+      match got {
+        Ok(xs) => xs
+        Err(e) => return Err(proto::policy_err("dns", proto::redact_secrets(given, e)))
+      }
+    }
+  }
+  if ips.length() == 0 && proxy == "" {
+    return Err(proto::policy_err("dns", "no address for " + u.host))
+  }
+  for ip in ips {
+    proto::check_resolved(m, proto::NetKind::Http, ip)?
+  }
+  Ok(ips)
+}
+
+/// Runs a prepared `AsyncHttpAsk` over `shell_send` using only `Send`-safe data (no closures or `self`),
+/// following ordinary redirects with per-hop policy and DNS/SSRF checks matching `connect_http_fetch`.
+pub fn run_async_http_ask_shell(
+  ask_in : AsyncHttpAsk,
+  given : Array[String],
+  stop : host_runtime::CancelToken,
+  wake : Int,
+  ca_pem : String,
+  media_dir : String,
+  job_deadline_ms~ : Int64 = 0L,
+  resolve~ : Option[(String, Int64) -> Result[Array[String], String]] = None,
+  send~ : Option[(HttpAsk, String, Int) -> Result[HttpAnswer, String]] = None,
+) -> proto::AsyncResult {
   let hs : Array[proto::Header] = []
   for kv in ask_in.headers {
     hs.push(proto::Header::{ name: kv.0, value: kv.1 })
   }
-  let body_bytes = match ask_in.body {
+  let mut cur_method = ask_in.method
+  let mut cur_url = ask_in.url
+  let mut cur_ips = ask_in.ips.to_array()
+  let mut cur_proxy = ask_in.proxy
+  let mut cur_body = match ask_in.body {
     Some(ib) => Some(ib.to_bytes())
     None => None
-  }
-  let ask = HttpAsk::{
-    method: ask_in.method,
-    url: ask_in.url,
-    ips: ask_in.ips.to_array(),
-    proxy: ask_in.proxy,
-    headers: hs,
-    body: body_bytes,
   }
   let budget = if ask_in.timeout_ms > 0L {
     if ask_in.timeout_ms > proto::MAX_CONNECT_HTTP_TIMEOUT_MS { proto::MAX_CONNECT_HTTP_TIMEOUT_MS } else { ask_in.timeout_ms }
@@ -119,13 +214,23 @@ pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], st
   let clock = fn() -> Int64 { clock_monotonic_us() / 1000L }
   let own_deadline = clock() + budget
   let deadline = if job_deadline_ms > 0L && job_deadline_ms < own_deadline { job_deadline_ms } else { own_deadline }
-  let mut again = only_reads(ask_in.method)
+  let mut again = only_reads(cur_method)
+  let mut hops = 0
+  let mut cur_parsed : Option[proto::ParsedUrl] = None
   while true {
-    let ms = match left(deadline, stop, clock) {
+    let ask = HttpAsk::{
+      method: cur_method,
+      url: cur_url,
+      ips: cur_ips,
+      proxy: cur_proxy,
+      headers: hs,
+      body: cur_body,
+    }
+    let _ms = match left(deadline, stop, clock) {
       Ok(ms) => ms
       Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
     }
-    let a = match shell_send(ask, ca_pem, wake) {
+    let a = match (match send { Some(f) => f(ask, ca_pem, wake); None => shell_send(ask, ca_pem, wake) }) {
       Ok(a) => a
       Err(e) => {
         match left(deadline, stop, clock) {
@@ -151,6 +256,10 @@ pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], st
       Ok(h) => h
       Err(e) => {
         (a.close)()
+        match proto::parse_url(cur_url) {
+          Ok(u) => NAMES.with_lock(fn(n) { n.forget(u.host) })
+          Err(_) => ()
+        }
         match left(deadline, stop, clock) {
           Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
           Ok(_) =>
@@ -168,7 +277,44 @@ pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], st
       if ask_in.is_url_path_secret {
         return proto::AsyncResult::Failed(ask_in.id, "redirect_forbidden", "redirects are forbidden for non-header secret requests")
       }
-      return proto::AsyncResult::Failed(ask_in.id, "redirect_unsupported", "background long-poll does not follow redirects")
+      hops = hops + 1
+      if hops > MAX_REDIRECTS {
+        return proto::AsyncResult::Failed(ask_in.id, "redirects", "more than " + MAX_REDIRECTS.to_string() + " redirects")
+      }
+      let mut loc = ""
+      for rh in h.headers {
+        if proto::ascii_lower(rh.name) == "location" {
+          loc = rh.value
+        }
+      }
+      let from_u = match cur_parsed {
+        Some(u) => u
+        None =>
+        match proto::parse_url(cur_url) {
+          Ok(u) => u
+          Err(e) => return proto::AsyncResult::Failed(ask_in.id, "bad_url", proto::redact_secrets(given, e))
+        }
+      }
+      let rm = redirect_manifest(ask_in)
+      let next_u = match proto::check_redirect(rm, proto::NetKind::Http, from_u, loc, ask_in.secret_ref) {
+        Ok(u) => u
+        Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
+      }
+      let next_proxy = if next_u.ip.is_some() { "" } else { ask_in.proxy }
+      let next_ips = match resolve_redirect_ips(rm, next_u, next_proxy, deadline, stop, clock, given, resolve) {
+        Ok(ips) => ips
+        Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
+      }
+      if h.status == 303 {
+        cur_method = "GET"
+        cur_body = None
+        again = true
+      }
+      cur_parsed = Some(next_u)
+      cur_url = url_of(next_u)
+      cur_ips = next_ips
+      cur_proxy = next_proxy
+      continue
     }
     if ask_in.stage_media && h.status >= 200 && h.status < 300 {
       if media_dir == "" {
@@ -180,7 +326,7 @@ pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], st
         Err(pe) => proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
       }
     }
-    let body = read_answer(h, a, ask_in.method == "HEAD", deadline, stop, clock)
+    let body = read_answer(h, a, cur_method == "HEAD", deadline, stop, clock)
     (a.close)()
     return match body {
       Ok(rb) => proto::AsyncResult::HttpResponse(ask_in.id, h.status, h.headers, rb)

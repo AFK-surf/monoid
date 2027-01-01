@@ -12,7 +12,7 @@ type Json = any;
 /// A call the stand-in saw: its method and path, its bearer token, its query, its JSON body (or multipart fields).
 export type Seen = { method: string; path: string; auth: string; query: Record<string, string>; body: Json };
 
-export type Answer = (seen: Seen) => Json | Promise<Json>;
+export type Answer = (seen: Seen, req?: IncomingMessage) => Json | Promise<Json>;
 
 /// An OpenAPI response whose body is not the stand-in's usual JSON.
 export class RawAnswer {
@@ -174,7 +174,7 @@ export class FakeFeishu {
     this.seen.push(seen);
     this.tell();
     const answer = this.answers.get(`${seen.method} ${seen.path}`);
-    if (answer) return answer(seen);
+    if (answer) return answer(seen, req);
     if (seen.path === "/open-apis/auth/v3/tenant_access_token/internal") return { code: 0, tenant_access_token: `t-${body?.app_id}`, expire: 7200 };
     if (seen.path === "/callback/ws/endpoint") return { code: 0, data: { URL: `${this.base.replace(/^http/, "ws")}/ws?device_id=d1&service_id=7`, ClientConfig: { PingInterval: 120 } } };
     if (seen.path === "/open-apis/bot/v3/info") return { code: 0, bot: this.bot };

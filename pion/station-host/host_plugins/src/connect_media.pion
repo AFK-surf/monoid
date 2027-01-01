@@ -472,6 +472,9 @@ pub fn prepare_connect_http_ask(
     stage_media,
     is_url_path_secret,
     max_media_bytes: effective_media_limit(max_media_bytes),
+    secret_ref: req.secret_ref,
+    allowed_http: m.capabilities.http.outbound.to_imm(),
+    allow_private_ip: m.capabilities.http.allow_private_ip,
   })
 }
 
