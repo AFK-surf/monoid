@@ -2080,6 +2080,9 @@ pub struct CloudStore {
   pub mut wall_secs : Option[() -> Double]
   // A moved chain went back to a linear one since the plane last looked (`accept_moved_return`): its members told then.
   pub mut lock_returned : Bool
+  // Coalesce `save_state()` disk writes during a presence WS burst; flushed on burst end, barrier, or removal.
+  pub mut defer_save_state : Bool
+  pub mut pending_save_state : Bool
 }
 
 struct PendingMovedReturn {
@@ -2195,6 +2198,8 @@ pub fn CloudStore::open(
     pending_moved_returns: Map::new(),
     wall_secs: None,
     lock_returned: false,
+    defer_save_state: false,
+    pending_save_state: false,
   }
   let _ = note_in_mem_home_ws(
     data,
@@ -2213,6 +2218,11 @@ pub fn CloudStore::cloud_raw_text(self : CloudStore) -> Option[String] {
 /// Reload ONLY `cloud.json` from disk if its raw content changed since the last load or `save_state`.
 /// Returns `false` when unchanged (avoids redundant parsing and never re-verifies `lock.json`).
 pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
+  if self.pending_save_state {
+    if self.flush_deferred_save_state().is_err() {
+      return false
+    }
+  }
   let sp = state_path(self.data, sep=self.sep)
   let raw_opt = match (self.fs.read_text)(sp) {
     Ok(v) => v
@@ -2368,6 +2378,11 @@ pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) 
 /// Reload `cloud.json` and pinned lock caches from disk after an external or join update
 /// (1:1 with Node `Cloud.reload(true)`).
 pub fn CloudStore::reload(self : CloudStore) -> Bool {
+  if self.pending_save_state {
+    if self.flush_deferred_save_state().is_err() {
+      return false
+    }
+  }
   let prev_ws : Option[String] = match self.state {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
     None => None
@@ -4102,9 +4117,28 @@ pub fn CloudStore::switch_to_monoid_origin(
   }
 }
 
+pub fn CloudStore::flush_deferred_save_state(self : CloudStore) -> Result[Unit, String] {
+  self.defer_save_state = false
+  if !self.pending_save_state {
+    return Ok(())
+  }
+  self.pending_save_state = false
+  match self.save_state() {
+    Ok(_) => Ok(())
+    Err(e) => {
+      self.pending_save_state = true
+      Err(e)
+    }
+  }
+}
+
 pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
   match self.state {
     Some(s) => {
+      if self.defer_save_state {
+        self.pending_save_state = true
+        return Ok(())
+      }
       if self.last_cloud_raw == Some(serialize_cloud_state(s)) { return Ok(()) }
       with_cloud_write_lock(self.fs, self.data, self.sep, fn() -> Result[Unit, String] {
         let prev_opt = read_state(self.data, self.fs, sep=self.sep)?

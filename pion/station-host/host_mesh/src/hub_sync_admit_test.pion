@@ -108,7 +108,7 @@ fn hsa_counted_plane(
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
     rescue: RescueSide::new(),
-    membership_token: None, disk_writer: None,
+    membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),

@@ -1593,16 +1593,18 @@ pub fn PresenceClient::on_http_error(
 ) -> PresencePhase {
   self.ws_handle = None
   if status == 404 {
+    self.store.defer_save_state = false
     match self.store.state {
       Some(st) => {
         if !self.store.removed() {
           st.removed_at = Some(now_secs)
           st.removed_code = Some(404)
-          let _ = self.store.save_state()
+          self.store.pending_save_state = true
         }
       }
       None => ()
     }
+    let _ = self.store.flush_deferred_save_state()
     self.store.reached = false
     self.store.peers_current = false
     self.phase = PresencePhase::Removed
@@ -1625,16 +1627,18 @@ pub fn PresenceClient::on_close(
   match code {
     Some(c) => {
       if c == CLOSE_REMOVED {
+        self.store.defer_save_state = false
         match self.store.state {
           Some(st) => {
             if !self.store.removed() {
               st.removed_at = Some(now_secs)
               st.removed_code = Some(c)
-              let _ = self.store.save_state()
+              self.store.pending_save_state = true
             }
           }
           None => ()
         }
+        let _ = self.store.flush_deferred_save_state()
         self.store.reached = false
         self.store.peers_current = false
         self.phase = PresencePhase::Removed
