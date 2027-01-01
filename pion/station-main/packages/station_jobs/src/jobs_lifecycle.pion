@@ -492,7 +492,11 @@ pub fn JobManager::poll_followed(self : JobManager, now_ms : Int64) -> Array[Str
       }
       None => ()
     }
-    if (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, false) != 0 {
+    let probe_rc = (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, false)
+    if probe_rc != 0 {
+      if !station_sys::proc_kill_is_esrch(probe_rc) {
+        continue
+      }
       self.followed_jobs.remove(id)
       let code = self.read_exit_file(id)
       self.finalize_job_exit(job, code, was_stopping, now_ms)

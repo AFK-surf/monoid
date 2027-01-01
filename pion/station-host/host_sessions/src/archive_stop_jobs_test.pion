@@ -707,12 +707,14 @@ test "R5: stop_archived_session_jobs preserves followed job, DB row, processes r
   abp_seed_session(db, "chat:r5-fp")
   let schedule = JobSchedule::new()
   let probe_rc = [0]
+  let probe_calls = [0]
   let sigs : Array[(Int, Int)] = []
   let real_b = station_jobs::real_proc_backend()
   let fake_backend = station_jobs::ProcBackend::{
     ..real_b,
     kill_pid: fn(pgid : Int, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_PROBE {
+        probe_calls[0] = probe_calls[0] + 1
         probe_rc[0]
       } else {
         sigs.push((pgid, sig))
@@ -760,6 +762,64 @@ test "R5: stop_archived_session_jobs preserves followed job, DB row, processes r
     Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "pgid") == 7400L, "DB row must stay running with pgid=7400")
     _ => panic("missing j-r5-fp")
   }
+
+  // poll_followed with continued EPERM must keep tracking and change nothing.
+  let polled = jobs.poll_followed(5500L)
+  asj_must(polled.length() == 0, "poll_followed on EPERM must return empty")
+  asj_must(jobs.owns_local_job("j-r5-fp"), "poll_followed on EPERM must keep followed_jobs entry")
+  asj_must(sse_ids.length() == sse_before, "poll_followed on EPERM must emit zero SSE")
+  asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7400 AND started_at = 1000", []) is Ok(Some(_)), "poll_followed on EPERM must preserve processes row")
+  match db.first("SELECT state, pgid FROM jobs WHERE id = 'j-r5-fp'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "pgid") == 7400L, "poll_followed on EPERM must keep DB running with pgid=7400")
+    _ => panic("missing j-r5-fp after poll_followed")
+  }
+
+  // Service with port=8088 under EPERM must not schedule restart after stop + poll_followed.
+  abp_seed_session(db, "chat:r5-svc")
+  let svc_rec = station_jobs::JobRecord::{
+    ..asj_make_record(d, "j-r5-svc", "chat:r5-svc", "tok-r5-svc", station_jobs::JobState::Running, Some(1000L), port=Some(8088)),
+    pgid: Some(7410),
+    started_at: 1000L,
+    start_time_ms: Some(1000L),
+  }
+  asj_must(station_store::insert_job(db, saved_job(svc_rec)).is_ok(), "insert j-r5-svc")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7410, 1000, 'job', 'job: r5-svc')", []).is_ok(), "insert j-r5-svc process")
+  probe_rc[0] = 0
+  asj_must(jobs.adopt_from_store(svc_rec, 1000L), "adopt j-r5-svc")
+  probe_rc[0] = -1
+  let svc_sse_before = sse_ids.length()
+  asj_must(stop_archived_session_jobs(db, jobs, "chat:r5-svc", 5550L).is_err(), "EPERM stop on followed service must return Err")
+  asj_must(jobs.poll_followed(5600L).length() == 0, "poll_followed on EPERM service must return empty")
+  asj_must(jobs.owns_local_job("j-r5-svc"), "service must stay tracked under EPERM")
+  match jobs.get("j-r5-svc") {
+    Some(j) => asj_must(j.next_restart_at is None && j.state is station_jobs::JobState::Running, "service under EPERM must not schedule restart")
+    None => panic("missing j-r5-svc in memory")
+  }
+  asj_must(sse_ids.length() == svc_sse_before, "service under EPERM must emit zero SSE")
+  match db.first("SELECT state, pgid FROM jobs WHERE id = 'j-r5-svc'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "pgid") == 7410L, "service DB row must stay running with pgid=7410")
+    _ => panic("missing j-r5-svc DB row")
+  }
+
+  // Successful stop of a followed job probes SIG_PROBE exactly once.
+  abp_seed_session(db, "chat:r5-once")
+  let once_rec = station_jobs::JobRecord::{
+    ..asj_make_record(d, "j-r5-once", "chat:r5-once", "tok-r5-once", station_jobs::JobState::Running, Some(1000L)),
+    pgid: Some(7420),
+    started_at: 1000L,
+    start_time_ms: Some(1000L),
+  }
+  asj_must(station_store::insert_job(db, saved_job(once_rec)).is_ok(), "insert j-r5-once")
+  probe_rc[0] = 0
+  asj_must(jobs.adopt_from_store(once_rec, 1000L), "adopt j-r5-once")
+  probe_calls[0] = 0
+  sigs.clear()
+  match jobs.stop("j-r5-once", 6000L, true) {
+    Ok(j) => asj_must(j.state is station_jobs::JobState::Stopping, "j-r5-once must transition to Stopping")
+    Err(e) => panic("stopping j-r5-once failed: " + e)
+  }
+  asj_must(probe_calls[0] == 1, "stopping followed job must invoke SIG_PROBE exactly once, got " + probe_calls[0].to_string())
+  asj_must(sigs == [(7420, station_sys::SIG_KILL)], "stopping j-r5-once must send SIG_KILL to 7420")
 
   asj_clear_job_hooks(jobs)
   db.close()
