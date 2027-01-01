@@ -680,9 +680,7 @@ fn ClientCore::answer_chat_view(
       if projection.for_sub && eff_th is Some(th) {
         self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact)
         projection.page = Some((page, final_st, th))
-        if !page_read && self.chat_page_reads.deps.reading.is_none() && entries is Some(raw) && orig_st == final_st && th_opt == Some(th) && sess_opt.is_none() {
-          page.pending_frame_meta = Some(self.make_chat_frame_meta(page, final_st, th, online, compact, raw, edits_past, held.last_thread(), row, part, known_read, j0.elsewhere.items.length() > 0, first_items.length() > 0))
-        }
+        self.stage_older_frame_meta(page, orig_st, final_st, th, th_opt, sess_opt, final_sess, chat_id_opt, explicit_id_verified, topic, page_read, entries, online, compact, compact_view, edits_past, held, row, part, known_read, j0.elsewhere.items.length() > 0, first_items.length() > 0)
       }
       return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(shown)))
     }

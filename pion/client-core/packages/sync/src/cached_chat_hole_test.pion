@@ -1005,3 +1005,106 @@ test "cached chat hole: trimmed window with page.last set keeps anchor at seq 37
   core.stop()
   cgl_pump(core, rt, 50)
 }
+
+test "w37a: real App entry HitStatus (reading/failed/ready), dirty guard negative, moved and chatId mismatch skips" {
+  let rt = effect::Runtime::new_at(None, 1_789_900_000_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = match store::open_account_db(sh.sh, "w37a-hitstatus") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open db: " + e.to_string())
+  }
+  let station = OPS_WS + "/st1"
+  let core = ClientCore::new(OPS_WS, station, rt, db, b6a_noop_transport(), fn() {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let _ = core.commit_cloud_workspace(CloudWorkspace::{
+    id: OPS_WS, name: "WS", rev: 1,
+    members: [CloudMember::{ sub: "u-lin", email: "lin@example.com", role: "owner" }],
+    stations: [CloudStation::{ id: "st1", name: "S1", online: true, url: None, endpoint_id: None, relay: None, ips: [], mode: None, emoji: None, icon: None, version: None, joined: true }],
+    raw: base_codec::json_obj([
+      ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("WS")), ("role", base_codec::json_str("owner")), ("rev", base_codec::json_int(1)),
+      ("members", base_codec::json_arr([base_codec::json_obj([("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com")), ("role", base_codec::json_str("owner"))])])),
+      ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("S1")), ("online", base_codec::json_bool(true))])])),
+    ]),
+  })
+  core.set_online(true)
+  let entries : Array[(Int, String)] = []
+  for n in 1..=120 {
+    entries.push((n, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(7)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")),
+      ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("m" + n.to_string())),
+      ("at", base_codec::json_int64(1_789_900_000_000L + n.to_int64() * 1000L)),
+    ]))))
+  }
+  let _ = store::log_put(db, "entry", station, 7, entries)
+  let _ = core.events.put_threads_listed([
+    base_codec::json_obj([("id", base_codec::json_int(7)), ("last", base_codec::json_int(120)), ("read", base_codec::json_int(120)), ("unread", base_codec::json_int(0))]),
+  ])
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("c-app")), ("ord", base_codec::json_int(1)),
+      ("thread", base_codec::json_int(7)), ("session", base_codec::json_str("s-app")),
+      ("title", base_codec::json_str("App Chat")), ("lastActiveAt", base_codec::json_int64(1_789_900_000_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ])])),
+  ]))
+  let _ = db.flush_soon()
+  let topic = protocol::Topic::{ name: "chat", params: [
+    ("station", base_codec::json_str(station)),
+    ("session", base_codec::json_str("s-app")),
+    ("chatId", base_codec::json_str("c-app")),
+    ("compact", base_codec::json_bool(true)),
+    ("openedSummary", base_codec::json_bool(true)),
+  ] }
+  let fg : Array[(String, String)] = []
+  core.set_on_fg_step(Some(fn(k : String, n : String, _f : Int64, _t : Int64) -> Unit { fg.push((k, n)) }), clock=Some(fn() -> Int64 { rt.now() }))
+  let last_older = fn(from : Int) -> String {
+    let mut got = ""
+    for i in from..<fg.length() { if fg[i].0 == "older" { got = fg[i].1 } }
+    got
+  }
+  let ev0 = core.answer_chat_topic(2L, topic, core.own_topic_host())
+  let page = core.open_chat_page(station, 7, false)
+  cch_must(ev0 is Some(protocol::CoreEvent::View(_, _)), "ev0 must be View")
+  cch_must(page.older_frame.is_some(), "ev0 must save older_frame, skip_reason=" + page.draw.older_skip_reason + " tok=" + page.draw.older_topic_key)
+  // Positive HitStatus: reading -> failed -> ready.
+  page.older = ChatOlder::Reading
+  let f1 = fg.length()
+  let ev1 = core.answer_chat_topic(2L, topic, core.own_topic_host())
+  cch_must(last_older(f1) == "hit_status", "reading expected hit_status, got " + last_older(f1))
+  cch_must(match ev1 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.older == Some("reading"); _ => false }, "reading field")
+
+  page.older = ChatOlder::Failed("net_err")
+  let f2 = fg.length()
+  let ev2 = core.answer_chat_topic(2L, topic, core.own_topic_host())
+  cch_must(last_older(f2) == "hit_status", "failed expected hit_status, got " + last_older(f2))
+  cch_must(match ev2 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.older == Some("failed") && v.older_failed == Some("net_err"); _ => false }, "failed fields")
+
+  page.older = ChatOlder::Ready(0)
+  let f3 = fg.length()
+  let ev3 = core.answer_chat_topic(2L, topic, core.own_topic_host())
+  cch_must(last_older(f3) == "hit_status", "ready expected hit_status, got " + last_older(f3))
+  cch_must(match ev3 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.older.is_none() && v.older_failed.is_none(); _ => false }, "ready fields")
+
+  // Negative HitStatus: dirty `chat` table before status flip must emit `skip_status_guard` and refresh title.
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("c-app")), ("ord", base_codec::json_int(1)),
+      ("thread", base_codec::json_int(7)), ("session", base_codec::json_str("s-app")),
+      ("title", base_codec::json_str("Renamed Title")), ("lastActiveAt", base_codec::json_int64(1_789_900_000_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ])])),
+  ]))
+  page.older = ChatOlder::Reading
+  let f4 = fg.length()
+  let ev4 = core.answer_chat_topic(2L, topic, core.own_topic_host())
+  cch_must(last_older(f4) == "skip_status_guard", "dirty HitStatus expected skip_status_guard, got " + last_older(f4))
+  cch_must(match ev4 { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v.title == "Renamed Title"; _ => false }, "fresh title after skip_status_guard")
+  page.older = ChatOlder::Ready(0)
+  // Mismatched chatId never hits cached frame.
+  let bad_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("s-app")), ("chatId", base_codec::json_str("other"))] }
+  let ev_bad = core.answer_chat_topic(3L, bad_topic, core.own_topic_host())
+  cch_must(match ev_bad { Some(protocol::CoreEvent::Err(_, _)) | Some(protocol::CoreEvent::Waiting(_)) => true; _ => false }, "mismatched chatId must fail closed")
+  core.stop()
+  cgl_pump(core, rt, 50)
+}
