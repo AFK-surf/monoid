@@ -8,7 +8,7 @@ host_shim = { path = "../../../station/packages/host_shim" }
 json = { git = "https://github.com/AFK-surf/pion.git", rev = "df6a9e964020692f7adae99fbf1f4fcbc715ed92", subdir = "std/json" }
 host_runtime = { path = "../../host_runtime" }
 host_http = { path = "../../host_http" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "df6a9e964020692f7adae99fbf1f4fcbc715ed92", subdir = "std/proc" }
+proc = { std = true }
 
 [link.linux]
 c_sources = ["sockets.c"]
