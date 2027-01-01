@@ -28,6 +28,7 @@ struct ArchiveSlot {
   mut dirty : Bool
   mut blocked_until : Int64
   mut failures : Int
+  mut resweeps : Int
   mut sweep : Int
   mut reading : Bool
   mut current : Bool
@@ -179,9 +180,10 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
       self.archive_slot_token.remove(st)
       self.archive_slots.forget(st)
       match self.archives.get(st) {
-        Some(slot) if slot.reading => {
+        Some(slot) if slot.reading || slot.retry.is_some() => {
+          let was_reading = slot.reading
           slot.cancel()
-          self.archive_refresh(st, false)
+          if was_reading { self.archive_refresh(st, false) }
         }
         _ => ()
       }
@@ -195,7 +197,7 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
   let slot = match self.archives.get(st) {
     Some(found) => found
     None => {
-      let fresh = ArchiveSlot::{ position: None, retry: None, dirty: false, blocked_until: 0L, failures: 0, sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
+      let fresh = ArchiveSlot::{ position: None, retry: None, dirty: false, blocked_until: 0L, failures: 0, resweeps: 0, sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
       self.archives.set(st, fresh)
       fresh
     }
@@ -208,9 +210,22 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
   if self.rt.now() < slot.blocked_until && (opening.is_none() || self.archive_demand(st) is ArchiveDemand::Whole) {
     if confirmed && !slot.dirty && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
     slot.dirty = true
+    if slot.retry.is_none() {
+      let rem = slot.blocked_until - self.rt.now()
+      let wait = if rem <= 1L { 1 } else if rem > 64000L { 64000 } else { rem.to_int() }
+      self.archive_arm_retry(st, slot, wait)
+    }
     return
   }
   if confirmed && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
+  let retry = slot.retry
+  slot.retry = None
+  match retry { Some(f) => f.interrupt(); None => () }
+  if self.rt.now() < slot.blocked_until {
+    slot.blocked_until = 0L
+    slot.failures = 0
+    slot.resweeps = 0
+  }
   slot.dirty = false
   slot.sweep += 1
   slot.reading = true
@@ -242,9 +257,17 @@ fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool 
         if reconnect { counts.reconnect += 1 } else { counts.writes += 1 }
       }
       // Retire the page before cancelling its transport, which can call back synchronously.
-      // A fresh sweep at the end covers changes above the retained cursor.
+      // A fresh sweep at the end covers changes above a retained cursor.
       slot.current = false
       slot.floor = None
+      if reconnect {
+        slot.failures = 0
+        slot.blocked_until = 0L
+        slot.resweeps = 0
+        let retry = slot.retry
+        slot.retry = None
+        match retry { Some(f) => f.interrupt(); None => () }
+      }
       if slot.reading {
         let position = slot.position
         slot.cancel()
@@ -255,7 +278,8 @@ fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool 
         if !self.station_read_open(st) || self.archive_demand(st) is ArchiveDemand::Hidden { return }
         match position {
           Some(p) => {
-            slot.dirty = true
+            // Only a retained non-empty cursor can hide changes above it; restarting page 1 covers everything.
+            slot.dirty = p.cursor != ""
             slot.reading = true
             let read = ArchiveRead::{
               station: st, sweep: slot.sweep, gen: self.station_gen(st), slot, seen: p.seen,
@@ -296,6 +320,49 @@ fn ClientCore::archive_refresh(self : ClientCore, st : String, rows_changed : Bo
   }
 }
 
+fn ClientCore::archive_owns_slot(self : ClientCore, st : String, slot : ArchiveSlot) -> Bool {
+  match self.archives.get(st) {
+    Some(cur) => physical_equal(cur, slot)
+    None => false
+  }
+}
+
+fn ClientCore::archive_arm_retry(self : ClientCore, station : String, slot : ArchiveSlot, wait : Int) -> Unit {
+  let sweep = slot.sweep
+  slot.retry = Some(self.rt.fork_quiet_named("archive backoff:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: bounded backoff for malformed response, passive drop, or repeated dirty resweep while still shown.
+    effect::sleep_k(wait, fn(ex : effect::Exit[Unit]) -> Unit {
+      if slot.sweep == sweep {
+        slot.retry = None
+        match ex {
+          effect::Exit::Succeeded(_) => {
+            if slot.dirty && self.archive_owns_slot(station, slot) { self.archive_tune(station) }
+          }
+          _ => ()
+        }
+      }
+      k(ex)
+    })
+  }))
+}
+
+fn ClientCore::archive_schedule_backoff(
+  self : ClientCore,
+  station : String,
+  slot : ArchiveSlot,
+  shift : Int,
+  why : Option[String],
+  force_dirty : Bool,
+) -> Unit {
+  slot.cancel()
+  slot.failure = why
+  let bounded = if shift < 0 { 0 } else if shift > 5 { 5 } else { shift }
+  let wait = 2000 << bounded
+  slot.blocked_until = self.rt.now() + wait.to_int64()
+  if force_dirty { slot.dirty = true }
+  self.archive_arm_retry(station, slot, wait)
+}
+
 fn ClientCore::archive_stopped(self : ClientCore, r : ArchiveRead, why : Option[String]) -> Unit {
   if !self.archive_stands(r) { return }
   r.slot.reading = false
@@ -305,18 +372,13 @@ fn ClientCore::archive_stopped(self : ClientCore, r : ArchiveRead, why : Option[
   r.slot.position = None
   if why == Some("bad_response") {
     let slot = r.slot
-    let wait = 2000 << slot.failures
+    let shift = slot.failures
     if slot.failures < 5 { slot.failures += 1 }
-    slot.blocked_until = self.rt.now() + wait.to_int64()
-    // timer: a confirmation or write during the cooldown owes one retry while still shown.
-    let sweep = r.sweep
-    let station = r.station
-    self.rt.after(wait, fn() -> Unit {
-      if slot.sweep == sweep && slot.dirty { self.archive_tune(station) }
-    })
+    self.archive_schedule_backoff(r.station, slot, shift, why, false)
   } else {
     r.slot.blocked_until = 0L
     r.slot.failures = 0
+    r.slot.resweeps = 0
   }
   self.archive_refresh(r.station, false)
 }
@@ -396,9 +458,19 @@ fn ClientCore::archive_next(self : ClientCore, r : ArchiveRead, cursor : String,
         on_drop=fn() -> Unit {
           release_slot()
           if r.slot.sweep == r.sweep {
-            r.slot.cancel()
-            // A revoked gate waits for its next confirmation. A forgotten slot was cancelled first.
-            if self.archives.contains(r.station) { self.archive_tune(r.station) }
+            if !self.archive_owns_slot(r.station, r.slot) {
+              r.slot.cancel()
+            } else if !self.station_read_open(r.station) || self.archive_demand(r.station) is ArchiveDemand::Hidden || (!self.local_outbox.station_transports.contains(r.station) && !self.station_streams.contains(r.station)) {
+              // A revoked gate, hidden demand, or missing link stops without backoff; reopening/confirming resumes.
+              r.slot.cancel()
+              self.archive_refresh(r.station, false)
+            } else {
+              // Passive transport/runtime drop: bounded exponential backoff prevents tight-loop archive_tune churn.
+              let shift = r.slot.failures
+              if r.slot.failures < 5 { r.slot.failures += 1 }
+              self.archive_schedule_backoff(r.station, r.slot, shift, None, true)
+              self.archive_refresh(r.station, false)
+            }
           }
           tk(effect::Exit::Succeeded(()))
         },
@@ -547,10 +619,19 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     if r.slot.dirty {
       r.slot.current = false
       r.slot.floor = None
-      self.archive_tune(r.station)
-      if changed || page.clear { self.archive_refresh(r.station, true) }
+      if r.slot.resweeps == 0 {
+        r.slot.resweeps = 1
+        self.archive_tune(r.station)
+        if changed || page.clear { self.archive_refresh(r.station, true) }
+      } else {
+        let shift = r.slot.resweeps - 1
+        if r.slot.resweeps < 6 { r.slot.resweeps += 1 }
+        self.archive_schedule_backoff(r.station, r.slot, shift, None, true)
+        self.archive_refresh(r.station, changed || page.clear)
+      }
       return
     }
+    r.slot.resweeps = 0
     r.slot.current = next.is_none()
     r.slot.floor = floor
   }

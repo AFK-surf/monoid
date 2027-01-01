@@ -276,3 +276,235 @@ test "archive generation: sixty page changes replace one request each without ex
   }
   archive_test_assert(st.seen.length() == 180 && core.view_refresh.round - before <= 61, "two reads per page and one reconciliation")
 }
+
+fn archive_test_slot(core : ClientCore, addr : String) -> ArchiveSlot {
+  match core.archives.get(addr) {
+    Some(s) => s
+    None => panic("archive: missing slot for " + addr)
+  }
+}
+
+test "archive backoff: ten passive on_drop callbacks escalate bounded backoff, then reconnect converges" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-passive-drop")
+  let addr = OPS_WS + "/st1"
+  archive_test_sub(core, 1, "archive")
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 1, "initial request")
+
+  let expected_waits = [2000, 4000, 8000, 16000, 32000, 64000, 64000, 64000, 64000, 64000]
+  for i in 0..<10 {
+    let before_drop = st.seen.length()
+    // Simulate a passive transport/runtime drop while the slot remains open, visible, and attached:
+    // bump account_epoch so station_read_reply_k invokes on_drop, then restore it before checking backoff.
+    let saved_epoch = core.account_epoch
+    core.account_epoch = saved_epoch + 1L
+    st.answer(200, archive_test_page(None))
+    core.account_epoch = saved_epoch
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before_drop, "drop " + i.to_string() + " must not synchronously re-dispatch")
+    // Confirm confirmations/writes during cooldown do not spin.
+    core.archive_tune(addr)
+    core.archive_changed(addr)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before_drop, "drop " + i.to_string() + " stays backed off during cooldown")
+    let slot = archive_test_slot(core, addr)
+    let want_failures = if i + 1 < 5 { i + 1 } else { 5 }
+    archive_test_assert(slot.failures == want_failures, "drop " + i.to_string() + " failures=" + slot.failures.to_string())
+    archive_test_assert(slot.retry.is_some(), "drop " + i.to_string() + " schedules retry timer")
+    let wait = expected_waits[i]
+    rt.advance(wait - 1)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before_drop, "drop " + i.to_string() + " does not fire early at " + (wait - 1).to_string())
+    rt.advance(1)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before_drop + 1, "drop " + i.to_string() + " retries once at " + wait.to_string())
+  }
+
+  // Simulate another drop, then verify reconnect clears backoff immediately and converges 100%.
+  let saved_epoch = core.account_epoch
+  core.account_epoch = saved_epoch + 1L
+  st.answer(200, archive_test_page(None))
+  core.account_epoch = saved_epoch
+  let _ = rt.run_ready()
+  let pre_reconnect = st.seen.length()
+  core.station_stream_opened(addr)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == pre_reconnect + 1, "reconnect bypasses drop backoff")
+  st.answer(200, "{\"rows\":[" + b10a_ar_row("recovered", 1, "recovered", "body", ARCHIVE_TEST_NOW) + "],\"next\":null}")
+  archive_tick(rt)
+  let slot = archive_test_slot(core, addr)
+  archive_test_assert(slot.current && slot.failures == 0 && slot.blocked_until == 0L && slot.resweeps == 0, "converged cleanly with backoff cleared")
+  let shown = b10a_ar_value(core, 2, "")
+  archive_test_assert(shown.contains("recovered") && shown.contains("\"total\":1"), "recovered row visible")
+}
+
+test "archive paging: archive_changed on page 1 avoids redundant second full sweep" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-p1-nodouble")
+  let addr = OPS_WS + "/st1"
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 1, "initial page 1 request")
+
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2 && st.seen[1].ends_with("page="), "replaced page 1")
+  let slot = archive_test_slot(core, addr)
+  archive_test_assert(!slot.dirty, "page 1 restart leaves dirty=false")
+
+  st.answer(200, "{}")
+  st.answer(200, archive_batch(0, "p1", false))
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 3, "advances to page 2")
+  st.answer(200, archive_batch(50, "p2", true))
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 3, "no redundant second full sweep after page 1 restart")
+  archive_test_assert(slot.current && slot.resweeps == 0, "completed cleanly in one sweep")
+  let shown = b10a_ar_value(core, 2, "")
+  archive_test_assert(shown.contains("\"total\":100"), "all 100 rows committed")
+}
+
+test "archive paging: interleaved archive_changed across consecutive sweeps coalesces under bounded cooldown and converges" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-resweep-coalesce")
+  let addr = OPS_WS + "/st1"
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  // Sweep 1 page 1 -> page 2
+  st.answer(200, archive_batch(0, "old", false))
+  archive_tick(rt)
+  // Change #1 during Sweep 1 page 2 -> sets dirty=true; Sweep 1 finishes -> Sweep 2 starts immediately (resweeps=1).
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 4 && st.seen[3].ends_with("page="), "first reconciliation sweep starts immediately")
+  let slot = archive_test_slot(core, addr)
+  archive_test_assert(slot.resweeps == 1, "resweeps == 1 during Sweep 2")
+
+  // Sweep 2 page 1 -> page 2
+  st.answer(200, archive_batch(0, "old2", false))
+  archive_tick(rt)
+  // Change #2 during Sweep 2 page 2 -> sets dirty=true; Sweep 2 finishes -> enters 2000ms coalescing cooldown!
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  st.answer(200, archive_test_page(None))
+  let _ = rt.run_ready()
+  let at_cooldown = st.seen.length()
+  archive_test_assert(slot.resweeps == 2 && !slot.reading && slot.retry.is_some(), "Sweep 2 dirty enters cooldown instead of immediate Sweep 3")
+
+  // Changes #3, #4, #5 during cooldown are coalesced with zero extra requests.
+  for _ in 0..<3 {
+    core.archive_changed(addr)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == at_cooldown, "change during cooldown coalesced")
+  }
+  rt.advance(1999)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == at_cooldown, "cooldown does not expire early")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == at_cooldown + 1 && st.seen[at_cooldown].ends_with("page="), "single coalesced Sweep 3 fires at 2000ms")
+
+  // Final Sweep 3 adds a row above the old cursor and removes all previous rows.
+  st.answer(200, "{\"rows\":[" + b10a_ar_row("newest", 99, "above-cursor", "body", ARCHIVE_TEST_NOW + 5L) + "],\"next\":null}")
+  archive_tick(rt)
+  archive_test_assert(slot.current && slot.resweeps == 0 && slot.retry.is_none(), "Sweep 3 finishes clean and resets resweeps")
+  let shown = b10a_ar_value(core, 2, "")
+  archive_test_assert(shown.contains("above-cursor") && !shown.contains("old2") && shown.contains("\"total\":1"), "100% consistent with station oracle")
+}
+
+test "archive backoff: hidden and core.stop cancel pending retry timers with zero late requests" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-hide-stop")
+  let addr = OPS_WS + "/st1"
+  archive_test_sub(core, 1, "archive")
+  archive_tick(rt)
+  let saved_epoch = core.account_epoch
+  core.account_epoch = saved_epoch + 1L
+  st.answer(200, archive_test_page(None))
+  core.account_epoch = saved_epoch
+  let _ = rt.run_ready()
+  let slot = archive_test_slot(core, addr)
+  archive_test_assert(slot.retry.is_some(), "backoff timer armed")
+  let before_hide = st.seen.length()
+  ss_unsub(core, 1)
+  let _ = rt.run_ready()
+  archive_test_assert(slot.retry.is_none() && !slot.reading, "hide cancels backoff timer")
+  rt.advance(120000)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == before_hide, "zero requests while hidden")
+
+  // Reopen clears backoff immediately; then stop while backed off cancels timer cleanly.
+  archive_test_sub(core, 2, "archive")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == before_hide + 1, "reopen resumes immediately")
+  let saved_epoch2 = core.account_epoch
+  core.account_epoch = saved_epoch2 + 1L
+  st.answer(200, archive_test_page(None))
+  core.account_epoch = saved_epoch2
+  let _ = rt.run_ready()
+  archive_test_assert(slot.retry.is_some(), "second backoff timer armed")
+  let before_stop = st.seen.length()
+  core.stop()
+  archive_test_assert(slot.retry.is_none() && !core.archives.contains(addr), "core.stop clears slot and cancels timer")
+  rt.advance(120000)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == before_stop, "zero requests after core.stop")
+}
+
+test "archive backoff: re-entering demand with opening=None after hidden rearms remaining cooldown retry" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-hide-rearm")
+  let addr = OPS_WS + "/st1"
+  archive_test_sub(core, 1, "archive")
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 1, "initial request")
+
+  // Passive drop arms a 2000ms backoff timer.
+  let saved_epoch = core.account_epoch
+  core.account_epoch = saved_epoch + 1L
+  st.answer(200, archive_test_page(None))
+  core.account_epoch = saved_epoch
+  let _ = rt.run_ready()
+  let slot = archive_test_slot(core, addr)
+  archive_test_assert(slot.retry.is_some() && slot.blocked_until == rt.now() + 2000L, "backoff armed for 2000ms")
+
+  // Hide cancels the timer while leaving blocked_until intact; nothing fires while hidden.
+  let before_hide = st.seen.length()
+  ss_unsub(core, 1)
+  let _ = rt.run_ready()
+  archive_test_assert(slot.retry.is_none() && !slot.reading && slot.blocked_until > rt.now(), "hidden clears retry fiber only")
+  rt.advance(500)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == before_hide, "zero requests while hidden")
+
+  // Re-enter demand through opening=None (e.g. gate confirmation or resumed stream) before cooldown expires.
+  let prev = core.extra_subs_provider
+  core.extra_subs_provider = Some(fn() -> Array[protocol::Topic] {
+    [protocol::Topic::{ name: "archive", params: [("scope", base_codec::json_str(OPS_WS))] }]
+  })
+  core.archive_tune(addr, confirmed=true)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == before_hide, "does not fire before remaining cooldown")
+  archive_test_assert(slot.dirty && slot.retry.is_some(), "rearmed retry timer for remaining cooldown")
+
+  rt.advance(1499)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == before_hide, "does not fire 1ms early")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == before_hide + 1, "fires automatically when remaining cooldown expires")
+  st.answer(200, "{\"rows\":[" + b10a_ar_row("rearmed", 1, "rearmed", "body", ARCHIVE_TEST_NOW) + "],\"next\":null}")
+  archive_tick(rt)
+  archive_test_assert(slot.current && slot.failures == 0 && slot.blocked_until == 0L && slot.resweeps == 0, "converged cleanly after rearmed wake")
+  core.extra_subs_provider = prev
+}

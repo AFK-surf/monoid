@@ -97,11 +97,13 @@ test "archive of every chat: an older row read anew is shown on the page that ho
     v
   })
   let _ = asw_sweep(core, rt, st, made, fn(_) { "" })
+  amr_must(st.asked.length() == 5, "initial sweep finishes in one pass without a redundant resweep: " + st.asked.length().to_string())
   amr_must(amr_told(core, 2L).contains("T101") && !amr_told(core, 1L).contains("T101"), "the row on the one page alone")
+  made[0] = 0
   whose.clear()
   let moved = asw_sweep(core, rt, st, made, fn(from) { if from == 100 { " again" } else { "" } })
-  // (a filtered page says a station is being read: made as the row comes, then as the sweep ends)
-  amr_must(whose.join(",") == "2 being read,2 read" && moved == [0, 0, 1, 0, 0, 1], "the page of the row alone: " + whose.join(",") + "; " + asw_said(moved))
+  // (a filtered page says a station is being read: made as the sweep starts, as the row comes, then as the sweep ends)
+  amr_must(whose.join(",") == "2 being read,2 being read,2 read" && moved == [1, 0, 1, 0, 0, 1], "the page of the row alone: " + whose.join(",") + "; " + asw_said(moved))
   amr_must(amr_told(core, 2L).contains("T101 again"), "the row as read: " + amr_told(core, 2L).slice(0, 400))
 }
 
