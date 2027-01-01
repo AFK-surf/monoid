@@ -376,6 +376,81 @@ test "w34_changing_cache_zero_miss_and_in_place_write" {
   })
   opt_must(over_n[0] == 2, "513 rows must fail open uncached (2 SQL), got " + over_n[0].to_string())
 
+  // E: Large-only demotion (small cache absent -> 65 rows -> delete to 64 -> delete to 0 -> next read 0 SQL).
+  let _ = db.run("DELETE FROM changing WHERE station = ?", params=[base_codec::json_str("ws/s3")])
+  let bd = sql::Burst::new(db)
+  for i in 0..<65 {
+    let _ = bd.run("INSERT INTO changing(station, id, json) VALUES (?, ?, ?)", params=[
+      base_codec::json_str("ws/s3"), base_codec::json_int(i), base_codec::json_str("{}"),
+    ])
+  }
+  let _ = bd.commit()
+  db.invalidate_caches()
+  let first_65 = match store::changing_for_chat_row(db, "ws/s3") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  opt_must(first_65.length() == 65, "large-only seed 65 rows")
+  let gd0 = store::DbGuard::new(["changing"])
+  let _ = gd0.settle(db)
+  let _ = db.run("DELETE FROM changing WHERE station = ? AND id = ?", params=[base_codec::json_str("ws/s3"), base_codec::json_int(64)])
+  let gd1 = store::DbGuard::new(["changing"])
+  let _ = gd1.settle(db)
+  store::changing_cache_apply_writes(db, [("ws/s3", 64, None)], gd0.gen_at(0), gd1.gen_at(0))
+  let dem_64_n = [0]
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { dem_64_n[0] += 1 }
+  }, fn() -> Unit {
+    let got64 = match store::changing_for_chat_row(db, "ws/s3") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    opt_must(got64.length() == 64, "large-only demoted to 64 rows")
+  })
+  opt_must(dem_64_n[0] == 0, "large-only demotion 65->64 must keep small cache warm (0 SQL), got " + dem_64_n[0].to_string())
+
+  let del_all : Array[(String, Int, Option[store::ChangingRow])] = []
+  let bdz = sql::Burst::new(db)
+  for i in 0..<64 {
+    let _ = bdz.run("DELETE FROM changing WHERE station = ? AND id = ?", params=[base_codec::json_str("ws/s3"), base_codec::json_int(i)])
+    del_all.push(("ws/s3", i, None))
+  }
+  let _ = bdz.commit()
+  let gd2 = store::DbGuard::new(["changing"])
+  let _ = gd2.settle(db)
+  store::changing_cache_apply_writes(db, del_all, gd1.gen_at(0), gd2.gen_at(0))
+  let dem_0_n = [0]
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { dem_0_n[0] += 1 }
+  }, fn() -> Unit {
+    let got0 = match store::changing_for_chat_row(db, "ws/s3") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    opt_must(got0.length() == 0, "large-only demoted to 0 rows")
+  })
+  opt_must(dem_0_n[0] == 0, "large-only demotion 64->0 must keep empty marker warm (0 SQL), got " + dem_0_n[0].to_string())
+
+  // F: Batch write exceeding 512 rows exits early and evicts cleanly (fail-open).
+  let _ = db.run("DELETE FROM changing WHERE station = ?", params=[base_codec::json_str("ws/s4")])
+  let _ = db.run("INSERT INTO changing(station, id, json) VALUES (?, ?, ?)", params=[
+    base_codec::json_str("ws/s4"), base_codec::json_int(0), base_codec::json_str("{}"),
+  ])
+  let _ = store::changing_for_chat_row(db, "ws/s4")
+  let gb0 = store::DbGuard::new(["changing"])
+  let _ = gb0.settle(db)
+  let add_many : Array[(String, Int, Option[store::ChangingRow])] = []
+  let bm = sql::Burst::new(db)
+  for i in 1..<513 {
+    let _ = bm.run("INSERT INTO changing(station, id, json) VALUES (?, ?, ?)", params=[
+      base_codec::json_str("ws/s4"), base_codec::json_int(i), base_codec::json_str("{}"),
+    ])
+    add_many.push(("ws/s4", i, Some(store::ChangingRow::{ station: "ws/s4", id: i, json: "{}" })))
+  }
+  let _ = bm.commit()
+  let gb1 = store::DbGuard::new(["changing"])
+  let _ = gb1.settle(db)
+  store::changing_cache_apply_writes(db, add_many, gb0.gen_at(0), gb1.gen_at(0))
+  let ev_n = [0]
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { ev_n[0] += 1 }
+  }, fn() -> Unit {
+    let got_many = match store::changing_for_chat_row(db, "ws/s4") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    opt_must(got_many.length() == 513, "overflow batch read returns 513 rows")
+  })
+  opt_must(ev_n[0] == 1, "overflow batch write evicted cache cleanly (1 SQL), got " + ev_n[0].to_string())
+
   core.stop()
   ps.close()
   phys_test_gone(dir)
@@ -396,25 +471,81 @@ test "w34_client_focus_changing_zero_miss" {
   let _ = wire.sub(core, 3, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":1002}", keyed=true)
   wire.drain(core)
 
-  // Focus switches across chats while ws/s0 carries 24 x 3.5 KB restoreGuard rows (>64 KB).
+  // Focus switches across real nested `chat` targets while ws/s0 carries 24 x 3.5 KB restoreGuard rows (>64 KB).
+  // (No manual changing reads inside the trace window: only real `client.focus` path SQL is measured.)
   let chg_hits = [0]
   ps.reset_meter()
   let t0 = store::md_now_us()
   let _ = core.db.with_read_trace(fn(q : String) -> Unit {
-    if q.contains("FROM changing WHERE station = ?") { chg_hits[0] += 1 }
+    if q.contains("FROM changing") { chg_hits[0] += 1 }
   }, fn() -> Unit {
     for i in 0..<20 {
-      let th = if (i % 2) == 0 { 1002 } else { 1003 }
-      let _ = wire.call(core, 50 + i, "client.focus", "{\"visible\":true,\"focused\":true,\"station\":\"ws/s0\",\"thread\":" + th.to_string() + "}")
+      let (th, sess) = if (i % 2) == 0 { (1002, "c-0-2") } else { (1003, "c-0-3") }
+      let params = "{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s0\",\"thread\":" + th.to_string() + ",\"session\":\"" + sess + "\"}}"
+      let reply = wire.call(core, 50 + i, "client.focus", params)
+      let reply_raw = match reply {
+        Some(f) => base_codec::json_stringify(f)
+        None => "None"
+      }
+      opt_must(
+        match reply {
+          Some(f) => base_codec::json_get(f, "error").is_none() && base_codec::json_get(f, "ok") is Some(base_codec::Json::Bool(true))
+          None => false
+        },
+        "client.focus reply ok:true for " + sess + ", got " + reply_raw,
+      )
+      match core.focus_window_chat(0L) {
+        Some((Some(ch), _)) => opt_must(
+          ch.station == "ws/s0" && ch.thread == Some(th.to_int64()) && ch.session == Some(sess),
+          "focus target switched to " + sess,
+        )
+        _ => opt_must(false, "focus window chat missing after switch to " + sess)
+      }
       wire.drain(core)
-      let _ = store::changing_for_chat_row(core.db, "ws/s0")
     }
   })
   let focus_us = store::md_now_us() - t0
-  opt_must(chg_hits[0] == 0, "focus loop with warm changing_large cache must have 0 7c4f6c84 misses, got " + chg_hits[0].to_string())
-  w34_say("W34_FOCUS|20_switches_24x3.5KB_restoreGuard|7c4f6c84_hits=" + chg_hits[0].to_string() + "|steps=" + ps.take_vm_steps().to_string() + "|us=" + focus_us.to_string())
+  opt_must(chg_hits[0] == 0, "focus loop with warm changing_large cache must have 0 FROM changing misses, got " + chg_hits[0].to_string())
+  w34_say("W34_FOCUS|20_switches_24x3.5KB_restoreGuard|chg_hits=" + chg_hits[0].to_string() + "|steps=" + ps.take_vm_steps().to_string() + "|us=" + focus_us.to_string())
 
+  // `visible: false` hidden flush commit durability (mirrors `core_runtime`'s `dispatch.pion` hide sequence;
+  // full `core_runtime` dispatch path is also covered by `hidden_flush_test.pion`).
+  let noop_sched = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  match core.db.run_soon("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [base_codec::json_str("w34-hidden-flush"), base_codec::json_str("ok")], noop_sched) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e.message) }
+  }
+  ps.reset_meter()
+  let hide_reply = wire.call(core, 90, "client.focus", "{\"visible\":false,\"focused\":false}")
+  let hide_raw = match hide_reply {
+    Some(f) => base_codec::json_stringify(f)
+    None => "None"
+  }
+  opt_must(
+    match hide_reply {
+      Some(f) => base_codec::json_get(f, "error").is_none() && base_codec::json_get(f, "ok") is Some(base_codec::Json::Bool(true))
+      None => false
+    },
+    "hide focus reply ok:true, got " + hide_raw,
+  )
+  opt_must(!core.attend_visible, "client.focus visible:false clears attend_visible")
+  core.flush_notices_saves()
+  core.flush_heard_deferred_all()
+  match core.db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e.message) }
+  }
+  core.sync_soon_losses_all()
+  opt_must(ps.commits() == 1L, "hidden flush issues 1 WAL commit, got " + ps.commits().to_string())
   core.stop()
   ps.close()
+
+  let (psr, corer) = match w34_attach(pf, stf, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  match corer.db.all("SELECT value FROM meta WHERE key = ?", params=[base_codec::json_str("w34-hidden-flush")]) {
+    sql::SqlResult::Ok(rows) => opt_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "ok", "hidden flush persisted across real WAL reopen")
+    sql::SqlResult::Err(e) => { corer.stop(); psr.close(); phys_test_gone(dir); panic(e.message) }
+  }
+  corer.stop()
+  psr.close()
   phys_test_gone(dir)
 }

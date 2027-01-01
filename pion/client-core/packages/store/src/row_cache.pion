@@ -805,7 +805,11 @@ fn changing_large_advance_all(
 fn changing_apply_station_writes(
   base : Array[ChangingRow],
   writes : Array[(Int, Option[ChangingRow])],
-) -> Array[ChangingRow] {
+) -> Option[Array[ChangingRow]] {
+  let mut total_bytes = changing_large_rows_bytes(base)
+  if total_bytes < 0 || base.length() > CHANGING_LARGE_MAX_ROWS {
+    return None
+  }
   let rows = base.copy()
   for w in writes {
     let (id, opt_row) = w
@@ -816,15 +820,22 @@ fn changing_apply_station_writes(
           if rows[i].id == id { idx = i; break }
         }
         if idx >= 0 {
+          total_bytes -= rows[idx].json.length()
           for i in idx..<(rows.length() - 1) { rows[i] = rows[i + 1] }
           let _ = rows.pop()
         }
       }
       Some(nr) => {
+        let new_len = nr.json.length()
         let mut found = false
         let mut ins = rows.length()
         for i in 0..<rows.length() {
           if rows[i].id == id {
+            let without = total_bytes - rows[i].json.length()
+            if new_len > CHANGING_LARGE_MAX_BYTES - without {
+              return None
+            }
+            total_bytes = without + new_len
             rows[i] = nr
             found = true
             break
@@ -834,6 +845,10 @@ fn changing_apply_station_writes(
           }
         }
         if !found {
+          if rows.length() >= CHANGING_LARGE_MAX_ROWS || new_len > CHANGING_LARGE_MAX_BYTES - total_bytes {
+            return None
+          }
+          total_bytes += new_len
           rows.push(nr)
           let mut j = rows.length() - 1
           while j > ins {
@@ -845,7 +860,7 @@ fn changing_apply_station_writes(
       }
     }
   }
-  rows
+  Some(rows)
 }
 
 fn changing_cache_lookup(db : sql::Sql, station : String) -> Option[Array[ChangingRow]] {
@@ -948,14 +963,15 @@ pub fn changing_cache_apply_writes(
   }
   let promoted : Array[(String, Array[ChangingRow])] = []
   let small_updated : Array[(String, Option[String])] = []
-  let small_present = match db.row_caches.get(CACHE_CHANGING_STATION) {
+  let _ = match db.row_caches.get(CACHE_CHANGING_STATION) {
     Some((cached_gen, map)) if cached_gen == before_gen => {
       for st in touched {
         let ws = match by_st.get(st) { Some(xs) => xs; None => continue }
         match map.get(st) {
           None => ()
-          Some((None, _)) => {
-            let next = changing_apply_station_writes([], ws)
+          Some((None, _)) => match changing_apply_station_writes([], ws) {
+            None => map.remove(st)
+            Some(next) =>
             if next.length() == 0 {
               map.set(st, (None, ""))
             } else {
@@ -970,8 +986,9 @@ pub fn changing_cache_apply_writes(
           }
           Some((Some(_), encoded)) => match changing_cache_decode(st, encoded) {
             None => map.remove(st)
-            Some(prev) => {
-              let next = changing_apply_station_writes(prev, ws)
+            Some(prev) => match changing_apply_station_writes(prev, ws) {
+              None => map.remove(st)
+              Some(next) =>
               if next.length() == 0 {
                 map.set(st, (None, ""))
               } else {
@@ -1015,19 +1032,22 @@ pub fn changing_cache_apply_writes(
             if !ok {
               db.list_caches.remove(k)
             } else {
-              let next = changing_apply_station_writes(prev, ws)
-              if next.length() == 0 {
-                db.list_caches.remove(k)
-                if small_present { small_updated.push((st, None)) }
-              } else {
-                match changing_cache_encode(next) {
-                  Some(enc) if small_present => {
-                    db.list_caches.remove(k)
-                    small_updated.push((st, Some(enc)))
-                  }
-                  _ => {
-                    db.list_caches.remove(k)
-                    promoted.push((st, next))
+              match changing_apply_station_writes(prev, ws) {
+                None => db.list_caches.remove(k)
+                Some(next) =>
+                if next.length() == 0 {
+                  db.list_caches.remove(k)
+                  small_updated.push((st, None))
+                } else {
+                  match changing_cache_encode(next) {
+                    Some(enc) => {
+                      db.list_caches.remove(k)
+                      small_updated.push((st, Some(enc)))
+                    }
+                    None => {
+                      db.list_caches.remove(k)
+                      promoted.push((st, next))
+                    }
                   }
                 }
               }
@@ -1039,18 +1059,17 @@ pub fn changing_cache_apply_writes(
     }
   }
   if small_updated.length() > 0 {
-    match db.row_caches.get(CACHE_CHANGING_STATION) {
-      Some((cached_gen, map)) if cached_gen == after_gen => {
-        for pair in small_updated {
-          match pair.1 {
-            None => row_cache_bounded_set(map, pair.0, (None, ""))
-            Some(enc) => row_cache_bounded_set(map, pair.0, (Some(row_cache_batch_tag(db)), enc))
-          }
-        }
-        db.row_caches.set(CACHE_CHANGING_STATION, (after_gen, map))
-      }
-      _ => ()
+    let target_map = match db.row_caches.get(CACHE_CHANGING_STATION) {
+      Some((cached_gen, map)) if cached_gen == after_gen => map
+      _ => Map::new()
     }
+    for pair in small_updated {
+      match pair.1 {
+        None => row_cache_bounded_set(target_map, pair.0, (None, ""))
+        Some(enc) => row_cache_bounded_set(target_map, pair.0, (Some(row_cache_batch_tag(db)), enc))
+      }
+    }
+    db.row_caches.set(CACHE_CHANGING_STATION, (after_gen, target_map))
   }
   for pair in promoted {
     changing_large_store(db, after_gen, pair.0, pair.1)

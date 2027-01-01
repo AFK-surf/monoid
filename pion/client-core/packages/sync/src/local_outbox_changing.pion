@@ -700,7 +700,7 @@ fn LocalOutbox::build_changing_row_json(
   match res_th {
     Some(th) => match store::get_chat_by_thread_any_i64(self.db, st, th) {
       sql::SqlResult::Ok(Some(rec)) => {
-        if rec.id.length() > 0 { existing_rec_id = Some(rec.id) }
+        if rec.archived == 0 && rec.id.length() > 0 { existing_rec_id = Some(rec.id) }
         match base_codec::json_parse(rec.json) {
           base_codec::JsonParseResult::Ok(rj) => {
             existing_row_json = Some(rj)
@@ -718,18 +718,16 @@ fn LocalOutbox::build_changing_row_json(
     }
     None => match res_sess {
       Some(sk) => match views::chat_record_for_session_any(self.db, st, sk) {
-        Some(rec) => {
-          if rec.id.length() > 0 { existing_rec_id = Some(rec.id) }
-          match base_codec::json_parse(rec.json) {
-            base_codec::JsonParseResult::Ok(rj) => {
-              existing_row_json = Some(rj)
-              res_th = j_opt_int64(rj, "thread")
-              if rec.id.length() > 0 {
-                res_sess = Some(rec.id)
-              }
+        Some(rec) =>
+        match base_codec::json_parse(rec.json) {
+          base_codec::JsonParseResult::Ok(rj) => {
+            existing_row_json = Some(rj)
+            res_th = j_opt_int64(rj, "thread")
+            if rec.id.length() > 0 {
+              res_sess = Some(rec.id)
             }
-            base_codec::JsonParseResult::Err(_) => ()
           }
+          base_codec::JsonParseResult::Err(_) => ()
         }
         None => ()
       }
