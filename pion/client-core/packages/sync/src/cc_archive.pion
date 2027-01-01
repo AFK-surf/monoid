@@ -26,6 +26,7 @@ struct ArchiveSlot {
   mut position : Option[ArchivePosition]
   mut retry : Option[effect::Fiber[Unit]]
   mut dirty : Bool
+  mut page1_owed : Bool
   mut blocked_until : Int64
   mut failures : Int
   mut resweeps : Int
@@ -35,6 +36,10 @@ struct ArchiveSlot {
   mut floor : Option[Int64]
   mut failure : Option[String]
   mut request : Option[RequestHandle]
+}
+
+fn ArchiveSlot::shown_reading(self : ArchiveSlot) -> Bool {
+  self.reading || (self.retry.is_some() && self.dirty && self.failure.is_none())
 }
 
 struct ArchiveRead {
@@ -181,9 +186,9 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
       self.archive_slots.forget(st)
       match self.archives.get(st) {
         Some(slot) if slot.reading || slot.retry.is_some() => {
-          let was_reading = slot.reading
+          let was_shown = slot.shown_reading()
           slot.cancel()
-          if was_reading { self.archive_refresh(st, false) }
+          if was_shown { self.archive_refresh(st, false) }
         }
         _ => ()
       }
@@ -197,7 +202,7 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
   let slot = match self.archives.get(st) {
     Some(found) => found
     None => {
-      let fresh = ArchiveSlot::{ position: None, retry: None, dirty: false, blocked_until: 0L, failures: 0, resweeps: 0, sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
+      let fresh = ArchiveSlot::{ position: None, retry: None, dirty: false, page1_owed: false, blocked_until: 0L, failures: 0, resweeps: 0, sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
       self.archives.set(st, fresh)
       fresh
     }
@@ -207,7 +212,11 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
     (ArchiveDemand::Fleet(needed), Some(covered)) if covered <= needed => return
     _ => ()
   }
-  if self.rt.now() < slot.blocked_until && (opening.is_none() || self.archive_demand(st) is ArchiveDemand::Whole) {
+  let reopen_bypass = match opening {
+    Some(t) => self.archive_names_station(t, st) && t.name != "fleet" && !(self.archive_demand(st) is ArchiveDemand::Whole)
+    None => false
+  }
+  if self.rt.now() < slot.blocked_until && !reopen_bypass {
     if confirmed && !slot.dirty && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
     slot.dirty = true
     if slot.retry.is_none() {
@@ -227,6 +236,7 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
     slot.resweeps = 0
   }
   slot.dirty = false
+  slot.page1_owed = false
   slot.sweep += 1
   slot.reading = true
   slot.failure = None
@@ -264,6 +274,7 @@ fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool 
         slot.failures = 0
         slot.blocked_until = 0L
         slot.resweeps = 0
+        slot.page1_owed = false
         let retry = slot.retry
         slot.retry = None
         match retry { Some(f) => f.interrupt(); None => () }
@@ -279,7 +290,9 @@ fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool 
         match position {
           Some(p) => {
             // Only a retained non-empty cursor can hide changes above it; restarting page 1 covers everything.
+            // Keep page1_owed so a bad_response on the replacement page 1 still schedules one retry.
             slot.dirty = p.cursor != ""
+            if p.cursor == "" { slot.page1_owed = true }
             slot.reading = true
             let read = ArchiveRead::{
               station: st, sweep: slot.sweep, gen: self.station_gen(st), slot, seen: p.seen,
@@ -374,11 +387,14 @@ fn ClientCore::archive_stopped(self : ClientCore, r : ArchiveRead, why : Option[
     let slot = r.slot
     let shift = slot.failures
     if slot.failures < 5 { slot.failures += 1 }
-    self.archive_schedule_backoff(r.station, slot, shift, why, false)
+    let force_dirty = slot.page1_owed
+    slot.page1_owed = false
+    self.archive_schedule_backoff(r.station, slot, shift, why, force_dirty)
   } else {
     r.slot.blocked_until = 0L
     r.slot.failures = 0
     r.slot.resweeps = 0
+    r.slot.page1_owed = false
   }
   self.archive_refresh(r.station, false)
 }
@@ -580,6 +596,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
         self.workspace_marks.advance_over_chat_writes(self.db, r.station, Map::new(), chat_before, chat_after, archived_only=true)
       }
       if page.clear { self.archives_unconfirmed.remove(r.station) }
+      if cursor == "" { r.slot.page1_owed = false }
       r.ord = put.last
       r.upper = end
       for row in rows {

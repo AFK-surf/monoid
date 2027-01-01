@@ -433,11 +433,11 @@ test "archive backoff: hidden and core.stop cancel pending retry timers with zer
   core.account_epoch = saved_epoch
   let _ = rt.run_ready()
   let slot = archive_test_slot(core, addr)
-  archive_test_assert(slot.retry.is_some(), "backoff timer armed")
+  let hide_fiber = match slot.retry { Some(f) => f; None => panic("archive: missing hide backoff fiber") }
   let before_hide = st.seen.length()
   ss_unsub(core, 1)
   let _ = rt.run_ready()
-  archive_test_assert(slot.retry.is_none() && !slot.reading, "hide cancels backoff timer")
+  archive_test_assert(slot.retry.is_none() && hide_fiber.is_done() && !slot.reading, "hide cancels backoff timer")
   rt.advance(120000)
   let _ = rt.run_ready()
   archive_test_assert(st.seen.length() == before_hide, "zero requests while hidden")
@@ -451,10 +451,11 @@ test "archive backoff: hidden and core.stop cancel pending retry timers with zer
   st.answer(200, archive_test_page(None))
   core.account_epoch = saved_epoch2
   let _ = rt.run_ready()
-  archive_test_assert(slot.retry.is_some(), "second backoff timer armed")
+  let stop_fiber = match slot.retry { Some(f) => f; None => panic("archive: missing stop backoff fiber") }
   let before_stop = st.seen.length()
   core.stop()
-  archive_test_assert(slot.retry.is_none() && !core.archives.contains(addr), "core.stop clears slot and cancels timer")
+  let _ = rt.run_ready()
+  archive_test_assert(slot.retry.is_none() && stop_fiber.is_done() && !core.archives.contains(addr), "core.stop clears slot and cancels timer")
   rt.advance(120000)
   let _ = rt.run_ready()
   archive_test_assert(st.seen.length() == before_stop, "zero requests after core.stop")
@@ -507,4 +508,238 @@ test "archive backoff: re-entering demand with opening=None after hidden rearms 
   archive_tick(rt)
   archive_test_assert(slot.current && slot.failures == 0 && slot.blocked_until == 0L && slot.resweeps == 0, "converged cleanly after rearmed wake")
   core.extra_subs_provider = prev
+}
+
+test "archive paging: session-removed during in-flight replacement prevents resurrecting deleted row" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-session-removed")
+  let addr = OPS_WS + "/st1"
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  // Seed the archived row first, then start a second sweep whose page 1 is replaced in flight.
+  st.answer(200, archive_test_rows())
+  archive_tick(rt)
+  archive_test_assert(sabt_rows(core.db, "SELECT id FROM chat WHERE ? IS NOT NULL AND id = 'archived'") != "[]", "seeded archived row")
+
+  core.archive_changed(addr)
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 2, "sweep 2 page 1 in flight")
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 3, "replacement page 1 sent")
+  // Let the cancelled page-1 callback settle (ignored), while holding the replacement response.
+  st.answer(200, archive_test_rows())
+  archive_tick(rt)
+
+  // Deliver session-removed while the replacement response is still held.
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "session-removed", data: "{\"key\":\"archived\"}" }])
+  archive_tick(rt)
+  archive_test_assert(sabt_rows(core.db, "SELECT id FROM chat WHERE ? IS NOT NULL AND id = 'archived'") == "[]", "session-removed deleted archived row")
+  archive_test_assert(st.seen.length() == 4, "session-removed invalidated in-flight archive read")
+
+  // Deliver the stale replacement response containing the deleted row: it must be dropped.
+  st.answer(200, archive_test_rows())
+  archive_tick(rt)
+  archive_test_assert(sabt_rows(core.db, "SELECT id FROM chat WHERE ? IS NOT NULL AND id = 'archived'") == "[]", "stale replacement cannot resurrect deleted row")
+  let shown = b10a_ar_value(core, 2, "")
+  archive_test_assert(!shown.contains("Kept archive row"), "view does not show deleted row: " + shown)
+
+  // Answer the fresh post-deletion sweep with empty rows and verify clean completion.
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  archive_test_assert(sabt_rows(core.db, "SELECT id FROM chat WHERE ? IS NOT NULL AND id = 'archived'") == "[]", "stays deleted after clean sweep")
+  archive_test_assert(archive_test_slot(core, addr).current, "settled current")
+}
+
+test "archive paging: page 1 restart hitting bad_response still owes one retry after 2s" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-p1-bad")
+  let addr = OPS_WS + "/st1"
+  archive_test_sub(core, 1, "archive")
+  archive_tick(rt)
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2, "page 1 replaced")
+  let slot = archive_test_slot(core, addr)
+  archive_test_assert(!slot.dirty && slot.page1_owed, "page 1 restart sets page1_owed without dirty resweep")
+
+  // Cancelled reply is ignored; replacement reply returns malformed JSON object -> bad_response.
+  st.answer(200, "{}")
+  st.answer(200, "{}")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2 && slot.dirty && !slot.page1_owed && slot.retry.is_some(), "bad_response keeps one owed retry")
+  rt.advance(1999)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2, "does not retry before 2000ms")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 3 && st.seen[2].ends_with("page="), "retries page 1 once at 2000ms")
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  archive_test_assert(slot.current && !slot.page1_owed && slot.failures == 0, "converged cleanly after retry")
+}
+
+test "archive backoff: opening workspace B archive does not bypass workspace A fleet cooldown" {
+  let rt = effect::Runtime::new()
+  let st_a = HeldStation::new()
+  let st_b = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st_a, "archive-ws-isolation")
+  let ws_b = "ws-other"
+  let addr_a = OPS_WS + "/st1"
+  let addr_b = ws_b + "/st2"
+  let _ = core.membership.bind_station(ws_b, addr_b)
+  core.attach_station_transport(addr_b, archive_test_wire(st_b, [], [false]), workspace=ws_b)
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { ARCHIVE_TEST_NOW })
+
+  // Subscribe fleet on workspace A and push it into backoff via passive drop.
+  archive_test_sub(core, 1, "fleet")
+  archive_tick(rt)
+  archive_test_assert(st_a.seen.length() == 1, "workspace A fleet initial request")
+  let saved_epoch = core.account_epoch
+  core.account_epoch = saved_epoch + 1L
+  st_a.answer(200, archive_test_page(None))
+  core.account_epoch = saved_epoch
+  let _ = rt.run_ready()
+  let slot_a = archive_test_slot(core, addr_a)
+  let blocked_a = slot_a.blocked_until
+  let failures_a = slot_a.failures
+  let resweeps_a = slot_a.resweeps
+  archive_test_assert(blocked_a > rt.now() && failures_a == 1, "workspace A in cooldown")
+
+  // Opening workspace B archive must not bypass or mutate workspace A's cooldown.
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + ws_b + "\"}}")
+  let _ = rt.run_ready()
+  archive_test_assert(st_b.seen.length() == 1, "workspace B starts reading")
+  archive_test_assert(st_a.seen.length() == 1 && slot_a.blocked_until == blocked_a && slot_a.failures == failures_a && slot_a.resweeps == resweeps_a, "workspace A cooldown untouched by workspace B")
+
+  // Upgrading workspace A itself from fleet to archive bypasses its cooldown immediately.
+  archive_test_sub(core, 3, "archive")
+  let _ = rt.run_ready()
+  archive_test_assert(st_a.seen.length() == 2, "workspace A archive bypasses fleet cooldown")
+}
+
+test "archive backoff: filtered page keeps reading=true and avoids no_match_filter during auto-resweep cooldown" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-filter-reading")
+  let addr = OPS_WS + "/st1"
+  core.set_choose_host(fn(st : String) -> Bool { st == addr }, fn() -> Int64 { ARCHIVE_TEST_NOW })
+  let sub_req = "{\"id\":1,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + OPS_WS + "\",\"project\":\"p5\"}}"
+  let _ = core.handle_wire(sub_req)
+  archive_tick(rt)
+
+  // Sweep 1: only p0..p4, then dirty on page 2 -> immediate Sweep 2 (resweeps=1).
+  st.answer(200, archive_batch(0, "s1p1", false))
+  archive_tick(rt)
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+
+  // Sweep 2: only p0..p4, then dirty on page 2 -> enters 2000ms auto-resweep cooldown (failure=None).
+  st.answer(200, archive_batch(0, "s2p1", false))
+  archive_tick(rt)
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  st.answer(200, archive_test_page(None))
+  rt.advance(50)
+  let _ = rt.run_ready()
+  let slot = archive_test_slot(core, addr)
+  archive_test_assert(!slot.reading && slot.shown_reading() && slot.retry.is_some() && slot.failure.is_none(), "cooldown keeps shown_reading=true")
+  let mid_view = match core.router.active_sub_view(1L) {
+    Some(core_bus::TypedView::Archive(v)) => v
+    _ => panic("archive: missing filtered archive view")
+  }
+  let no_match = i18n::tr(core.lang, "core-views.archive.no_match_filter")
+  let mid_json = core_bus::view_text(core_bus::TypedView::Archive(mid_view)).1
+  archive_test_assert(mid_view.wait.reading && !mid_json.contains(no_match), "filtered view stays reading without no_match_filter during cooldown: " + mid_json)
+
+  // Wait for 2000ms cooldown -> Sweep 3 fetches the unique p5 row above the cursor.
+  rt.advance(1950)
+  let _ = rt.run_ready()
+  let p5_row = b10a_ar_row("p5-hit", 500, "target-p5", "body", ARCHIVE_TEST_NOW + 10L)
+  let p5_json = p5_row.slice(0, p5_row.length() - 1) + ",\"project\":\"p5\"}"
+  st.answer(200, "{\"rows\":[" + p5_json + "],\"next\":null}")
+  archive_tick(rt)
+  let final_view = match core.router.active_sub_view(1L) {
+    Some(core_bus::TypedView::Archive(v)) => v
+    _ => panic("archive: missing final filtered archive view")
+  }
+  let final_json = core_bus::view_text(core_bus::TypedView::Archive(final_view)).1
+  archive_test_assert(!final_view.wait.reading && final_json.contains("target-p5") && final_json.contains("\"total\":1"), "p5 hit shown after cooldown sweep: " + final_json)
+}
+
+test "archive backoff: dirty resweep cooldown escalates 2s..64s capped and real fleet resubscribe wakes cleanly" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-resweep-cap")
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { ARCHIVE_TEST_NOW })
+  let addr = OPS_WS + "/st1"
+  archive_test_sub(core, 1, "fleet")
+  archive_tick(rt)
+
+  // Sweep 1 dirty -> Sweep 2 starts immediately.
+  st.answer(200, archive_batch(0, "p1", false))
+  archive_tick(rt)
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  let slot = archive_test_slot(core, addr)
+  archive_test_assert(slot.resweeps == 1 && slot.reading, "Sweep 2 started immediately")
+
+  // Sweeps 2..8 each get dirtied on page 2 -> waits escalate 2s, 4s, 8s, 16s, 32s, 64s, 64s.
+  let expected_waits = [2000, 4000, 8000, 16000, 32000, 64000, 64000]
+  for i in 0..<expected_waits.length() {
+    st.answer(200, archive_batch(0, "p" + i.to_string(), false))
+    archive_tick(rt)
+    core.archive_changed(addr)
+    let _ = rt.run_ready()
+    st.answer(200, "{}")
+    st.answer(200, archive_test_page(None))
+    let _ = rt.run_ready()
+    let before = st.seen.length()
+    let wait = expected_waits[i]
+    archive_test_assert(!slot.reading && slot.retry.is_some(), "round " + i.to_string() + " entered cooldown")
+    rt.advance(wait - 1)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before, "round " + i.to_string() + " did not fire early")
+    rt.advance(1)
+    let _ = rt.run_ready()
+    archive_test_assert(st.seen.length() == before + 1, "round " + i.to_string() + " fired at " + wait.to_string())
+  }
+
+  // Real fleet hide + resubscribe while backed off: hides cleanly (0 requests), resubscribe rearms remaining cooldown and wakes at expiry.
+  st.answer(200, archive_batch(0, "final", false))
+  archive_tick(rt)
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  st.answer(200, archive_test_page(None))
+  let _ = rt.run_ready()
+  let pre_hide = st.seen.length()
+  let rem_at_hide = slot.blocked_until - rt.now()
+  archive_test_assert(rem_at_hide == 64000L, "final round entered 64s cooldown: " + rem_at_hide.to_string())
+  ss_unsub(core, 1)
+  let _ = rt.run_ready()
+  rt.advance(10000)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == pre_hide && slot.retry.is_none(), "hidden fleet issues 0 requests")
+  archive_test_sub(core, 2, "fleet")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == pre_hide && slot.retry.is_some(), "real fleet resubscribe keeps cooldown and rearms timer")
+  rt.advance(53999)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == pre_hide, "fleet does not wake early")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == pre_hide + 1, "real fleet resubscribe wakes at remaining cooldown expiry")
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  archive_test_assert(slot.current && slot.resweeps == 0 && slot.blocked_until == 0L, "fleet converged cleanly")
 }
