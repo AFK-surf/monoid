@@ -4,7 +4,9 @@ import "core"
 import "dmath"
 import "sfbase"
 import "sfapp"
+import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "settings"
 import "sfrealsize"
 import "signals"
@@ -599,14 +601,25 @@ fn scroll_frames_grew(a : ScrollCost, b : ScrollCost) -> Option[String] {
 }
 
 ///|
+fn assert_no_scroll_each(t : ui::Tester, screen : String, scale : String) -> Unit {
+  let faults = t.scroll_each_faults(limit=20)
+  if !faults.is_empty() {
+    panic("scroll scale: \{screen} \{scale} has unvirtualized scrollable View::each (>20 extra): " + faults.join(" | "))
+  }
+}
+
+///|
 /// The five screens' costs at scale `s`: Home's list, a chat, 账号's list, 设置 and its 关于.
 fn scroll_costs(s : ScrollScale) -> Array[ScrollCost] {
   let out : Array[ScrollCost] = []
   let (t, w, wire) = scroll_phone(s)
+  assert_no_scroll_each(t, "home", s.name)
   out.push(scroll_second(t, w, wire, "home", 700.0, 8.0))
+  assert_no_scroll_each(t, "home_after", s.name)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.run_for(ui::move_most_ms)
   t.run_for(1000.0)
+  assert_no_scroll_each(t, "chat", s.name)
   out.push(scroll_second(t, w, wire, "chat", 400.0, -8.0, wheel=true))
   t.back()
   t.run_for(ui::move_most_ms)
@@ -614,16 +627,23 @@ fn scroll_costs(s : ScrollScale) -> Array[ScrollCost] {
   sfbase::go_place("profiles") |> ignore
   t.run_for(ui::move_most_ms)
   t.run_for(1000.0)
+  assert_no_scroll_each(t, "profiles", s.name)
   out.push(scroll_second(t, w, wire, "profiles", 700.0, 8.0))
   // (设置 and its 关于, what is held there while nothing of a station is shown: said, not held to a bar)
   sfbase::app.nav.push(sfbase::Page::Settings)
   t.run_for(ui::move_most_ms)
   t.run_for(1000.0)
+  assert_no_scroll_each(t, "settings", s.name)
   out.push(scroll_second(t, w, wire, "settings", 700.0, 8.0))
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::About))
   t.run_for(ui::move_most_ms)
   t.run_for(1000.0)
+  assert_no_scroll_each(t, "about", s.name)
   out.push(scroll_second(t, w, wire, "about", 700.0, 8.0))
+  sfbase::go_place("stations") |> ignore
+  t.run_for(ui::move_most_ms)
+  t.run_for(1000.0)
+  assert_no_scroll_each(t, "stations", s.name)
   out
 }
 
@@ -736,7 +756,13 @@ fn overview_costs(s : ScrollScale) -> (Int, Int, ScrollCost) {
     }
   }
   t.run_for(1000.0)
+  assert_no_scroll_each(t, "overview", s.name)
   let c = scroll_second(t, w, wire, "overview", 400.0, 8.0, wheel=true)
+  // (also verify the stations list at S1/S10/S20 so S20's 40 stations genuinely exceed limit=20)
+  sfbase::go_place("stations") |> ignore
+  t.run_for(ui::move_most_ms)
+  t.run_for(1000.0)
+  assert_no_scroll_each(t, "stations", s.name)
   (made_most, laid_most, c)
 }
 
@@ -763,4 +789,51 @@ test "scroll scale: 设置 › Station › 概览 opened and wheeled down its bo
     if !(x.2.made_most <= 42 && x.2.laid_most <= 54) { panic("scroll scale: a frame of the overview's scroll made \{x.2.made_most} and laid out \{x.2.laid_most} nodes: " + line(x)) }
   }
   if !(s20.2.made_most <= s10.2.made_most && s20.2.laid_most <= s10.2.laid_most && s20.2.bindings_most <= s10.2.bindings_most) { panic("scroll scale: the overview's scroll grew with the machines: " + line(s10) + " / " + line(s20)) }
+}
+
+///|
+test "scroll scale: station-chats-batch 60 chats, scroll_each_faults(limit=20) == 0 and reuse stays bounded" {
+  sfapp::new_run()
+  let src = sffixture::fixture("station-chats-batch")
+  let base = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" })
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_realsize/scroll_scale_test.pion:1:1-1:1@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  sfbase::open_setting("station:ws1/st1")
+  sfdesk::bring_page()
+  let rows : Array[codec::Json] = []
+  for i in 1..<61 {
+    rows.push(settings::obj([("key", settings::str("k\{i}")), ("title", settings::str("第 \{i} 个对话")), ("canSwitch", codec::Json::True)]))
+  }
+  let many : settings::Core = settings::Core::{ ..base, call: fn(name, params, done) {
+    if name == "station.switchableChats" { done(Ok(settings::obj([("items", codec::Json::Array(rows))]))) } else { (base.call)(name, params, done) }
+  } }
+  sfpages::open_station_chats_batch_panel(many, "ws1/st1")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  assert_no_scroll_each(t, "station-chats-batch-open", "60")
+  let live_open = t.all(.Checkbox).length()
+  if !(live_open <= 20) {
+    panic("scroll scale: station-chats-batch 60 chats open expected <=20 live checkboxes, got \{live_open}")
+  }
+  t.scroll_all_to_end() |> ignore
+  t.run_for(ui::move_most_ms)
+  assert_no_scroll_each(t, "station-chats-batch-end", "60")
+  let live_end = t.all(.Checkbox).length()
+  if !(live_end <= 25) {
+    panic("scroll scale: station-chats-batch 60 chats end expected <=25 live checkboxes, got \{live_end}")
+  }
+  match t.find("第 60 个对话") {
+    Some((x, y)) => {
+      t.tap(x, y)
+      t.run_for(ui::move_most_ms)
+      if t.find("批量切换并解锁 (1)") is Option::None { panic("scroll scale: station-chats-batch 60 chats row 60 not ticked after reuse") }
+      t.tap(x, y)
+      t.run_for(ui::move_most_ms)
+      if t.find("批量切换并解锁 (0)") is Option::None { panic("scroll scale: station-chats-batch 60 chats row 60 not unticked after reuse") }
+    }
+    Option::None => panic("scroll scale: station-chats-batch 60 chats row 60 not reachable")
+  }
+  let faults = t.audit().join("; ")
+  if faults != "" { panic("scroll scale: station-chats-batch 60 chats audit: \{faults}") }
 }
