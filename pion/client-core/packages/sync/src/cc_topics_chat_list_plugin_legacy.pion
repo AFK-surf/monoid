@@ -224,7 +224,7 @@ fn clp_legacy_summary(
   "UNION ALL SELECT a.station, a.archived, a.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM active_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.people') = 'array' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
   "UNION ALL SELECT a.station, a.archived, a.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM active_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.participants') = 'array' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
   ") SELECT t.tag, COUNT(DISTINCT pe.pid) AS pc, COUNT(DISTINCT pe.station || char(1) || pe.id) AS cc " +
-  "FROM pe JOIN chat_tag AS t ON t.station = pe.station AND t.archived = pe.archived AND t.id = pe.id " +
+  "FROM pe CROSS JOIN chat_tag AS t ON t.station = pe.station AND t.archived = pe.archived AND t.id = pe.id " +
   "WHERE pe.pid IS NOT NULL AND pe.pid <> '' " +
   "GROUP BY t.tag HAVING cc >= 2 AND pc >= 2 ORDER BY cc DESC, t.tag ASC LIMIT " + (CLP_MAX_TAGS + 1).to_string()
   let pt_rows = match store::rows_typed(db, pt_sql, params, fn(r : sql::SqlRow) -> core_bus::TypedClpParallelTag {
