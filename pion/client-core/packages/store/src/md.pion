@@ -492,6 +492,7 @@ pub struct MdStore {
   pub mut db : sql::Sql
   pub mut station : String
   read : Map[String, Option[Kept]]
+  read_guard : DbGuard
   puts : Map[String, MdPut]
   mut put_order : Array[String]
   touches : Map[String, Int64]
@@ -540,7 +541,7 @@ pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
 pub fn MdStore::key_preloaded(self : MdStore, text : String, older : Bool) -> Bool {
   guard self.key_memo.get(text) is Some(k) else { return false }
   if self.puts.contains(k) { return true }
-  if self.losses != self.db.soon_rollback_count() || self.budget.evicted.contains(self.station) { return false }
+  if !self.read_guard.is_current(self.db) || self.budget.evicted.contains(self.station) { return false }
   match self.read.get(k) {
     Some(row) => row.is_some() || !older
     None => false
@@ -583,6 +584,7 @@ pub fn MdStore::new(
     db: db,
     station: station,
     read: Map::new(),
+    read_guard: DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true),
     puts: Map::new(),
     put_order: [],
     touches: Map::new(),
@@ -864,10 +866,10 @@ pub fn MdStore::evicting(self : MdStore) -> Bool {
 
 /// Apply any cross-station LRU evictions recorded for `self.station` on the shared `MdBudget`.
 fn MdStore::drain_evicted(self : MdStore) -> Unit {
+  let _ = self.sync_read_guard()
   let losses = self.db.soon_rollback_count()
   if self.losses != losses {
     self.losses = losses
-    self.read.clear()
     self.older_readings = None
     self.budget.size = None
     self.budget.evicting = false
@@ -887,6 +889,7 @@ fn MdStore::drain_evicted(self : MdStore) -> Unit {
 /// Clear all in-memory read caches and pending write queues (`drop_workspace` / DB switch).
 pub fn MdStore::clear(self : MdStore) -> Unit {
   self.read.clear()
+  self.read_guard.clear()
   self.puts.clear()
   self.put_order.clear()
   self.touches.clear()
@@ -1156,9 +1159,11 @@ pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
 /// What this store's own flush wrote leaves the older readings known (`older_readings_present`): its puts were noted
 /// as they were put, and what it let go of leaves none unknown.
 fn MdStore::own_flush_known(self : MdStore, gen_before : Int64) -> Unit {
+  let gen_after = self.db.table_generation("md_kept")
   if self.older_readings.is_some() && self.older_readings_gen == gen_before {
-    self.older_readings_gen = self.db.table_generation("md_kept")
+    self.older_readings_gen = gen_after
   }
+  let _ = self.read_guard.carry(self.db, 0, gen_before, gen_after)
 }
 
 pub fn MdStore::older_kept(self : MdStore, key : String) -> Option[String] {

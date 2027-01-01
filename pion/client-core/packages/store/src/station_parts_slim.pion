@@ -92,8 +92,10 @@ fn slim_profile_of(address : String, pid : String = "?3") -> String {
 
 /// Raw slot text for callers that validate in Pion via `slim_profile_text_checked`, avoiding SQLite's double
 /// overflow-page read and re-encode on `CASE WHEN json_valid(sp.json) THEN json(sp.json) END`.
+/// `typeof(sp.json)` reads only the SQLite record header (0 overflow pages); non-TEXT values (BLOB, integer,
+/// real, NULL) return `char(1)` so the caller falls back to SQLite's `json_valid` check.
 fn slim_profile_raw_of(address : String, pid : String = "?3") -> String {
-  "(SELECT sp.json FROM station_profile sp INDEXED BY station_profile_pid WHERE sp.address=" + address +
+  "(SELECT CASE WHEN typeof(sp.json)='text' THEN sp.json ELSE char(1) END FROM station_profile sp INDEXED BY station_profile_pid WHERE sp.address=" + address +
   " AND sp.pid=" + pid + " AND sp.pid IS NOT NULL ORDER BY sp.ord LIMIT 1)"
 }
 
@@ -280,13 +282,20 @@ fn slim_profile_json_minified_valid(s : String) -> Bool {
   c.value() && c.pos == n
 }
 
-/// Validate raw `station_profile.json` outside any `query_each` callback.
-fn slim_profile_text_checked(db : sql::Sql, station : String, id : String, text : String) -> String {
-  if text.length() == 0 { return "" }
-  if slim_profile_json_minified_valid(text) { return text }
+/// Validate raw `station_profile.json` outside any `query_each` callback, preserving `SqlResult::Err`.
+/// Non-TEXT values (sentinel `"\u{01}"` or `col_type != "text"`), values containing U+FFFD (possible invalid UTF-8
+/// replaced by `sql_native`), malformed JSON, >512-deep JSON, and unminified external writes fall back to SQLite.
+fn slim_profile_text_checked(db : sql::Sql, station : String, id : String, text : String, col_type : String = "text") -> sql::SqlResult[String] {
+  if col_type == "text" {
+    if text.length() == 0 { return sql::SqlResult::Ok("") }
+    if text != "\u{01}" && !text.contains("\u{FFFD}") && slim_profile_json_minified_valid(text) {
+      return sql::SqlResult::Ok(text)
+    }
+  }
   match row_typed(db, "SELECT " + slim_profile_of("?1", pid="?2"), [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Ok(Some(checked)) => checked
-    _ => ""
+    sql::SqlResult::Ok(Some(checked)) => sql::SqlResult::Ok(checked)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok("")
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
@@ -373,11 +382,21 @@ fn part_slim_forget(db : sql::Sql, address : String) -> Unit {
 }
 
 /// Profile `id`'s slot of `address`'s part held kept slim (`part_slim_known`), as `slim_profile_part_sql` reads it
-/// (`""` where it has none or it is not JSON); none where it could not be read, for the part to be read again.
-fn slim_profile_one(db : sql::Sql, address : String, id : String) -> Option[String] {
-  match row_typed(db, "SELECT " + slim_profile_raw_of("?1", pid="?2"), [sql::SqlParam::Text(address), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Ok(Some(text)) => Some(slim_profile_text_checked(db, address, id, text))
-    _ => None
+/// (`""` where it has none or it is not JSON); `Ok(None)` where the slot read itself failed so the part is read again,
+/// and `Err(e)` when the validation fallback query fails (never cached as `""`).
+fn slim_profile_one(db : sql::Sql, address : String, id : String) -> sql::SqlResult[Option[String]] {
+  match row_typed(
+    db,
+    "SELECT sp.json, typeof(sp.json) FROM station_profile sp INDEXED BY station_profile_pid WHERE sp.address=?1 AND sp.pid=?2 AND sp.pid IS NOT NULL ORDER BY sp.ord LIMIT 1",
+    [sql::SqlParam::Text(address), sql::SqlParam::Text(id)],
+    fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) },
+  ) {
+    sql::SqlResult::Ok(Some((text, col_type))) => match slim_profile_text_checked(db, address, id, text, col_type=col_type) {
+      sql::SqlResult::Ok(checked) => sql::SqlResult::Ok(Some(checked))
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(Some(""))
+    sql::SqlResult::Err(_) => sql::SqlResult::Ok(None)
   }
 }
 

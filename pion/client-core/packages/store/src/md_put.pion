@@ -59,3 +59,19 @@ fn MdStore::queue_md(self : MdStore, p : MdPut) -> Unit {
   }
   self.pending_now()
 }
+
+/// Invalidate `self.read` (positive and negative entries) whenever `md_kept` moved outside this
+/// store's own flush path (external SQLite writes, `ROLLBACK`, `ROLLBACK TO`, DDL, or handle switch).
+fn MdStore::sync_read_guard(self : MdStore) -> Bool {
+  if self.db.is_closed() {
+    self.read_guard.clear()
+    self.read.clear()
+    return false
+  }
+  if self.read_guard.is_current(self.db) {
+    return true
+  }
+  self.read.clear()
+  let _ = self.read_guard.settle(self.db)
+  true
+}

@@ -352,29 +352,63 @@ fn edited_words(text : String, coded : Bool, steps : Array[base_codec::Json]) ->
   (words, code)
 }
 
-/// Push non-empty `card.context` and `card.questions[].context` strings from a message's effective card.
-fn push_card_context_words(out : Array[String], card : Option[base_codec::Json]) -> Unit {
-  guard card is Some(base_codec::Json::Obj(fields)) else { return }
-  match base_codec::json_obj_get(fields, "context") {
-    Some(base_codec::Json::Str(ctx)) if ctx != "" => out.push(ctx)
-    _ => ()
-  }
-  match base_codec::json_obj_get(fields, "questions") {
-    Some(base_codec::Json::Arr(qs)) => {
-      for q in qs {
-        match base_codec::json_get(q, "context") {
-          Some(base_codec::Json::Str(qctx)) if qctx != "" => out.push(qctx)
-          _ => ()
-        }
-      }
+/// `o[k]` trimmed when it is a non-empty string, matching `views` `trimmed_str`.
+fn card_trimmed_str(o : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(o, k) {
+    Some(base_codec::Json::Str(s)) => {
+      let t = s.trim()
+      if t.length() > 0 { Some(t) } else { None }
     }
-    _ => ()
+    _ => None
+  }
+}
+
+/// Validate a `questions` card group identically to `views` `project_card_questions`, collecting
+/// each question's trimmed `context` only when the whole group is valid and will render.
+fn valid_card_questions_contexts(card : base_codec::Json) -> Option[Array[String]] {
+  guard base_codec::json_get(card, "questions") is Some(base_codec::Json::Arr(raw_qs)) && raw_qs.length() > 0 else {
+    return None
+  }
+  let ctxs : Array[String] = []
+  for q in raw_qs {
+    if card_trimmed_str(q, "question").is_none() { return None }
+    guard base_codec::json_get(q, "options") is Some(base_codec::Json::Arr(raw_opts)) && raw_opts.length() > 0 else {
+      return None
+    }
+    for o in raw_opts {
+      if card_trimmed_str(o, "label").is_none() { return None }
+    }
+    if card_trimmed_str(q, "context") is Some(qctx) {
+      ctxs.push(qctx)
+    }
+  }
+  Some(ctxs)
+}
+
+/// Push trimmed `card.context` and valid `card.questions[].context` strings matching `views`
+/// `project_card` / `project_card_questions` so `chat:make` does not emit a second `sql_md_many`.
+fn push_card_context_words(out : Array[String], card : Option[base_codec::Json], hidden : Bool) -> Unit {
+  if hidden { return }
+  guard card is Some(base_codec::Json::Obj(fields)) else { return }
+  let ctype = match base_codec::json_obj_get(fields, "type") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if ctype != "options" && ctype != "questions" && ctype != "text" { return }
+  let card_obj = base_codec::Json::Obj(fields)
+  if card_trimmed_str(card_obj, "context") is Some(ctx) {
+    out.push(ctx)
+  }
+  if ctype == "questions" {
+    if valid_card_questions_contexts(card_obj) is Some(ctxs) {
+      for qctx in ctxs { out.push(qctx) }
+    }
   }
 }
 
 /// The words of the page's Markdown the chat view draws (`views` `project_chat`): each message shown (not a letter, not
 /// deleted in the page) as its edits in the page leave it, an agent's where it says something, still.fail's where no
-/// code says it (its pill's words read of its text), plus any effective decision card's `context` and
+/// code says it (its pill's words read of its text), plus any effective decision card's trimmed `context` and valid
 /// `questions[].context` so `chat:make` does not issue a second `sql_md_many`. Nothing else of the page is drawn as
 /// Markdown: letters, tool rows, deletes, a person's words, the drafts an edit replaced, an edit whose message is not
 /// in the page.
@@ -410,9 +444,11 @@ fn drawn_chat_words_i64(entries : Array[Entry], raw : Array[(Int64, base_codec::
         }
       }
     }
-    push_card_context_words(out, card)
+    let system = is_system_author(e.author_kind)
+    let hidden_card = system && base_codec::json_get(raw[i].1, "install") is Some(base_codec::Json::Obj(_))
+    push_card_context_words(out, card, hidden_card)
     let agent = e.author_kind == "agent"
-    if !agent && !is_system_author(e.author_kind) { continue }
+    if !agent && !system { continue }
     let coded = base_codec::json_get(raw[i].1, "noticeCode") is Some(base_codec::Json::Obj(_))
     let (words, coded) = match steps_opt {
       Some(steps) => edited_words(e.text, coded, steps)

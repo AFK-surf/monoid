@@ -482,11 +482,12 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   match (held, profile) {
     (Some((cache_key, part_gen, stamp)), Some(id)) if slim_one && part_slim_known(db, station).is_some() =>
     match slim_profile_one(db, station, id) {
-      Some(t) => {
+      sql::SqlResult::Ok(Some(t)) => {
         station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + "1" + t))
         return sql::SqlResult::Ok((Some(t), true))
       }
-      None => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(None) => ()
     }
     _ => ()
   }
@@ -521,7 +522,10 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   }) {
     sql::SqlResult::Ok(Some((true, text))) => {
       let text = match (slim_hit[0], profile, text) {
-        (true, Some(id), Some(raw)) => Some(slim_profile_text_checked(db, station, id, raw))
+        (true, Some(id), Some(raw)) => match slim_profile_text_checked(db, station, id, raw) {
+          sql::SqlResult::Ok(checked) => Some(checked)
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
         _ => text
       }
       match held {
