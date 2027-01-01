@@ -53,7 +53,7 @@ fn grok_tune(run : AcpRun, sid : String) -> Result[Array[AcpAsk], String] {
     }
   }
   if !run.grok_allow_third_party && run.asked == "" {
-    let current = optional(field(picker, "currentValue").trim()).unwrap_or(run.model.trim())
+    let current = field(picker, "currentValue").trim()
     if current == "" || station_drivers::is_grok_third_party_model(current) {
       let mut fallback = ""
       for raw in grok_choices(picker) {
@@ -100,6 +100,20 @@ fn grok_confirmed(ask : AcpAsk, options : base_codec::Json, asked : String, allo
     _ => ()
   }
   false
+}
+
+// Read the options after end_turn before the next prompt. Leave every line for the normal byte acknowledgment.
+fn grok_absorb_pending_options(p : AcpProcess, sid : String) -> Unit {
+  for line in p.pending_lines {
+    let msg = match line.rpc_frame() { Some((frame, false)) => frame; _ => continue }
+    if field(msg, "method") != "session/update" { continue }
+    let params = prop(msg, "params")
+    let from = field(params, "sessionId")
+    let up = prop(params, "update")
+    if (from == "" || sid == "" || from == sid) && field(up, "sessionUpdate") == "config_option_update" {
+      p.warm.grok_options(prop(up, "configOptions"))
+    }
+  }
 }
 
 fn AcpWarmMeta::grok_options(self : AcpWarmMeta, options : base_codec::Json) -> Unit {

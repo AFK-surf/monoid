@@ -210,7 +210,12 @@ fn grok_guard_exchange(w : World, path : String, reply : String) -> Unit {
   let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Grok), args: args.to_imm(), setup_json: on }
   let input = RunnerInput::{ ..warm_input(""), profile_home: home }
   let paid = "claude-opus-5-6[fast=true]"
-  let mut model = paid
+  let pending = path == "pending"
+  let initial = if pending { "grok-5" } else { paid }
+  let mut model = initial
+  let mut tail = ""
+  let expected_acks : Array[Int64] = []
+  let acks : Array[Int64] = []
   let trace : Array[String] = []
   let state = fn() -> String {
     if reply == "legacy" { return "\"models\":{\"currentModelId\":\"" + model + "\"}" }
@@ -234,20 +239,32 @@ fn grok_guard_exchange(w : World, path : String, reply : String) -> Unit {
         "{" + state() + "}"
       }
       "session/prompt" => {
+        if pending && tail != "" && reply != "other" { debug_assert(acks == expected_acks, "read the confirmation before prompting") }
         trace.push("prompt=" + model)
         "{\"stopReason\":\"end_turn\"}"
       }
       _ => panic(method)
     }
-    let answer = "{\"jsonrpc\":\"2.0\",\"id\":\"" + field(req, "id") + "\",\"result\":" + result + "}"
+    let mut answer = "{\"jsonrpc\":\"2.0\",\"id\":\"" + field(req, "id") + "\",\"result\":" + result + "}"
     if method == "session/set_config_option" && reply.starts_with("late") {
       model = if reply == "late blank" { " " } else { paid }
       let update = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"g-1\",\"update\":{\"sessionUpdate\":\"config_option_update\"," + state() + "}}}"
-      return Some(if reply == "late before" { update + "\n" + answer } else { answer + "\n" + update })
+      answer = if reply == "late before" { update + "\n" + answer } else { answer + "\n" + update }
+    }
+    if pending { expected_acks.push((answer.to_bytes().length() + 1).to_int64()) }
+    if pending && method == "session/prompt" && tail == "" {
+      let sid = if reply == "other" { "other" } else { "g-1" }
+      model = if reply == "blank" { " " } else { paid }
+      let usage = "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"g-1\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":7,\"size\":9}}}"
+      let update = "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"" + sid + "\",\"update\":{\"sessionUpdate\":\"config_option_update\"," + state() + "}}}"
+      if reply == "other" { model = initial }
+      tail = usage + "\n" + update
+      return Some(answer + "\n" + tail)
     }
     Some(answer)
   })
-  let p = AcpProcess::new(script.io(), spec, input, AgyState::unwatched())
+  let io = AgentIo::{ ..script.io(), consumed: fn(n : Int64) -> Unit { acks.push(n) } }
+  let p = AcpProcess::new(io, spec, input, AgyState::unwatched())
   let turn = fn(proc : AcpProcess, resume : String, setup : Option[String]) -> Result[Unit, String] {
     acp_exchange(None, proc, spec, rdl_prompt_json("hello"), RunnerInput::{ ..input, resume }, input.stop, grok_setup=setup)
   }
@@ -259,7 +276,11 @@ fn grok_guard_exchange(w : World, path : String, reply : String) -> Unit {
     expected.push("session/load")
   } else {
     match turn(p, "", on) { Ok(_) => (); Err(e) => panic(e) }
-    debug_assert(trace == ["session/new", "prompt=" + paid], trace.join(","))
+    debug_assert(trace == ["session/new", "prompt=" + initial], trace.join(","))
+    if pending {
+      debug_assert(p.pending_lines.length() == 2 && acks == expected_acks, "only acknowledge through end_turn")
+      expected_acks.push((tail.to_bytes().length() + 1).to_int64())
+    }
     trace.clear()
   }
   let proc = if path == "take" {
@@ -268,11 +289,16 @@ fn grok_guard_exchange(w : World, path : String, reply : String) -> Unit {
     restored
   } else { p }
   let result = turn(proc, "g-1", if reply == "allowed" { on } else { off })
-  if reply == "switch" || reply == "stale" || reply.starts_with("late") { expected.push("model=grok-5") }
-  if reply == "switch" { expected.push("prompt=grok-5") }
+  if reply == "switch" || reply == "blank" || reply == "stale" || reply.starts_with("late") { expected.push("model=grok-5") }
+  let safe = reply == "switch" || reply == "blank" || reply == "other"
+  if safe { expected.push("prompt=grok-5") }
   if reply == "allowed" { expected.push("prompt=" + paid) }
-  let ok = reply == "switch" || reply == "allowed"
+  let ok = safe || reply == "allowed"
   debug_assert(trace == expected && result.is_ok() == ok, path + " " + reply + " " + trace.join(","))
+  if pending {
+    debug_assert(p.pending_lines.length() == 0 && acks == expected_acks, "acknowledge the entire tail once before new replies")
+    if reply == "stale" { debug_assert(result == Err("Grok did not confirm the requested session settings"), "stale reply") }
+  }
   if !ok {
     debug_assert(!(result is Err("model_unsupported")), "permission is not model support")
     if path == "warm" {
@@ -284,6 +310,11 @@ fn grok_guard_exchange(w : World, path : String, reply : String) -> Unit {
   ace_gone(home)
 }
 
+test "grok: pending paid model switches before prompting" (w : World) { grok_guard_exchange(w, "pending", "switch") }
+test "grok: pending paid model with stale confirmation blocks the prompt" (w : World) { grok_guard_exchange(w, "pending", "stale") }
+test "grok: pending options do not hide a new paid update after confirmation" (w : World) { grok_guard_exchange(w, "pending", "late paid") }
+test "grok: pending update for another session leaves the model alone" (w : World) { grok_guard_exchange(w, "pending", "other") }
+test "grok: pending blank model switches before prompting" (w : World) { grok_guard_exchange(w, "pending", "blank") }
 test "grok: crash without a snapshot reloads before prompting" (w : World) { grok_guard_exchange(w, "crash", "switch") }
 test "grok: unknown model in snapshot reloads before prompting" (w : World) { grok_guard_exchange(w, "unknown", "switch") }
 test "grok: legacy launch flags survive warm reuse" (w : World) { grok_guard_exchange(w, "warm", "flags") }
