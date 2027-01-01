@@ -890,8 +890,10 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       }
       if !spec.whole && step_elapsed_us >= store::maint_step_budget_ms(web) * 2000L {
         size.shrink()
+        if t.job is MaintJob::ChatFind { self.chat_find_pace(true) }
       } else {
         size.held(grow=may_grow)
+        if t.job is MaintJob::ChatFind && size.held_n == 0 { self.chat_find_pace(false) }
       }
       if t.stuck_outs > 0 {
         t.stuck_outs = 0

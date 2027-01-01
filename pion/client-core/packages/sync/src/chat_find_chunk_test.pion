@@ -236,7 +236,7 @@ fn ck_finish(core : ClientCore) -> Unit {
 fn ck_tight(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> sql::Budget {
   let (cost, grams) = ck_row_cost(rt, s, name)
   ck_must(grams > 2000, "a big chat is over 2,000 grams: " + grams.to_string())
-  cb_budget(cost / 6L)
+  cb_budget(cost / 50L)
 }
 
 test "chat.find: a row too big for its step's budget is written a part a step, halved as it runs out, never stuck, as made whole" {
@@ -244,14 +244,14 @@ test "chat.find: a row too big for its step's budget is written a part a step, h
   let s = sqlite_shell::SqliteShell::new(rt)
   let (cost, grams) = ck_row_cost(rt, s, "acct-ck-cost")
   ck_must(grams > 2000 && cost > 0L, "a big chat: " + grams.to_string() + " grams, " + cost.to_string() + " steps")
-  let budget = cb_budget(cost / 6L)
+  let budget = cb_budget(cost / 50L)
   let core = cb_core(rt, s, "acct-ck-steps")
   ck_fill(core, 3, 40)
   let (run, done) = ck_steps(core, budget, 2000)
   ck_must(done, "all made in " + run.steps.to_string() + " steps")
   ck_must(run.stuck == 0, "never stuck: " + run.stuck.to_string())
-  ck_must(run.outs >= 1 && run.least_chunk < CHAT_FIND_GRAM_CHUNK, "its part cut: " + run.outs.to_string() + " outs, part " + run.least_chunk.to_string())
-  ck_must(core.station_searches.find_chunk_run.is_none() && core.station_searches.find_gram_chunk == CHAT_FIND_GRAM_CHUNK, "the part back to its first")
+  ck_must(run.outs >= 1 && run.least_chunk < CHAT_FIND_GRAM_CHUNK_WEB, "its part cut: " + run.outs.to_string() + " outs, part " + run.least_chunk.to_string())
+  ck_must(core.station_searches.find_chunk_run.is_none() && core.station_searches.find_gram_chunk == CHAT_FIND_GRAM_CHUNK_WEB, "the part back to its first")
   ck_must(!core.chat_find_left(), "none left")
   ck_must(cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key <> '" + core.chat_find_key() + "'") == 0, "every row made under its key")
   ck_must(ck_check(core.db, "made in parts") == 0, "no row in parts")
@@ -383,30 +383,34 @@ test "chat.find: a step's transaction reads no record and parses none: its rows 
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = cb_core(rt, s, "acct-ck-reads")
   ck_fill(core, 0, 8)
-  let from = s.ran.length()
-  match core.chat_find_maint_step(Some(cb_budget(100000000L)), 8) {
-    store::MaintStepped::More(_) => ()
-    _ => panic("chat_find_chunk_test: step")
-  }
-  let mut began = -1
-  let mut ended = -1
-  for i in from..<s.ran.length() {
-    if s.ran[i].starts_with("BEGIN") { began = i }
-    if began >= 0 && ended < 0 && (s.ran[i].starts_with("COMMIT") || s.ran[i].starts_with("END")) { ended = i }
-  }
-  let mut unmade_before = false
-  for i in from..<s.ran.length() {
-    if s.ran[i].contains("LEFT JOIN chat AS c") {
-      ck_must(began < 0 || i < began || (ended >= 0 && i > ended), "the records read outside the step's transaction")
-      unmade_before = true
+  let mut steps = 0
+  while steps < 20 {
+    let from = s.ran.length()
+    let st = core.chat_find_maint_step(Some(cb_budget(100000000L)), 8)
+    let mut began = -1
+    let mut ended = -1
+    for i in from..<s.ran.length() {
+      if s.ran[i].starts_with("BEGIN") { began = i }
+      if began >= 0 && ended < 0 && (s.ran[i].starts_with("COMMIT") || s.ran[i].starts_with("END")) { ended = i }
     }
-  }
-  ck_must(unmade_before, "the records read")
-  if began >= 0 {
-    let last = if ended >= 0 { ended } else { s.ran.length() }
-    for i in began..<last {
-      ck_must(!s.ran[i].starts_with("SELECT"), "no read in the step's transaction: " + s.ran[i])
+    if steps == 0 {
+      let mut unmade_before = false
+      for i in from..<s.ran.length() {
+        if s.ran[i].contains("LEFT JOIN chat AS c") {
+          ck_must(began < 0 || i < began || (ended >= 0 && i > ended), "the records read outside the step's transaction")
+          unmade_before = true
+        }
+      }
+      ck_must(unmade_before, "the records read")
     }
+    if began >= 0 {
+      let last = if ended >= 0 { ended } else { s.ran.length() }
+      for i in began..<last {
+        ck_must(!s.ran[i].starts_with("SELECT"), "no read in the step's transaction: " + s.ran[i])
+      }
+    }
+    steps += 1
+    if st is store::MaintStepped::More(false) { break }
   }
   ck_must(cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key = ''") == 0, "all made")
   core.stop()

@@ -39,7 +39,9 @@ let CHAT_FIND_WALK_PARTS : Int = 2
 
 /// At most this many grams a step of `chat.find` writes of a row whose writes do not fit its budget whole, halved as such
 /// a step runs out (`StationSearches.find_gram_chunk`), back to it for the next row.
-let CHAT_FIND_GRAM_CHUNK : Int = 512
+let CHAT_FIND_GRAM_CHUNK : Int = 128
+let CHAT_FIND_GRAM_CHUNK_WEB : Int = 64
+let CHAT_FIND_GRAM_CHUNK_INLINE : Int = 512
 
 /// How long a budgeted step of `chat.find` works out its rows' plans (parsing records, folding, grams) before it writes
 /// those it has, on the web and natively: what is not planned is left to the next step, so a step never parses many
@@ -341,6 +343,9 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     if run.key != key {
       s.find_chunk_run = None
     } else if run.gen == s.chat_table_gen.gen {
+      if inline && b.is_some() && n > 1 && run.plan.grams() - run.at <= CHAT_FIND_GRAM_CHUNK_INLINE && s.find_planned is Some(p) && p.gen == run.gen && p.key == key {
+        return self.chat_find_planned_step(b, p, n, inline=true, head=Some(run))
+      }
       return self.chat_find_chunk_step(b, run, inline=inline)
     } else if run.at == 0 {
       s.find_chunk_run = None
@@ -424,17 +429,18 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     for plan in plans { grams += plan.grams() }
   }
   // (reading and planning spent half the step's time or more: written from the next step on, never in this one)
+  let gram_lim = self.chat_find_gram_limit(inline=inline)
   let wb = match (b, step_ms) {
     (Some(bb), Some(ms)) => {
       let spent = self.rt.now() - t0
-      if spent >= ms / 2L || (inline && grams > s.find_gram_chunk) {
+      if spent >= ms / 2L || (inline && grams > gram_lim) {
         return self.chat_find_held_over(key, plans, more, spent >= ms)
       }
       Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
     }
     _ => b
   }
-  if b.is_some() && grams > s.find_gram_chunk {
+  if b.is_some() && grams > gram_lim {
     let run = ChatFindPlannedRun::{ gen: s.chat_table_gen.gen, key, plans, at: 0, more_after: more }
     s.find_planned = Some(run)
     return self.chat_find_planned_step(wb, run, n, inline=inline)
