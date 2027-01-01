@@ -167,6 +167,17 @@ test "nothing begins in a chat whose turn asked for a new conversation till that
   }
 }
 
+test "a new conversation that a person asked for is said in its chat, whether its turn asked for one too or not" (w : World) {
+  for by_person in [false, true] {
+    let (engine, db, owner) = aa_asked(w, "by a person " + by_person.to_string())
+    co_over(db, owner, "completed", "")
+    if by_person { afresh_pending_set(db, owner, CO_KEY) }
+    cac_check(co_starts(db, owner) == "anew" && !owner.afresh_pending.contains(CO_KEY), "begun, and owed no more")
+    cac_check(af_said(db, CO_KEY).contains("station.notice.afresh") == by_person, by_person.to_string() + ": " + af_said(db, CO_KEY))
+    engine.close()
+  }
+}
+
 test "a new conversation is told of work to go on with where its chat's last turn asked for it, till it is open" (w : World) {
   let cleared = fn(name : String, done : (sql_db::Db, TurnOwner) -> Unit) -> (SessionEngine, sql_db::Db, TurnOwner) {
     let (engine, db, owner) = aa_asked(w, "words " + name)

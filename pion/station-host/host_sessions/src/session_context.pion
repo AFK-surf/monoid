@@ -742,14 +742,15 @@ fn ensure_pending_afresh(w_opt : Option[World], db : sql_db::Db, owner : TurnOwn
   let left = text_column(row, "runtime_session_id")
   if left == "" { let _ = owner.afresh_pending.remove(key); return Ok(false) }
   let asked = match asks_to_leave(db, owner, key, left) { Ok(b) => b; Err(e) => return Err("whether it asked for a new conversation not read: " + e.message) }
-  if !asked && !owner.afresh_pending.contains(key) { return Ok(false) }
+  let by_person = owner.afresh_pending.contains(key)
+  if !asked && !by_person { return Ok(false) }
   let words = match w_opt {
     Some(w) => host_upkeep::config_lang(w,owner.data)
     None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   }
   let notice = afresh_notice(false)
-  // (one that its turn asked for by itself is told nobody: the work goes on)
-  match clear_now_at(db,owner,key,left,true,if asked { "" } else { words.tr(notice,[]) },"",now_ms,notice=notice) {
+  // (one that its turn alone asked for is told nobody: the work goes on)
+  match clear_now_at(db,owner,key,left,true,if by_person { words.tr(notice,[]) } else { "" },"",now_ms,notice=notice) {
     Ok(_) => {
       row.set("runtime_session_id", base_codec::json_null())
       row.set("compactions", base_codec::json_null())

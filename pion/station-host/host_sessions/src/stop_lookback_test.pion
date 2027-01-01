@@ -27,7 +27,7 @@ fn StopWindowRig::next(self : StopWindowRig, at : Int64, runs~ : Array[String] =
   let went : Array[String] = []
   adopt_cut_off_turns_with_bare(
     self.w, self.engine, self.db, self.owner, Map::new(), false, at + 1000L,
-    fn(key : String, turn : String, _ : Int64) -> Unit { crash_resume_untold(self.owner, key, turn); went.push(key) },
+    fn(key : String, turn : String, _ : Int64) -> Unit { crash_resume_noted(self.owner, key, turn); went.push(key) },
     fn(key : String, _ : String) -> Unit { panic(key + " left to a person") },
     fn(why : String) -> Unit { panic(why) },
     crash_resume=true, by_stop=true,
@@ -236,28 +236,30 @@ test "stop look back: a clock set meanwhile, or a turn begun as the stop did, ch
 
 test "stop look back: a process killed before it told anyone leaves that to the next, told once" (w : World) {
   station_sys::set_world(w)
-  let rig = sw_rig(w, "slb-told-next", ["a"])
-  let mut heard = ""
-  let hears = fn() -> StopWindowRig { StopWindowRig::{ ..rig, owner: TurnOwner::{ ..wt_test_owner(rig.dir), opener: Some(fn(turn : String, key : String, state : String, _ : String) -> Unit { heard = heard + " " + turn + ":" + key + ":" + state }) } } }
-  rig.fails("a", SLB_TERM, None)
-  slb_must(rig.next(2005L) == " a", "goes on")
-  let told = rig.told("a")
-  // (killed here: the next one knows what the store says alone)
-  for _ in 0..<2 {
-    let next = hears()
-    slb_must(stopped_back_read(next.db, next.owner).is_ok(), "read")
-    if next.owner.failover.crash_resumes.back.contains("a") {
-      crash_resume_untold(next.owner, "a", "t-a")
-      crash_resumed_said(None, next.db, next.owner, "a", "t-a", 3000L)
+  // (`full`: its account had no room as it was to go on, and it waits behind that pause)
+  for full in [false, true] {
+    let rig = sw_rig(w, "slb-told-next-" + full.to_string(), ["a"])
+    let mut heard = ""
+    let hears = fn() -> StopWindowRig { StopWindowRig::{ ..rig, owner: TurnOwner::{ ..wt_test_owner(rig.dir), opener: Some(fn(turn : String, key : String, state : String, _ : String) -> Unit { heard = heard + " " + turn + ":" + key + ":" + state }) } } }
+    rig.fails("a", SLB_TERM, None)
+    slb_must(rig.next(2005L) == " a", "goes on")
+    let told = rig.told("a")
+    if full { slb_must(rig.db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail) VALUES('cap:a:1','a',1,'resume','cc',3000,3000,'failed','other: session_cap')").is_ok(), "waits") }
+    // (killed here: the next one knows what the store says alone, and notes no turn as cut off where it takes over for an update)
+    for _ in 0..<2 {
+      let next = hears()
+      slb_must(stopped_back_read(next.db, next.owner).is_ok(), "read")
+      crash_resumed_said(None, next.db, next.owner, "a", "t-a", 4000L)
     }
+    slb_must(heard == " t-a:a:goes_on", "who opened it, once:" + heard)
+    slb_must(rig.told("a") == told, "its line says so already: " + rig.told("a"))
+    // (nor of one whose chat is at another turn by now)
+    slb_must(rig.db.exec("INSERT INTO stopped_back(session,turn,restated) VALUES('a','t-a',1);INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('n-1','a',1,'message',5000)").is_ok(), "at another")
+    let next = hears()
+    slb_must(stopped_back_read(next.db, next.owner).is_ok() && !next.owner.failover.crash_resumes.back.contains("a"), "let go of")
+    slb_must(rig.db.first("SELECT 1 FROM stopped_back", []) is Ok(None), "and kept no more")
+    rig.close()
   }
-  slb_must(heard == " t-a:a:goes_on", "who opened it, once:" + heard)
-  slb_must(rig.told("a") == told, "its line says so already: " + rig.told("a"))
-  // (nor of one whose chat is at another turn by now)
-  slb_must(rig.db.exec("INSERT INTO stopped_back(session,turn,restated) VALUES('a','t-a',1);INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('n-1','a',1,'message',4000)").is_ok(), "at another")
-  let next = hears()
-  slb_must(stopped_back_read(next.db, next.owner).is_ok() && !next.owner.failover.crash_resumes.back.contains("a"), "let go of")
-  rig.close()
 }
 
 test "stop look back: what is said in a chat its agent left counts for nothing" (w : World) {

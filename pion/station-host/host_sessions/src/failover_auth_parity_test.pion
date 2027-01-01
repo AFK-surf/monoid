@@ -49,6 +49,18 @@ fn fo_set_status(db : sql_db::Db, prof : String, check_json : String, quota_json
   )
 }
 
+// The account `switch_unsupported_with` puts a session on, with no turn begun on it.
+fn switch_unsupported_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[String] {
+  let next = match switch_unsupported_target(w, db, owner, key, failed_profile, tried, now_ms) {
+    Some(id) => id
+    None => return None
+  }
+  match commit_account_switch_tx(db, owner, key, failed_profile, next, now_ms) {
+    Some(_) => Some(next)
+    None => None
+  }
+}
+
 fn fo_notices(db : sql_db::Db, key : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   let rows = match db.all(
@@ -236,7 +248,7 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
 
   // 1) Hop from p-a1 skips p-a2 (shared accountKey) and p-free (missing model), switches directly to p-pro, and triggers refresh!
   match switch_unsupported_plan(None, db, owner, "s-cmf", "p-a1", [], now) {
-    Some((from_l, to_l)) => debug_assert(from_l == "Account A (1)" && to_l == "Pro Account", "expected A(1)->Pro, got " + from_l + "->" + to_l)
+    Some(next) => debug_assert(next == "p-pro", "expected p-pro, got " + next)
     None => panic("expected switch to Pro Account")
   }
   debug_assert(refreshed.length() == 1 && refreshed[0] == "p-a1", "triggered async refresh for p-a1")

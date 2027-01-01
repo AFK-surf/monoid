@@ -819,7 +819,7 @@ fn select_cross_runtime_profile(
   None
 }
 
-fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[(String, String, String)] {
+fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[String] {
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
   let runtime = text_column(row, "runtime")
@@ -847,21 +847,9 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
-  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
-    Ok(p) => p.id
-    Err(_) => return None
-  }
-  Some((profile_label_in_cfg(cfg, failed_profile), profile_label_in_cfg(cfg, next), next))
-}
-
-fn switch_unsupported_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[(String, String)] {
-  let (from_label, next_label, next) = match switch_unsupported_target(w, db, owner, key, failed_profile, tried, now_ms) {
-    Some(v) => v
-    None => return None
-  }
-  match commit_account_switch_tx(db, owner, key, failed_profile, next, now_ms) {
-    Some(_) => Some((from_label, next_label))
-    None => None
+  match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
+    Ok(p) => Some(p.id)
+    Err(_) => None
   }
 }
 
@@ -895,7 +883,7 @@ fn switch_unsupported_with(
 ) -> Bool {
   match switch_unsupported_target(w_opt, db, owner, key, run.profile, run.tried, now_ms) {
     None => false
-    Some((_, _, next)) => {
+    Some(next) => {
       let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms) {
         Some(pair) => pair
         None => return false

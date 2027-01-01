@@ -158,17 +158,20 @@ fn stop_turn_back(db : sql_db::Db, key : String, turn : String, said : Int64, le
   }
 }
 
+// The turn the chat of a row of `stopped_back` is at: the pauses at its account's cap are for one that waits there yet.
+let STOPPED_BACK_AT_SQL : String = "(SELECT u.id FROM turns u WHERE u.session_key=stopped_back.session AND u.kind!='title' AND COALESCE(u.detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1)"
+
 // Those taken back whose chats are not told yet, here or by a process killed before it told them; one whose chat went on
 // to another turn is let go of. (Nothing is written where there is none of those: a write waits for whoever holds the
 // store.)
 fn stopped_back_read(db : sql_db::Db, owner : TurnOwner) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "stopped_back")? { return Ok(()) }
   let mut went_on = false
-  for r in db.all("SELECT session,turn,restated,turn IS (SELECT u.id FROM turns u WHERE u.session_key=stopped_back.session AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) latest FROM stopped_back", [])? {
+  for r in db.all("SELECT session,turn,restated,turn IS " + STOPPED_BACK_AT_SQL + " latest FROM stopped_back", [])? {
     if int_column(r, "latest") == 0L { went_on = true; continue }
     owner.failover.crash_resumes.back.set(text_column(r, "session"), (text_column(r, "turn"), int_column(r, "restated") != 0L))
   }
-  if went_on { let _ = db.run("DELETE FROM stopped_back WHERE turn IS NOT (SELECT u.id FROM turns u WHERE u.session_key=stopped_back.session AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1)", [])? }
+  if went_on { let _ = db.run("DELETE FROM stopped_back WHERE turn IS NOT " + STOPPED_BACK_AT_SQL, [])? }
   Ok(())
 }
 

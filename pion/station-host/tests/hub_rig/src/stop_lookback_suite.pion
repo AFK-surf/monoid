@@ -5,8 +5,8 @@ import "station_store"
 import "station_sys"
 
 // A machine that goes down ends the agents and the station in any order (host_sessions stop_lookback.pion): a turn that
-// failed just before the stop goes on in the next process with those under way at it, a few at a time and each said, but
-// none that crashed.
+// failed just before the stop goes on in the next process with those under way at it, a few at a time, each told where it
+// was said to have failed, but none that crashed.
 enum StopLookbackCase {
   Stop
   // After an update nothing is looked back at, and what was under way goes on at once, unsaid.

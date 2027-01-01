@@ -263,7 +263,7 @@ fn adopt_cut_off_turns_with(
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
             if owner.rooms.held(key) {
-              if !auto_resume_cut_off { crash_resume_untold(owner, key, turn) }
+              if !auto_resume_cut_off { crash_resume_noted(owner, key, turn) }
               owner.rooms.defer_recovery(key, turn, tid)
             } else {
               on_auto_resume(s, key, turn, tid)

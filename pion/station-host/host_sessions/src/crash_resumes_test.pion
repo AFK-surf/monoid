@@ -4,7 +4,7 @@ import "station_drivers"
 import "station_store"
 import "station_sys"
 
-// Turns a crash cut off gone on with a few at a time (crash_resumes.pion), once each, and told in their chats.
+// Turns a crash cut off gone on with a few at a time (crash_resumes.pion), once each, and told where they were said to have failed.
 
 fn crs_must(cond : Bool, what : String) -> Unit { if !cond { panic("crash resumes: " + what) } }
 
@@ -57,7 +57,7 @@ fn CrsRig::killed(self : CrsRig, s : Scope, refuses~ : Bool = false) -> Unit {
   let c = self.owner.failover.crash_resumes
   while c.order.length() > 0 { let _ = c.order.remove(0) }
   c.opening.clear()
-  c.untold.clear()
+  c.cut_off.clear()
   if refuses { jno_must_run(self.db, "CREATE TEMP TRIGGER refused BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT,'disk full'); END", []) }
   crs_must(crash_waits_left(self.db).is_ok() == !refuses, "what waited read")
   if refuses {

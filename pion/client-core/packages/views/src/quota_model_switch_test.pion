@@ -171,7 +171,7 @@ test "quota_model_switch: accountChosen clears stale quota standing; multi-agent
   nc_must(!(base_codec::json_get(n_acct, "standing") is Some(base_codec::Json::Obj(_))), "accountChosen clears stale standing")
   nc_must(j_str(j_arr(v_acct, "agents")[0], "status") != "failed", "accountChosen clears failed badge")
 
-  // 1b) accountChosen WITHOUT a `change` field (e.g. post_account_switch_notice asked=true) also clears stale standing.
+  // 1b) accountChosen WITHOUT a `change` field (the station's post_account_chosen_notice) also clears stale standing.
   let acct_bare = [
     nc_msg(1, "quota exhausted", 1000, extra=",\"noticeCode\":{\"key\":\"station.notice.rateLimit\",\"failed\":true}"),
     nc_msg(2, "account switched", 2000, extra=",\"noticeCode\":{\"key\":\"station.notice.accountChosen\",\"args\":{\"was\":\"p1\",\"now\":\"p2\"}}"),
