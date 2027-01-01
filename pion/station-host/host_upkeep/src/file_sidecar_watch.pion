@@ -670,7 +670,7 @@ fn file_sidecar_probe_active(
 ) -> (Bool, Int) {
   let db = match builders_search::open_file_sidecar_reader(db_path, open_db~) {
     Ok(d) => d
-    Err(e) => return (!builders_search::file_sidecar_is_nomem(e), 0)
+    Err(e) => return (!e.contains("derived_pool_limit") && !builders_search::file_sidecar_is_nomem(e), 0)
   }
   let meta = match builders_search::file_sidecar_read_meta(db) {
     Ok(m) => m

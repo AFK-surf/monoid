@@ -82,7 +82,7 @@ fn file_sidecar_low_disk(path : String) -> Bool {
 }
 
 fn file_sidecar_db_is_transient_err(msg : String) -> Bool {
-  builders_search::file_sidecar_is_nomem(msg) || msg.contains("locked") || msg.contains("busy")
+  msg.contains("derived_pool_limit") || builders_search::file_sidecar_is_nomem(msg) || msg.contains("locked") || msg.contains("busy")
 }
 
 /// Cold-build a fresh generation at `db_path`, ensuring watches before each `read_dir_kinds`,

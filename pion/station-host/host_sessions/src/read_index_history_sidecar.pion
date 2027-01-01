@@ -36,10 +36,7 @@ fn ReadIndexBuilder::history_sidecar_keep_open_on_idle(self : ReadIndexBuilder) 
   self.pending.with_lock(fn(p) { p.contains(KEY_HISTORY_SIDECAR) })
 }
 
-fn HistorySidecarWorkerState::sync_active_from_writer(
-  self : HistorySidecarWorkerState,
-  wr : builders_search::HistorySegmentWriter,
-) -> Unit {
+fn HistorySidecarWorkerState::sync_active_from_writer(self : HistorySidecarWorkerState, wr : builders_search::HistorySegmentWriter) -> Unit {
   self.active_gen = wr.hot_seg_id()
   self.active_gen_path = wr.hot_db_path()
   self.active_gen_fid = wr.hot_file_id()
@@ -101,18 +98,18 @@ fn ReadIndexBuilder::step_history_sidecar(
   log_fn~ : Option[(String) -> Unit] = None,
   periodic_seal_interval_ms~ : Int64 = HISTORY_SIDECAR_PERIODIC_SEAL_MS,
   periodic_seal_wal_cap_bytes~ : Int64 = HISTORY_SIDECAR_PERIODIC_SEAL_WAL_BYTES,
+  env_get~ : (String) -> Option[String] = station_sys::env_get,
 ) -> Result[Bool, builders_core::StepError] {
   let read_now_us = fn() -> Int64 { match now_us { Some(f) => f(); None => clock_monotonic_us() } }
   let read_wall = fn() -> Int64 { match wall_override { Some(f) => f(); None => host_shim::wall_ms() } }
+  if !host_upkeep::history_sidecar_env_enabled(env_get=env_get) { state.close_writer_discard(); return Ok(true) }
   let db_path = self.db_path
   let data = history_sidecar_data_dir(db_path)
   if data == "" {
     state.close_writer_discard()
     return Ok(true)
   }
-  if self.handover_open.load() == 0 ||
-  host_runtime::cancelled(self.stop) ||
-  host_runtime::cancelled(self.parent_stop) {
+  if self.handover_open.load() == 0 || host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
     state.flush_and_close(db_path, wall_ms=read_wall(), w_opt=w_opt, log_fn=log_fn, reason="cancelled")
     return Ok(false)
   }

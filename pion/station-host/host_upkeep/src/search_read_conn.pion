@@ -301,6 +301,14 @@ pub fn SearchReadConn::invalidate_jobs_sidecar(self : SearchReadConn, evict_veri
   self.jobs_sidecar_file_id = None
 }
 
+/// Whether persistent history search sidecar reads and background builds are enabled.
+/// Set `STILLFAIL_HISTORY_SIDECAR=0` to disable both without deleting on-disk index files.
+pub fn history_sidecar_env_enabled(
+  env_get~ : (String) -> Option[String] = station_sys::env_get,
+) -> Bool {
+  env_get("STILLFAIL_HISTORY_SIDECAR").unwrap_or("") != "0"
+}
+
 fn acquire_sidecar_slot(
   cur_db : Option[sql_db::Db],
   cur_path_held : String,
@@ -308,7 +316,7 @@ fn acquire_sidecar_slot(
   data : String,
   pointer_path_fn : (String) -> String,
   is_valid_fn : (String) -> Bool,
-  try_seal_fn : (String, String) -> Bool,
+  try_seal_fn : (String, String) -> Result[Bool, String],
   open_reader_fn : (String) -> Result[sql_db::Db, String],
   invalidate_fn : () -> Unit,
   file_id_fn : (String) -> Option[String],
@@ -338,9 +346,17 @@ fn acquire_sidecar_slot(
   let cur_fid = file_id_fn(path)
   let fid_str = cur_fid.unwrap_or("")
   if !builders_search::is_sidecar_verified(path, fid_str) {
-    if !try_seal_fn(path, fid_str) {
-      invalidate_fn()
-      return (None, "", None, "not_verified", true)
+    match try_seal_fn(path, fid_str) {
+      Ok(true) => ()
+      Ok(false) => {
+        invalidate_fn()
+        return (None, "", None, "not_verified", true)
+      }
+      Err(e) => {
+        invalidate_fn()
+        let status = if e.contains("derived_pool_limit") { "derived_pool_limit" } else { "open_failed" }
+        return (None, "", None, status, false)
+      }
     }
   }
   match cur_db {
@@ -364,6 +380,9 @@ fn acquire_sidecar_slot(
   let sdb = match open_reader_fn(path) {
     Ok(d) => d
     Err(e) => {
+      if e.contains("derived_pool_limit") {
+        return (None, "", None, "derived_pool_limit", false)
+      }
       if e.contains("out of memory") || e.contains("SQLITE_NOMEM") {
         return (None, "", None, "open_failed", false)
       }
@@ -404,7 +423,7 @@ fn SearchReadConn::acquire_sidecar_with_fid(
     data,
     builders_search::sidecar_current_path,
     builders_search::is_valid_sidecar_gen_filename,
-    builders_search::try_verify_sidecar_seal,
+    builders_search::try_verify_sidecar_seal_res,
     fn(p : String) -> Result[sql_db::Db, String] { self.held(builders_search::open_sidecar_reader(p, verify=false)?) },
     fn() -> Unit { self.invalidate_sidecar() },
     file_id_fn,
@@ -437,7 +456,7 @@ fn SearchReadConn::acquire_jobs_sidecar_with_fid(
     data,
     builders_search::jobs_sidecar_current_path,
     builders_search::is_valid_jobs_sidecar_gen_filename,
-    builders_search::try_verify_jobs_sidecar_seal,
+    builders_search::try_verify_jobs_sidecar_seal_res,
     fn(p : String) -> Result[sql_db::Db, String] { self.held(builders_search::open_jobs_sidecar_reader(p, verify=false)?) },
     fn() -> Unit { self.invalidate_jobs_sidecar() },
     file_id_fn,
@@ -466,9 +485,10 @@ fn SearchReadConn::acquire_history_sidecar_with_fid(
   data : String,
   file_id_fn~ : (String) -> Option[String] = sqlite_ffi::file_id,
   wall_ms~ : Int64 = 0L,
+  env_get~ : (String) -> Option[String] = station_sys::env_get,
 ) -> Option[builders_search::HistorySegmentReader] {
   let _ = file_id_fn
-  if data == "" {
+  if data == "" || !history_sidecar_env_enabled(env_get=env_get) {
     self.invalidate_history_sidecar()
     self.history_sidecar_status = "disabled"
     self.history_sidecar_needs_build = false
@@ -531,7 +551,7 @@ fn SearchReadConn::acquire_history_sidecar_with_fid(
     None => {
       let code = builders_search::history_sidecar_reason_code(last_err)
       self.history_sidecar_status = if code == "other" { "open_failed" } else { code }
-      self.history_sidecar_needs_build = true
+      self.history_sidecar_needs_build = code != "derived_pool_limit" && code != "sqlite_nomem"
       return None
     }
   }

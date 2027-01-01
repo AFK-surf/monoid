@@ -114,7 +114,7 @@
   told by none (the reader checks the file stamp before patching).
 - Isolated opens (`Db::attach_isolated`, `Db::attach_readonly_isolated`, `Db::attach_readonly_immutable_isolated`,
   `Db::create_isolated`) default to counting against the process-wide derived SQLite slot cap (`STQ_MAX_DERIVED_DBS = 64`,
-  leaving `STQ_RESERVED_PRIMARY_DBS = 64` of `STQ_MAX_DBS = 256` for primary reads/writes, returning `SQLITE_NOMEM` when
+  leaving `STQ_RESERVED_PRIMARY_DBS = 64` of `STQ_MAX_DBS = 256` for primary reads/writes, returning `STQ_ERR_DERIVED_POOL_LIMIT` (`"derived_pool_limit"`) when
   saturated; in-memory paths without `%` or NUL are exempt). Pass `derived=false` only for authoritative primary stores
   that must not share the derived cap.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,

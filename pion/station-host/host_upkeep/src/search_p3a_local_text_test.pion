@@ -213,3 +213,254 @@ test "parity(search-history-local-text): text_*_local matches shell_sync on utf8
   host_native::release_shell()
   let _ = remove_tree_under_root(root, dir)
 }
+
+fn p3a_zst_compress(raw : Bytes) -> Bytes {
+  let z_open = host_shim::shell_call_blocking("zstd.stream", "{\"level\":3,\"window\":21}", None)
+  debug_assert(z_open.error.length() == 0, "zstd.stream err: " + z_open.error)
+  let zid = match base_codec::json_parse(z_open.json) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "id") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => panic("zstd.stream missing id: " + z_open.json)
+    }
+    base_codec::JsonParseResult::Err(e) => panic("zstd.stream bad json: " + e)
+  }
+  let z_push = host_shim::shell_call_blocking("zstd.push", "{\"id\":" + zid.to_string() + ",\"finish\":true}", Some(raw))
+  debug_assert(z_push.error.length() == 0, "zstd.push err: " + z_push.error)
+  let _ = host_shim::shell_call_blocking("zstd.close", "{\"id\":" + zid.to_string() + "}", None)
+  match z_push.bytes {
+    Some(b) => b
+    None => panic("zstd.push returned no bytes")
+  }
+}
+
+fn p3a_zst_skippable(payload_len : Int) -> Bytes {
+  let out = Bytes::new(8 + payload_len)
+  // Standard zstd skippable frame magic 0x184D2A50 (little-endian) + payload size.
+  out[0] = 0x50 as Byte
+  out[1] = 0x2A as Byte
+  out[2] = 0x4D as Byte
+  out[3] = 0x18 as Byte
+  out[4] = (payload_len & 0xFF) as Byte
+  out[5] = ((payload_len >> 8) & 0xFF) as Byte
+  out[6] = ((payload_len >> 16) & 0xFF) as Byte
+  out[7] = ((payload_len >> 24) & 0xFF) as Byte
+  out
+}
+
+fn p3a_concat_bytes(parts : Array[Bytes]) -> Bytes {
+  let mut total = 0
+  for p in parts { total = total + p.length() }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for p in parts {
+    if p.length() > 0 {
+      p.blit_to(out, 0, off, p.length())
+      off = off + p.length()
+    }
+  }
+  out
+}
+
+fn p3a_make_repeat(byte_val : Int, len : Int, trail_nl : Bool) -> Bytes {
+  let out = Bytes::new(len)
+  if len <= 0 { return out }
+  let seed = if len < 64 { len } else { 64 }
+  for i in 0..<seed { out[i] = byte_val as Byte }
+  let mut filled = seed
+  while filled < len {
+    let take = if len - filled < filled { len - filled } else { filled }
+    out.blit_to(out, 0, filled, take)
+    filled = filled + take
+  }
+  if trail_nl { out[len - 1] = 10 as Byte }
+  out
+}
+
+fn p3a_run_hist_step(
+  stepper : builders_search::HistoriesStepper,
+  db : sql_db::Db,
+  client : builders_core::ShellClient,
+  finder : locate::Finder,
+) -> builders_search::HistStepResult {
+  let mut steps = 0
+  while true {
+    match builders_search::hist_step_prod(stepper, db, client, finder, false) {
+      builders_search::HistStepResult::Yielded => {
+        steps = steps + 1
+        debug_assert(steps <= 64, "hist_step_prod yield loop")
+      }
+      other => return other
+    }
+  }
+  builders_search::HistStepResult::Yielded
+}
+
+fn p3a_assert_truncated_group(res : builders_search::HistStepResult, label : String) -> Unit {
+  let grp = match res {
+    builders_search::HistStepResult::Finished(Some(g)) => g
+    builders_search::HistStepResult::Finished(None) => panic(label + ": expected partial group JSON, got None")
+    builders_search::HistStepResult::Failed(e) => panic(label + ": unexpected Failed: " + e)
+    builders_search::HistStepResult::Yielded => panic(label + ": unreachable Yielded")
+  }
+  match base_codec::json_parse(grp) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let more = match base_codec::json_get(j, "more") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      let left = match base_codec::json_get(j, "left") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => 0L
+      }
+      debug_assert(more && left >= 1L, label + ": expected more:true and left>=1, got " + grp)
+    }
+    base_codec::JsonParseResult::Err(e) => panic(label + ": bad group JSON: " + e)
+  }
+}
+
+test "zstd-budget: real .zst pre-limits decompression at exact fit, +1B, cross-file 1B, and 0B" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = p3a_tmp("zbudget")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  let part = 8388608 // TEXT_PART = 8 MiB
+  let cap_a = part + 512 // 8 MiB + 512 B
+
+  // (a) Exact fit crossing TEXT_PART (multi-frame + trailing 0-output skippable frame).
+  let f1 = p3a_make_repeat(97, part, true)
+  let f2 = p3a_make_repeat(98, 512, true)
+  let z_exact = p3a_concat_bytes([p3a_zst_compress(f1), p3a_zst_compress(f2), p3a_zst_skippable(16)])
+  let p_exact = dir + "/exact.jsonl"
+  debug_assert(station_sys::write_file_atomic(p_exact + ".zst", z_exact), "write exact zst")
+  let id_exact = match host_shim::text_open_local(p_exact, true, max_bytes=cap_a.to_int64()) {
+    Some(Ok(Some(v))) => v
+    _ => panic("open exact zst")
+  }
+  let mut got_exact = 0
+  while true {
+    match host_shim::text_next_local(id_exact) {
+      Some(Ok(Some(s))) => got_exact = got_exact + s.length()
+      Some(Ok(None)) => break
+      Some(Err(e)) => panic("exact fit must not fail: " + e)
+      None => panic("unexpected None")
+    }
+  }
+  debug_assert(got_exact == cap_a, "exact fit decoded len == cap_a, got " + got_exact.to_string())
+  debug_assert(host_shim::text_bytes_read_local(id_exact) == Some(cap_a.to_int64()), "exact fit bytes_read == cap_a")
+  debug_assert(host_shim::text_close_local(id_exact), "close exact")
+
+  // (b) cap + 1 B (no-newline 8 MiB + 513 B) and 10 MiB no-newline with cap = 8 MiB.
+  let z_over1 = p3a_zst_compress(p3a_make_repeat(99, cap_a + 1, false))
+  let p_over1 = dir + "/over1.jsonl"
+  debug_assert(station_sys::write_file_atomic(p_over1 + ".zst", z_over1), "write over1 zst")
+  let id_over1 = match host_shim::text_open_local(p_over1, true, max_bytes=cap_a.to_int64()) {
+    Some(Ok(Some(v))) => v
+    _ => panic("open over1 zst")
+  }
+  debug_assert(host_shim::text_next_local(id_over1) == Some(Err("reread_budget_exceeded")), "over1 must return reread_budget_exceeded")
+  let br_over1 = host_shim::text_bytes_read_local(id_over1).unwrap_or(-1L)
+  debug_assert(br_over1 >= 0L && br_over1 <= cap_a.to_int64(), "over1 bytes_read <= cap_a, got " + br_over1.to_string())
+  debug_assert(host_shim::text_close_local(id_over1), "close over1")
+
+  let ten_m = 10485760
+  let z_10m = p3a_zst_compress(p3a_make_repeat(100, ten_m, false))
+  let p_10m = dir + "/tenm.jsonl"
+  debug_assert(station_sys::write_file_atomic(p_10m + ".zst", z_10m), "write 10m zst")
+  let id_10m = match host_shim::text_open_local(p_10m, true, max_bytes=part.to_int64()) {
+    Some(Ok(Some(v))) => v
+    _ => panic("open 10m zst")
+  }
+  debug_assert(host_shim::text_next_local(id_10m) == Some(Err("reread_budget_exceeded")), "10m must stop at 8 MiB cap")
+  debug_assert(host_shim::text_bytes_read_local(id_10m) == Some(part.to_int64()), "10m bytes_read must stay == 8 MiB (no +8 MiB over-decompress)")
+  debug_assert(host_shim::text_close_local(id_10m), "close 10m")
+
+  // End-to-end hist_step_prod check on a real .zst (matching line + 10 MiB no-newline tail) with max_collect_bytes = 8 MiB.
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}".to_bytes()),
+    "write config",
+  )
+  let match_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"needle\"}]}}\n"
+  let z_10m_hit = p3a_zst_compress(p3a_concat_bytes([match_line.to_bytes(), p3a_make_repeat(100, ten_m, false)]))
+  debug_assert(station_sys::write_file_atomic(prof + "/projects/-w-s/rs-10m.jsonl.zst", z_10m_hit), "write rs-10m.zst")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-10m','ember','t','claude','cc','/w/s','tok',1,10,'rs-10m','W');").is_ok(),
+    "seed 10m session",
+  )
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(client, "/")
+  let st_10m = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 8, 0, host_shim::now_ms(), max_collect_bytes=part.to_int64())
+  p3a_assert_truncated_group(p3a_run_hist_step(st_10m, db, client, finder), "hist_step_prod 10m zst")
+  debug_assert(st_10m.reread_truncated(), "hist_step_prod 10m reread_truncated")
+  let cb_10m = st_10m.stats().collect_bytes
+  debug_assert(cb_10m <= part.to_int64(), "hist_step_prod 10m collect_bytes <= 8 MiB, got " + cb_10m.to_string())
+
+  // (c) Cross-file remaining 1 B: 1 B real .zst passes, 2 B real .zst trips reread_budget_exceeded with bytes_read == 1.
+  let p_cf_1b = dir + "/cf1.jsonl"
+  let p_cf_2b = dir + "/cf2.jsonl"
+  debug_assert(station_sys::write_file_atomic(p_cf_1b + ".zst", p3a_zst_compress("x".to_bytes())), "write cf1")
+  debug_assert(station_sys::write_file_atomic(p_cf_2b + ".zst", p3a_zst_compress("xy".to_bytes())), "write cf2")
+  let id_cf1 = match host_shim::text_open_local(p_cf_1b, false, max_bytes=1L) {
+    Some(Ok(Some(v))) => v
+    _ => panic("open cf1")
+  }
+  debug_assert(host_shim::text_next_local(id_cf1) == Some(Ok(Some("x"))), "cf1 1B passes")
+  debug_assert(host_shim::text_next_local(id_cf1) == Some(Ok(None)), "cf1 EOF")
+  debug_assert(host_shim::text_bytes_read_local(id_cf1) == Some(1L), "cf1 bytes_read == 1")
+  debug_assert(host_shim::text_close_local(id_cf1), "close cf1")
+
+  let id_cf2 = match host_shim::text_open_local(p_cf_2b, false, max_bytes=1L) {
+    Some(Ok(Some(v))) => v
+    _ => panic("open cf2")
+  }
+  debug_assert(host_shim::text_next_local(id_cf2) == Some(Err("reread_budget_exceeded")), "cf2 2nd byte trips budget immediately")
+  debug_assert(host_shim::text_bytes_read_local(id_cf2) == Some(1L), "cf2 bytes_read == 1")
+  debug_assert(host_shim::text_close_local(id_cf2), "close cf2")
+
+  // Cross-file via hist_step_prod: plain matching line (N B) + real .zst matching line with max_collect_bytes = N + 1.
+  let cf_cap = match_line.length().to_int64() + 1L
+  debug_assert(station_sys::write_file_atomic(prof + "/projects/-w-s/rs-cf-a.jsonl", match_line.to_bytes()), "write rs-cf-a")
+  debug_assert(station_sys::write_file_atomic(prof + "/projects/-w-s/rs-cf-b.jsonl.zst", p3a_zst_compress(match_line.to_bytes())), "write rs-cf-b")
+  debug_assert(db.exec("DELETE FROM sessions;").is_ok(), "clear sessions")
+  debug_assert(
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-cf-a','ember','t','claude','cc','/w/s','tok-a',1,20,'rs-cf-a','W'),('s-cf-b','ember','t','claude','cc','/w/s','tok-b',1,10,'rs-cf-b','W');").is_ok(),
+    "seed cross-file sessions",
+  )
+  let st_cf = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 8, 0, host_shim::now_ms(), max_collect_bytes=cf_cap)
+  p3a_assert_truncated_group(p3a_run_hist_step(st_cf, db, client, finder), "hist_step_prod cross-file 1B")
+  debug_assert(st_cf.reread_truncated(), "hist_step_prod cross-file reread_truncated")
+  debug_assert(st_cf.stats().collect_bytes == cf_cap, "hist_step_prod cross-file collect_bytes == cf_cap, got " + st_cf.stats().collect_bytes.to_string())
+
+  // (d) 0 B direct open on real .zst: empty frame -> Ok(None), non-empty frame -> Err("reread_budget_exceeded") & bytes_read == 0.
+  let p_empty = dir + "/empty.jsonl"
+  let p_nonempty = dir + "/nonempty.jsonl"
+  debug_assert(station_sys::write_file_atomic(p_empty + ".zst", p3a_zst_compress(Bytes::new(0))), "write empty zst")
+  debug_assert(station_sys::write_file_atomic(p_nonempty + ".zst", p3a_zst_compress("a".to_bytes())), "write nonempty zst")
+  let id_e = match host_shim::text_open_local(p_empty, false, max_bytes=0L) {
+    Some(Ok(Some(v))) => v
+    _ => panic("open empty zst")
+  }
+  debug_assert(host_shim::text_next_local(id_e) == Some(Ok(None)), "empty zst with 0B cap returns Ok(None)")
+  debug_assert(host_shim::text_bytes_read_local(id_e) == Some(0L), "empty zst bytes_read == 0")
+  debug_assert(host_shim::text_close_local(id_e), "close empty")
+
+  let id_ne = match host_shim::text_open_local(p_nonempty, false, max_bytes=0L) {
+    Some(Ok(Some(v))) => v
+    _ => panic("open nonempty zst")
+  }
+  debug_assert(host_shim::text_next_local(id_ne) == Some(Err("reread_budget_exceeded")), "nonempty zst with 0B cap returns reread_budget_exceeded")
+  debug_assert(host_shim::text_bytes_read_local(id_ne) == Some(0L), "nonempty zst bytes_read == 0")
+  debug_assert(host_shim::text_close_local(id_ne), "close nonempty")
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

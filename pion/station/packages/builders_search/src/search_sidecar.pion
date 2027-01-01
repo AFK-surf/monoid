@@ -2185,14 +2185,14 @@ pub fn write_sidecar_seal(db_path : String, fid : String, meta_crc : String) -> 
 /// 4. read-only open parses `meta` cleanly with `ready == true` and `meta_crc == seal.meta_crc`.
 /// On success marks `(db_path, cur_fid)` verified in-process; on any mismatch returns `false`
 /// so callers fall back to full `verify_sidecar_integrity`.
-pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
-  if !is_real_file_path(db_path) || cur_fid == "" { return false }
-  if is_sidecar_suspect(db_path, cur_fid) { return false }
-  if !wal_absent_or_empty(db_path) { return false }
+pub fn try_verify_sidecar_seal_res(db_path : String, cur_fid : String) -> Result[Bool, String] {
+  if !is_real_file_path(db_path) || cur_fid == "" { return Ok(false) }
+  if is_sidecar_suspect(db_path, cur_fid) { return Ok(false) }
+  if !wal_absent_or_empty(db_path) { return Ok(false) }
   let seal_path = sidecar_seal_path_for_db(db_path)
   let raw = match sql_db::read_small_file(seal_path, 512) {
     Some(s) => s
-    None => return false
+    None => return Ok(false)
   }
   let mut ver = ""
   let mut s_fid = ""
@@ -2213,24 +2213,28 @@ pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
     } else if t.starts_with("meta_crc=") {
       s_crc = t.slice(9, t.length())
     } else {
-      return false
+      return Ok(false)
     }
   }
-  if ver != "1" || s_fid == "" || s_fid != cur_fid || s_crc == "" { return false }
+  if ver != "1" || s_fid == "" || s_fid != cur_fid || s_crc == "" { return Ok(false) }
   let (expected_sz, expected_mt) = match (s_size, s_mtime) {
     (Some(sz), Some(mt)) if sz >= 0L => (sz, mt)
-    _ => return false
+    _ => return Ok(false)
   }
   let (live_fid, live_sz, live_mt) = match sql_db::file_stat_of(db_path) {
     Some(s) => s
-    None => return false
+    None => return Ok(false)
   }
   if live_fid != cur_fid || live_sz != expected_sz || live_mt != expected_mt {
-    return false
+    return Ok(false)
   }
   let r = match open_sidecar_reader(db_path, verify=false) {
     Ok(d) => d
-    Err(_) => return false
+    Err(e) => {
+      if e.contains("derived_pool_limit") { return Err("derived_pool_limit") }
+      if e.contains("out of memory") || e.contains("SQLITE_NOMEM") { return Err("sqlite_nomem") }
+      return Ok(false)
+    }
   }
   let ok = if r.opened_file_id() != Some(cur_fid) {
     false
@@ -2244,14 +2248,18 @@ pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
     }
   }
   r.close()
-  if !ok || !wal_absent_or_empty(db_path) { return false }
+  if !ok || !wal_absent_or_empty(db_path) { return Ok(false) }
   match sql_db::file_stat_of(db_path) {
     Some((post_fid, post_sz, post_mt)) if post_fid == cur_fid && post_sz == expected_sz && post_mt == expected_mt => {
       mark_sidecar_verified(db_path, cur_fid)
-      true
+      Ok(true)
     }
-    _ => false
+    _ => Ok(false)
   }
+}
+
+pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
+  try_verify_sidecar_seal_res(db_path, cur_fid).unwrap_or(false)
 }
 
 /// Checks whether a `(sidecar_db)` connection already holds a verified identity or passes seal fast-verify.

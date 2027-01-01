@@ -1842,7 +1842,7 @@ static void *stq_derived_stress_worker(void *arg) {
             handles[n++] = h;
             job->ok_count++;
         } else {
-            REQUIRE(h == -7);
+            REQUIRE(h == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
             job->nomem_count++;
         }
     }
@@ -1866,6 +1866,13 @@ static void test_derived_slot_budget(void) {
     REQUIRE(STQ_RESERVED_PRIMARY_DBS == 64u);
     REQUIRE(STQ_MAX_DERIVED_DBS == 64u);
     REQUIRE(STQ_OPEN_DERIVED == 0x40000000);
+    REQUIRE(STQ_ERR_DERIVED_POOL_LIMIT == 1007);
+    {
+        int64_t dlen = 0;
+        void *dstr = stq_errstr(STQ_ERR_DERIVED_POOL_LIMIT, &dlen);
+        REQUIRE(dstr != NULL && dlen == 18 && memcmp(dstr, "derived_pool_limit", 18) == 0);
+        stq_free(dstr);
+    }
     REQUIRE(stq_table_use(0) == 0);
     REQUIRE(stq_table_use(4) == 0);
     REQUIRE(stq_table_use(6) == -1);
@@ -1892,7 +1899,7 @@ static void test_derived_slot_budget(void) {
         REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
         REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
         int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
 
         int64_t primary = stq_open(":memory:", 6, 0);
@@ -1904,7 +1911,7 @@ static void test_derived_slot_budget(void) {
         int64_t handed = stq_let_go(derived[0]);
         REQUIRE(handed > 0);
         REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         stq_takeover_job_t tjob = { handed, -1, -1, -1 };
         pthread_t tth;
         REQUIRE(pthread_create(&tth, NULL, stq_derived_takeover_worker, &tjob) == 0);
@@ -1930,7 +1937,7 @@ static void test_derived_slot_budget(void) {
             REQUIRE(primaries[i] > 0);
         }
         int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
 
         for (uint32_t i = soft_limit; i < STQ_MAX_DBS; i++) {
@@ -1940,7 +1947,7 @@ static void test_derived_slot_budget(void) {
         REQUIRE(stq_table_use(0) == (int64_t)STQ_MAX_DBS);
         REQUIRE(stq_open(":memory:", 6, 0) == -7);
         REQUIRE(stq_close(primaries[STQ_MAX_DBS - 1]) == 0);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         for (uint32_t i = soft_limit - 1; i < STQ_MAX_DBS - 1; i++) {
             REQUIRE(stq_close(primaries[i]) == 0);
         }
@@ -1993,7 +2000,7 @@ static void test_derived_slot_budget(void) {
         REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
         REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
         int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
 
         pthread_mutex_lock(&g_derived_pause_mu);
@@ -2085,7 +2092,7 @@ static void test_derived_slot_budget(void) {
         g_derived_pause_path = NULL;
         pthread_mutex_unlock(&g_derived_pause_mu);
 
-        REQUIRE(rj.handle == -7);
+        REQUIRE(rj.handle == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         REQUIRE(__atomic_load_n(&g_mock_close_calls, __ATOMIC_RELAXED) == closes_before + 1);
         REQUIRE(stq_table_use(4) == 0);
         REQUIRE(stq_table_use(0) == (int64_t)soft_limit);

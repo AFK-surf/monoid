@@ -1543,9 +1543,11 @@ test "sidecar builder: derived SQLITE_NOMEM preserves healthy seal, verified sta
     }
   }
   debug_assert(sql_db::derived_db_count() == 64L, "derived slots saturated at 64")
-  let res = b.step_search_sidecar(db, state)
+  let logs : Array[String] = []
+  let res = b.step_search_sidecar(db, state, log_fn=Some(fn(line : String) { logs.push(line) }))
   for h in held { h.close() }
   debug_assert(res is Ok(true), "NOMEM returns Ok(true) with backoff")
+  debug_assert(logs.length() == 1 && logs[0].contains("derived_pool_limit") && !logs[0].contains("sqlite_nomem"), "search log distinguishes derived_pool_limit")
   debug_assert(!builders_search::is_sidecar_suspect(v1_path, fid1), "healthy generation not marked suspect")
   debug_assert(sql_db::file_stat_of(seal1).is_some(), "healthy seal1 preserved on NOMEM")
   debug_assert(list_sidecar_max_gen(sc_dir, db_only=true) == 1L, "no new generation created on NOMEM")
