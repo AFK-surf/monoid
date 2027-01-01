@@ -75,7 +75,7 @@ fn TobFrame::title(self : TobFrame, v : view::View) -> Double {
   let most = if self.near { 30.0 } else { 36.0 }
   let room = self.column() / v.words_scale()
   let mut wide = 0.0
-  for step in [1, 2, tob_barred] {
+  for step in [1, 2, tob_barred, tob_invite] {
     for line in tob_title(step).split("\n") {
       let w = ui::measure_text_width(line.to_string(), most, weight=600)
       if w > wide { wide = w }
@@ -87,7 +87,9 @@ fn TobFrame::title(self : TobFrame, v : view::View) -> Double {
 fn tob_title(step : Int) -> String {
   sf::t(if step == 2 {
     "web-main.onboarding.channelsTitle"
-  } else if step == tob_barred {
+  } else if step == tob_invite {
+    "web-main.onboarding.inviteTitle"
+  } else if step == tob_barred || step == tob_invite_member {
     "web-main.onboarding.needAdminTitle"
   } else {
     "web-main.onboarding.title"
@@ -98,7 +100,11 @@ fn tob_title(step : Int) -> String {
 /// connected again keeps, its name, when it answers and what it runs on made what is asked for here.
 fn tob_lead(step : Int, again : Bool) -> String {
   if step == 2 { return sf::t("web-main.onboarding.channelsLead", args=[("n", tob_channels_most.to_string())]) }
-  sf::t(if step == tob_barred {
+  sf::t(if step == tob_invite {
+    "web-main.onboarding.inviteLead"
+  } else if step == tob_invite_member {
+    "web-main.onboarding.inviteAdmin"
+  } else if step == tob_barred {
     "web-main.onboarding.needAdminBody"
   } else if again {
     "web-main.onboarding.leadAgain"
@@ -193,7 +199,7 @@ fn TobPage::wide_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
     .points(.Is(false))
     .hides(.Is(true))
     |> ignore
-    side.pick(fn() { self.step.get() }, at_once=true, fn(c, step) {
+    side.pick(fn() { tob_card_step(self.step.get()) }, at_once=true, fn(c, step) {
       c
       .over(.Is(true))
       .padding(.Is((24.0, 24.0, 24.0, 24.0)))
@@ -202,7 +208,7 @@ fn TobPage::wide_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
       .lies_along(.By(fn() { if (f.h)() < (if step == 2 { 740.0 } else { 640.0 }) { .Start } else { .Middle } }))
       |> ignore
       if f.up.v { tob_comes(c) }
-      if step != 0 { tob_cards_node(c, step, self.card()) }
+      if step != 0 { tob_cards_node(c, tob_card_step(step), self.card()) }
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   |> ignore
@@ -234,11 +240,16 @@ fn TobPage::narrow_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
 }
 
+/// The invitation and step one share the same mounted Slack card.
+fn tob_card_step(step : Int) -> Int {
+  if step == tob_invite || step == tob_invite_member { 1 } else { step }
+}
+
 /// What the cards are told.
 fn TobPage::card(self : TobPage) -> TobCard {
   TobCard::{
-    name: fn() { self.name() },
-    slack: fn() { self.slack() },
+    name: fn() { if self.step.get() <= 0 { self.typed_name() } else { self.name() } },
+    slack: fn() { if self.step.get() <= 0 { 0 } else { self.slack() } },
     channels: fn() { self.channels() },
     report: fn() { self.report_channel() },
     people: fn() { if self.st.report.made.get() { collections::arr_map(self.invitees(), fn(one) { one.name }) } else { [] } },
@@ -302,6 +313,7 @@ fn TobPage::head_node(self : TobPage, col : view::View, f : TobFrame) -> Unit {
       }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     }
     quiet(fn() { self.step.get() == 2 && !self.st.joining.get() }, "web-pages.connect.previous", fn() { self.back() })
+    quiet(fn() { self.step.get() == tob_invite }, "web-main.onboarding.inviteLater", fn() { self.close() })
     quiet(fn() { self.step.get() >= 0 }, "web-main.onboarding.skip", fn() { self.skip() })
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   |> ignore
@@ -313,8 +325,10 @@ fn TobPage::button_node(self : TobPage, col : view::View) -> Unit {
   col.pick(fn() { self.act() == TobAct::Later }, at_once=true, fn(b, later) {
     b.shrink(.Is(0.0)) |> ignore
     sf::button_node(b, fn() { tob_act_words(self.act()) }, fn() { self.press() }, tone=if later { .Plain } else { .Primary }, across=true, busy=fn() {
-      self.act() is Joining(_) || (!later && self.st.oauth_busy.get())
-    }, busy_words=true, disabled=fn() { self.act() is Unpicked(_) }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      self.act() is Joining(_) || self.act() == Redeeming || (!later && self.st.oauth_busy.get())
+    }, busy_words=true, done=fn() { self.act() == Unlocked }, disabled=fn() {
+      self.act() is Unpicked(_) || (self.act() == Redeem && utf16::trim(self.invite.text(), chars=" \t\r\n") == "")
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
 }
@@ -369,6 +383,16 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
     |> ignore
     return
   }
+  if step == tob_invite { self.invite_node(b) }
+  if step == tob_invite_member {
+    let copied = signals::signal(false)
+    b.box(fn(r) {
+      r.margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
+      sf::link_node(r, fn() { sf::t(if copied.get() { "common.copied" } else { "web-main.onboarding.inviteCopy" }) }, fn() {
+        sfbase::copy_then(sfbase::browser_link_origin() + sfbase::onboarding_path(self.w.id), fn() { copied.set(true) })
+      }, style=fn() { tob_quiet_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+  }
   if step == 1 { self.name_node(b) }
   if !f.near {
     b.box(fn(acts) {
@@ -385,7 +409,7 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
   if f.near {
     b.box(fn(c) {
       c.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))).points(.Is(false)).hides(.Is(true)) |> ignore
-      tob_cards_node(c, step, self.card())
+      tob_cards_node(c, tob_card_step(step), self.card())
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     |> ignore
   }
@@ -399,6 +423,33 @@ fn tob_reading_node(b : view::View) -> Unit {
     s.row(.Is(true)) |> ignore
     sf::spinner_node(s, size=20.0, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+}
+
+/// Keep exactly what was typed. Only a paste of a whole code submits by itself.
+fn TobPage::invite_node(self : TobPage, b : view::View) -> Unit {
+  b.box(fn(at) {
+    at.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
+    sf::field_node(at, fn() { sf::t("web-pages.cloud.inviteCode") }, fn(slot) {
+      let invalid = fn() { self.invite_error.get() != "" && self.invite_error.get() != "web-main.onboarding.inviteNetwork" }
+      slot.box(fn(box) {
+        sf::input_node(box, self.invite, placeholder="XXXX-XXXX-XXXX", label=signals::untracked(fn() { sf::t("web-pages.cloud.inviteCode") }),
+          disabled=fn() { self.redeeming.get() || self.unlocked.get() },
+          invalid=invalid,
+          submitted=fn(_) { self.redeem() }, edit=fn(change) {
+            if change.was == change.now { return }
+            self.invite_error.set("")
+            if change.by is .Pasted && utf16::len(change.now.replace("-", "").replace(" ", "").replace("\n", "").replace("\r", "").replace("\t", "")) == 12 {
+              self.redeem()
+            }
+        }) |> ignore
+        // The default skin keeps its neutral input edge even for an invalid field.
+        box.show(invalid, at_once=true, fn(outline) {
+          outline.over(.Is(true)).points(.Is(false)).radius(.By(sf::field_round)).edge(.By(fn() { (1.0, ui::tree_theme().color(.Danger)) })) |> ignore
+        }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+      if signals::untracked(ui::pointing) is .Mouse { signals::after_flush(fn() { self.invite.focus() }) }
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
 }
 
 /// 1: its name. Enter goes on as the button does, but never past what is waited for.

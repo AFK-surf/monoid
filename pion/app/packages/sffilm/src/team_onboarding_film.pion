@@ -4,6 +4,7 @@ import "sfapp"
 import "sfbase"
 import "sf"
 import "sfpages"
+import "sffixture"
 import "signals"
 import "ui"
 import "view"
@@ -160,13 +161,28 @@ fn team_onboarding_film_pick(kept : Option[codec::Json]) -> Option[codec::Json] 
 fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -> Unit {
   let stage = fix.slice("team-onboarding-".length(), fix.length())
   let page = stage.starts_with("report")
-  let there = signals::signal(page || !["entry", "a", "waiting", "connected"].contains(stage))
+  let invite = signals::signal(stage.starts_with("invite"))
+  let there = signals::signal(page || (!invite.untracked() && !["entry", "a", "waiting", "connected"].contains(stage)))
   let rows = [team_onboarding_film_row("hub-slack-1", "Amu", if stage == "bots" { "" } else { "st-1" })]
   if stage == "bots" { rows.push(team_onboarding_film_row("hub-slack-2", "Release helper", "")) }
   let film_src = sfbase::Source::{
     ..src,
+    call: fn(name, params, done) {
+      if name != "workspace.redeem" { return (src.call)(name, params, done) }
+      ui::after(root, 450.0, fn() {
+        if stage == "invite-error" {
+          done(Err(settings::obj([("code", settings::str("invite_code_used"))])))
+        } else {
+          invite.set(false)
+          done(Ok(codec::Json::Null))
+        }
+      }, later=true) |> ignore
+    },
     topic_read: fn(name, params) {
       let got = src.topic(name, params).get().snapshot()
+      if name == "workspaces" && invite.get() {
+        return sfbase::Topic::{ ..got, value: Some(sffixture::invite_workspaces(if stage == "invite-member" { "member" } else { "owner" })), error: None }
+      }
       if page && name == "connect" { return sfbase::Topic::{ ..got, value: Some(team_onboarding_film_connect(stage)), error: None } }
       if page && name == "pick" { return sfbase::Topic::{ ..got, value: team_onboarding_film_pick(got.value) } }
       if name != "connects" { return got }

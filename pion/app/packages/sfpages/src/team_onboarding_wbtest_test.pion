@@ -206,6 +206,7 @@ fn to_tester(
   on~ : ToWorld = to_world(),
   opened~ : Bool = true,
   web~ : Bool = false,
+  invite~ : signals::Signal[String] = signals::signal(""),
 ) -> ui::Tester {
   sfbase::reset()
   reset()
@@ -220,6 +221,9 @@ fn to_tester(
     now: fn() { on.now.v },
     topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
+      if name == "workspaces" && invite.get() != "" {
+        return sfbase::Topic::{ ..got, value: Some(sffixture::invite_workspaces(invite.get())), error: None }
+      }
       if name == "connects" {
         on.reads.v += 1
         return sfbase::Topic::{
@@ -2106,4 +2110,73 @@ test "team onboarding: many channels are looked through by name, Enter picking t
   t.type_text("x")
   t.run_for(ui::move_most_ms)
   to_expect(t, "web-main.onboarding.searchNone", "none of that name")
+}
+
+test "team onboarding: invite code, retry by paste and wait for the workspace list" {
+  let gate = signals::signal("admin")
+  let calls : Array[(String, codec::Json)] = []
+  let codes : Array[String] = []
+  let t = to_tester(920.0, 720.0, signals::signal([]), calls, [], fn(name, params) {
+    if name != "workspace.redeem" { return None }
+    if settings::text(Some(params), "workspace") != "ws1" || settings::text(Some(params), "account") != "lin" { panic("wrong workspace or account") }
+    codes.push(settings::text(Some(params), "code"))
+    if codes.length() == 1 { return Some(Err(settings::obj([("code", settings::str("invite_code_used"))]))) }
+    Some(Ok(codec::Json::Null))
+  }, invite=gate)
+  to_expect(t, "web-main.onboarding.inviteTitle", "locked")
+  if !ui::field_has_focus() { panic("code not focused on desktop") }
+  t.type_text("ABCD-EFGH-JKLM")
+  t.frame()
+  if codes.length() != 0 { panic("empty or typed code submitted without Enter") }
+  t.key(ui::key_enter)
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteUsed", "used")
+  t.paste("abcd efgh-jkmn")
+  t.frame()
+  if codes != ["ABCD-EFGH-JKLM", "abcd efgh-jkmn"] { panic("expected one retry with exactly the pasted code") }
+  to_expect(t, "web-main.onboarding.inviteWorking", "waiting for the list")
+  gate.set("")
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteDone", "acknowledged")
+  t.run_for(to_settled_ms)
+  to_expect(t, "web-main.onboarding.title", "step one")
+  to_looked_at(t, "after invite")
+}
+
+test "team onboarding: a member can copy the page but cannot redeem, another admin unlocks it" {
+  let gate = signals::signal("member")
+  let t = to_tester(390.0, 844.0, signals::signal([]), [], [], fn(_, _) { None }, invite=gate)
+  to_expect(t, "web-main.onboarding.inviteAdmin", "member")
+  to_expect(t, "web-main.onboarding.inviteCopy", "member")
+  if to_said(t, "web-main.onboarding.inviteSubmit") { panic("member offered redemption") }
+  gate.set("owner")
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteTitle", "owner")
+  gate.set("")
+  t.run_for(to_settled_ms)
+  to_expect(t, "web-main.onboarding.title", "unlocked elsewhere")
+}
+
+test "team onboarding: a lost list refresh lets the same code retry and not now records no completion" {
+  let gate = signals::signal("owner")
+  let calls : Array[(String, codec::Json)] = []
+  let codes : Array[String] = []
+  let t = to_tester(920.0, 720.0, signals::signal([]), calls, [], fn(name, params) {
+    if name != "workspace.redeem" { return None }
+    codes.push(settings::text(Some(params), "code"))
+    Some(Ok(codec::Json::Null))
+  }, invite=gate)
+  t.paste("ABCD-EFGH-JKLM")
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteWorking", "waiting for workspace state")
+  t.run_for(10200.0)
+  to_expect(t, "web-main.onboarding.inviteNetwork", "still no update")
+  to_press(t, sf::t("web-main.onboarding.inviteSubmit"))
+  if codes != ["ABCD-EFGH-JKLM", "ABCD-EFGH-JKLM"] { panic("retry lost the code") }
+  to_press(t, sf::t("web-main.onboarding.inviteLater"))
+  t.frame()
+  to_no_onboarding(t, "closed")
+  for call in calls {
+    if call.0 == "prefs.set" { panic("not now marked onboarding done") }
+  }
 }

@@ -4523,3 +4523,14 @@ fn fixture_comma_prefs() -> collections::OrderedMap[String, codec::Json] {
 fn fixture_queries(rows : Array[String]) -> codec::Json {
   codec::Json::Array(collections::arr_map(rows, fn(q) { codec::Json::String(q) }))
 }
+
+/// One account as the workspace list presents it before the AI colleague is enabled.
+pub fn invite_workspaces(role : String) -> codec::Json {
+  codec::Json::Array([settings::obj([
+    ("account", settings::obj([("sub", settings::str("lin")), ("email", settings::str("lin@example.com")), ("name", settings::str("Lin"))])),
+    ("loaded", codec::Json::True),
+    ("workspaces", codec::Json::Array([settings::obj([
+      ("id", settings::str("ws1")), ("name", settings::str("Acme")), ("role", settings::str(role)), ("hub_invite_required", codec::Json::True),
+    ])])),
+  ])])
+}

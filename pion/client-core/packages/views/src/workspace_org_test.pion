@@ -103,3 +103,10 @@ test "workspace summaries say the Garden workspace connected and whether its fil
   assert_eq(said("{}", garden + ",\"files\":false}}"), "{\"origin\":\"https://garden.example\",\"tenant_slug\":\"acme\",\"updated_at\":7,\"files\":false}")
   assert_eq(said("{}", "{\"garden\":null}"), "-")
 }
+
+test "workspace summaries take Hub admission from the current account list over stale detail" {
+  let gated = parse_json_or_null("{\"hub_invite_required\":true}")
+  let allowed = parse_json_or_null("{\"hub_url\":\"wss://hub.example.com\"}")
+  assert_eq(project_workspace_summary_item("ws", gated, Some(allowed)).hub_invite_required, Some(true))
+  assert_eq(project_workspace_summary_item("ws", allowed, Some(gated)).hub_invite_required, None)
+}

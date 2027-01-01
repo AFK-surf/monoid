@@ -1746,6 +1746,19 @@ let words_keys : String =
 "web-main.onboarding.demo.state3\u{1e}" +
 "web-main.onboarding.demo.station\u{1e}" +
 "web-main.onboarding.entry\u{1e}" +
+"web-main.onboarding.inviteAdmin\u{1e}" +
+"web-main.onboarding.inviteCopy\u{1e}" +
+"web-main.onboarding.inviteDone\u{1e}" +
+"web-main.onboarding.inviteExpired\u{1e}" +
+"web-main.onboarding.inviteHint\u{1e}" +
+"web-main.onboarding.inviteInvalid\u{1e}" +
+"web-main.onboarding.inviteLater\u{1e}" +
+"web-main.onboarding.inviteLead\u{1e}" +
+"web-main.onboarding.inviteNetwork\u{1e}" +
+"web-main.onboarding.inviteSubmit\u{1e}" +
+"web-main.onboarding.inviteTitle\u{1e}" +
+"web-main.onboarding.inviteUsed\u{1e}" +
+"web-main.onboarding.inviteWorking\u{1e}" +
 "web-main.onboarding.joinAndStart\u{1e}" +
 "web-main.onboarding.joining\u{1e}" +
 "web-main.onboarding.later\u{1e}" +
@@ -7782,6 +7795,19 @@ let zh_packed : String =
 "12 条\u{1e}" +
 "用你们现成的站点，不用另配机器\u{1e}" +
 "接入 Slack 团队同事\u{1e}" +
+"请工作区的管理员打开这个页面，用邀请码解锁后接入 Slack。连上后你直接在 Slack 里喊它就行。\u{1e}" +
+"复制页面链接\u{1e}" +
+"已解锁\u{1e}" +
+"这个邀请码过期了。请向给你邀请码的人再要一个。\u{1e}" +
+"没有邀请码？向邀请你使用 {app} 的人要一个。\u{1e}" +
+"没有这个邀请码，检查一下有没有输错。\u{1e}" +
+"以后再说\u{1e}" +
+"它会在后台一直值班、跟进团队频道，开销不小，所以先凭邀请码解锁。解锁后接着连接 Slack。\u{1e}" +
+"没能连上，再试一次。\u{1e}" +
+"解锁并继续\u{1e}" +
+"先用邀请码\n解锁 AI 同事。\u{1e}" +
+"这个邀请码已经用过了，每个只能用一次。请向给你邀请码的人再要一个。\u{1e}" +
+"正在解锁…\u{1e}" +
 "进频道并开始工作\u{1e}" +
 "正在进频道…\u{1e}" +
 "先不等，继续\u{1e}" +
@@ -13818,6 +13844,19 @@ let zh_tw_packed : String =
 "12 則\u{1e}" +
 "用你們現成的站點，不用另配機器\u{1e}" +
 "接入 Slack 團隊同事\u{1e}" +
+"請工作區管理員開啟這個頁面，用邀請碼解鎖後連接 Slack。連上後直接在 Slack 裡呼叫它就行。\u{1e}" +
+"複製頁面連結\u{1e}" +
+"已解鎖\u{1e}" +
+"這個邀請碼過期了。請向給你邀請碼的人再要一個。\u{1e}" +
+"沒有邀請碼？向邀請你使用 {app} 的人要一個。\u{1e}" +
+"找不到這個邀請碼，請檢查是否輸入錯誤。\u{1e}" +
+"稍後再說\u{1e}" +
+"它會在背景持續值班、跟進團隊頻道，開銷不小，所以先憑邀請碼解鎖。解鎖後接著連接 Slack。\u{1e}" +
+"連線失敗，請再試一次。\u{1e}" +
+"解鎖並繼續\u{1e}" +
+"先用邀請碼\n解鎖 AI 同事。\u{1e}" +
+"這個邀請碼已經用過了，每個只能用一次。請向給你邀請碼的人再要一個。\u{1e}" +
+"正在解鎖…\u{1e}" +
 "進頻道並開始工作\u{1e}" +
 "正在進頻道…\u{1e}" +
 "先不等，繼續\u{1e}" +
@@ -19854,6 +19893,19 @@ let en_packed : String =
 "12 notes\u{1e}" +
 "Runs on the stations you already have\u{1e}" +
 "Bring AI into Slack\u{1e}" +
+"Ask a workspace admin to open this page, unlock it with an invite code, and connect Slack. After that, just call it in Slack.\u{1e}" +
+"Copy page link\u{1e}" +
+"Unlocked\u{1e}" +
+"This invite code has expired. Ask whoever gave it to you for a new one.\u{1e}" +
+"No invite code? Ask the person who invited you to {app}.\u{1e}" +
+"No such invite code. Check it for typos.\u{1e}" +
+"Not now\u{1e}" +
+"It works in the background all day and follows your team's channels. That is costly to run, so an invite code unlocks it. Next, you connect Slack.\u{1e}" +
+"Could not reach the server. Try again.\u{1e}" +
+"Unlock and continue\u{1e}" +
+"An invite code\nunlocks your AI.\u{1e}" +
+"This invite code was already used, and each works once. Ask whoever gave it to you for a new one.\u{1e}" +
+"Unlocking…\u{1e}" +
 "Join and start working\u{1e}" +
 "Joining…\u{1e}" +
 "Continue for now\u{1e}" +
@@ -25890,6 +25942,19 @@ let ja_packed : String =
 "12 件\u{1e}" +
 "いまあるステーションで動きます\u{1e}" +
 "AI の同僚を Slack に招く\u{1e}" +
+"ワークスペースの管理者にこのページを開き、招待コードでロックを解除して Slack に接続するよう頼んでください。あとは Slack で話しかけるだけです。\u{1e}" +
+"ページのリンクをコピー\u{1e}" +
+"解除しました\u{1e}" +
+"招待コードの有効期限が切れています。招待した人に新しいコードをもらってください。\u{1e}" +
+"招待コードがありませんか？{app} に招待した人に聞いてください。\u{1e}" +
+"招待コードが見つかりません。入力内容を確認してください。\u{1e}" +
+"あとで\u{1e}" +
+"バックグラウンドで常に待機し、チームのチャンネルを見守ります。運用に費用がかかるため、まず招待コードでロックを解除し、次に Slack に接続します。\u{1e}" +
+"接続できませんでした。もう一度お試しください。\u{1e}" +
+"解除して続ける\u{1e}" +
+"招待コードで\nAI 同僚を迎える。\u{1e}" +
+"この招待コードは使用済みです。使えるのは一度だけなので、招待した人に新しいコードをもらってください。\u{1e}" +
+"解除中…\u{1e}" +
 "参加して始める\u{1e}" +
 "参加しています…\u{1e}" +
 "待たずに続ける\u{1e}" +
@@ -31926,6 +31991,19 @@ let ko_packed : String =
 "12건\u{1e}" +
 "이미 있는 스테이션에서 일합니다\u{1e}" +
 "AI 동료를 Slack에 초대\u{1e}" +
+"워크스페이스 관리자에게 이 페이지에서 초대 코드로 잠금을 해제하고 Slack을 연결해 달라고 요청하세요. 연결한 후에는 Slack에서 바로 불러 주세요.\u{1e}" +
+"페이지 링크 복사\u{1e}" +
+"잠금 해제됨\u{1e}" +
+"초대 코드가 만료되었습니다. 코드를 보내 준 분에게 새 코드를 요청하세요.\u{1e}" +
+"초대 코드가 없나요? {app}에 초대한 분에게 요청하세요.\u{1e}" +
+"초대 코드를 찾을 수 없습니다. 잘못 입력한 곳이 있는지 확인하세요.\u{1e}" +
+"나중에\u{1e}" +
+"백그라운드에서 항상 대기하며 팀 채널을 살펴보는 데 비용이 많이 들어요. 먼저 초대 코드로 잠금을 해제한 뒤 Slack을 연결하세요.\u{1e}" +
+"연결하지 못했습니다. 다시 시도하세요.\u{1e}" +
+"잠금 해제 후 계속\u{1e}" +
+"초대 코드로\nAI 동료를 만나세요.\u{1e}" +
+"이미 사용한 초대 코드입니다. 한 번만 쓸 수 있으니 코드를 보내 준 분에게 새 코드를 요청하세요.\u{1e}" +
+"잠금 해제 중…\u{1e}" +
 "참여하고 시작\u{1e}" +
 "참여하는 중…\u{1e}" +
 "기다리지 않고 계속\u{1e}" +
