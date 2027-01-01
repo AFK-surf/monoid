@@ -1212,34 +1212,16 @@ fn chat_body_key_said(kept : ChatBodyKept, seq : Double, ts : String) -> String 
 }
 
 ///|
-/// sfbase's answered_by of chat head `v` and its messages `msgs` by key: looked through from the newest back for the
-/// cards what is on its way from here (`still`) quotes and for the last that is no system line.
+/// sfbase's answered_by of chat head `v` and its messages `msgs` by key.
 fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still : Array[sfbase::LocalSent]) -> Array[sfbase::Agent] {
   guard collections::arr_iter(still).any(fn(l) { l.row.state != "failed" }) else { return [] }
   let keys = msgs.keys()
-  let newest = fn(fits : (sfbase::ChatSaid) -> Bool) -> Option[(String, sfbase::ChatSaid)] {
-    let mut i = keys.length() - 1
-    while i >= 0 {
-      match msgs.said(keys[i]) {
-        Option::Some(s) if fits(s) => return Some((keys[i], s))
-        _ => ()
-      }
-      i = i - 1
-    }
-    Option::None
-  }
   sfbase::answered_by(v.agents, still, fn(ts) {
-    guard msgs.last_key_by_ts(keys, ts) is Some(k) && msgs.said(k) is Some(m) && m.has_card else { return "" }
-    match newest(fn(s) { s.has_card && s.by_agent == m.by_agent }) {
-      Some((latest, _)) if latest == k => m.by_agent
-      _ => ""
+    match msgs.last_key_by_ts(keys, ts) {
+      Some(k) => msgs.said(k)
+      Option::None => Option::None
     }
-  }, fn() {
-    match newest(fn(s) { !s.system }) {
-      Some((_, s)) if s.has_card => Some((s.by_agent, s.seq))
-      _ => Option::None
-    }
-  })
+  }, fn(fits) { sfbase::newest_said(keys.length(), fn(i) { msgs.said(keys[i]) }, fits) })
 }
 
 ///|

@@ -60,6 +60,13 @@ test "F84 chat_body_answered: duplicate ts last wins, the chat's last card wheth
   // (sent before that card: it is a3's next word, not what was spoken to)
   if !(going(103.0) == "a2") { panic("expected a2 alone, got " + going(103.0)) }
   if !(chat_body_answered(v, msgs, []) == []) { panic("the core's own outbox read here") }
+  // (a request that waits is shown under the words its agent said next, which are the chat's last word all the same)
+  keys.push("words")
+  vals.set("words", sfpages_parse_json("{\"seq\":106,\"ts\":\"t-words\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a3\",\"name\":\"A3\"},\"text\":\"please approve\"}"))
+  keys.push("waits")
+  vals.set("waits", sfpages_parse_json("{\"seq\":105,\"ts\":\"t-waits\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a3\",\"name\":\"A3\"},\"text\":\"c\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]}}"))
+  list.reset(keys, vals)
+  if !(going(1000.0) == "a2") { panic("a request under its agent's next words: expected a2 alone, got " + going(1000.0)) }
 }
 
 ///|
