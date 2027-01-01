@@ -326,6 +326,7 @@ fn XShares::roster(self : XShares, as_ws : String) -> Option[(Array[(String, Str
   let stations = match self.world.peers.get(as_ws) { Some(p) if p.length() > 0 => p; _ => return None }
   let ids : Array[String] = []
   for s in stations { let (id, _) = s; ids.push(id) }
+  if !ids.contains(self.world.station) { return None }
   ids.sort()
   Some((stations, xs_hash(str_list(ids))))
 }

@@ -58,8 +58,9 @@ pub struct XshareHandle {
   listed : Mutex[Map[String, String]]
 }
 
-// This station as the plane and cloud.json say now (index.ts `cloud`): its id, home workspace, whether the control
-// plane's word on its stations is current, and each workspace it is a full station of with its name and stations.
+// This station as the plane's in-memory rosters snapshot says now (index.ts `cloud`): its id, home workspace, whether
+// the control plane's word on its stations is current, and each workspace it is a full station of with its name and
+// stations.
 struct XWorld {
   share_workspaces : Option[Array[String]]
   station : String
@@ -117,25 +118,21 @@ fn share_workspaces_of(rosters : base_codec::Json, cloud : base_codec::Json) -> 
   }
 }
 
-fn read_world(w : World, data : String, plane : host_mesh::PlaneInbox) -> XWorld {
-  let rosters = plane_answer(plane, false, "")
-  let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
-  let allowed = share_workspaces_of(rosters, cloud)
-  let world = XWorld::{ share_workspaces: allowed, station: field(rosters, "station"), home: field(rosters, "home"), current: prop(rosters, "current") is Bool(true), origin: field(cloud, "origin"), names: Map::new(), peers: Map::new() }
+fn world_from_rosters(rosters : base_codec::Json) -> XWorld {
+  let allowed = share_workspaces_of(rosters, base_codec::json_null())
+  let world = XWorld::{ share_workspaces: allowed, station: field(rosters, "station"), home: field(rosters, "home"), current: prop(rosters, "current") is Bool(true), origin: field(rosters, "origin"), names: Map::new(), peers: Map::new() }
   if world.station == "" { return world }
-  let full : Array[String] = []
-  for m in values(prop(rosters, "workspaces")) { full.push(field(m, "workspace")) }
-  if field(cloud, "workspace") != "" && full.contains(field(cloud, "workspace")) {
-    world.names.set(field(cloud, "workspace"), field(cloud, "workspace_name"))
-    world.peers.set(field(cloud, "workspace"), xs_peer_list(prop(cloud, "peers")))
-  }
-  for j in values(prop(cloud, "joined")) {
-    let ws = field(j, "workspace")
-    if !full.contains(ws) { continue }
-    world.names.set(ws, field(j, "workspace_name"))
-    world.peers.set(ws, xs_peer_list(prop(j, "peers")))
+  for m in values(prop(rosters, "workspaces")) {
+    let ws = field(m, "workspace")
+    if ws == "" { continue }
+    world.names.set(ws, field(m, "workspace_name"))
+    world.peers.set(ws, xs_peer_list(prop(m, "peers")))
   }
   world
+}
+
+fn read_world(plane : host_mesh::PlaneInbox) -> XWorld {
+  world_from_rosters(plane_answer(plane, false, ""))
 }
 
 // What is asked of another station, by its token.
@@ -237,7 +234,7 @@ pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let _ = plane.serve_outside(h.peers, 0L)
   let _ = plane.watch_rosters_latch(h.roster_latch)
   spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "xshare", fn(s : Scope) -> Unit {
-    let world = read_world(w, data, plane)
+    let world = read_world(plane)
     if h.stopped.load() != 0 {
       jobs.close()
       return
@@ -305,7 +302,7 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
       Err(_) => ()
       Ok(Some(XPeer(req))) => self.serve(req)
       Ok(Some(XHeard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(a, r) }; None => () }
-      Ok(Some(XChanged)) => { h.roster_pending.store(0); self.dirty = true; self.reach_dirty = true; match self.w { Some(w) => self.world = read_world(w, self.data, self.plane); None => () }; self.reconcile() }
+      Ok(Some(XChanged)) => { h.roster_pending.store(0); self.dirty = true; self.reach_dirty = true; match self.w { Some(_) => self.world = read_world(self.plane); None => () }; self.reconcile() }
       Ok(Some(XStore(rows))) => self.store_said(rows)
       Ok(Some(XPageAsk(page, done))) => { let _ = done.send(self.page(page)) }
       Ok(Some(XPageLater(page, done))) => { let (status, body) = self.page(page); let _ = done.send(host_http::Reply::{ status: status, body: body }) }
