@@ -157,6 +157,8 @@ pub fn ClientCore::set_event_sink(
   self.event_sink = Some(sink)
 }
 
+pub fn ClientCore::has_sub_event_sink(self : ClientCore) -> Bool { self.sub_event_sink.is_some() }
+
 /// Register the host's sink of a subscription's frames by topic (`core_runtime`'s typed `jobLog`), offered each first.
 pub fn ClientCore::set_sub_event_sink(self : ClientCore, sink : (protocol::Topic, protocol::CoreEvent, protocol::WireOutGen) -> Bool) -> Unit {
   self.sub_event_sink = Some(sink)

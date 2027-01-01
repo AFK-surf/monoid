@@ -449,7 +449,10 @@ test "focus: hidden changes reach the reader and switching on resume rebuilds bo
       // A reevaluation restores the sharing source even if it emits no delta.
       let readers = sess.runtime_subs.named("chat")
       fhp_must(readers.length() == 2, "both readers")
-      for sub in readers { sub.source = None }
+      for sub in readers {
+        materialize_wire_chat(sub)
+        sub.source = None
+      }
       pf_send("{\"id\":92,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + st + "\",\"thread\":43}}}")
       fsl_wakes(sess)
       for sub in readers { fhp_must(sub.source.is_some() && !sub.unseen_change, "refreshed " + sub.id.to_string()) }

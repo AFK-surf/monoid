@@ -384,6 +384,7 @@ fn rtch_waiting_sub(id : Int64, topic : protocol::Topic, have : Option[String], 
     wire_from: None,
     chat_wire_msgs: [],
     chat_wire_head: None,
+    wire_lazy: false,
   }
 }
 
@@ -645,4 +646,388 @@ test "runtime: typed bus routes chatRow and chatPeek as CoreFrameKind::Typed" {
   }
   rtch_must(saw_row && saw_peek && !saw_value, "expected Typed(ChatRow) and Typed(ChatPeek), got row=" + saw_row.to_string() + " peek=" + saw_peek.to_string() + " value=" + saw_value.to_string())
   core_bus::disable()
+}
+
+fn rtch_parse_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("rtch: invalid json: " + text)
+  }
+}
+
+fn rtch_last_emitted_line() -> String {
+  let lines = emitted_text().split("\n")
+  let mut last = ""
+  for l in lines {
+    if l.length() > 0 { last = l }
+  }
+  last
+}
+
+test "runtime: view_text(Chat) and chat_msg_wire_text match reference strip_null_fields on edge cases" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  core_bus::disable()
+  rtch_subscribe(h, sess, station, 80)
+  guard sess.runtime_subs.get(80L) is Some(sub) else { panic("no sub 80") }
+  guard sub.last_view is Some(core_bus::TypedView::Chat(base)) else { panic("no base") }
+  let tmpl = base.messages.items[0]
+  let content_null_md = Some(core_bus::TypedMd::{ raw: "{\"kind\":\"thought\",\"content\":{\"text\":\"t\",\"md\":null}}" })
+  let m_none = core_bus::TypedChatMessage::{ ..tmpl, seq: 1L, ts: "1.0", md: None, words: None }
+  let m_empty = core_bus::TypedChatMessage::{ ..tmpl, seq: 2L, ts: "2.0", md: Some(core_bus::TypedMd::{ raw: "" }), words: Some(core_bus::TypedMd::{ raw: "" }) }
+  let m_null = core_bus::TypedChatMessage::{ ..tmpl, seq: 3L, ts: "3.0", md: Some(core_bus::TypedMd::{ raw: "null" }), words: Some(core_bus::TypedMd::{ raw: " null " }) }
+  let m_rich = core_bus::TypedChatMessage::{
+    ..tmpl, seq: 4L, ts: "4.0",
+    md: Some(core_bus::TypedMd::{ raw: "[{\"t\":\"p\"}]" }),
+    words: Some(core_bus::TypedMd::{ raw: "[[\"p\",[\"w\"]]]" }),
+    notice: Some(core_bus::TypedNoticeShown::{
+      failed: false, words: "ok", note: None, then: None, said: None, said_md: content_null_md,
+      standing: None, retry_session: None, reassign_session: None, again_session: None,
+      continue_session: None, compact_session: None, afresh_session: None, link_at: None,
+      profile_action: None, proxy_action: None, software: None, detail: None, lines: None,
+      md: Some(core_bus::TypedMd::{ raw: "{\"kind\":\"post\",\"content\":{\"text\":\"p\",\"md\":null}}" }),
+      sides: None, count: None, last_seq: None, opened_chat: None,
+    }),
+  }
+  for m in [m_none, m_empty, m_null, m_rich] {
+    let want = core_bus::strip_null_fields(json::to_string(m), keep_md_in_content=true)
+    let got = core_bus::chat_msg_wire_text(m)
+    rtch_must(protocol::json_equal(rtch_parse_json(got), rtch_parse_json(want)), "msg mismatch seq=" + m.seq.to_string())
+  }
+  let v = core_bus::TypedChatView::{
+    ..base,
+    title: "x \"messages\":[] y",
+    messages: core_bus::Rows::of([m_none, m_empty, m_null, m_rich]),
+  }
+  let want_v = core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)
+  let got_v = core_bus::view_text(core_bus::TypedView::Chat(v)).1
+  rtch_must(protocol::json_equal(rtch_parse_json(got_v), rtch_parse_json(want_v)), "view mismatch")
+}
+
+test "runtime: off-bus wire_lazy zero-parse state machine and boundaries" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  core_bus::disable()
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h, sess, station, 81)
+  guard sess.runtime_subs.get(81L) is Some(sub81) else { panic("no sub 81") }
+  guard sub81.last_view is Some(core_bus::TypedView::Chat(snap)) else { panic("no snap") }
+  rtch_must(sub81.last_val.is_none() && sub81.wire_lazy, "off-bus !changed must stay wire_lazy")
+  let gen = sess.core.sub_wire_out_gen(sub81.topic)
+  let want_j = rtch_parse_json(core_bus::view_text(core_bus::TypedView::Chat(snap)).1)
+  let (want_frame, _) = protocol::encode_sub_event_with_auth(protocol::CoreEvent::Value(81L, want_j, None), gen)
+  rtch_must(protocol::json_equal(rtch_parse_json(rtch_last_emitted_line()), rtch_parse_json(want_frame)), "raw wire frame parity")
+
+  // Unchanged changed=true: emits nothing and stays wire_lazy.
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_must(emit_runtime_chat_view(sess, sub81, snap, changed=true), "unchanged returns true")
+  rtch_must(emitted_text() == "" && sub81.last_val.is_none() && sub81.wire_lazy, "unchanged emits nothing and stays lazy")
+
+  // Changed changed=true: lazily materializes and emits Delta.
+  let v2 = core_bus::TypedChatView::{ ..snap, title: "Lazy Delta Title" }
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_must(emit_runtime_chat_view(sess, sub81, v2, changed=true), "delta returns true")
+  rtch_must(emitted("\"delta\"") == 1 && emitted("\"value\"") == 0, "changed emits Delta")
+  rtch_must(sub81.last_val.is_some() && !sub81.wire_lazy, "changed materialized sub")
+
+  // wire_lazy sub as from_id materializes base and emits Delta.
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h, sess, station, 82)
+  guard sess.runtime_subs.get(82L) is Some(sub82) else { panic("no sub 82") }
+  rtch_must(sub82.last_val.is_none() && sub82.wire_lazy, "sub82 wire_lazy")
+  let sub83 = rtch_waiting_sub(83L, sub82.topic, None, sub82.auth_gen, sub82.vault_gen)
+  sess.runtime_subs.set(83L, sub82.topic, protocol::topic_key(sub82.topic), sub83)
+  let v3 = core_bus::TypedChatView::{ ..snap, title: "From Base Changed" }
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_must(emit_runtime_chat_view(sess, sub83, v3, changed=false, asked=Some((None, Some(82L)))), "from_id emit")
+  rtch_must(emitted("\"delta\"") == 1 && emitted("\"from\":82") == 1, "from_id emitted Delta from wire_lazy base")
+  rtch_must(sub82.last_val.is_some() && !sub82.wire_lazy, "from_id materialized base")
+
+  // wire_lazy unsubscribe(keep=true) materializes into kept JSON -> Same, peer token Same, Delta, and auth boundary miss.
+  let wire_keep_tok = fn(id : Int) -> String {
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"unsubscribe\":true,\"keep\":true}")
+    let _ = drain_and_emit(sess)
+    let t = emitted_text()
+    let at = t.index_of("\"v\":\"")
+    rtch_must(at >= 0, "wire_lazy keep token emitted")
+    let rest = t.slice(at + 5, t.length())
+    rest.slice(0, rest.index_of("\""))
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h, sess, station, 84)
+  guard sess.runtime_subs.get(84L) is Some(sub84) else { panic("no sub 84") }
+  rtch_must(sub84.last_val.is_none() && sub84.wire_lazy, "sub84 wire_lazy")
+  let t84 = wire_keep_tok(84)
+  rtch_must(t84 != "", "wire_lazy keep token")
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":85,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7},\"keyed\":true,\"have\":\"" + t84 + "\"}")
+  let _ = drain_and_emit(sess)
+  rtch_must(emitted("\"same\":true") == 1, "wire_lazy keep+have unchanged -> Same")
+  guard sess.runtime_subs.get(85L) is Some(sub85) else { panic("no sub 85") }
+  rtch_must(sub85.last_val.is_some() && !sub85.wire_lazy && sub85.kept_token == Some(t84), "sub85 holds materialized kept_token")
+  // Active peer token check via existing runtime_active_kept_token.
+  let sub85b = rtch_waiting_sub(850L, sub85.topic, Some(t84), sub85.auth_gen, sub85.vault_gen)
+  sess.runtime_subs.set(850L, sub85.topic, protocol::topic_key(sub85.topic), sub85b)
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_must(emit_runtime_chat_view(sess, sub85b, snap, changed=false, asked=Some((Some(t84), None))), "peer token emit")
+  rtch_must(emitted("\"same\":true") == 1, "active peer token -> Same")
+  // Waiting sub across auth boundary bump must NOT hit Same with stale gen.
+  let t85 = wire_keep_tok(85)
+  let _ = sess.core.auth.bump_all()
+  let (ag_new, vg_new) = runtime_gens(sess, sub85.topic)
+  let sub85c = rtch_waiting_sub(851L, sub85.topic, Some(t85), ag_new, vg_new)
+  sess.runtime_subs.set(851L, sub85.topic, protocol::topic_key(sub85.topic), sub85c)
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_must(emit_runtime_chat_view(sess, sub85c, snap, changed=false, asked=Some((Some(t85), None))), "auth bump emit")
+  rtch_must(emitted("\"value\"") == 1 && emitted("\"same\":true") == 0, "auth boundary bump rejects stale keep token")
+  // Changed after keep=true -> Delta (never Value).
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h, sess, station, 852)
+  let t852 = wire_keep_tok(852)
+  h.canned.set(store::sql_thread_one(), [base_codec::json_arr([
+    base_codec::json_int(7), base_codec::json_int(3), base_codec::json_int(1), base_codec::json_int(2),
+    base_codec::json_int(1), base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(),
+    base_codec::json_str("{\"id\":7,\"title\":\"Wire Lazy Renamed\",\"session\":\"k1\",\"read\":3,\"last\":3}"),
+  ])])
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":86,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7},\"keyed\":true,\"have\":\"" + t852 + "\"}")
+  let _ = drain_and_emit(sess)
+  rtch_must(emitted("\"delta\"") == 1 && emitted("\"value\"") == 0, "wire_lazy keep+have changed -> Delta")
+
+  // wire_lazy -> native bus on + unchanged changed=true must emit Typed (not swallowed as same).
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h, sess, station, 87)
+  guard sess.runtime_subs.get(87L) is Some(sub87) else { panic("no sub 87") }
+  guard sub87.last_view is Some(core_bus::TypedView::Chat(snap87)) else { panic("no snap87") }
+  rtch_must(sub87.wire_lazy, "sub87 wire_lazy before bus on")
+  let _ = core_bus::enable(typed=true)
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_must(emit_runtime_chat_view(sess, sub87, snap87, changed=true), "native switch emit")
+  let (typed87, _) = rtch_typed(rtc_frames(), 87L)
+  rtch_must(typed87.length() == 1 && !sub87.wire_lazy, "wire_lazy -> native must emit Typed and clear wire_lazy")
+  core_bus::disable()
+
+  // sub_event_sink registered must NOT be bypassed.
+  let mut sink_hits = 0
+  sess.core.set_sub_event_sink(fn(_t, _ev, _gen) -> Bool {
+    sink_hits += 1
+    true
+  })
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h, sess, station, 88)
+  rtch_must(sink_hits >= 1, "sub_event_sink must not be bypassed")
+  sess.core.sub_event_sink = None
+
+  // bus > 0 && !typed_enabled() must still route through bus_said.
+  let _ = core_bus::enable(typed=false)
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h, sess, station, 89)
+  guard sess.runtime_subs.get(89L) is Some(sub89) else { panic("no sub 89") }
+  rtch_must(!sub89.wire_lazy && sub89.last_val.is_some(), "bus_said path must not be bypassed")
+  rtch_must(emitted("{\"id\":89,\"value\"") == 0, "bus_said emitted marker not raw JSON")
+  core_bus::disable()
+
+  // inline_previews.is_some() must NOT bypass encode_chat_previews sidecar.
+  let with_pv = core_bus::TypedChatView::{ ..snap87, inline_previews: Some(core_bus::Fields::of([core_bus::TypedStrEntry::{ key: "k1", value: "preview-body" }])) }
+  let sub90 = rtch_waiting_sub(90L, sub87.topic, None, sub87.auth_gen, sub87.vault_gen)
+  sess.runtime_subs.set(90L, sub87.topic, protocol::topic_key(sub87.topic), sub90)
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_must(emit_runtime_chat_view(sess, sub90, with_pv, changed=false, asked=Some((None, None))), "inline preview emit")
+  rtch_must(emitted("\"inlinePreviews\":{\"k1\":[0,12]}") == 1 && !sub90.wire_lazy, "inlinePreviews moved to sidecar")
+}
+
+fn rtch_nested_quote(layers : Int) -> String {
+  let mut s = "[[\"p\",[\"leaf\"]]]"
+  for _ in 0..<layers {
+    s = "[[\"quote\"," + s + "]]"
+  }
+  s
+}
+
+test "runtime: track9 r3 regression - words nulls stripped" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  core_bus::disable()
+  rtch_subscribe(h, sess, station, 91)
+  guard sess.runtime_subs.get(91L) is Some(sub) else { panic("no sub 91") }
+  guard sub.last_view is Some(core_bus::TypedView::Chat(base)) else { panic("no base") }
+  let m = core_bus::TypedChatMessage::{
+    ..base.messages.items[0],
+    words: Some(core_bus::TypedMd::{ raw: "[{\"text\":\"x\",\"link\":null}]" }),
+  }
+  let got = core_bus::chat_msg_wire_text(m)
+  let want = core_bus::strip_null_fields(json::to_string(m), keep_md_in_content=true)
+  rtch_must(!got.contains("\"link\":null"), "words link:null stripped: " + got)
+  rtch_must(protocol::json_equal(rtch_parse_json(got), rtch_parse_json(want)), "words parity")
+}
+
+test "runtime: track9 r3 regression - 64-layer md and 61-layer view parity" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  core_bus::disable()
+  rtch_subscribe(h, sess, station, 92)
+  guard sess.runtime_subs.get(92L) is Some(sub) else { panic("no sub 92") }
+  guard sub.last_view is Some(core_bus::TypedView::Chat(base)) else { panic("no base") }
+  let m64 = core_bus::TypedChatMessage::{
+    ..base.messages.items[0],
+    md: Some(core_bus::TypedMd::{ raw: rtch_nested_quote(64) }),
+  }
+  let got64 = core_bus::chat_msg_wire_text(m64)
+  let want64 = core_bus::strip_null_fields(json::to_string(m64), keep_md_in_content=true)
+  rtch_must(protocol::json_equal(rtch_parse_json(got64), rtch_parse_json(want64)), "64-layer md parity")
+  rtch_must(got64 == want64, "64-layer md fallback exact parity")
+  let m61 = core_bus::TypedChatMessage::{
+    ..base.messages.items[0],
+    md: Some(core_bus::TypedMd::{ raw: rtch_nested_quote(61) }),
+  }
+  let v61 = core_bus::TypedChatView::{ ..base, messages: core_bus::Rows::of([m61]) }
+  let got61 = core_bus::view_text(core_bus::TypedView::Chat(v61)).1
+  let want61 = core_bus::strip_null_fields(json::to_string(v61), keep_md_in_content=true)
+  rtch_must(protocol::json_equal(rtch_parse_json(got61), rtch_parse_json(want61)), "61-layer view parity")
+  let m62 = core_bus::TypedChatMessage::{
+    ..base.messages.items[0],
+    md: Some(core_bus::TypedMd::{ raw: rtch_nested_quote(62) }),
+  }
+  let v62 = core_bus::TypedChatView::{ ..base, messages: core_bus::Rows::of([m62]) }
+  let got62 = core_bus::view_text(core_bus::TypedView::Chat(v62)).1
+  let want62 = core_bus::strip_null_fields(json::to_string(v62), keep_md_in_content=true)
+  rtch_must(got62 == want62, "62-layer view fallback exact parity")
+}
+
+test "runtime: track9 r3 regression - multiline sqlite md_kept emits single-line JSONL" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  sqlite.seed_empty_account("account-u-a")
+  let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
+  let db = match open_checked_account_db(h.sh, "account-u-a") {
+    Ok((db, false)) => db
+    _ => panic("writable account")
+  }
+  let sess = signed_in_db(h, db, false)
+  set_current_session(Some(sess))
+  core_bus::disable()
+  let core = sess.core
+  let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) { Ok(v) => v; Err(e) => panic(e) }
+  let ws = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS1, [IT_ST1])), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+  rtch_must(core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq()) is Ok(true), "account")
+  rtch_must(core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+  let st = IT_WS1 + "/" + IT_ST1
+  let mock = rlh_station()
+  core.attach_station_transport(st, mock.transport(), workspace=IT_WS1)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station") }
+  rtch_must(ev.put_thread_one(rh_json("{\"id\":42,\"surface\":\"ember\",\"title\":\"T\",\"last\":1,\"read\":1}")), "thread")
+  let entries = rh_json("{\"last\":1,\"entries\":[{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"msg 1\",\"at\":1790000000000}]}")
+  rtch_must(ev.apply_thread_entries(42, entries) is sql::SqlResult::Ok(_), "entry")
+  let _ = store::ensure_md_kept_counted(core.db)
+  let multi = "[[\"p\",\n [\"msg 1\"]]]"
+  let key = store::md_key("msg 1")
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?)",
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_str(key),
+      base_codec::json_str("t:42"),
+      base_codec::json_int(multi.length()),
+      base_codec::json_int(1),
+      base_codec::json_str(multi),
+    ],
+  )
+  let _ = core.db.flush_soon()
+  rgn_settle(h, sess)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":93,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":42}}")
+  let _ = drain_and_emit(sess)
+  let out = emitted_text().trim()
+  let lines = out.split("\n")
+  rtch_must(lines.length() == 1 && out.contains("\"md\":[[\"p\","), "expected single-line JSONL with md, got " + lines.length().to_string() + " lines:\n" + out)
+  stop_runtime_session(sess)
+  set_current_session(None)
+  sqlite.dispose()
+}
+
+fn rtch_deep_card(raw : String) -> core_bus::TypedMessageCard {
+  core_bus::TypedMessageCard::{
+    assignee: None, assignee_text: None, assignee_other: None, card_type: "options",
+    options: None, multiple: None, questions: None, placeholder: None, vault: None,
+    phone_ask: None, plugin_ask: None, rig_ask: None, enroll_ask: None,
+    folder_organize_ask: None, vault_ask: None, password_ask: None, signin_ask: None,
+    login: None, station: None, title: Some("t"), context: Some("ctx"),
+    context_md: Some(core_bus::TypedMd::{ raw }), quote: None,
+  }
+}
+
+test "runtime: track9 r3 regression - deep card.contextMd and decision.card.contextMd no dup keys" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  core_bus::disable()
+  rtch_subscribe(h, sess, station, 94)
+  guard sess.runtime_subs.get(94L) is Some(sub) else { panic("no sub 94") }
+  guard sub.last_view is Some(core_bus::TypedView::Chat(base)) else { panic("no base") }
+  let deep = rtch_nested_quote(64)
+  let m_card = core_bus::TypedChatMessage::{
+    ..base.messages.items[0],
+    md: Some(core_bus::TypedMd::{ raw: "[[\"p\",[\"hi\"]]]" }),
+    card: Some(rtch_deep_card(deep)),
+  }
+  let got_m = core_bus::chat_msg_wire_text(m_card)
+  rtch_must(got_m.split("\"md\":").length() == 2, "no duplicate md key")
+  let dec = core_bus::TypedChatRowDecision::{
+    seq: 1L, options: core_bus::Rows::of([]), card: Some(rtch_deep_card(deep)), dismissed: None, text: Some("ok"),
+  }
+  let v_dec = core_bus::TypedChatView::{ ..base, decision: Some(dec) }
+  rtch_must(core_bus::validate_chat_view(v_dec) is Ok(_), "valid chat view")
+  let got_v = core_bus::view_text(core_bus::TypedView::Chat(v_dec)).1
+  rtch_must(got_v.split("\"messages\":").length() == 2, "no duplicate messages key")
+}
+
+test "runtime: track9 r5 regression - 60/61/62/64-layer nested quotes parity across open, delta, and from_id" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  core_bus::disable()
+  rtch_subscribe(h, sess, station, 95)
+  guard sess.runtime_subs.get(95L) is Some(sub0) else { panic("no sub 95") }
+  guard sub0.last_view is Some(core_bus::TypedView::Chat(base)) else { panic("no base") }
+  for layers in [60, 61, 62, 64] {
+    let m = core_bus::TypedChatMessage::{
+      ..base.messages.items[0],
+      md: Some(core_bus::TypedMd::{ raw: rtch_nested_quote(layers) }),
+    }
+    let v = core_bus::TypedChatView::{ ..base, messages: core_bus::Rows::of([m]) }
+    let v2 = core_bus::TypedChatView::{ ..v, title: "Deep Delta " + layers.to_string() }
+    let ref_sub = rtch_waiting_sub((9500 + layers).to_int64(), sub0.topic, None, sub0.auth_gen, sub0.vault_gen)
+    let want_v = chat_wire_json(ref_sub, v)
+    let ref_sub2 = rtch_waiting_sub((9600 + layers).to_int64(), sub0.topic, None, sub0.auth_gen, sub0.vault_gen)
+    let want_v2 = chat_wire_json(ref_sub2, v2)
+    let sid = (9700 + layers).to_int64()
+    let sub = rtch_waiting_sub(sid, sub0.topic, None, sub0.auth_gen, sub0.vault_gen)
+    sess.runtime_subs.set(sid, sub.topic, protocol::topic_key(sub.topic), sub)
+    unsafe { pion_rt_test_emitted_clear() }
+    rtch_must(emit_runtime_chat_view(sess, sub, v, changed=false, asked=Some((None, None))), "open " + layers.to_string())
+    let f1 = rtch_parse_json(rtch_last_emitted_line())
+    guard base_codec::json_get(f1, "value") is Some(first_val) else { panic("missing value " + layers.to_string()) }
+    rtch_must(protocol::json_equal(first_val, want_v), "first frame matches chat_wire_json at " + layers.to_string())
+    if layers <= 61 {
+      rtch_must(sub.wire_lazy && sub.last_val.is_none(), layers.to_string() + "-layer uses wire_lazy")
+    } else {
+      rtch_must(!sub.wire_lazy && sub.last_val.is_some(), layers.to_string() + "-layer falls back off wire_lazy")
+    }
+    let fid = (9800 + layers).to_int64()
+    let fsub = rtch_waiting_sub(fid, sub0.topic, None, sub0.auth_gen, sub0.vault_gen)
+    sess.runtime_subs.set(fid, sub.topic, protocol::topic_key(sub.topic), fsub)
+    unsafe { pion_rt_test_emitted_clear() }
+    rtch_must(emit_runtime_chat_view(sess, fsub, v2, changed=false, asked=Some((None, Some(sid)))), "from_id " + layers.to_string())
+    let ff = rtch_parse_json(rtch_last_emitted_line())
+    guard base_codec::json_get(ff, "delta") is Some(base_codec::Json::Arr(fops)) else { panic("missing from_id delta " + layers.to_string()) }
+    rtch_must(protocol::json_equal(protocol::apply_keyed(first_val, fops), want_v2), "from_id replay matches at " + layers.to_string())
+    unsafe { pion_rt_test_emitted_clear() }
+    rtch_must(emit_runtime_chat_view(sess, sub, v2, changed=true), "delta " + layers.to_string())
+    let f2 = rtch_parse_json(rtch_last_emitted_line())
+    guard base_codec::json_get(f2, "delta") is Some(base_codec::Json::Arr(ops)) else { panic("missing delta " + layers.to_string()) }
+    rtch_must(protocol::json_equal(protocol::apply_keyed(first_val, ops), want_v2), "delta replay matches at " + layers.to_string())
+    guard sub.last_val is Some(lv2) else { panic("missing last_val " + layers.to_string()) }
+    rtch_must(protocol::json_equal(lv2, want_v2), "last_val matches at " + layers.to_string())
+    let _ = sess.runtime_subs.remove(fid)
+    let _ = sess.runtime_subs.remove(sid)
+  }
 }
