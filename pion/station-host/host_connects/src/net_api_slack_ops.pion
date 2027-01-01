@@ -362,14 +362,31 @@ pub fn feishu_download_resource_with(
       Ok(r) => r
       Err(e) => return Err("Feishu resource download failed: " + e)
     }
+    let ct = http::ascii_lower(http_header_value(head, "content-type"))
     if st < 200 || st >= 300 {
-      if st == 401 && !retried {
+      // Inspect non-2xx JSON body for Feishu token-expiry codes (e.g. HTTP 400 + 99991663) before failing.
+      let mut json_code = -1
+      let mut json_msg = ""
+      if resp.trim() != "" {
+        match base_codec::json_parse(resp) {
+          Ok(j) => {
+            json_code = match base_codec::json_get(j, "code") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+            json_msg = j_str(j, "msg")
+          }
+          Err(_) => ()
+        }
+      }
+      if (st == 401 || feishu_resource_expired_code(json_code)) && !retried {
         retried = true
         continue
       }
-      return Err("Feishu resource download returned HTTP " + st.to_string())
+      let extra = if json_code != -1 && json_code != 0 {
+        " (code " + json_code.to_string() + (if json_msg != "" { ": " + json_msg } else { "" }) + ")"
+      } else {
+        ""
+      }
+      return Err("Feishu resource download returned HTTP " + st.to_string() + extra)
     }
-    let ct = http::ascii_lower(http_header_value(head, "content-type"))
     if ct.contains("application/json") || ct.contains("+json") {
       match base_codec::json_parse(resp) {
         Ok(j) => {

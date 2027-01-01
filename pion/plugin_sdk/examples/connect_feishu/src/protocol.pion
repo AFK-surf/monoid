@@ -320,9 +320,14 @@ fn FreshScan::feed_byte(self : FreshScan, b : Int) -> Unit {
     self.feed_ws_byte(b)
     return
   }
+  if b == 64 {
+    // Match native `strip_at_tokens`: `@` anywhere immediately starts an ignored mention token until ASCII whitespace.
+    self.in_tok = true
+    self.in_at = true
+    return
+  }
   if !self.in_tok {
     self.in_tok = true
-    self.in_at = b == 64
   }
   if self.in_at { return }
   if self.pending_ws && self.started {

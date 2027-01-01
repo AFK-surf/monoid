@@ -562,4 +562,13 @@ test "connect_feishu: R4 P1-1 (held A+B emit id tracking) and P1-2 (post mention
   // 3. `@Bot\nmd("新会话")` -> fresh=true.
   let md_ev = parse_post("md", "{\"title\":\"\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"}],[{\"tag\":\"md\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\"}]]}")
   ck(proto::jbool(proto::jget(md_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "R4 P1-2 @Bot\\nmd(新会话) fresh=true")
+  // R5 P1-2: mid-token `@` matches native `strip_at_tokens` 1:1.
+  let trail_bot = parse_post("tbot", "{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\"},{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"}]]}")
+  ck(proto::jbool(proto::jget(trail_bot, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "R5 P1-2 新会话@Bot fresh=true")
+  let bot_trail_other = parse_post("btot", "{\"title\":\"\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"}],[{\"tag\":\"text\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\"},{\"tag\":\"at\",\"user_id\":\"@_user_2\",\"user_name\":\"Other\"}]]}")
+  ck(proto::jbool(proto::jget(bot_trail_other, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "R5 P1-2 @Bot\\n新会话@Other fresh=true")
+  let bot_md_other = parse_post("bmot", "{\"title\":\"\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"}],[{\"tag\":\"md\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\"},{\"tag\":\"at\",\"user_id\":\"@_user_2\",\"user_name\":\"Other\"}]]}")
+  ck(proto::jbool(proto::jget(bot_md_other, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "R5 P1-2 @Bot\\nmd(新会话)@Other fresh=true")
+  let bold_fresh = parse_post("bfresh", "{\"title\":\"\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"}],[{\"tag\":\"text\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\",\"style\":[\"bold\"]}]]}")
+  ck(proto::jbool(proto::jget(bold_fresh, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "R5 P1-2 **新会话** fresh=false")
 }

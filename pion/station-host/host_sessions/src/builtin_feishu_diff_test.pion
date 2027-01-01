@@ -1298,10 +1298,23 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
   fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_topic", "omt_reply", "om_first", false, "", false) == Some(true), "P1-4 persisted topic root resolves cold cache to topic=true")
   let t2 = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_topic", "om_second", "omt_reply", "om_first", false, true, false, false, true, false)
   fsdiff_ck(t2 == "omt_reply", "P1-4 second message routes to omt_reply: " + t2)
-  // P1-5 + R4 P2-3: bare HTTP 401 and HTTP 401 with another numeric code count as expired errors; 403 does not.
-  fsdiff_ck(host_connects::feishu_is_expired_error("Feishu messages failed (code 401): HTTP 401"), "P1-5 bare HTTP 401 recognized as expired")
-  fsdiff_ck(host_connects::feishu_is_expired_error("Feishu messages failed (HTTP 401, code 99991): expired"), "R4 P2-3 HTTP 401 with code 99991 recognized as expired")
-  fsdiff_ck(!host_connects::feishu_is_expired_error("Feishu messages failed (code 99991): permission"), "R4 P2-3 non-401 code 99991 not expired")
+  // P1-5 + R4/R5 P2-3: real `feishu_check_json_response` preserves HTTP 401 across code 0, code 99991, and missing code.
+  match host_connects::feishu_check_json_response(401, "{\"code\":0,\"msg\":\"expired\"}", "Feishu messages") {
+    Err(e) => fsdiff_ck(e.contains("HTTP 401") && host_connects::feishu_is_expired_error(e), "R5 P2-3 401+code:0 rejected and expired: " + e)
+    Ok(_) => panic("R5 P2-3 401+code:0 must fail")
+  }
+  match host_connects::feishu_check_json_response(401, "{\"code\":99991,\"msg\":\"expired\"}", "Feishu messages") {
+    Err(e) => fsdiff_ck(e.contains("HTTP 401") && host_connects::feishu_is_expired_error(e), "R5 P2-3 401+code:99991 rejected and expired: " + e)
+    Ok(_) => panic("R5 P2-3 401+code:99991 must fail")
+  }
+  match host_connects::feishu_check_json_response(401, "{}", "Feishu messages") {
+    Err(e) => fsdiff_ck(e.contains("HTTP 401") && host_connects::feishu_is_expired_error(e), "R5 P2-3 401+missing code rejected and expired: " + e)
+    Ok(_) => panic("R5 P2-3 401+missing code must fail")
+  }
+  match host_connects::feishu_check_json_response(403, "{\"code\":99991,\"msg\":\"permission\"}", "Feishu messages") {
+    Err(e) => fsdiff_ck(!host_connects::feishu_is_expired_error(e), "R5 P2-3 403+code:99991 not expired: " + e)
+    Ok(_) => panic("R5 P2-3 403+code:99991 must fail")
+  }
   // R4 P1-4: resource download retries once on HTTP 401 and on business code 99991663, bounded to 2 attempts.
   let t_calls1 = AtomicInt::new(0)
   let g_calls1 = AtomicInt::new(0)
@@ -1347,6 +1360,29 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
     Err(e) => fsdiff_ck(e.contains("99991") && t_calls4.load() == 1 && g_calls4.load() == 1, "R4 P1-4 non-expiry code not retried: " + e)
     Ok(_) => panic("R4 P1-4 non-expiry expected Err")
   }
+  // R5 P1-4: HTTP 400 + 99991663 refreshes token once; HTTP 400 + 99991 does not retry.
+  let t_calls5 = AtomicInt::new(0)
+  let g_calls5 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls5.fetch_add(1); Ok("tok-" + t_calls5.load().to_string()) },
+    fn(_tok, _ms) {
+      let n = g_calls5.fetch_add(1)
+      if n == 0 { Ok((400, "{\"code\":99991663,\"msg\":\"expired\"}", "Content-Type: application/json\r\n")) }
+      else { Ok((200, "FILE_BYTES_400_EXP", "Content-Type: application/octet-stream\r\n")) }
+    },
+  ) {
+    Ok(b) => fsdiff_ck(b == "FILE_BYTES_400_EXP" && t_calls5.load() == 2 && g_calls5.load() == 2, "R5 P1-4 400+99991663 refreshed once and downloaded")
+    Err(e) => panic("R5 P1-4 400+99991663 expected Ok, got: " + e)
+  }
+  let t_calls6 = AtomicInt::new(0)
+  let g_calls6 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls6.fetch_add(1); Ok("tok") },
+    fn(_tok, _ms) { let _ = g_calls6.fetch_add(1); Ok((400, "{\"code\":99991,\"msg\":\"denied\"}", "Content-Type: application/json\r\n")) },
+  ) {
+    Err(e) => fsdiff_ck(e.contains("HTTP 400") && e.contains("99991") && t_calls6.load() == 1 && g_calls6.load() == 1, "R5 P1-4 400+99991 not retried: " + e)
+    Ok(_) => panic("R5 P1-4 400+99991 expected Err")
+  }
   // P2-2: shared STILLFAIL_FEISHU_API loopback validator.
   fsdiff_ck(host_connects::feishu_api_override_url("http://127.0.0.1:8080/") == Some("http://127.0.0.1:8080"), "P2-2 loopback ipv4 accepted and trimmed")
   fsdiff_ck(host_connects::feishu_api_override_url("http://localhost:9000/") == Some("http://localhost:9000"), "P2-2 localhost accepted")
@@ -1363,8 +1399,24 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
   fsdiff_ck(cu_res.is_ok(), "P1-1 empty catch-up skips bot/v3/info and returns Ok")
   cu_ch.close()
   let oid_box : Mutex[String] = Mutex::new("")
-  builtin_fs_observe_bot_info(Some(oid_box), 200, "{\"code\":0,\"bot\":{\"open_id\":\"ou_obs_1\"}}")
+  fsdiff_ck(builtin_fs_observe_bot_info(Some(oid_box), 200, "{\"code\":0,\"bot\":{\"open_id\":\"ou_obs_1\"}}"), "P1-1 observed bot_open_id returns true")
   fsdiff_ck(oid_box.with_lock(fn(s) { s }) == "ou_obs_1", "P1-1 observed bot_open_id cached")
+  // R5 P2-2: live bot/v3/info failure after catch-up populated bot_oid synthesizes 200 cached identity.
+  match builtin_fs_bot_info_after(77L, Some(oid_box), proto::AsyncResult::Failed(77L, "network", "timeout")) {
+    proto::AsyncResult::HttpResponse(id, 200, _, body) =>
+    fsdiff_ck(id == 77L && body.contains("\"ou_obs_1\""), "R5 P2-2 Failed falls back to cached bot_oid: " + body)
+    _ => panic("R5 P2-2 Failed expected synthesized 200 HttpResponse")
+  }
+  match builtin_fs_bot_info_after(78L, Some(oid_box), proto::AsyncResult::HttpResponse(78L, 500, [], "{\"code\":99991}")) {
+    proto::AsyncResult::HttpResponse(id, 200, _, body) =>
+    fsdiff_ck(id == 78L && body.contains("\"ou_obs_1\""), "R5 P2-2 500 falls back to cached bot_oid: " + body)
+    _ => panic("R5 P2-2 500 expected synthesized 200 HttpResponse")
+  }
+  let empty_oid_box : Mutex[String] = Mutex::new("")
+  match builtin_fs_bot_info_after(79L, Some(empty_oid_box), proto::AsyncResult::Failed(79L, "network", "timeout")) {
+    proto::AsyncResult::Failed(79L, "network", "timeout") => ()
+    _ => panic("R5 P2-2 empty cache must preserve Failed")
+  }
   // Config-read / missing-world failure returns Err directly (no fallback stage-and-send).
   let data = fsdiff_tmpdir("cfg-err")
   let fp = data + "/f.bin"

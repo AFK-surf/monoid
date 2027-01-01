@@ -155,16 +155,16 @@ pub fn builtin_fs_rewrite_loopback_ws_resp(body : String, ws_override : Mutex[Op
   body
 }
 
-fn builtin_fs_observe_bot_info(bot_oid : Option[Mutex[String]], status : Int, body : String) -> Unit {
-  if status < 200 || status >= 300 { return }
-  let b = match bot_oid { Some(x) => x; None => return }
+fn builtin_fs_observe_bot_info(bot_oid : Option[Mutex[String]], status : Int, body : String) -> Bool {
+  if status < 200 || status >= 300 { return false }
+  let b = match bot_oid { Some(x) => x; None => return false }
   match base_codec::json_parse(body) {
     Ok(j) => {
       let code = match base_codec::json_get(j, "code") {
         Some(Num(n, _)) => n.to_int64()
         _ => 0L
       }
-      if code != 0L { return }
+      if code != 0L { return false }
       let bot = match base_codec::json_get(j, "bot") {
         Some(v) => v
         None => match base_codec::json_get(j, "data") {
@@ -178,10 +178,36 @@ fn builtin_fs_observe_bot_info(bot_oid : Option[Mutex[String]], status : Int, bo
       }
       if oid != "" {
         b.with_lock(fn(_) { b.set(oid) })
+        return true
       }
+      false
     }
-    Err(_) => ()
+    Err(_) => false
   }
+}
+
+fn builtin_fs_bot_info_cached_resp(req_id : Int64, bot_oid : Option[Mutex[String]]) -> Option[proto::AsyncResult] {
+  let cached_oid = match bot_oid {
+    Some(b) => b.with_lock(fn(s) { s })
+    None => ""
+  }
+  if cached_oid == "" { return None }
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("code", base_codec::json_int(0)),
+    ("bot", base_codec::json_obj([("open_id", base_codec::json_str(cached_oid))])),
+  ]))
+  Some(proto::AsyncResult::HttpResponse(req_id, 200, [], body))
+}
+
+fn builtin_fs_bot_info_after(req_id : Int64, bot_oid : Option[Mutex[String]], res : proto::AsyncResult) -> proto::AsyncResult {
+  let good = match res {
+    proto::AsyncResult::HttpResponse(_, status, _, body) => builtin_fs_observe_bot_info(bot_oid, status, body)
+    _ => false
+  }
+  if good { return res }
+  // If catch-up populated `bot_oid` while this live HTTP request was in flight and failed,
+  // synthesize a 200 JSON reply so Wasm keeps held frames instead of discarding them.
+  builtin_fs_bot_info_cached_resp(req_id, bot_oid).unwrap_or(res)
 }
 
 /// Runs one async HTTP job for built-in Feishu, observing `/tenant_access_token/internal`
@@ -235,17 +261,12 @@ pub fn builtin_fs_run_async_http_job(
     }
     // Reuse `bot_open_id` learned by catch-up so Wasm never issues a duplicate 3rd `bot/v3/info` call.
     if path == "/open-apis/bot/v3/info" && req.method == "GET" {
-      let cached_oid = match bot_oid {
-        Some(b) => b.with_lock(fn(s) { s })
-        None => ""
-      }
-      if cached_oid != "" {
-        let body = base_codec::json_stringify(base_codec::json_obj([
-          ("code", base_codec::json_int(0)),
-          ("bot", base_codec::json_obj([("open_id", base_codec::json_str(cached_oid))])),
-        ]))
-        replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], body))
-        continue
+      match builtin_fs_bot_info_cached_resp(req.id, bot_oid) {
+        Some(hit) => {
+          replies.push(hit)
+          continue
+        }
+        None => ()
       }
     }
     let eff_req = match override_origin {
@@ -253,20 +274,22 @@ pub fn builtin_fs_run_async_http_job(
       None => req
     }
     let res = host_plugins::run_async_http_ask_shell(eff_req, given, job.stop, wake, eff_ca, media_dir)
-    let out_res = match res {
-      proto::AsyncResult::HttpResponse(id, status, headers, body) => {
-        if path == "/open-apis/auth/v3/tenant_access_token/internal" {
-          builtin_fs_tok_from_auth_body(cache, status, body, clock_monotonic_us() / 1000L)
-        } else if path == "/open-apis/bot/v3/info" {
-          builtin_fs_observe_bot_info(bot_oid, status, body)
+    let out_res = if path == "/open-apis/bot/v3/info" && req.method == "GET" {
+      builtin_fs_bot_info_after(req.id, bot_oid, res)
+    } else {
+      match res {
+        proto::AsyncResult::HttpResponse(id, status, headers, body) => {
+          if path == "/open-apis/auth/v3/tenant_access_token/internal" {
+            builtin_fs_tok_from_auth_body(cache, status, body, clock_monotonic_us() / 1000L)
+          }
+          if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
+            proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))
+          } else {
+            proto::AsyncResult::HttpResponse(id, status, headers, body)
+          }
         }
-        if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
-          proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))
-        } else {
-          proto::AsyncResult::HttpResponse(id, status, headers, body)
-        }
+        other => other
       }
-      other => other
     }
     replies.push(out_res)
   }
