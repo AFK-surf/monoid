@@ -29,6 +29,8 @@ pub struct Sql {
   mut page_bytes : Int64
   mut generation : Int64
   mut any_table_gen : Int64
+  mut write_exempt_prefix : String
+  mut non_exempt_gen : Int64
   table_gens : Map[String, Int64]
   watches : Map[String, TableWatch]
   mut next_scope : Int64
@@ -104,7 +106,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, closing: false, driver_closed: false, tx_owner: TxOwner::Idle, tx_gen: 0L, settling: false, undo_depth: 0, ro_epoch: 0L, tx_ro_epoch: 0L, tx_tainted_gen: 0L, tx_fatal_gen: 0L, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, soon_write_count: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_undo: [], host_sp_stack: [], host_sp_seq: 0L, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_on_settled: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, closing: false, driver_closed: false, tx_owner: TxOwner::Idle, tx_gen: 0L, settling: false, undo_depth: 0, ro_epoch: 0L, tx_ro_epoch: 0L, tx_tainted_gen: 0L, tx_fatal_gen: 0L, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, write_exempt_prefix: "", non_exempt_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, soon_write_count: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_undo: [], host_sp_stack: [], host_sp_seq: 0L, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_on_settled: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
 }
 
 fn made_by(r : Result[Int, shell::ShellError], sh : shell::Shell, temporary : Bool) -> SqlResult[Sql] {
@@ -183,6 +185,29 @@ pub fn Sql::write_generation(self : Sql) -> Int64 {
 /// rollback, DDL, or multi-statement execution. Only the direct target is known.
 pub fn Sql::table_generation(self : Sql, table : String) -> Int64 {
   self.any_table_gen + self.table_gens.get(table).unwrap_or(0L)
+}
+
+/// Exclude writes targeting tables whose names start with `prefix` from `non_exempt_write_generation`.
+/// Changing the prefix bumps `non_exempt_gen` (without disturbing `any_table_gen` / `table_generation`).
+pub fn Sql::set_write_exempt_prefix(self : Sql, prefix : String) -> Unit {
+  if self.write_exempt_prefix != prefix {
+    self.write_exempt_prefix = prefix
+    self.non_exempt_gen += 1L
+  }
+}
+
+pub fn Sql::write_exempt_prefix(self : Sql) -> String {
+  self.write_exempt_prefix
+}
+
+/// Monotonic O(1) counter advancing on every write not matching `write_exempt_prefix`, plus every
+/// DDL, rollback, opaque multi-statement `exec`, and cache reset (`any_table_gen`).
+pub fn Sql::non_exempt_write_generation(self : Sql) -> Int64 {
+  self.any_table_gen + self.non_exempt_gen
+}
+
+fn Sql::is_exempt_write_table(self : Sql, table : String) -> Bool {
+  self.write_exempt_prefix != "" && table.starts_with(self.write_exempt_prefix)
 }
 
 /// Extract the single DML target table name when unambiguous; returns `None` (fail-open) on
@@ -310,6 +335,7 @@ pub fn Sql::stage_write(self : Sql, table : String) -> Int64 {
   self.generation += 1L
   let old = self.table_gens.get(table).unwrap_or(0L)
   self.table_gens.set(table, old + 1L)
+  if !self.is_exempt_write_table(table) { self.non_exempt_gen += 1L }
   self.any_table_gen + old
 }
 
@@ -320,6 +346,7 @@ fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = 
     }
     if sql_table_definition(sql, new_table) {
       for t in [new_table, "sqlite_master"] { self.table_gens.set(t, self.table_gens.get(t).unwrap_or(0L) + 1L) }
+      self.non_exempt_gen += 1L
       return
     }
     self.any_table_gen += 1L
@@ -327,7 +354,10 @@ fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = 
     return
   }
   match sql_write_target_table(sql) {
-    Some(tbl) => self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
+    Some(tbl) => {
+      self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
+      if !self.is_exempt_write_table(tbl) { self.non_exempt_gen += 1L }
+    }
     None => self.any_table_gen += 1L
   }
 }

@@ -105,8 +105,24 @@ fn MovedStationsCache::remove_station(self : MovedStationsCache, st : String) ->
 }
 
 /// Evict least-recently-used stations not in `protected` until both the station count cap (when `need_slot` is true)
-/// and `cached_rows + need_rows <= MOVED_SNAPSHOT_ROWS_MAX` hold, or no evictable station remains.
-fn MovedStationsCache::evict_lru_except(self : MovedStationsCache, protected : Map[String, Bool], need_rows : Int, need_slot : Bool) -> Unit {
+/// and `cached_rows + need_rows <= MOVED_SNAPSHOT_ROWS_MAX` hold. Pre-checks whether evicting all eligible
+/// stations can satisfy the budget; if not, evicts nothing and returns `false`.
+fn MovedStationsCache::evict_lru_except(self : MovedStationsCache, protected : Map[String, Bool], need_rows : Int, need_slot : Bool) -> Bool {
+  let mut avail_rows = 0
+  let mut avail_slots = 0
+  for st in self.station_order {
+    if protected.contains(st) { continue }
+    avail_slots += 1
+    match self.stations.get(st) {
+      Some(Some(of)) => avail_rows += of.length()
+      _ => ()
+    }
+  }
+  let over_rows = self.cached_rows + need_rows - MOVED_SNAPSHOT_ROWS_MAX
+  let over_slots = if need_slot { self.stations.length() + 1 - MOVED_STATIONS_HELD } else { 0 }
+  if (over_rows > 0 && avail_rows < over_rows) || (over_slots > 0 && avail_slots < over_slots) {
+    return false
+  }
   let mut i = 0
   while ((need_slot && self.stations.length() >= MOVED_STATIONS_HELD) || self.cached_rows + need_rows > MOVED_SNAPSHOT_ROWS_MAX) && i < self.station_order.length() {
     let cand = self.station_order[i]
@@ -118,6 +134,7 @@ fn MovedStationsCache::evict_lru_except(self : MovedStationsCache, protected : M
       self.remove_station_at(i)
     }
   }
+  true
 }
 
 fn MovedStationsCache::new() -> MovedStationsCache {
@@ -143,6 +160,7 @@ fn MovedStationsCache::settle(self : MovedStationsCache, db : sql::Sql) -> Unit 
 /// it ends, `None` where its walk reaches a station not held whole.
 fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session : String) -> Option[Option[String]] {
   let first = match self.stations.get(station) { Some(Some(of)) => of; _ => return None }
+  self.touch_station(station)
   let mut hop = match first.get(session) { Some(h) => h; None => return Some(None) }
   let seen : Map[String, Bool] = Map::new()
   seen.set(station, true)
@@ -153,9 +171,12 @@ fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session
     }
     seen.set(at, true)
     match self.stations.get(at) {
-      Some(Some(of)) => match of.get(session) {
-        Some(next) => hop = next
-        None => return Some(Some(at))
+      Some(Some(of)) => {
+        self.touch_station(at)
+        match of.get(session) {
+          Some(next) => hop = next
+          None => return Some(Some(at))
+        }
       }
       _ => return None
     }
@@ -334,7 +355,7 @@ fn ClientCore::moved_snapshots_read_stations(self : ClientCore, stations : Array
       Some(of) => {
         let n = of.length()
         if n > MOVED_SNAPSHOT_ROWS_MAX { continue }
-        cache.evict_lru_except(protected, n, true)
+        if !cache.evict_lru_except(protected, n, true) { continue }
         if cache.stations.length() < MOVED_STATIONS_HELD && cache.cached_rows + n <= MOVED_SNAPSHOT_ROWS_MAX {
           cache.stations.set(st, Some(of))
           cache.station_order.push(st)
@@ -343,7 +364,7 @@ fn ClientCore::moved_snapshots_read_stations(self : ClientCore, stations : Array
         }
       }
       None => {
-        cache.evict_lru_except(protected, 0, true)
+        if !cache.evict_lru_except(protected, 0, true) { continue }
         if cache.stations.length() < MOVED_STATIONS_HELD {
           cache.stations.set(st, None)
           cache.station_order.push(st)

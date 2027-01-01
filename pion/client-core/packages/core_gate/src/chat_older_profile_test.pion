@@ -531,9 +531,9 @@ test "gate: chat.older 1x/3x window scaling (plain, markdown, links)" {
         phys_test_gone(dir)
         panic("scale parity mismatch mode=" + mode + " init_rows=" + init_rows.to_string())
       }
-      if make_sql_n > 2 {
+      if make_sql_n > 1 {
         phys_test_gone(dir)
-        panic("scale gate: mode=" + mode + " w=" + init_rows.to_string() + " inc_make_q=" + make_sql_n.to_string() + " > 2:" + make_qs)
+        panic("scale gate: mode=" + mode + " w=" + init_rows.to_string() + " inc_make_q=" + make_sql_n.to_string() + " > 1:" + make_qs)
       }
       steps_list.push(inc_steps)
       ops_list.push(inc_ops)
@@ -832,7 +832,28 @@ fn cp_count_delta(before : Map[String, Int64], after : Map[String, Int64], key :
   after.get(key).unwrap_or(0L) - before.get(key).unwrap_or(0L)
 }
 
-test "gate: older_frame survives unrelated SSE writes and invalidates on active chat dependencies" {
+fn cp_must_run(db : sql::Sql, q : String, dir : String, core : sync::ClientCore, ps : PhysSql) -> Unit {
+  match db.run(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic("db.run failed (" + q + "): " + e.message) }
+  }
+}
+
+fn cp_must_exec(db : sql::Sql, q : String, dir : String, core : sync::ClientCore, ps : PhysSql) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic("db.exec failed (" + q + "): " + e.message) }
+  }
+}
+
+fn cp_must_flush(db : sql::Sql, dir : String, core : sync::ClientCore, ps : PhysSql) -> Unit {
+  match rt_flush_all(db) {
+    Ok(_) => ()
+    Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic("flush failed: " + e) }
+  }
+}
+
+test "gate: older_frame uses O(1) non-entry write generation, zero extra SQL, and zero miss noise on refresh" {
   let dir = phys_test_dir()
   let path = dir + "/older_guard.db"
   match cp_build_rich_chat_db(path, 400, false, with_sessions=true) {
@@ -849,23 +870,21 @@ test "gate: older_frame survives unrelated SSE writes and invalidates on active 
   let sub_topic = core.router.active_subs_snapshot()[0].1
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
 
-  // Simulate background SSE writing OTHER chats, sessions, jobs, changing, outbox, first, workspace_pref, and meta
-  // using per-statement `db.run` (matching production SSE writes; opaque multi-statement `db.exec` bumps every table).
-  let noise_stmts : Array[String] = [
-    "INSERT OR REPLACE INTO chat(station,id,archived,ord,thread,session,last_active,mine,json) VALUES ('ws/s0','other-chat',0,99.0,2001,'other-chat',1790000000000,0,'{\"id\":\"other-chat\",\"title\":\"Noise\"}')",
-    "INSERT OR REPLACE INTO thread(station,id,listed,last,read,unread,sort_at,created_at,json) VALUES ('ws/s0',2001,1,50,49,1,1790000000000,1790000000000,'{\"id\":2001,\"last\":50,\"read\":49,\"unread\":1}')",
-    "INSERT OR REPLACE INTO session(station,key,listed,ord,last_active,process,connect,summary) VALUES ('ws/s0','other-ag',1,99.0,1790000000000,'warm','chat','{\"key\":\"other-ag\"}')",
-    "INSERT OR REPLACE INTO job(station,id,session,open,ord,json) VALUES ('ws/s0','j-noise','other-ag',1,1,'{\"id\":\"j-noise\",\"state\":\"running\"}')",
-    "INSERT OR REPLACE INTO changing(station,id,json) VALUES ('ws/s0',9001,'{\"thread\":2001,\"kind\":\"edit\"}')",
-    "INSERT OR REPLACE INTO outbox(station,thread,json) VALUES ('ws/s0',2001,'[]')",
-    "INSERT OR REPLACE INTO first(station,session,json) VALUES ('ws/s0','other-chat','[]')",
-    "INSERT OR REPLACE INTO workspace_pref(workspace,key,json) VALUES ('ws','heard:ws/s0','{\"seq\":999}')",
-    "INSERT OR REPLACE INTO meta(key,value) VALUES ('noise_cursor','12345')",
-  ]
-  for q in noise_stmts { let _ = core.db.run(q) }
-  let _ = rt_flush_all(core.db)
+  // Normal refresh (no `chat.older`) MUST emit zero `chat.older.*` telemetry and run zero extra SQL.
+  let cr0 = core.spent_counts()
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let cr1 = core.spent_counts()
+  for k in cr1.keys() {
+    if k.starts_with("chat.older.") && cp_count_delta(cr0, cr1, k) != 0L {
+      core.stop(); tp.ps.close(); phys_test_gone(dir); panic("unexpected telemetry on normal refresh: " + k)
+    }
+  }
+
+  // Writes to `entry` on ANOTHER thread MUST NOT bump `non_exempt_write_generation` and MUST hit fast path (<=1 SQL).
+  cp_must_run(core.db, "INSERT OR REPLACE INTO entry(station,thread,n,json) VALUES ('ws/s0',2001,1,'{\"n\":1,\"thread\":2001,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"other\",\"at\":1790000000000}')", dir, core, tp.ps)
+  cp_must_flush(core.db, dir, core, tp.ps)
   let c0 = core.spent_counts()
-  let _ = core.handle_wire("{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
+  let _ = rt_wire_must(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older0")
   tp.logs.clear(); tp.enabled = true; tp.phase = "make"
   let inc_ev = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
   tp.enabled = false
@@ -874,79 +893,85 @@ test "gate: older_frame survives unrelated SSE writes and invalidates on active 
   let inc_json = cp_view_json(inc_ev)
   let ful_json = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
   if cp_count_delta(c0, c1, "chat.older.hit") != 1L {
-    let mut ds = ""
-    for k in c1.keys() {
-      let d = cp_count_delta(c0, c1, k)
-      if d != 0L && k.starts_with("chat.older.") { ds = ds + " " + k + "=" + d.to_string() }
-    }
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.older.hit=1 after unrelated SSE writes, got:" + ds)
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.older.hit=1 after other-thread entry write")
   }
-  if inc_q > 8 {
+  if inc_q > 2 {
     let mut qs = ""
     for e in tp.logs { qs = qs + " [" + e.sql + "]" }
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected inc_make_q <= 8, got " + inc_q.to_string() + ":" + qs)
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected inc_make_q <= 2 (md_kept/file_kept only), got " + inc_q.to_string() + ":" + qs)
+  }
+  for e in tp.logs {
+    if !e.sql.contains("md_kept") && !e.sql.contains("file_kept") {
+      core.stop(); tp.ps.close(); phys_test_gone(dir); panic("unexpected guard SQL on incremental chat.older hit: " + e.sql)
+    }
   }
   if inc_json != ful_json {
     core.stop(); tp.ps.close(); phys_test_gone(dir); panic("older_guard hit parity mismatch")
   }
 
-  // Case 1: changing row for THIS thread (1001) must invalidate with miss.pending_local.
-  let _ = core.db.run("INSERT OR REPLACE INTO changing(station,id,json) VALUES ('ws/s0',9002,'{\"thread\":1001,\"kind\":\"edit\"}')")
-  let _ = rt_flush_all(core.db)
+  // Case 1: active chat row update invalidates with miss.db_write and renders fresh title.
+  cp_must_run(core.db, "UPDATE chat SET json = json_set(json, '$.title', 'Renamed Active') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'", dir, core, tp.ps)
+  cp_must_flush(core.db, dir, core, tp.ps)
   let c2 = core.spent_counts()
-  let _ = core.handle_wire("{\"id\":11,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
-  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
-  let c3 = core.spent_counts()
-  if cp_count_delta(c2, c3, "chat.older.miss.pending_local") != 1L {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.pending_local=1")
-  }
-  let _ = core.db.run("DELETE FROM changing WHERE station='ws/s0' AND id=9002")
-  let _ = rt_flush_all(core.db)
-
-  // Case 2: active chat row update must invalidate with miss.chat_row and reflect the new title.
-  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
-  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.title', 'Renamed Active') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'")
-  let _ = rt_flush_all(core.db)
-  let c4 = core.spent_counts()
-  let _ = core.handle_wire("{\"id\":12,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
+  let _ = rt_wire_must(core, "{\"id\":11,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older1")
   let v_renamed = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
-  let c5 = core.spent_counts()
-  if cp_count_delta(c4, c5, "chat.older.miss.chat_row") != 1L || !v_renamed.contains("Renamed Active") {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.chat_row=1 and fresh title")
+  let c3 = core.spent_counts()
+  if cp_count_delta(c2, c3, "chat.older.miss.db_write") != 1L || !v_renamed.contains("Renamed Active") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_write=1 and fresh title")
   }
 
-  // Case 3: active thread row update must invalidate with miss.thread_row.
-  let _ = core.db.run("UPDATE thread SET json = json_set(json, '$.letters', 7) WHERE station='ws/s0' AND id=1001")
-  let _ = rt_flush_all(core.db)
-  let c6 = core.spent_counts()
-  let _ = core.handle_wire("{\"id\":13,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
+  // Case 2: active thread row update invalidates with miss.db_write and renders fresh letters count.
+  cp_must_run(core.db, "UPDATE thread SET json = json_set(json, '$.letters', 7) WHERE station='ws/s0' AND id=1001", dir, core, tp.ps)
+  cp_must_flush(core.db, dir, core, tp.ps)
+  let c4 = core.spent_counts()
+  let _ = rt_wire_must(core, "{\"id\":12,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older2")
   let v_letter = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+  let c5 = core.spent_counts()
+  if cp_count_delta(c4, c5, "chat.older.miss.db_write") != 1L || !v_letter.contains("\"letters\":7") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_write=1 and fresh letters count")
+  }
+
+  // Case 3: account_doc update invalidates with miss.db_write and renders fresh prefs-backed state.
+  cp_must_run(core.db, "INSERT OR REPLACE INTO account_doc(name,json) VALUES ('prefs','{\"theme\":\"dark\",\"chatTabs\":{\"ws/s0:1001\":{\"tabs\":[\"jobs\"]}}}')", dir, core, tp.ps)
+  cp_must_flush(core.db, dir, core, tp.ps)
+  let c6 = core.spent_counts()
+  let _ = rt_wire_must(core, "{\"id\":13,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older3")
+  let v_tabs = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
   let c7 = core.spent_counts()
-  if cp_count_delta(c6, c7, "chat.older.miss.thread_row") != 1L || !v_letter.contains("\"letters\":7") {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.thread_row=1 and fresh letters count")
+  if cp_count_delta(c6, c7, "chat.older.miss.db_write") != 1L || !v_tabs.contains("\"Renamed Active\"") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_write=1 on account_doc update")
   }
 
-  // Case 4: active session row update must invalidate with miss.session.
-  let _ = core.db.run("INSERT OR REPLACE INTO session(station,key,listed,ord,last_active,process,connect,summary) VALUES ('ws/s0','ag-1',1,1.0,1790000000100,'warm','chat','{\"key\":\"ag-1\",\"turns\":9}')")
-  let _ = rt_flush_all(core.db)
+  // Case 4: opaque multi-statement db.exec invalidates with miss.db_write and renders fresh title.
+  cp_must_exec(core.db, "UPDATE chat SET json = json_set(json, '$.title', 'After Exec') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'; UPDATE meta SET value='exec1' WHERE key='x';", dir, core, tp.ps)
+  cp_must_flush(core.db, dir, core, tp.ps)
   let c8 = core.spent_counts()
-  let _ = core.handle_wire("{\"id\":14,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
-  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let _ = rt_wire_must(core, "{\"id\":14,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older4")
+  let v_exec = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
   let c9 = core.spent_counts()
-  if cp_count_delta(c8, c9, "chat.older.miss.session") != 1L {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.session=1")
+  if cp_count_delta(c8, c9, "chat.older.miss.db_write") != 1L || !v_exec.contains("After Exec") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_write=1 and fresh title after opaque db.exec")
   }
 
-  // Case 5: cold-guarded table (`account_doc` `prefs.chatTabs`) invalidates cleanly with miss.db_epoch without
-  // adding cold reads to `subscribe:chat`.
-  let _ = core.db.run("INSERT OR REPLACE INTO account_doc(name,json) VALUES ('prefs','{\"theme\":\"dark\",\"chatTabs\":{\"ws/s0:1001\":{\"tabs\":[\"jobs\"]}}}')")
-  let _ = rt_flush_all(core.db)
-  let c10 = core.spent_counts()
-  let _ = core.handle_wire("{\"id\":15,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
+  // Case 5: reset to latest tail (<=400), call chat.older once so older_frame is live while tail stays at 400,
+  // then append entry 401 and edit 402->400 via log_put + on_entry_written and verify rendered view refreshes.
+  let _ = rt_wire_must(core, "{\"id\":15,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "latest5")
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
-  let c11 = core.spent_counts()
-  if cp_count_delta(c10, c11, "chat.older.miss.db_epoch") != 1L {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_epoch=1 on account_doc change")
+  let _ = rt_wire_must(core, "{\"id\":16,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older5")
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  match store::log_put(core.db, "entry", primary, 1001, [
+    (401, "{\"n\":401,\"thread\":1001,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"LIVE_ENTRY_401\",\"at\":1790000999000,\"ts\":\"1790000999000\"}"),
+    (402, "{\"n\":402,\"thread\":1001,\"kind\":\"edit\",\"target\":400,\"text\":\"EDITED_LIVE_400\",\"at\":1790000999500,\"ts\":\"1790000999500\"}"),
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("log_put failed: " + e.message) }
+  }
+  cp_must_flush(core.db, dir, core, tp.ps)
+  (core.events.on_entry_written)(1001, 401, Some(0))
+  (core.events.on_entry_written)(1001, 402, Some(400))
+  let v_entry = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+  if !v_entry.contains("LIVE_ENTRY_401") || !v_entry.contains("EDITED_LIVE_400") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected fresh entries: has401=" + v_entry.contains("LIVE_ENTRY_401").to_string() + " has400edit=" + v_entry.contains("EDITED_LIVE_400").to_string())
   }
 
   core.stop()
