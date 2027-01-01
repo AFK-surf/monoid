@@ -1,0 +1,338 @@
+// Deterministic tests for PR-18A Plane hot-path optimizations:
+// 1. `Plane::dial_addr` single-workspace O(1) fast path matches `station_mesh::station_addr` and skips `rig_adds`.
+// 2. `Plane::hub_sign` (`hub_ensure_cursor_for_sign`) skips redundant durable cursor SQLite loads and fails closed on invalidation.
+// 3. `WsRecordsStore::rev` does not create missing `ws-records.db`, caches revs in memory, updates on writes, and reloads after `close()`.
+// 4. `build_roster_json` single-workspace lookup and empty-wanted fallback.
+// 5. `Plane::pool_needs_dial` skips `collect_peer_ips`/`dial_addr` when reusing an active pooled conn or live dial.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn pr18_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("pr18a: " + msg) }
+}
+
+fn pr18_same_addr(a : station_mesh::StationDialAddr, b : station_mesh::StationDialAddr) -> Bool {
+  a.id == b.id && a.relays == b.relays && a.disabled_relays == b.disabled_relays
+}
+
+fn pr18_temp_dir(tag : String) -> String {
+  let nonce = match station_sys::random_hex(6) {
+    Ok(h) => h
+    Err(_) => "000000000000"
+  }
+  let dir = station_sys::tmpdir() + "/pr18a-" + tag + "-" + host_shim::pid().to_string() + "-" + nonce
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  dir
+}
+
+fn pr18_rm_db(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+fn pr18_cleanup_dir(dir : String) -> Unit {
+  pr18_rm_db(dir + "/stillfail.db")
+  pr18_rm_db(dir + "/mesh/ws-records.db")
+  let _ = station_sys::rmdir(dir + "/mesh")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "pr18a: dial_addr fast path matches station_addr across ways/said/off/outside and skips rig_adds SQLite reads" {
+  let r1 = "https://r1.example"
+  let r2 = "https://r2.example"
+  let own1 = "https://own1.example"
+  let own2 = "https://own2.example"
+  let secs = 1700000000L
+  let rig_a = "1111111111111111111111111111111111111111111111111111111111111111"
+  let rig_b = "2222222222222222222222222222222222222222222222222222222222222222"
+  let cloud_json =
+  "{\"origin\":\"https://app.still.fail\",\"station\":\"st-a\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"" + r1 + "\",\"relay_urls\":[\"" + r1 + "\",\"" + r2 + "\"],\"stillfail_relays\":[\"" + r1 + "\",\"" + r2 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[]}],\"revocations\":[]," +
+  "\"rigs\":[{\"id\":\"" + rig_a + "\",\"name\":\"ra\",\"owner\":\"o1\",\"owner_email\":\"o1@example.com\",\"owner_name\":\"O1\"}]," +
+  "\"ways\":{\"relays\":[\"" + own1 + "\"],\"off\":[\"" + r1 + "\"]}," +
+  "\"joined\":[{" +
+  "\"workspace\":\"w2\",\"workspace_name\":\"W2\",\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-c\",\"name\":\"gamma\",\"ips\":[]}]," +
+  "\"rigs\":[{\"id\":\"" + rig_b + "\",\"name\":\"rb\",\"owner\":\"o2\",\"owner_email\":\"o2@example.com\",\"owner_name\":\"O2\"}]," +
+  "\"revocations\":[]," +
+  "\"ways\":{\"relays\":[\"" + own2 + "\"],\"off\":[\"" + r2 + "\"]}" +
+  "}]}"
+
+  let fs = FaultFs::new()
+  let exists_calls = AtomicInt::new(0)
+  let base_fs = fs.as_fs()
+  let counting_fs = station_cloud::CloudFs::{
+    ..base_fs,
+    exists: fn(p : String) -> Bool {
+      if p.ends_with("stillfail.db") { let _ = exists_calls.fetch_add(1) }
+      (base_fs.exists)(p)
+    },
+  }
+  fs.files.set("/d/mesh/cloud.json", cloud_json)
+  let store = station_cloud::CloudStore::open("/d", counting_fs)
+  store.peers_current = true
+  let p = Plane::{
+    hub: HubRuntime::new("", "", "", counting_fs, 0L),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-a" }),
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/d", "st-a", store, secs, counting_fs), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
+  }
+
+  // Case 1: cloud `said_record` only (no local `self.ways` override).
+  let ref_w1_said = station_mesh::station_addr(p.ways_roster(secs), p.effective_ways(secs), "st-b", workspace=Some("w1"))
+  let ref_w2_said = station_mesh::station_addr(p.ways_roster(secs), p.effective_ways(secs), "st-c", workspace=Some("w2"))
+  let e0 = exists_calls.load()
+  let h0 = RIG_ADDS_HITS.load()
+  let m0 = RIG_ADDS_MISSES.load()
+  let fast_w1_said = p.dial_addr("w1", "st-b", secs)
+  let fast_w2_said = p.dial_addr("w2", "st-c", secs)
+  let fast_w1_rig = p.dial_addr("w1", rig_a, secs)
+  pr18_must(pr18_same_addr(fast_w1_said, ref_w1_said), "w1 said_record matches station_addr")
+  pr18_must(pr18_same_addr(fast_w2_said, ref_w2_said), "w2 said_record matches station_addr")
+  pr18_must(fast_w1_said.relays == [r2, own1] && fast_w1_said.disabled_relays == [r1], "w1 relays/off exact")
+  pr18_must(fast_w2_said.relays == [r1, own2] && fast_w2_said.disabled_relays == [r2], "w2 relays/off exact")
+  pr18_must(fast_w1_rig.relays == [r2, own1] && fast_w1_rig.disabled_relays == [r1], "w1 rig relays/off exact")
+  pr18_must(exists_calls.load() == e0, "fast path did not stat stillfail.db")
+  pr18_must(RIG_ADDS_HITS.load() == h0 && RIG_ADDS_MISSES.load() == m0, "fast path touched zero rig_adds cache/db")
+
+  // Case 2: local `self.ways` record overrides cloud `said_record` and turns off `r2`.
+  match p.ways.set_relays("w1", [own2], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ways.set_way("w1", r2, false, 2000L) { Ok(_) => (); Err(e) => panic(e) }
+  let ref_w1_local = station_mesh::station_addr(p.ways_roster(secs), p.effective_ways(secs), "st-b", workspace=Some("w1"))
+  let e1 = exists_calls.load()
+  let h1 = RIG_ADDS_HITS.load()
+  let m1 = RIG_ADDS_MISSES.load()
+  let fast_w1_local = p.dial_addr("w1", "st-b", secs)
+  pr18_must(pr18_same_addr(fast_w1_local, ref_w1_local), "w1 local ways override matches station_addr")
+  pr18_must(fast_w1_local.relays == [r1, own2] && fast_w1_local.disabled_relays == [r2], "w1 local override relays/off exact")
+  pr18_must(exists_calls.load() == e1 && RIG_ADDS_HITS.load() == h1 && RIG_ADDS_MISSES.load() == m1, "local override fast path skipped stillfail.db")
+
+  // Case 3: outside workspace falls back to `station_mesh::station_addr(ways_roster, effective_ways, ...)`.
+  let ref_out = station_mesh::station_addr(p.ways_roster(secs), p.effective_ways(secs), "st-outside", workspace=Some("ws-outside"))
+  let got_out = p.dial_addr("ws-outside", "st-outside", secs)
+  pr18_must(pr18_same_addr(got_out, ref_out), "outside fallback matches station_addr")
+}
+
+test "pr18a: hub_sign skips duplicate durable cursor load and fails closed after invalidations" (w : World) {
+  station_sys::set_world(w)
+  let dir = pr18_temp_dir("hubsign")
+  let db_path = dir + "/stillfail.db"
+  let db = hid_open_biz_db(db_path)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let st_id = md_id(md_seed(81))
+  let hub_a = "wss://hub-a.example/ws"
+  let hub_b = "wss://hub-b.example/ws"
+  let (p, _q) = hid_make_plane(st_id, ws, hub_a, db_path, "/pr18-hubsign")
+  pr18_must(p.hub_load_durable_cursor(), "initial cursor load succeeds")
+  pr18_must(p.hub.durable_cursor_loaded, "durable_cursor_loaded set after initial load")
+  pr18_must(p.hub_ensure_cursor_for_sign(), "cached hub_ensure_cursor_for_sign succeeds")
+
+  // Drop hub_inbox_pending on a separate connection to prove the cached path executes ZERO SQLite queries.
+  match db.exec("DROP TABLE hub_inbox_pending") { Ok(_) => (); Err(e) => panic(e.message) }
+  pr18_must(p.hub_ensure_cursor_for_sign(), "cached path skipped SQLite after initial load")
+  pr18_must(!p.hub.inbox_store.is_halted(), "store remains healthy on cache hit")
+
+  // Invalidation 1: `hub_inbox_halt` forces reload -> fails closed on missing table.
+  p.hub_inbox_halt("injected halt", 100L, 1000L)
+  pr18_must(!p.hub.durable_cursor_loaded, "hub_inbox_halt clears durable_cursor_loaded")
+  pr18_must(!p.hub_ensure_cursor_for_sign(), "after halt, hub_sign reloads and fails closed")
+  pr18_must(p.hub.inbox_store.is_halted(), "store halted after failed reload")
+
+  // Restore table and re-warm cache.
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  p.hub.inbox_store.clear_halt()
+  pr18_must(p.hub_load_durable_cursor(), "reload after table restore succeeds")
+
+  // Invalidation 2: non-empty `unpersisted_blocked` forces reload even if table is dropped again.
+  p.hub.push_unpersisted_blocked(ws, 9L, "msg-9")
+  pr18_must(!p.hub.durable_cursor_loaded, "push_unpersisted_blocked clears cache")
+  match db.exec("DROP TABLE hub_inbox_pending") { Ok(_) => (); Err(e) => panic(e.message) }
+  pr18_must(!p.hub_ensure_cursor_for_sign(), "non-empty unpersisted_blocked forces reload and fails closed")
+
+  // Restore, clear unpersisted_blocked, re-warm.
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  p.hub.unpersisted_blocked = []
+  p.hub.inbox_store.clear_halt()
+  pr18_must(p.hub_load_durable_cursor(), "re-warm succeeds")
+
+  // Invalidation 3: switching `hub_id` forces reload.
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: hub_b, mode: "resident", token: None, fallback: true })
+  p.hub.machine.hub_id = hub_b
+  match db.exec("DROP TABLE hub_inbox_pending") { Ok(_) => (); Err(e) => panic(e.message) }
+  pr18_must(!p.hub_ensure_cursor_for_sign(), "hub_id switch forces reload and fails closed")
+
+  // Restore, re-warm.
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  p.hub.inbox_store.clear_halt()
+  pr18_must(p.hub_load_durable_cursor(), "re-warm on hub_b succeeds")
+
+  // Invalidation 4: `inbox_store.close()` bumps generation and forces reload (reopening SQLite handle).
+  let prev_gen = p.hub.durable_cursor_store_gen
+  p.hub.inbox_store.close()
+  pr18_must(p.hub.inbox_store.db.is_none(), "close() drops db handle")
+  pr18_must(p.hub.durable_cursor_store_gen != p.hub.inbox_store.generation, "close() bumps store generation")
+  pr18_must(p.hub_ensure_cursor_for_sign(), "reload after close() re-ensures and succeeds")
+  pr18_must(p.hub.inbox_store.db.is_some(), "reload after close() actually reopened SQLite")
+  pr18_must(p.hub.durable_cursor_store_gen == p.hub.inbox_store.generation && p.hub.durable_cursor_store_gen > prev_gen, "store generation updated after reload")
+
+  // Invalidation 5: `hub_disconnect` clears durable cursor cache and forces fail-closed SQLite reload on reconnect.
+  p.hub_disconnect(200L, 1000L, "network dropped")
+  pr18_must(!p.hub.durable_cursor_loaded, "hub_disconnect clears durable_cursor_loaded")
+  match db.exec("DROP TABLE hub_inbox_pending") { Ok(_) => (); Err(e) => panic(e.message) }
+  pr18_must(!p.hub_ensure_cursor_for_sign(), "after hub_disconnect, hub_sign reloads and fails closed")
+  pr18_must(p.hub.inbox_store.is_halted(), "store halted after post-disconnect reload failure")
+
+  // Invalidation 6: `inbox_store.set_path(missing, false)` bumps generation and fails closed.
+  p.hub.inbox_store.set_path(dir + "/missing-hub-inbox.db", false)
+  pr18_must(!p.hub_ensure_cursor_for_sign(), "set_path(missing, false) forces reload and fails closed")
+  pr18_must(p.hub.inbox_store.is_halted(), "store halted after missing DB reload failure")
+
+  let _ = db.close()
+  p.hub.inbox_store.close()
+  pr18_cleanup_dir(dir)
+}
+
+test "pr18a: WsRecordsStore::rev skips creating missing DB, caches across writes, and reloads after close" (w : World) {
+  station_sys::set_world(w)
+  let dir = pr18_temp_dir("wsr-rev")
+  let db_path = dir + "/mesh/ws-records.db"
+  let store = WsRecordsStore::new(dir)
+
+  // Missing DB: returns 0L and MUST NOT create ws-records.db on disk.
+  pr18_must(store.rev("ws-1") == 0L, "missing DB rev returns 0")
+  pr18_must(store.rev("ws-2") == 0L, "missing DB rev for second ws returns 0")
+  pr18_must(store.db.is_none(), "missing DB keeps db handle None")
+  pr18_must(station_sys::stat_raw_err(db_path) == Err(-2), "ws-records.db must NOT be created by rev()")
+
+  // Write to ws-1 via batch: cache updates immediately.
+  let b1 = match base_codec::json_parse("{\"ops\":[" + wsr_folder("f1", "A", "team") + "," + wsr_folder("f2", "B", "team") + "]}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  match store.batch("ws-1", "ana@x", "st-a", 1000L, b1) {
+    Ok((rev, _)) => pr18_must(rev == 2L, "ws-1 batch rev == 2")
+    Err(_) => panic("ws-1 batch failed")
+  }
+  pr18_must(store.rev("ws-1") == 2L, "ws-1 rev cached as 2")
+  pr18_must(store.rev("ws-2") == 0L, "ws-2 unaffected and rev_loaded populated")
+  pr18_must(store.rev_loaded, "rev_loaded set after GROUP BY load")
+
+  // Update ws-2 via merge_told: cache updates immediately without affecting ws-1.
+  let row = match base_codec::json_parse("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"t9\",\"rank\":\"V\",\"bodyJson\":\"{\\\"name\\\":\\\"T9\\\"}\",\"updatedAt\":50,\"updatedBy\":\"st-b\",\"deletedAt\":null}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  match store.merge_told("ws-2", [row]) {
+    Ok((changed, rev, _)) => pr18_must(changed == 1 && rev == 1L, "ws-2 merge_told rev == 1")
+    Err(e) => panic(e)
+  }
+  pr18_must(store.rev("ws-2") == 1L, "ws-2 rev cached as 1")
+  pr18_must(store.rev("ws-1") == 2L, "ws-1 rev still 2")
+
+  // Same row again (no winners): rev stays 1, cache stays consistent.
+  match store.merge_told("ws-2", [row]) {
+    Ok((changed, rev, _)) => pr18_must(changed == 0 && rev == 1L, "duplicate merge_told keeps rev == 1")
+    Err(e) => panic(e)
+  }
+  pr18_must(store.rev("ws-2") == 1L, "ws-2 rev remains 1 after noop merge")
+
+  // Close clears cache; reopening reloads both workspaces from disk via single GROUP BY.
+  store.close()
+  pr18_must(!store.rev_loaded && store.rev_cache.length() == 0, "close clears rev cache")
+  pr18_must(store.rev("ws-1") == 2L, "reloaded ws-1 rev == 2")
+  pr18_must(store.rev("ws-2") == 1L, "reloaded ws-2 rev == 1")
+  pr18_must(store.rev("ws-missing") == 0L, "reloaded missing ws == 0")
+
+  // Simulate another station writing a newer row outside this store instance while cached,
+  // verifying cache returns in-memory value until close().
+  store.close()
+  let other = WsRecordsStore::new(dir)
+  let row2 = match base_codec::json_parse("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"t10\",\"rank\":\"V\",\"bodyJson\":\"{\\\"name\\\":\\\"T10\\\"}\",\"updatedAt\":60,\"updatedBy\":\"st-b\",\"deletedAt\":null}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let _ = store.rev("ws-2")
+  match other.merge_told("ws-2", [row2]) {
+    Ok((1, 2L, _)) => ()
+    _ => panic("other store write failed")
+  }
+  pr18_must(store.rev("ws-2") == 1L, "cached rev served without SQLite query")
+  store.close()
+  other.close()
+  let verify = WsRecordsStore::new(dir)
+  pr18_must(verify.rev("ws-2") == 2L, "fresh store reads updated rev 2")
+  verify.close()
+  pr18_cleanup_dir(dir)
+}
+
+test "pr18a: build_roster_json handles explicit workspace, unknown workspace, and empty wanted fallback" {
+  let st_a = "1111111111111111111111111111111111111111111111111111111111111111"
+  let st_b = "2222222222222222222222222222222222222222222222222222222222222222"
+  let st_c = "3333333333333333333333333333333333333333333333333333333333333333"
+  let cloud_doc =
+  "{\"origin\":\"http://127.0.0.1:1\",\"station\":\"" + st_a + "\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"name\":\"a\"," +
+  "\"relay_url\":\"\",\"relay_urls\":[],\"peers\":[{\"id\":\"" + st_a + "\",\"name\":\"a\"},{\"id\":\"" + st_b + "\",\"name\":\"b\"}],\"revocations\":[]," +
+  "\"joined\":[{\"workspace\":\"ws-joined\",\"workspace_name\":\"Joined\",\"peers\":[{\"id\":\"" + st_c + "\",\"name\":\"c\"}],\"revocations\":[]}]}"
+  let fs = MemFs::{ files: Map::new() }
+  fs.files.set("/pr18-roster/mesh/cloud.json", cloud_doc)
+  let store = station_cloud::CloudStore::open("/pr18-roster", fs.as_fs())
+  store.peers_current = true
+
+  let r_joined = build_roster_json(store, Some("ws-joined"), 1000L)
+  pr18_must(station_common::json_str_field(r_joined, "workspace") == Some("ws-joined"), "explicit joined workspace")
+  match base_codec::json_get(r_joined, "stations") {
+    Some(Arr(xs)) => pr18_must(xs.length() == 1 && station_common::json_str_field(xs[0], "id") == Some(st_c), "joined station list")
+    _ => panic("expected joined stations array")
+  }
+
+  let r_unknown = build_roster_json(store, Some("ws-unknown"), 1000L)
+  pr18_must(station_common::json_str_field(r_unknown, "workspace") == Some(""), "unknown workspace returns empty workspace")
+
+  let r_empty = build_roster_json(store, Some(""), 1000L)
+  pr18_must(station_common::json_str_field(r_empty, "workspace") == Some("ws-home"), "empty wanted falls back to first full membership")
+  let r_none = build_roster_json(store, None, 1000L)
+  pr18_must(station_common::json_str_field(r_none, "workspace") == Some("ws-home"), "None wanted uses home workspace")
+}
+
+test "pr18a: pool_needs_dial skips dial_addr for live pooled conn or active dial" {
+  let p = wr_plane(wr_cloud(""))
+  let q = exchange_for("st-b", "w1", Bytes::new(0), None, None, None, -1L, Connect, 1000L, method="ping")
+  pr18_must(p.pool_needs_dial(q), "unmuxed peer needs dial")
+  p.net.pool.mux_capable.set("st-b", (true, 1L))
+  pr18_must(p.pool_needs_dial(q), "muxed peer with no conn needs dial")
+  let key = pool_key("w1", "st-b", false)
+  let pc = PooledConn::{
+    key, peer: "st-b", workspace: "w1", outside: false, conn: 42L,
+    in_flight: 0, idle_since: 0L, last_heard: 0L, closed_call_id: 0L, check_call_id: 0L,
+    check_older: false, stopping: false, gone: false, closed_heard: false, front_closed_queued: false,
+    waiting_close: [], pending_probe: [],
+  }
+  p.net.pool.conns.set(key, pc)
+  pr18_must(!p.pool_needs_dial(q), "active pooled conn skips dial_addr")
+  pc.check_call_id = 77L
+  pr18_must(!p.pool_needs_dial(q), "probing pooled conn queues in pending_probe and skips dial_addr")
+  pc.gone = true
+  pr18_must(p.pool_needs_dial(q), "gone pooled conn needs dial")
+  let _ = p.net.pool.conns.remove(key)
+  let dial = DialState::{
+    dial_id: 1L, mux_gen: 1L, key, peer: "st-b", workspace: "w1", outside: false,
+    call_id: 99L, abandoned: false, waiters: [],
+  }
+  p.net.pool.dialing.set(key, dial)
+  p.net.active.set(99L, q)
+  pr18_must(!p.pool_needs_dial(q), "active in-flight dial skips dial_addr")
+  let _ = p.net.active.remove(99L)
+  pr18_must(p.pool_needs_dial(q), "stale inactive dial needs dial")
+}

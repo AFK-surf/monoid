@@ -4,6 +4,7 @@
 // pion/rules' `ws_records` (shared/ws-records.ts).
 import "base_codec"
 import "sql_db"
+import "station_sys"
 import "ws_records"
 
 let WS_RECORDS_SCHEMA_TABLE : String = "CREATE TABLE IF NOT EXISTS ws_records (\n  ws TEXT NOT NULL,\n  kind TEXT NOT NULL,\n  scope TEXT NOT NULL,\n  owner TEXT NOT NULL,\n  id TEXT NOT NULL,\n  rank TEXT NOT NULL DEFAULT '',\n  body_json TEXT NOT NULL,\n  updated_at INTEGER NOT NULL,\n  updated_by TEXT NOT NULL,\n  rev INTEGER NOT NULL,\n  deleted_at INTEGER,\n  PRIMARY KEY (ws, kind, scope, owner, id)\n) WITHOUT ROWID"
@@ -26,9 +27,13 @@ struct WsRecordDigest {
 struct WsRecordsStore {
   path : String
   mut db : Option[sql_db::Db]
+  rev_cache : Map[String, Int64]
+  mut rev_loaded : Bool
 }
 
-fn WsRecordsStore::new(data : String) -> WsRecordsStore { WsRecordsStore::{ path: data + "/mesh/ws-records.db", db: None } }
+fn WsRecordsStore::new(data : String) -> WsRecordsStore {
+  WsRecordsStore::{ path: data + "/mesh/ws-records.db", db: None, rev_cache: Map::new(), rev_loaded: false }
+}
 
 fn wsr_err(e : sql_db::SqlError) -> String { e.message }
 
@@ -67,6 +72,8 @@ fn WsRecordsStore::open(self : WsRecordsStore) -> Result[sql_db::Db, String] {
 fn WsRecordsStore::close(self : WsRecordsStore) -> Unit {
   match self.db { Some(db) => db.close(); None => () }
   self.db = None
+  self.rev_cache.clear()
+  self.rev_loaded = false
 }
 
 fn wsr_text(row : Map[String, base_codec::Json], name : String) -> String {
@@ -120,9 +127,33 @@ fn wsr_put(db : sql_db::Db, ws : String, r : ws_records::WireRow, rev : Int64) -
   }
 }
 
-/// The workspace's rev.
+/// The workspace's rev (cached in memory; returns `0L` without creating `ws-records.db` on ENOENT).
 fn WsRecordsStore::rev(self : WsRecordsStore, ws : String) -> Int64 {
-  match self.open() { Ok(db) => wsr_rev(db, ws).unwrap_or(0L); Err(_) => 0L }
+  match self.rev_cache.get(ws) {
+    Some(r) => return r
+    None => ()
+  }
+  if self.rev_loaded { return 0L }
+  if self.db.is_none() {
+    match station_sys::stat_raw_err(self.path) {
+      Err(-2) => return 0L
+      _ => ()
+    }
+  }
+  let db = match self.open() { Ok(d) => d; Err(_) => return 0L }
+  if !self.rev_loaded {
+    match db.all("SELECT ws, MAX(rev) AS rev FROM ws_records GROUP BY ws", []) {
+      Ok(rows) => {
+        self.rev_cache.clear()
+        for row in rows {
+          self.rev_cache.set(wsr_text(row, "ws"), wsr_int(row, "rev").unwrap_or(0L))
+        }
+        self.rev_loaded = true
+      }
+      Err(_) => return wsr_rev(db, ws).unwrap_or(0L)
+    }
+  }
+  self.rev_cache.get(ws).unwrap_or(0L)
 }
 
 /// Rows another station gave, each kept where it wins, in one transaction: how many changed, the rev after,
@@ -151,7 +182,10 @@ fn WsRecordsStore::merge_told(self : WsRecordsStore, ws : String, rows : Array[b
     }
   }
   if winners.length() == 0 {
-    return match wsr_rev(db, ws) { Ok(r) => Ok((0, r, behind)); Err(e) => Err(e) }
+    return match wsr_rev(db, ws) {
+      Ok(r) => { self.rev_cache.set(ws, r); Ok((0, r, behind)) }
+      Err(e) => Err(e)
+    }
   }
   match db.tx_err(fn(tx : sql_db::Db) -> Result[(Int, Int64), String] {
     let mut rev = match wsr_rev(tx, ws) { Ok(r) => r; Err(e) => return Err(e) }
@@ -166,7 +200,7 @@ fn WsRecordsStore::merge_told(self : WsRecordsStore, ws : String, rows : Array[b
     }
     Ok((changed, rev))
   }, wsr_err) {
-    Ok((changed, rev)) => Ok((changed, rev, behind))
+    Ok((changed, rev)) => { self.rev_cache.set(ws, rev); Ok((changed, rev, behind)) }
     Err(e) => Err(e)
   }
 }
@@ -235,7 +269,7 @@ fn WsRecordsStore::batch(self : WsRecordsStore, ws : String, owner : String, me 
     }
     Ok((rev, out))
   }, wsr_err) {
-    Ok(v) => Ok(v)
+    Ok(v) => { self.rev_cache.set(ws, v.0); Ok(v) }
     Err(e) if e.starts_with("teamChatViewLimit:") => Err(Ok(ws_records::Refusal::{ message: e.slice(18, e.length()), code: "station.refused.records.teamChatViewLimit" }))
     Err(e) => Err(Err(e))
   }

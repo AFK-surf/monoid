@@ -281,8 +281,9 @@ fn build_roster_json(store : station_cloud::CloudStore, wanted : Option[String],
   let ws = wanted.unwrap_or(store.home().unwrap_or(""))
   let stations : Array[base_codec::Json] = []
   let mut found = ""
-  for m in store.full_memberships(secs.to_double()) {
-    if (ws != "" && m.workspace != ws) || found != "" { continue }
+  let ms = if ws != "" { match store.full_membership_of(ws, secs.to_double()) { Some(m) => [m]; None => [] } } else { store.full_memberships(secs.to_double()) }
+  for m in ms {
+    if found != "" { continue }
     found = m.workspace
     for peer in m.peers {
       let id = station_common::json_str_field(peer, "id").unwrap_or("")

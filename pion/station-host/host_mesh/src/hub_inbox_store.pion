@@ -21,6 +21,8 @@ struct HubInboxStore {
   mut halt_reason : String
   // When it was last asked for its connection (monotonic ms), -1 once that was let rest (`rest_if_idle`).
   mut used_at : Int64
+  // Monotonic counter bumped whenever the backing DB/state is swapped, closed, halted, or toggled.
+  mut generation : Int64
 }
 
 fn HubInboxStore::new(data : String, required : Bool = false) -> HubInboxStore {
@@ -35,11 +37,15 @@ fn HubInboxStore::new(data : String, required : Bool = false) -> HubInboxStore {
     halted: false,
     halt_reason: "",
     used_at: -1L,
+    generation: 0L,
   }
 }
 
 fn HubInboxStore::set_required(self : HubInboxStore, required : Bool) -> Unit {
-  self.required = required
+  if self.required != required {
+    self.required = required
+    self.generation += 1L
+  }
 }
 
 fn HubInboxStore::set_path(self : HubInboxStore, path : String, create_if_missing : Bool = true) -> Unit {
@@ -51,6 +57,7 @@ fn HubInboxStore::set_path(self : HubInboxStore, path : String, create_if_missin
   self.ensured = false
   self.halted = false
   self.halt_reason = ""
+  self.generation += 1L
 }
 
 fn HubInboxStore::attach(self : HubInboxStore, db : sql_db::Db) -> Result[Unit, String] {
@@ -63,6 +70,7 @@ fn HubInboxStore::attach(self : HubInboxStore, db : sql_db::Db) -> Result[Unit, 
       self.required = true
       self.halted = false
       self.halt_reason = ""
+      self.generation += 1L
       Ok(())
     }
     Err(e) => Err(e.message)
@@ -76,6 +84,7 @@ fn HubInboxStore::close(self : HubInboxStore) -> Unit {
   }
   self.db = None
   self.ensured = false
+  self.generation += 1L
 }
 
 /// Its connection let rest once nothing asked for it for IDLE_TRIM_WAIT_MS: looked at as the plane's own waits end.
@@ -88,6 +97,7 @@ fn HubInboxStore::rest_if_idle(self : HubInboxStore, now : Int64) -> Unit {
 fn HubInboxStore::halt(self : HubInboxStore, reason : String) -> Unit {
   self.halted = true
   self.halt_reason = reason
+  self.generation += 1L
 }
 
 fn HubInboxStore::clear_halt(self : HubInboxStore) -> Unit {

@@ -743,6 +743,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
 /// Unified fail-closed halt helper: marks `inbox_store` halted, records diagnostic log,
 /// and disconnects an active Hub WebSocket so backoff reconnect recovers automatically.
 fn Plane::hub_inbox_halt(self : Plane, why : String, now : Int64, secs : Int64) -> Unit {
+  self.hub.invalidate_durable_cursor()
   self.hub.inbox_store.halt(why)
   self.said.push(why)
   if self.hub.handle.is_some() {
@@ -754,6 +755,7 @@ fn Plane::hub_inbox_halt(self : Plane, why : String, now : Int64, secs : Int64) 
 /// flushes it into its owning Hub's `hub_inbox_pending` before halt can lift on reconnect.
 fn HubRuntime::push_unpersisted_blocked(self : HubRuntime, ws : String, seq : Int64, msg_id : String) -> Unit {
   if seq <= 0L { return }
+  self.invalidate_durable_cursor()
   let hub_id = self.hub_effective_id()
   for i in 0..<self.unpersisted_blocked.length() {
     let (uhub, uws, useq, _) = self.unpersisted_blocked[i]

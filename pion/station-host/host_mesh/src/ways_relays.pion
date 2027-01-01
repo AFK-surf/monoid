@@ -122,7 +122,26 @@ fn Plane::bind_relays(self : Plane, secs : Int64) -> Array[String] {
 /// How `id` is dialed in `ws` (relays.ts `stationAddr`): through the relays their shared workspaces keep on, never
 /// through one every one of them turned off.
 fn Plane::dial_addr(self : Plane, ws : String, id : String, secs : Int64) -> station_mesh::StationDialAddr {
-  station_mesh::station_addr(self.ways_roster(secs), self.effective_ways(secs), id, workspace=Some(ws))
+  // Fast path: when `ws` is a membership here, `station_addr` reads only `ws`'s own ways record (no `ways_roster` / `rigs_info_of`).
+  match self.client.store.membership(ws, secs.to_double()) {
+    Some(m) => {
+      let ways = station_mesh::WaysStore::new(self.ways.station_id, self.ways.stillfail_relays, insecure=self.ways.insecure)
+      match self.ways.record(m.workspace) {
+        Some(r) => { let _ = ways.take(m.workspace, r) }
+        None => match said_record(m) { Some(r) => { let _ = ways.take(m.workspace, r) }; None => () }
+      }
+      let relays : Array[String] = []
+      for u in ways.workspace_relays(m.workspace) {
+        if !among(relays, u) { relays.push(u) }
+      }
+      let disabled : Array[String] = []
+      for u in ways.off_relays(m.workspace) {
+        if !among(relays, u) && !among(disabled, u) { disabled.push(u) }
+      }
+      station_mesh::StationDialAddr::{ id: id, relays: relays, disabled_relays: disabled }
+    }
+    None => station_mesh::station_addr(self.ways_roster(secs), self.effective_ways(secs), id, workspace=Some(ws))
+  }
 }
 
 let MAX_PEER_IPS : Int = 8
