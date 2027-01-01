@@ -133,7 +133,11 @@ fn ClientCore::commit_prefs_doc(
   }
   self.pending_device_meta = None
   match applied_lang {
-    Some(l) => self.set_row_language(i18n::normalize_lang(l))
+    Some(l) => {
+      let t_lang = self.fg_step_from()
+      self.set_row_language(i18n::normalize_lang(l))
+      self.fg_step_end("prefs", "row_lang", t_lang)
+    }
     None => ()
   }
   let next_ws = match base_codec::json_get(next_prefs, "workspace") {
@@ -153,7 +157,14 @@ fn ClientCore::commit_prefs_doc(
     sql::SqlResult::Err(_) => ""
   }
   let same_as_existing_ws = next_ws.length() > 0 && existing_ws == next_ws
-  let ownership = if same_as_existing_ws { PrefsWorkspaceOwnership::Owned } else { self.prefs_workspace_ownership(next_ws) }
+  let ownership = if same_as_existing_ws {
+    PrefsWorkspaceOwnership::Owned
+  } else {
+    let t_read = self.fg_step_from()
+    let owned = self.prefs_workspace_ownership(next_ws)
+    self.fg_step_end("prefs", "db_read", t_read)
+    owned
+  }
   match ownership {
     PrefsWorkspaceOwnership::Unknown => {
       // Ownership cannot be verified due to a transient SQLite read error: never pollute the account mirror.
@@ -341,7 +352,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
     }
     None => ()
   }
+  let t_read = self.fg_step_from()
   let read = self.prefs_read_now()
+  self.fg_step_end("prefs", "db_read", t_read)
   let cur_prefs = match read {
     sql::SqlResult::Ok((j, _)) => j
     sql::SqlResult::Err(e) => {
@@ -408,7 +421,11 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         _ => self.fill_poke()
       }
       match base_codec::json_get(committed, "lang") {
-        Some(base_codec::Json::Str(s)) => { self.set_row_language(i18n::normalize_lang(s)) }
+        Some(base_codec::Json::Str(s)) => {
+          let t_lang = self.fg_step_from()
+          self.set_row_language(i18n::normalize_lang(s))
+          self.fg_step_end("prefs", "row_lang", t_lang)
+        }
         _ => ()
       }
       if base_codec::json_get(params, "language").is_some() && self.answers_device() {
@@ -417,8 +434,15 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       // (the workspace in view, known to the authorization already: `switch_workspace` would do nothing, whoever owns it)
       match base_codec::json_get(committed, "workspace") {
         Some(base_codec::Json::Str(ws)) => if ws.length() > 0 && !(ws == self.workspace && self.auth.knows_workspace(ws)) {
-          match self.prefs_workspace_ownership(ws) {
-            PrefsWorkspaceOwnership::Owned => self.switch_workspace(ws)
+          let t_own = self.fg_step_from()
+          let owned = self.prefs_workspace_ownership(ws)
+          self.fg_step_end("prefs", "db_read", t_own)
+          match owned {
+            PrefsWorkspaceOwnership::Owned => {
+              let t_sw = self.fg_step_from()
+              self.switch_workspace(ws)
+              self.fg_step_end("prefs", "reconcile_ws", t_sw)
+            }
             _ => ()
           }
         }
