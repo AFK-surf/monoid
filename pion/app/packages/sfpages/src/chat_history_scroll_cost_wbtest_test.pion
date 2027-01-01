@@ -4,6 +4,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 
 // What a chat of 50 long Markdown messages costs the frames' thread at 351×805, 120 Hz, as it opens at its end and as
 // it is scrolled up into its history a wheel's step a frame: each frame's nodes made, laid out and measured, bindings
@@ -150,7 +151,12 @@ struct HsScenarioStat {
 }
 
 ///|
-fn hs_keyed_run(name : String, msgs_init : Array[codec::Json], mutate : (signals::KeyedList[String, codec::Json], signals::Signal[codec::Json]) -> Unit) -> HsScenarioStat {
+fn hs_has_word(t : ui::Tester, needle : String) -> Bool {
+  collections::arr_iter(t.words()).any(fn(w) { utf16::find(w.0, needle) is Some(_) })
+}
+
+///|
+fn hs_keyed_run(name : String, msgs_init : Array[codec::Json], mutate : (signals::KeyedList[String, codec::Json], signals::Signal[codec::Json]) -> Unit, verify~ : (ui::Tester, signals::KeyedList[String, codec::Json]) -> Unit = fn(_, _) { () }) -> HsScenarioStat {
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
@@ -200,6 +206,7 @@ fn hs_keyed_run(name : String, msgs_init : Array[codec::Json], mutate : (signals
   let bind = w1.bindings_run - w0.bindings_run
   let struct_n = w1.structure - w0.structure
   t.run_for(ui::move_most_ms)
+  verify(t, list)
   HsScenarioStat::{
     made,
     let_go,
@@ -243,12 +250,13 @@ fn hs_notice_msg(seq : Int, ts : String, text : String) -> codec::Json {
 
 ///|
 test "80-message chat slice transitions avoid rebuilding dying slices and stale notice group heads" {
+  let file_att = codec::Json::Array([hs_obj([("name", hs_s("a.pdf")), ("path", hs_s("a.pdf"))])])
   // (b') legitimate tail slice switch (attach trailing file) still updates slice 4 without excess work
   let b1 = hs_keyed_run("(b') tail slice attach", collections::arr_makei(80, fn(i) { hs_message(i + 1) }), fn(list, _chat) {
-    let m79 = keyed_with(hs_message(79), collections::ordered_map_from_array([
-      ("attachments", codec::Json::Array([hs_obj([("name", hs_s("a.pdf")), ("path", hs_s("a.pdf"))])])),
-    ]))
+    let m79 = keyed_with(hs_message(79), collections::ordered_map_from_array([("attachments", file_att)]))
     list.put(keyed_key(m79), m79)
+  }, verify=fn(t, _) {
+    if !hs_has_word(t, "a.pdf") { panic("(b') attachment a.pdf not visible") }
   })
   // (b'2) 5 slices -> 3 slices
   let b2 = hs_keyed_run("(b'2) 5 slices -> 3 slices", collections::arr_makei(80, fn(i) { hs_message(i + 1) }), fn(list, _chat) {
@@ -267,6 +275,35 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
       ("by", hs_obj([("name", hs_s("Claude"))])),
     ])
     list.put(keyed_key(m79), m79)
+  }, verify=fn(t, _) {
+    if hs_has_word(t, "第 79 条回答的小结") || !hs_has_word(t, "三") { panic("(b'2) content mismatch") }
+  })
+  // (b'4) initial attachment on tail slice (exercises chat_bound_slice): shrink 5 -> 3 then restore 5
+  let b4_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
+  b4_msgs[78] = keyed_with(b4_msgs[78], collections::ordered_map_from_array([("attachments", file_att)]))
+  let b4 = hs_keyed_run("(b'4) attached tail 5 -> 3 -> 5", b4_msgs, fn(list, _chat) {
+    let m79_sh = hs_obj([
+      ("seq", codec::Json::Number(79.0, Option::None)),
+      ("ts", hs_s("t79")),
+      ("authorKind", hs_s("agent")),
+      ("author", hs_s("Claude")),
+      ("text", hs_s("缩一\n\n缩二\n\n缩三")),
+      ("md", codec::Json::Array([
+        codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s("缩一")])]),
+        codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s("缩二")])]),
+        codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s("缩三")])]),
+      ])),
+      ("attachments", file_att),
+      ("mine", codec::Json::False),
+      ("by", hs_obj([("name", hs_s("Claude"))])),
+    ])
+    list.put(keyed_key(m79_sh), m79_sh)
+  }, verify=fn(t, list) {
+    if !hs_has_word(t, "缩三") || !hs_has_word(t, "a.pdf") { panic("(b'4) shrink missing text/attachment") }
+    let m79_back = keyed_with(hs_message(79), collections::ordered_map_from_array([("attachments", file_att)]))
+    list.put(keyed_key(m79_back), m79_back)
+    t.run_for(ui::move_most_ms)
+    if !hs_has_word(t, "第 79 条回答的小结") || !hs_has_word(t, "a.pdf") { panic("(b'4) restore missing text/attachment") }
   })
   // (d1a) 15-item list edit same len: zero node rebuilds
   let d1_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
@@ -274,6 +311,8 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
   let d1a = hs_keyed_run("(d1a) 15-item list edit same len", d1_msgs, fn(list, _chat) {
     let m79 = hs_list_msg(79, 15, "v2")
     list.put(keyed_key(m79), m79)
+  }, verify=fn(t, _) {
+    if hs_has_word(t, "条目 15 v1") || !hs_has_word(t, "条目 15 v2") { panic("(d1a) list item did not update") }
   })
   // (d1b) 15-item list shrink to 6 items
   let d1b_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
@@ -281,6 +320,8 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
   let d1b = hs_keyed_run("(d1b) 15-item list shrink to 6", d1b_msgs, fn(list, _chat) {
     let m79 = hs_list_msg(79, 6, "v2")
     list.put(keyed_key(m79), m79)
+  }, verify=fn(t, _) {
+    if hs_has_word(t, "条目 15 v1") || !hs_has_word(t, "条目 6 v2") { panic("(d1b) shrunk list mismatch") }
   })
   // (e) 5 slices -> 1 slice (before fix: made=221 let_go=204 struct=53)
   let e1 = hs_keyed_run("(e) 5 slices -> 1 slice", collections::arr_makei(80, fn(i) { hs_message(i + 1) }), fn(list, _chat) {
@@ -295,6 +336,8 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
       ("by", hs_obj([("name", hs_s("Claude"))])),
     ])
     list.put(keyed_key(m79), m79)
+  }, verify=fn(t, _) {
+    if hs_has_word(t, "第 79 条回答的小结") || !hs_has_word(t, "只剩一段") { panic("(e) shrink to 1 slice mismatch") }
   })
   // (e2) 5 slices live -> 1 slice (before fix: made=201 let_go=185 struct=50)
   let e2_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
@@ -312,6 +355,8 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
       ("by", hs_obj([("name", hs_s("Claude"))])),
     ])
     list.put(keyed_key(m79), m79)
+  }, verify=fn(t, _) {
+    if hs_has_word(t, "第 79 条回答的小结") || !hs_has_word(t, "只剩一段") { panic("(e2) live shrink mismatch") }
   })
   // (e3) 5 slices -> vault card (before fix: made=521 let_go=452 struct=95)
   let e3 = hs_keyed_run("(e3) 5 slices -> vault card", collections::arr_makei(80, fn(i) { hs_message(i + 1) }), fn(list, _chat) {
@@ -321,20 +366,36 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
       ("authorKind", hs_s("agent")),
       ("author", hs_s("Claude")),
       ("text", hs_s("请批准")),
-      ("card", hs_obj([("type", hs_s("vault")), ("vaultAsk", hs_obj([("name", hs_s("key")), ("reason", hs_s("")), ("mode", hs_s("env")), ("hosts", codec::Json::Array([]))]))])),
+      ("card", hs_obj([("type", hs_s("vault")), ("vaultAsk", hs_obj([("name", hs_s("vault-demo-key")), ("reason", hs_s("")), ("mode", hs_s("env")), ("hosts", codec::Json::Array([]))]))])),
       ("mine", codec::Json::False),
       ("by", hs_obj([("name", hs_s("Claude"))])),
     ])
     list.put(keyed_key(m79), m79)
+  }, verify=fn(t, _) {
+    if hs_has_word(t, "第 79 条回答的小结") || !hs_has_word(t, "vault-demo-key") { panic("(e3) vault card mismatch") }
   })
-  // (c1) NoticeGroup key shift on paging prepend (distinct ts; before fix: m:t77 rebuilt as KNotice)
-  let c1_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
-  c1_msgs[76] = hs_notice_msg(77, "t77", "已停止当前任务")
-  c1_msgs[77] = hs_notice_msg(78, "t78", "已重试当前任务")
-  c1_msgs[78] = hs_notice_msg(79, "t79", "已完成当前任务")
+  // (c1) NoticeGroup key shift on paging prepend: leave seq=76 unused initially so `before` inserts cleanly.
+  let c1_msgs : Array[codec::Json] = []
+  for i in 0..<80 {
+    let seq = i + 1
+    if seq == 76 { continue }
+    if seq == 77 {
+      c1_msgs.push(hs_notice_msg(77, "t77", "已停止当前任务"))
+    } else if seq == 78 {
+      c1_msgs.push(hs_notice_msg(78, "t78", "已重试当前任务"))
+    } else if seq == 79 {
+      c1_msgs.push(hs_notice_msg(79, "t79", "已完成当前任务"))
+    } else {
+      c1_msgs.push(hs_message(seq))
+    }
+  }
   let c1 = hs_keyed_run("(c1) NoticeGroup key shift", c1_msgs, fn(list, _chat) {
+    let before_len = list.keys().length()
     let n76 = hs_notice_msg(76, "tn76", "已开始当前任务")
     list.put(keyed_key(n76), n76, before=Some(keyed_key(hs_notice_msg(77, "t77", ""))))
+    if list.keys().length() != before_len + 1 { panic("(c1) expected notice insert to grow list by 1") }
+  }, verify=fn(t, list) {
+    if list.keys().length() != 80 || !hs_has_word(t, "已完成当前任务") { panic("(c1) notice group state mismatch") }
   })
   // (c2) Same-key 5-slice agent message replaced by NoticeGroup head (before fix: made=218 let_go=218 struct=52)
   let c2_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
@@ -344,10 +405,13 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
   let c2 = hs_keyed_run("(c2) 5-slice -> NoticeGroup key shift", c2_msgs, fn(list, _chat) {
     let n76 = hs_notice_msg(76, "t76", "已开始当前任务")
     list.put(keyed_key(n76), n76, before=Some(keyed_key(hs_notice_msg(77, "t77", ""))))
+  }, verify=fn(t, list) {
+    if list.keys().length() != 80 || hs_has_word(t, "第 76 条回答的小结") || !hs_has_word(t, "已完成当前任务") { panic("(c2) notice group replace mismatch") }
   })
   let over : Array[String] = []
   if b1.made > 60 || b1.struct_n > 12 { over.push(b1.line) }
   if b2.made > 80 || b2.struct_n > 20 { over.push(b2.line) }
+  if b4.made > 110 || b4.struct_n > 28 { over.push(b4.line) }
   if d1a.made != 0 || d1a.let_go != 0 || d1a.struct_n != 0 { over.push(d1a.line) }
   if d1b.made > 70 || d1b.struct_n > 16 { over.push(d1b.line) }
   if e1.made > 125 || e1.let_go > 105 || e1.struct_n > 30 { over.push(e1.line) }
@@ -356,6 +420,6 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
   if c1.made > 130 || c1.let_go > 130 || c1.struct_n > 32 { over.push(c1.line) }
   if c2.made > 130 || c2.let_go > 130 || c2.struct_n > 32 { over.push(c2.line) }
   if !over.is_empty() {
-    panic("slice transition regression:\n" + over.join("\n") + "\nall:\n" + [b1.line, b2.line, d1a.line, d1b.line, e1.line, e2.line, e3.line, c1.line, c2.line].join("\n"))
+    panic("slice transition regression:\n" + over.join("\n") + "\nall:\n" + [b1.line, b2.line, b4.line, d1a.line, d1b.line, e1.line, e2.line, e3.line, c1.line, c2.line].join("\n"))
   }
 }

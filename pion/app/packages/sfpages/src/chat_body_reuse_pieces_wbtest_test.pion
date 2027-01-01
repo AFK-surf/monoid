@@ -721,3 +721,38 @@ test "a plugin card replaces both paragraphs and gives them back in the same ope
     if counts != expected { panic("step \{i} showed the first paragraph \{counts.0} times, the last \{counts.1}, the card \{counts.2}") }
   }
 }
+
+///|
+test "an 8-slice message switching to a plugin card keeps dying continuation slices from rebuilding and recovers" {
+  let before = sfbase::plugins_feature.untracked()
+  sfbase::reset()
+  reset()
+  sfbase::plugins_feature.set(false)
+  let name = "云杉多片"
+  let ask = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("request", codec::Json::String("spruce-8"))]))
+  let card = codec::Json::Object(collections::ordered_map_from_array([("pluginAsk", ask)]))
+  let msg = keyed_with(rpc_message(4, false), collections::ordered_map_from_array([("card", card)]))
+  let chat = sfbase::chat_view_made(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([msg]))])))
+  let t = body_new(src_of_reuse(), 390.0, 2400.0, 2, signals::signal(chat), signals::signal(sfbase::entries_of(chat)))
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let has = fn(s : String) { collections::arr_iter(t.words()).any(fn(w) { utf16::find(w.0, s) is Some(_) }) }
+  if !has("第 4 条完") || has(name) { panic("expected 8 slices visible before plugin switch") }
+  let w0 = tree.work()
+  sfbase::plugins_feature.set(true)
+  t.frame()
+  let w1 = tree.work()
+  t.run_for(ui::move_most_ms)
+  if !has(name) || has("第 4 条完") { panic("expected plugin card after enabling plugins") }
+  // Enabling the card must not rebuild all 7 dying continuation slices into full plugin cards.
+  let made = w1.made - w0.made
+  let struct_n = w1.structure - w0.structure
+  if made > 140 || struct_n > 35 {
+    panic("8-slice -> plugin card excess rebuild: made=\{made} struct=\{struct_n}")
+  }
+  sfbase::plugins_feature.set(false)
+  t.run_for(ui::move_most_ms)
+  if !has("第 4 条完") || has(name) { panic("expected 8 slices restored after disabling plugins") }
+  t.dispose()
+  sfbase::plugins_feature.set(before)
+}

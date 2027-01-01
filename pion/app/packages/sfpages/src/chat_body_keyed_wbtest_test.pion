@@ -3052,9 +3052,139 @@ test "chat_splice_blocks handles same-key streaming, in-place replace, shrink, p
   must_reject("surviving owner changed", base_last, [b_pre, splice_block(["m:t2", "m:x"]), b_post], ["k1", "k2-other", "kx", "k7"], true)
   must_reject("grouped middle splice", base_last, rep_blocks, rep_order, false)
   must_reject("non-unique last", ChatAssembly::{ ..base_last, body_unique: false }, rep_blocks, rep_order, true)
-  must_reject("foldable left boundary", ChatAssembly::{ ..base_last, blocks: [splice_block(["m:t1"], last_foldable=true), b_mid, b_post] }, [splice_block(["m:t1"], last_foldable=true), splice_block(["m:t4"]), b_post], sh_order, true)
-  must_reject("foldable right boundary", ChatAssembly::{ ..base_last, blocks: [b_pre, b_mid, splice_block(["m:t7"], first_foldable=true)] }, [b_pre, splice_block(["m:t4"]), splice_block(["m:t7"], first_foldable=true)], sh_order, true)
+  // Reuse the exact same ChatKeyBlock instance (plain=false) and replace tail/head so line 1285 rejects the foldable boundary.
+  let f_left = splice_block(["m:t1"], plain=false, last_foldable=true)
+  let f_right = splice_block(["m:t7"], plain=false, first_foldable=true)
+  let must_reject_range = fn(label : String, last : ChatAssembly, blks : Array[ChatKeyBlock], l : Int, r : Int, ord : Array[String]) {
+    let ow = base_owners.copy()
+    let sn = base_seen.copy()
+    if chat_splice_blocks(last, blks, l, r, ow, ord, base_prev, sn, true) is Some(_) {
+      panic("expected None for: " + label)
+    }
+    if !map_str_eq(ow, base_owners) || !map_bool_eq(sn, base_seen) {
+      panic("mutated maps on rejected splice: " + label)
+    }
+  }
+  must_reject_range("foldable left boundary", ChatAssembly::{ ..base_last, blocks: [f_left, b_mid, b_post] }, [f_left, splice_block(["m:t4"])], 1, 3, ["k1", "k4"])
+  must_reject_range("foldable right boundary", ChatAssembly::{ ..base_last, blocks: [b_pre, b_mid, f_right] }, [splice_block(["m:t4"]), f_right], 0, 2, ["k4", "k7"])
   must_reject("non-plain fresh block", base_last, [b_pre, splice_block(["m:t2"], plain=false), b_post], ["k1", "k2", "k7"], true)
+  // Hidden owner collision (in `owners` but absent from `seen`) must be rejected with zero mutation.
+  let ow_hid = base_owners.copy()
+  ow_hid.set("m:hidden", "k-hidden")
+  let sn_hid = base_seen.copy()
+  if chat_splice_blocks(base_last, [b_pre, splice_block(["m:t2", "m:hidden"]), b_post], 1, 2, ow_hid, ["k1", "k2", "kh", "k7"], base_prev, sn_hid, true) is Some(_) {
+    panic("hidden owner collision must return None")
+  }
+  if ow_hid.get("m:hidden") != Some("k-hidden") || sn_hid.get("m:hidden") is Some(_) {
+    panic("hidden owner collision mutated maps")
+  }
+}
+
+///|
+test "chat_body_keyed handles cross-block hidden notice key collision and inverse delete matching full rebuild" {
+  sfbase::reset()
+  reset()
+  let msgs : Array[codec::Json] = collections::arr_makei(65, fn(i) { scale_message(i + 1, "m" + (i + 1).to_string()) })
+  msgs.push(keyed_notice_msg(66, "已停止"))
+  msgs.push(keyed_notice_msg(67, "已重试"))
+  let init = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))]))
+  let items = keyed_of(init)
+  let head = sfbase::chat_view_made(scale_chat(0))
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1@stillfail")
+  let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let check_eq = fn(label : String) {
+    let ref_items : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+    let ks = items.keys()
+    let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    for k in ks {
+      vals.set(k, collections::opt_unwrap(items.peek(k)))
+    }
+    ref_items.reset(ks, vals)
+    let ref_era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1@stillfail")
+    let ref_body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, ref_era, fn() { head }, sfbase::chat_messages_of(ref_items), sending=fn() { [] })
+    let rw = signals::watch(fn() { })
+    rw.read(fn() {
+      let got_ks = (body.keys)()
+      let want_ks = (ref_body.keys)()
+      if got_ks != want_ks {
+        panic(label + ": keys mismatch")
+      }
+      let got_now = body.read()
+      let want_now = ref_body.read()
+      for k in want_ks {
+        if got_now.said_seqs(k) != want_now.said_seqs(k) {
+          panic(label + ": seqs mismatch at " + k)
+        }
+        match ((body.row)(k), (ref_body.row)(k)) {
+          (Some(a), Some(b)) => if a.entry.id() != b.entry.id() || a.gap != b.gap { panic(label + ": row mismatch at " + k) }
+          (None, None) => ()
+          _ => panic(label + ": row presence mismatch at " + k)
+        }
+      }
+    })
+    rw.stop()
+    (ref_body.rest_unwatched)()
+    ref_era.dispose()
+  }
+  let w = signals::watch(fn() { })
+  w.read(fn() {
+    if (body.keys)().contains("m:t67") { panic("m:t67 should be folded initially") }
+  })
+  // Forward: plain message 1 changes ts to "t67", colliding with folded notice 67 across chunk boundary.
+  let m1_hit = keyed_with(scale_message(1, "collide"), collections::ordered_map_from_array([("ts", settings::str("t67"))]))
+  items.put(keyed_key(m1_hit), m1_hit)
+  w.read(fn() {
+    if !(body.keys)().contains("m:t67") { panic("m:t67 should become visible for msg 1") }
+  })
+  check_eq("after collision")
+  // Inverse: delete colliding message 1, then unfold notice 66/67 and verify notice 67 owner is intact.
+  items.drop(keyed_key(m1_hit))
+  w.read(fn() {
+    if (body.keys)().contains("m:t67") { panic("m:t67 should be hidden again after deleting msg 1") }
+  })
+  check_eq("after delete colliding msg 1")
+  items.drop(keyed_key(keyed_notice_msg(66, "")))
+  w.read(fn() {
+    guard (body.row)("m:t67") is Some(r) && r.entry is .Said(m) && m.seq == 67.0 else {
+      panic("notice 67 lost owner after deleting colliding row")
+    }
+  })
+  check_eq("after unfold notice 67")
+  w.stop()
+  (body.rest_unwatched)()
+  era.dispose()
+}
+
+///|
+test "chat_body_keyed invalidates persistent computed when a visible row becomes hidden behind a notice group" {
+  sfbase::reset()
+  reset()
+  let m1_t3 = keyed_with(scale_message(1, "first"), collections::ordered_map_from_array([("ts", settings::str("t3"))]))
+  let m1_t1 = scale_message(1, "first")
+  let n2 = keyed_notice_msg(2, "已停止")
+  let n3 = keyed_notice_msg(3, "已重试")
+  let init = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([m1_t3, n2, n3]))]))
+  let items = keyed_of(init)
+  let head = sfbase::chat_view_made(scale_chat(0))
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1@stillfail")
+  let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let row_t3 = signals::computed(fn(_) { collections::opt_map((body.row)("m:t3"), fn(r) { r.entry.id() }) }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1@stillfail")
+  let w = signals::watch(fn() { })
+  w.read(fn() {
+    guard row_t3.get() is Some(_) else { panic("expected m:t3 Some initially") }
+  })
+  items.put(keyed_key(m1_t1), m1_t1)
+  w.read(fn() {
+    if row_t3.get() is Some(_) { panic("persistent computed stayed stale Some after m:t3 became hidden") }
+  })
+  items.put(keyed_key(m1_t3), m1_t3)
+  w.read(fn() {
+    guard row_t3.get() is Some(_) else { panic("persistent computed did not recover Some when m:t3 reappeared") }
+  })
+  w.stop()
+  row_t3.dispose()
+  (body.rest_unwatched)()
+  era.dispose()
 }
 
 ///|

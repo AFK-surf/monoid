@@ -655,12 +655,17 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       }
     }
     let next_owner : collections::OrderedMap[String, String] = collections::ordered_map_with_capacity_str(order.length())
+    // A duplicate raw key anywhere across blocks (even one hidden in a notice group) disqualifies splicing.
+    let mut body_unique = true
     let mut at = 0
     for block in blocks {
       for row in block.rows {
         let mk = order[at]
         at += 1
         for k in row.0 {
+          if collections::ordered_map_contains_mapkey(next_owner, k) {
+            body_unique = false
+          }
           next_owner.set(k, mk)
         }
       }
@@ -675,8 +680,6 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       }
     }
     let above = out.length()
-    // A skipped duplicate makes block widths differ from emitted row counts.
-    let mut body_unique = true
     let mut run_key = ""
     let mut run_kind = 0
     let mut run_mks : Array[String] = []
@@ -736,12 +739,25 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       }
     }
     if !previous_rows.v.is_empty() {
+      let mut owner_changed = false
       for k in seen.keys() {
         if collections::ordered_map_contains_mapkey(previous_rows.v, k) &&
         collections::ordered_map_get_mapkey(msg_owner_ref.v, k) != collections::ordered_map_get_mapkey(next_owner, k) {
-          owner_ver.v += 1
+          owner_changed = true
           break
         }
+      }
+      // Also bump when a previously visible key becomes hidden behind a notice group while still owned.
+      if !owner_changed {
+        for k in previous_rows.v.keys() {
+          if !collections::ordered_map_contains_mapkey(seen, k) && collections::ordered_map_contains_mapkey(next_owner, k) {
+            owner_changed = true
+            break
+          }
+        }
+      }
+      if owner_changed {
+        owner_ver.v += 1
       }
     }
     msg_owner_ref.v = next_owner
@@ -1301,30 +1317,38 @@ fn chat_splice_blocks(last : ChatAssembly, blocks : Array[ChatKeyBlock], left : 
     }
   }
   if at < last.above || at + width > prev.length() - last.below { return None }
-  let fresh : Array[String] = []
-  let fresh_mks : Array[String] = []
+  let mut fresh_len = 0
   for i in l..<stop {
     if !blocks[i].plain { return None }
-    fresh.extend(blocks[i].flat)
-    for _ in 0..<blocks[i].flat.length() {
-      if order_at >= order.length() { return None }
-      fresh_mks.push(order[order_at])
-      order_at += 1
-    }
+    fresh_len += blocks[i].flat.length()
   }
+  if order_at + fresh_len > order.length() { return None }
   // Ultra-hot path: identical keys in identical order with unchanged owners -> zero-alloc reuse of `prev`.
-  if fresh.length() == width {
+  if fresh_len == width {
     let mut same = true
-    for i in 0..<width {
-      let k = fresh[i]
-      let p = prev[at + i]
-      if (!physical_equal(p, k) && p != k) || collections::ordered_map_get_mapkey(owners, k) != Some(fresh_mks[i]) {
-        same = false
-        break
+    let mut off = 0
+    for i in l..<stop {
+      for k in blocks[i].flat {
+        let p = prev[at + off]
+        if (!physical_equal(p, k) && p != k) || collections::ordered_map_get_mapkey(owners, k) != Some(order[order_at + off]) {
+          same = false
+          break
+        }
+        off += 1
       }
+      if !same { break }
     }
     if same {
       return Some(prev)
+    }
+  }
+  let fresh : Array[String] = Array::with_capacity(fresh_len)
+  let fresh_mks : Array[String] = Array::with_capacity(fresh_len)
+  for i in l..<stop {
+    fresh.extend(blocks[i].flat)
+    for _ in 0..<blocks[i].flat.length() {
+      fresh_mks.push(order[order_at])
+      order_at += 1
     }
   }
   let old_set : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(width)
@@ -1341,7 +1365,7 @@ fn chat_splice_blocks(last : ChatAssembly, blocks : Array[ChatKeyBlock], left : 
     if collections::ordered_map_contains_mapkey(old_set, k) {
       if collections::ordered_map_get_mapkey(owners, k) != Some(fresh_mks[idx]) { return None }
     } else {
-      if collections::ordered_map_contains_mapkey(seen, k) { return None }
+      if collections::ordered_map_contains_mapkey(seen, k) || collections::ordered_map_contains_mapkey(owners, k) { return None }
       added.set(k, fresh_mks[idx])
     }
   }
