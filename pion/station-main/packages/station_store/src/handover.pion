@@ -1759,7 +1759,11 @@ fn import_other_row(
       cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
     }
     let copy = copy_known_columns(cols, r)
-    match pause_words(row_str(copy, "posted", "")) { Some(words) => copy.set("posted", base_codec::json_str(words)); None => { let _ = copy.remove("posted") } }
+    match pause_words(row_str(r, "posted", "")) {
+      // (also into a store that had no room yet for what a turn says)
+      Some(words) => { ensure_turn_seq_columns(db)?; copy.set("posted", base_codec::json_str(words)) }
+      None => { let _ = copy.remove("posted") }
+    }
     if let Some(rt) = row_i64_opt(r, "thread") {
       let tidx = find_mapped_thread_idx(next, rt)
       copy.set("thread", if tidx < 0 { base_codec::json_null() } else { sql_db::int64_to_json(next.threads[tidx].local_id) })

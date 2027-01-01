@@ -117,7 +117,8 @@ fn cap_choice_unavailable_after_checked(db : sql_db::Db, thread : Int64, after_n
 
 // Whether a switch was asked in vain for the pause `turn`, which the entry `after_n` of `thread` tells of. Several agents may wait in one
 // chat, and what is told there names none of them: each pause says it of itself. One made by a station from before does not say that it
-// offers a switch: an answer told there since goes for it, whoever it was for, as it went there.
+// offers a switch: an answer told there since goes for it, whoever it was for, as it went there. (PAUSE_OFFERS only tells those apart: it
+// and that rule go 7 days after the release whose pauses say it.)
 fn cap_switch_refused(db : sql_db::Db, turn : String, thread : Int64, after_n : Int64) -> Result[Bool, String] {
   if ix(turn_says(db, turn, station_store::PAUSE_REFUSED))? { return Ok(true) }
   if ix(turn_says(db, turn, station_store::PAUSE_OFFERS))? { return Ok(false) }
@@ -269,14 +270,14 @@ fn request_cap_choice(db : sql_db::Db, owner : TurnOwner, row : Map[String, base
 
 fn cap_choice_unavailable(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, key : String, info : CapPausedInfo, choice : CapChoice, now : Int64) -> Unit {
   owner.release_slot(key)
-  // (not read now, or its answer not written: the choice stands, and is tried again)
+  // (not read now, or its answer not written: the choice stands, and is tried again, each account asked anew)
+  choice.failed.clear()
   let newest = if choice.silent_unavailable { info.newest } else { match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => return } }
   if !choice.silent_unavailable && cap_refusal_told(db, cfg, key, info, choice, now) is Err(_) { return }
   info.newest = newest
   info.switch_wanted = Some((choice.thread, choice.seq))
   info.offered = false
   info.choice = None
-  if choice.silent_unavailable && choice.hub_actions.length() > 0 { hub_actions_mark_dirty(owner.data, now + 500L) }
 }
 
 // The chat of `key` told that no other account takes its turns now, and its pause that the switch was refused: both or neither.
