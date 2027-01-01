@@ -5,6 +5,12 @@ import "base_codec"
 
 let TEST_GIB : Int64 = 1073741824L
 
+fn mp_start(pid : Int) -> Option[Int64] { Some(pid.to_int64()) }
+
+fn mp_process(pid : Int, cmd : String) -> PressureProcess {
+  PressureProcess::{ pid: pid, command: cmd, start: pid.to_int64() }
+}
+
 fn mp_proc(pid : Int, ppid : Int, pgid : Int, gib_tenths : Int64, cmd : String) -> WatchedProc {
   WatchedProc::{ pid: pid, ppid: ppid, pgid: pgid, bytes: gib_tenths * TEST_GIB / 10L, command: cmd }
 }
@@ -30,7 +36,7 @@ test "memory-watch parity: OOM_FIRST scores jobs and commands, never station or 
     mp_proc(31, 30, 30, 2L, "server"),
   ]
   let scored : Array[Array[Int]] = []
-  let watch = MemoryPressureWatch::new()
+  let watch = MemoryPressureWatch::new(mp_start)
   watch.step(
     1000L,
     Some("normal"),
@@ -98,7 +104,7 @@ test "memory-watch parity: detached orphan discovery, non-orphan caching, critic
   let stopped_jobs : Array[String] = []
   let signals : Array[(Int, Int)] = []
   let told : Array[(Option[String], String)] = []
-  let watch = MemoryPressureWatch::new()
+  let watch = MemoryPressureWatch::new(mp_start)
   watch.step(
     1000L,
     Some("critical"),
@@ -134,7 +140,7 @@ test "memory-watch parity: detached orphan discovery, non-orphan caching, critic
   // Transient cwds failure does not poison non_orphan; unreadable pids cached until escalation (memory-watch.test.ts:1090).
   let mut fail_cwds = true
   let cwd_calls : Array[Int] = []
-  let w2 = MemoryPressureWatch::new()
+  let w2 = MemoryPressureWatch::new(mp_start)
   let t2 = [
     mp_proc(1, 0, 1, 0L, "launchd"),
     mp_proc(10, 1, 10, 5L, "node"),
@@ -205,7 +211,7 @@ test "memory-watch parity: Linux cgroup v2 parsers, anon unattributed gap loggin
   for pid in [10, 21, 30, 400] { cg_pids.set(pid, true) }
   let logs : Array[base_codec::Json] = []
   let signals : Array[(Int, Int)] = []
-  let watch = MemoryPressureWatch::new()
+  let watch = MemoryPressureWatch::new(mp_start)
   let run_step = fn(now : Int64, p : String) -> Unit {
     watch.step(
       now,
@@ -267,7 +273,7 @@ test "memory-watch & windows-memory-watch parity: queue hold, runner pause/close
   ]
   let seen_p : Array[Option[String]] = []
   let sigs : Array[(Int, Int)] = []
-  let watch = MemoryPressureWatch::new()
+  let watch = MemoryPressureWatch::new(mp_start)
   let step_posix = fn(now : Int64, p : String) -> Unit {
     watch.step(
       now,
@@ -314,7 +320,7 @@ test "memory-watch & windows-memory-watch parity: queue hold, runner pause/close
   ]
   let w_pause = Some(fn(pids : Array[Int], stop_flag : Bool) -> Bool { win_calls.push((stop_flag, mp_sort_ints(pids))); true })
   let w_save = fn(pids : Array[Int]) -> Unit { win_saved.push(mp_sort_ints(pids)) }
-  let w_win = MemoryPressureWatch::new()
+  let w_win = MemoryPressureWatch::new(mp_start)
   w_win.step(
     1000L,
     Some("high"),
@@ -347,7 +353,7 @@ test "memory-watch & windows-memory-watch parity: queue hold, runner pause/close
   let win_calls2 : Array[(Bool, Array[Int])] = []
   let win_sigs2 : Array[(Int, Int)] = []
   let w_pause2 = Some(fn(pids : Array[Int], stop_flag : Bool) -> Bool { win_calls2.push((stop_flag, mp_sort_ints(pids))); true })
-  let w_win2 = MemoryPressureWatch::new()
+  let w_win2 = MemoryPressureWatch::new(mp_start)
   w_win2.step(
     1000L, Some("high"), win_table, 64L * TEST_GIB, [], [RunnerSeen::{ runner: 20, pid: 21, session: Some("s2") }],
     10, [], fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) }, fn(_ : String) -> Option[String] { None },
@@ -383,7 +389,7 @@ test "memory-watch parity: told_pressed high notice, shared-runtime cwd attribut
     mp_proc(21, 20, 21, 10L, "python3"),
   ]
   let told : Array[(Option[String], String)] = []
-  let w = MemoryPressureWatch::new()
+  let w = MemoryPressureWatch::new(mp_start)
   w.step(
     1000L,
     Some("high"),
@@ -412,15 +418,15 @@ test "memory-watch parity: told_pressed high notice, shared-runtime cwd attribut
   debug_assert(told.length() == 1 && told[0].0 == Some("shared-s9") && told[0].1.contains("New station tasks wait until it eases"), "high pressure resolves shared runtime via cwd and sends full pressed notice")
 
   // P1-6c: child appearing BEFORE parent in table still merges into ONE orphan unit under parent.
-  let rem : Map[Int, (Option[String], String, String)] = Map::new()
-  rem.set(500, (Some("s1"), "sh", "command sh (pid 500)"))
-  rem.set(501, (Some("s1"), "worker", "command worker (pid 501)"))
+  let rem : Map[Int, (Option[String], PressureProcess)] = Map::new()
+  rem.set(500, (Some("s1"), mp_process(500, "sh")))
+  rem.set(501, (Some("s1"), mp_process(501, "worker")))
   let rev_table = [
     mp_proc(10, 1, 10, 1L, "node"),
     mp_proc(501, 500, 500, 12L, "worker"),
     mp_proc(500, 1, 500, 1L, "sh"),
   ]
-  let merged = pressure_units_of(rev_table, [], [], 10, rem)
+  let merged = pressure_units_of(rev_table, [], [], 10, rem, mp_start)
   debug_assert(merged.length() == 1 && merged[0].key == "orphan:500" && mp_sort_ints(merged[0].pids) == [500, 501], "left(ppid) merges child-before-parent into single orphan unit")
 }
 
@@ -434,7 +440,7 @@ test "memory-watch parity: stopping a unit on critical, high orphan, or all-paus
     mp_proc(52, 51, 52, 20L, "pnpm"),
   ]
   let crit_told : Array[(Option[String], String)] = []
-  let w_crit = MemoryPressureWatch::new()
+  let w_crit = MemoryPressureWatch::new(mp_start)
   w_crit.step(
     1000L, Some("critical"), crit_table, 64L * TEST_GIB,
     [("job_1", "remote:x", 30, "Job \"build\" (job_1)")],
@@ -470,7 +476,7 @@ test "memory-watch parity: stopping a unit on critical, high orphan, or all-paus
 
   // 2. normal -> high with detached orphan: stopped orphan owner gets only orphan stop notice; job_1 still warned.
   let hi_told : Array[(Option[String], String)] = []
-  let w_hi = MemoryPressureWatch::new()
+  let w_hi = MemoryPressureWatch::new(mp_start)
   let hi_base = [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(32, 21, 32, 20L, "lean"), mp_proc(30, 1, 30, 30L, "sh")]
   let hi_jobs = [("job_1", "remote:x", 30, "Job \"build\" (job_1)")]
   let hi_agents = [RunnerSeen::{ runner: 20, pid: 21, session: Some("s2") }]
@@ -505,7 +511,7 @@ test "memory-watch parity: stopping a unit on critical, high orphan, or all-paus
 
   // 3. high with all big commands paused past PRESSURE_SETTLE_MS after a single normal look cleared told_pressed.
   let ap_told : Array[(Option[String], String)] = []
-  let w_ap = MemoryPressureWatch::new()
+  let w_ap = MemoryPressureWatch::new(mp_start)
   let ap_agents = [RunnerSeen::{ runner: 20, pid: 21, session: Some("s2") }]
   let ap_pause : Option[(Array[Int], Bool) -> Bool] = Some(fn(_ : Array[Int], _ : Bool) -> Bool { true })
   let ap_step = fn(ts : Int64, level : String, tbl : Array[WatchedProc]) -> Unit {
@@ -538,7 +544,7 @@ test "memory-watch parity: vanished paused unit resumes surviving children and s
   // 1. POSIX vanished paused unit: shell 40 exits (PID recycled to nginx), child 41 survives, pid:50 stays paused.
   let sigs : Array[(Int, Int)] = []
   let saved : Array[Array[Int]] = []
-  let w1 = MemoryPressureWatch::new()
+  let w1 = MemoryPressureWatch::new(mp_start)
   let step1 = fn(ts : Int64, level : String, tbl : Array[WatchedProc]) -> Unit {
     w1.step(
       ts, Some(level), tbl, 64L * TEST_GIB, [], agents, 10, [],
@@ -586,7 +592,7 @@ test "memory-watch parity: vanished paused unit resumes surviving children and s
   let win_calls : Array[(Bool, Array[Int])] = []
   let win_sigs : Array[(Int, Int)] = []
   let w_pause = Some(fn(pids : Array[Int], stop_flag : Bool) -> Bool { win_calls.push((stop_flag, mp_sort_ints(pids))); true })
-  let w_win = MemoryPressureWatch::new()
+  let w_win = MemoryPressureWatch::new(mp_start)
   let step_win = fn(ts : Int64, level : String, tbl : Array[WatchedProc]) -> Unit {
     w_win.step(
       ts, Some(level), tbl, 64L * TEST_GIB, [], agents, 10, [],
@@ -620,7 +626,7 @@ test "memory-watch parity: vanished paused unit resumes surviving children and s
   // 3. stop_unit on paused unit with diverged surviving child 41 and recycled intermediate 42 ("nginx").
   let stop_sigs : Array[(Int, Int)] = []
   let stop_saved : Array[Array[Int]] = []
-  let w2 = MemoryPressureWatch::new()
+  let w2 = MemoryPressureWatch::new(mp_start)
   let step2 = fn(ts : Int64, level : String, tbl : Array[WatchedProc]) -> Unit {
     w2.step(
       ts, Some(level), tbl, 64L * TEST_GIB, [], agents, 10, [],

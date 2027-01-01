@@ -46,8 +46,8 @@ fn parse_lsof_cwds(text : String) -> Map[Int, String] {
   for raw in text.split("\n") {
     let line = if raw.ends_with("\r") { raw.slice(0, raw.length() - 1) } else { raw }
     if line.starts_with("p") {
-      match base_codec::parse_int64_str(line.slice(1, line.length()).trim()) {
-        Some(n) if n > 0L => cur_pid = Some(n.to_int())
+      match int_of(line.slice(1, line.length()).trim()) {
+        Some(n) if n > 1 => cur_pid = Some(n)
         _ => cur_pid = None
       }
     } else if line.starts_with("n") {
