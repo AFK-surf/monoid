@@ -264,6 +264,8 @@ pub struct Profile {
   pub third_party_models : Bool
   /// Whether Claude Code sessions on this profile may publish claude.ai Artifacts (default `true`).
   pub claude_artifacts : Bool
+  /// Whether Claude Code sessions on this profile disallow internal subagent tools (`Agent`, `Task`) (default `false`).
+  pub claude_disable_subagents : Bool
   /// Explicit user-configured priority for pay-as-you-go API key profiles (smaller integer = higher priority).
   pub priority : Option[Int]
   /// Whether this profile is synchronized and managed by the control plane.
@@ -306,6 +308,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     direct_quota: false,
     third_party_models: false,
     claude_artifacts: true,
+    claude_disable_subagents: false,
     priority: None,
     managed: false,
   }
@@ -376,6 +379,8 @@ pub struct OpenOptions {
   /// Force-disable Claude Code Artifacts even for terminal takeover sessions (`instructions == ""`),
   /// set when the session's workspace enforces org `agent_limits.no_claude_artifacts`.
   pub force_disable_claude_artifacts : Bool
+  /// Force-disable Claude Code internal subagent tools (`Agent`, `Task`) for non-bare launches.
+  pub force_disable_claude_subagents : Bool
   /// Resolved path of the running `stillfail-station-pion` binary, used when `assets_dir` does not hold one.
   pub self_exe : Option[String]
 }
@@ -491,6 +496,7 @@ pub fn OpenOptions::new(
     git_identity: None,
     host_skills_off: [],
     force_disable_claude_artifacts: false,
+    force_disable_claude_subagents: false,
     self_exe: None,
   }
 }

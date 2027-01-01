@@ -27,6 +27,13 @@ fn lease_cap(l : base_codec::Json) -> Option[Int] {
   }
 }
 
+fn lease_disable_subagents(l : base_codec::Json) -> Option[Bool] {
+  match jget(l, "disable_subagents") {
+    Bool(b) => Some(b)
+    _ => None
+  }
+}
+
 fn pool_lease_caps(leases : Array[base_codec::Json]) -> Map[String, Int] {
   let caps : Map[String, Int] = Map::new()
   for l in leases {
@@ -39,6 +46,18 @@ fn pool_lease_caps(leases : Array[base_codec::Json]) -> Map[String, Int] {
   caps
 }
 
+fn pool_lease_disable_subagents(leases : Array[base_codec::Json]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for l in leases {
+    let pid = jstr(l, "profile_id")
+    if pid == "" { continue }
+    if let Some(b) = lease_disable_subagents(l) {
+      if b || !out.contains(pid) { out.set(pid, b) }
+    }
+  }
+  out
+}
+
 // Compare the effective leases after a write, including recovery after a failed write.
 fn Sharing::push_changed_lease_caps(self : Sharing, before : Array[base_codec::Json], w : Option[World]) -> Unit {
   let old = pool_lease_caps(before)
@@ -46,7 +65,15 @@ fn Sharing::push_changed_lease_caps(self : Sharing, before : Array[base_codec::J
   let changed : Array[String] = []
   for pid in old.keys() { if old.get(pid) != current.get(pid) { changed.push(pid) } }
   for pid in current.keys() { if !old.contains(pid) { changed.push(pid) } }
-  if changed.length() == 0 { return }
+  let old_dis = pool_lease_disable_subagents(before)
+  let cur_dis = pool_lease_disable_subagents(self.pool_leases())
+  let mut dis_changed = false
+  for pid in old_dis.keys() { if old_dis.get(pid) != cur_dis.get(pid) { dis_changed = true } }
+  for pid in cur_dis.keys() { if !old_dis.contains(pid) { dis_changed = true } }
+  if changed.length() == 0 {
+    if dis_changed { let _ = self.sync_hosted(w) }
+    return
+  }
   // pass queues a roster request. Publish the new version before sending any slot update.
   let _ = self.sync_hosted(w)
   let now = sh_now(w)
