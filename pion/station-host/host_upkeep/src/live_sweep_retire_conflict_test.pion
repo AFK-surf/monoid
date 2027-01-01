@@ -1,9 +1,10 @@
 // Deterministic zero-sleep tests for exact per-fence sweep-retire conflict detection:
-// T1: idx/-only orphan Catalog::sweep does not abort live_publish (0 plan_retry, 0 pre_swept).
-// T2: disjoint objects/cas/ + objects/bundle/ orphan sweep converges via rebase & PreparedSweep propagates exact paths.
-// T3: true conflicts (verified_cas, verified_small, vp.packs eviction, verified_logs, carry, existing/step_present) fail closed.
-// T4: Wildcard (epoch eviction gap, path overflow, synthetic catalog_note_sweep) and legacy heads fail closed.
-// T5: >=3 consecutive incremental unrelated Catalog::sweep commits converge without exhausting retries.
+// T1: idx/-only orphan Catalog::sweep triggered in real inventory & prewrite S3 callbacks does not abort live_publish.
+// T2: disjoint objects/cas/ + objects/bundle/ orphan sweep converges via rebase; PreparedSweep & PreparedCompact commit exact paths.
+// T3: real stored_sha256 existing/step_present same-page CAS & bundle hits/misses, verified_small, vp.packs eviction, and E2E conflict recovery.
+// T4: Wildcard on epoch gap, single-batch & cross-batch >4096 path overflow, synthetic catalog_note_sweep, and legacy heads fail closed.
+// T5: real incremental cursor sweep (max_dirty_pages=1) across multiple buckets converges with 0 plan_retry and 0 pre_swept.
+// T6: P0 regression - prewritten leaf P marked, retired & deleted, rolled out of previous -> live_publish never adopts P; cold read succeeds.
 import "crypto"
 import "station_replica"
 import "station_sys"
@@ -17,7 +18,6 @@ fn lsr_sources(rig : LpuRig) -> (Array[String]) -> Result[Map[String, String], S
 }
 
 fn lsr_seed_aged_orphans(
-  rig : LpuRig,
   client : station_replica::S3Client,
   pin_ref : Array[Option[station_replica::FencePin]],
   paths : Array[String],
@@ -35,14 +35,25 @@ fn lsr_run_real_sweep(
   client : station_replica::S3Client,
   pin_ref : Array[Option[station_replica::FencePin]],
   now : Int64,
-) -> Int {
+  max_dirty_pages : Int = 0,
+  start_after : String = "",
+) -> (Int, Bool, String) {
   let cat = w10j4_open(client, pin_ref)
-  let _ = live_ok(cat.sweep(now))
+  let comp = [true]
+  let cur = [""]
+  let _ = live_ok(cat.sweep(
+    now,
+    max_dirty_pages=max_dirty_pages,
+    sweep_complete_out=Some(comp),
+    sweep_start_after=start_after,
+    sweep_next_cursor_out=Some(cur),
+  ))
   let eff = cat.sweep_effect
   if cat.changed() {
     live_ok(cat.commit([], now))
+    let _ = cat.flush_deferred_delete()
   }
-  eff
+  (eff, comp[0], cur[0])
 }
 
 fn lsr_count_reason(reasons : Array[String], target : String) -> Int {
@@ -88,7 +99,7 @@ fn lsr_dummy_plan(
     confirmed_broken_locators: Map::new(),
     existing: Map::new(),
     step_present: Map::new(),
-    init_pages: Map::new(),
+    init_pages: cat.pages.copy(),
     mod_seq: 0,
     sweep_seq: 0,
     sweep_retire_seq: retire_seq,
@@ -97,7 +108,11 @@ fn lsr_dummy_plan(
   }
 }
 
-test "live_sweep_retire_conflict T1: idx-only orphan Catalog::sweep during inventory and prewrite does not abort live_publish" (w : World) {
+fn lsr_bucket_orphan(base : String, bucket_byte : String, tag : String) -> String {
+  base + "/objects/cas/" + crypto::sha256_hex((bucket_byte + ":" + tag).to_bytes()) + ".enc"
+}
+
+test "live_sweep_retire_conflict T1: idx-only orphan Catalog::sweep in real inventory and prewrite callbacks does not abort live_publish" (w : World) {
   station_sys::set_world(w)
   let wall0 = 1700000000000L
   let rig = LpuRig::new("lsr-t1")
@@ -107,6 +122,8 @@ test "live_sweep_retire_conflict T1: idx-only orphan Catalog::sweep during inven
   let pin_ref : Array[Option[station_replica::FencePin]] = [None]
 
   let f0 = rig.parts("lsr-t1-seed", 1, small=false)
+  let fb = rig.parts("lsr-t1-bun", 1, small=true)
+  for h in fb.keys() { f0.set(h, fb[h]) }
   let h0 = w8b_make_head(1L, f0, [S3_BATCH])
   debug_assert(live_ok(live_publish(
     plain_level, rig.root, h0, fn() { Ok(w10j4_open(plain_client, pin_ref)) },
@@ -114,53 +131,33 @@ test "live_sweep_retire_conflict T1: idx-only orphan Catalog::sweep during inven
   )) == 0, "T1 seed")
 
   let base_cat = w10j4_open(plain_client, pin_ref)
-  let orphan_idx_1 = base_cat.base + "/idx/" + crypto::sha256_hex("lsr-t1-idx-1".to_bytes()) + ".enc"
-  let orphan_idx_2 = base_cat.base + "/idx/" + crypto::sha256_hex("lsr-t1-idx-2".to_bytes()) + ".enc"
-  lsr_seed_aged_orphans(rig, plain_client, pin_ref, [orphan_idx_1, orphan_idx_2], wall0)
+  let o1 = base_cat.base + "/idx/" + crypto::sha256_hex("lsr-t1-idx-1".to_bytes()) + ".enc"
+  let o2 = base_cat.base + "/idx/" + crypto::sha256_hex("lsr-t1-idx-2".to_bytes()) + ".enc"
+  lsr_seed_aged_orphans(plain_client, pin_ref, [o1], wall0)
 
   let ret0 = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
   let sw0 = catalog_sweep_seq(rig.target, "w1", ORIGIN)
+  let mut inv_sweeps = 0
+  let mut prewrite_sweeps = 0
 
-  let mut swept_in_inv = false
-  let mut swept_in_prewrite = false
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
-    if !swept_in_inv && catalog_write_locks_held() == 0 && method == "GET" && key.contains("/objects/cas/") {
-      swept_in_inv = true
-      let eff = lsr_run_real_sweep(plain_client, pin_ref, wall0)
+    let is_inv_cb = (method == "GET" && (url.contains("list-type=2") || key.contains("/objects/bundle/"))) ||
+    (method == "HEAD" && key.contains("/objects/"))
+    if inv_sweeps == 0 && catalog_write_locks_held() == 0 && is_inv_cb {
+      inv_sweeps += 1
+      let (eff, _, _) = lsr_run_real_sweep(plain_client, pin_ref, wall0)
       debug_assert(eff == 2, "T1 inv idx sweep effect must be 2, got " + eff.to_string())
-    } else if !swept_in_prewrite && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
-      swept_in_prewrite = true
-      let c2 = w10j4_open(plain_client, pin_ref)
-      let extra_idx = c2.base + "/idx/" + crypto::sha256_hex("lsr-t1-idx-3".to_bytes()) + ".enc"
-      live_ok(ca_s3_put(plain_client, extra_idx, "extra-idx".to_bytes()))
-      live_ok(c2.set("z:" + extra_idx, Some((wall0 - 86400001L).to_string())))
-      live_ok(c2.commit([], wall0))
-      let eff = lsr_run_real_sweep(plain_client, pin_ref, wall0)
+      lsr_seed_aged_orphans(plain_client, pin_ref, [o2], wall0)
+    } else if prewrite_sweeps == 0 && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      prewrite_sweeps += 1
+      let (eff, _, _) = lsr_run_real_sweep(plain_client, pin_ref, wall0)
       debug_assert(eff == 2, "T1 prewrite idx sweep effect must be 2, got " + eff.to_string())
     }
     base_send(method, url, h, body)
   }
   let level = S3Level::{ ..lpu_level(rig.target, send), client: station_replica::S3Client::new(rig.target, fn() { wall0 }, send) }
 
-  // Also test live_inventory_verified directly with idx/-only sweep during CAS/bundle scan.
-  let c_inv = w10j4_open(plain_client, pin_ref)
-  let v_inv = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_inv))
-  let h_keys = f0.keys()
-  let wanted : Map[String, Bool] = Map::new()
-  for k in h_keys { wanted.set(k, true) }
-  let snap_inv = LiveSnapshot::{ cat: c_inv, view: v_inv, mod_seq: 0, level: plain_level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(w10j4_open(plain_client, pin_ref)) }, open_plan: None }
-  let ret_before_inv = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
-  let eff_inv = lsr_run_real_sweep(plain_client, pin_ref, wall0)
-  debug_assert(eff_inv == 2, "T1 real idx sweep effect == 2")
-  debug_assert(catalog_sweep_retire_seq(rig.target, "w1", ORIGIN) == ret_before_inv + 1, "T1 retire seq incremented")
-  let inv_res = live_inventory_verified(snap_inv, wanted, None, sw0, 60000L, fn() { false }, fn() { 1000L }, init_sweep_retire_seq=ret_before_inv)
-  debug_assert(inv_res.is_ok(), "T1 idx-only sweep must not abort live_inventory_verified")
-
-  // Re-seed two more aged idx/ orphans and run full live_publish with sweep during prewrite.
-  let o4 = base_cat.base + "/idx/" + crypto::sha256_hex("lsr-t1-idx-4".to_bytes()) + ".enc"
-  lsr_seed_aged_orphans(rig, plain_client, pin_ref, [o4], wall0)
-  swept_in_inv = true
   let retries : Array[String] = []
   let f1 = rig.parts("lsr-t1-next", 1, small=false)
   for h in f0.keys() { f1.set(h, f0[h]) }
@@ -173,17 +170,18 @@ test "live_sweep_retire_conflict T1: idx-only orphan Catalog::sweep during inven
     on_retry=fn(r, _, _) { retries.push(r) },
   )
   debug_assert(pub_res == Ok(0), "T1 live_publish must succeed Ok(0)")
-  debug_assert(swept_in_prewrite, "T1 sweep actually ran during prewrite")
-  debug_assert(catalog_sweep_retire_seq(rig.target, "w1", ORIGIN) > ret0, "T1 retire seq incremented")
-  debug_assert(catalog_sweep_seq(rig.target, "w1", ORIGIN) > sw0, "T1 sweep seq incremented")
-  debug_assert(lsr_count_reason(retries, "plan_retry") == 0, "T1 expected 0 plan_retry, got " + lsr_count_reason(retries, "plan_retry").to_string())
-  debug_assert(lsr_count_reason(retries, "pre_swept") == 0, "T1 expected 0 pre_swept, got " + lsr_count_reason(retries, "pre_swept").to_string())
+  debug_assert(inv_sweeps >= 1, "T1 inventory callback actually triggered sweep")
+  debug_assert(prewrite_sweeps >= 1, "T1 prewrite callback actually triggered sweep")
+  debug_assert(catalog_sweep_retire_seq(rig.target, "w1", ORIGIN) >= ret0 + 2, "T1 retire seq incremented twice")
+  debug_assert(catalog_sweep_seq(rig.target, "w1", ORIGIN) >= sw0 + 2, "T1 sweep seq incremented twice")
+  debug_assert(lsr_count_reason(retries, "plan_retry") == 0, "T1 expected 0 plan_retry")
+  debug_assert(lsr_count_reason(retries, "pre_swept") == 0, "T1 expected 0 pre_swept")
   debug_assert(ss.commit_retries == 0, "T1 expected 0 commit_retries via rebase, got " + ss.commit_retries.to_string())
   lpu_verify_all(plain_client, h1)
   ca_cleanup(rig.root)
 }
 
-test "live_sweep_retire_conflict T2: disjoint cas/bundle orphan sweep converges via single rebase and PreparedSweep preserves exact paths" (w : World) {
+test "live_sweep_retire_conflict T2: disjoint cas/bundle sweep converges via rebase and PreparedSweep/PreparedCompact commit exact paths" (w : World) {
   station_sys::set_world(w)
   let wall0 = 1700000000000L
   let rig = LpuRig::new("lsr-t2")
@@ -202,7 +200,7 @@ test "live_sweep_retire_conflict T2: disjoint cas/bundle orphan sweep converges 
   let base_cat = w10j4_open(plain_client, pin_ref)
   let orphan_cas = base_cat.base + "/objects/cas/" + crypto::sha256_hex("lsr-t2-orphan-cas".to_bytes()) + ".enc"
   let orphan_bun = base_cat.base + "/objects/bundle/" + crypto::sha256_hex("lsr-t2-orphan-bun".to_bytes()) + ".enc"
-  lsr_seed_aged_orphans(rig, plain_client, pin_ref, [orphan_cas, orphan_bun], wall0)
+  lsr_seed_aged_orphans(plain_client, pin_ref, [orphan_cas, orphan_bun], wall0)
 
   let ret0 = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
   let mut swept = false
@@ -210,8 +208,8 @@ test "live_sweep_retire_conflict T2: disjoint cas/bundle orphan sweep converges 
     let key = dcu_url_key(rig.target.bucket, url)
     if !swept && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       swept = true
-      let eff = lsr_run_real_sweep(plain_client, pin_ref, wall0)
-      debug_assert(eff == 2, "T2 orphan sweep effect must be 2, got " + eff.to_string())
+      let (eff, _, _) = lsr_run_real_sweep(plain_client, pin_ref, wall0)
+      debug_assert(eff == 2, "T2 orphan sweep effect must be 2")
     }
     base_send(method, url, h, body)
   }
@@ -232,48 +230,71 @@ test "live_sweep_retire_conflict T2: disjoint cas/bundle orphan sweep converges 
   debug_assert(swept, "T2 sweep ran during prewrite")
   debug_assert(lsr_count_reason(retries, "plan_retry") == 0, "T2 expected 0 plan_retry")
   debug_assert(lsr_count_reason(retries, "pre_swept") == 0, "T2 expected 0 pre_swept")
-  debug_assert(ss.commit_retries == 0, "T2 expected 0 commit_retries via rebase, got " + ss.commit_retries.to_string())
+  debug_assert(ss.commit_retries == 0, "T2 expected 0 commit_retries via rebase")
   match catalog_sweep_retired_since(rig.target, "w1", ORIGIN, ret0) {
-    Paths(ps) => {
-      debug_assert(ps.contains(orphan_cas) && ps.contains(orphan_bun), "T2 exact paths recorded")
-    }
+    Paths(_, ps) => debug_assert(ps.contains(orphan_cas) && ps.contains(orphan_bun), "T2 exact paths recorded")
     _ => panic("T2 expected Paths containing orphan_cas and orphan_bun")
   }
-  // Verify prev_out injection works for non-conflicting retired paths.
-  let chk_cat = w10j4_open(plain_client, pin_ref)
-  let chk_view = live_ok(LiveView::new(plain_client, "w1", ORIGIN, chk_cat))
-  let chk_plan = lsr_dummy_plan(chk_cat, chk_view, ret0)
-  let chk_stager = live_ok(LiveStagedPass::new(chk_view))
-  let chk_carry = LiveCarry::new()
-  let prev_out : Map[String, Bool] = Map::new()
-  debug_assert(!live_plan_retire_check(rig.target, "w1", ORIGIN, ret0, chk_plan, chk_stager, chk_carry, prev_out=Some(prev_out)),
-    "T2 disjoint retire must return false")
-  debug_assert(prev_out.contains(orphan_cas) && prev_out.contains(orphan_bun), "T2 prev_out populated")
 
-  // Verify PreparedSweep captures and reapplies exact sweep_retired_objects + wildcard flag.
-  let orphan_cas_2 = base_cat.base + "/objects/cas/" + crypto::sha256_hex("lsr-t2-ps-cas".to_bytes()) + ".enc"
-  lsr_seed_aged_orphans(rig, plain_client, pin_ref, [orphan_cas_2], wall0)
-  let ps_snap = w10j4_open(plain_client, pin_ref)
+  // PreparedSweep: capture from clone_readonly_snapshot, apply, actually commit, verify z: cleared & log recorded.
+  let orphan_ps = base_cat.base + "/objects/cas/" + crypto::sha256_hex("lsr-t2-ps-cas".to_bytes()) + ".enc"
+  lsr_seed_aged_orphans(plain_client, pin_ref, [orphan_ps], wall0)
+  let ret_ps = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
+  let ps_base = w10j4_open(plain_client, pin_ref)
+  let ps_snap = ps_base.clone_readonly_snapshot()
   let ps_view = live_ok(LiveView::new(plain_client, "w1", ORIGIN, ps_snap))
   let ps_heads = live_ok(ps_view.all_heads())
-  let _ = live_ok(ps_snap.sweep(wall0))
+  let _ = live_ok(ps_snap.sweep(wall0, cached_heads=Some(ps_heads)))
   let ps = match dcu_capture_prepared_sweep(ps_snap, Some(ps_heads), false, "", true, "") {
     Some(v) => v
     None => panic("T2 expected PreparedSweep")
   }
-  debug_assert(ps.sweep_effect == 2 && !ps.sweep_retired_wildcard && ps.sweep_retired_objects.contains(orphan_cas_2),
+  debug_assert(ps.sweep_effect == 2 && !ps.sweep_retired_wildcard && ps.sweep_retired_objects.contains(orphan_ps),
     "T2 PreparedSweep captured exact path")
   let ps_dst = w10j4_open(plain_client, pin_ref)
   let sc = [false]
   let nc = [""]
   dcu_apply_prepared_sweep(ps_dst, ps, sc, nc)
-  debug_assert(ps_dst.sweep_effect == 2 && ps_dst.sweep_retired_objects.contains(orphan_cas_2),
-    "T2 PreparedSweep applied exact path")
+  live_ok(ps_dst.commit([], wall0))
+  let ps_check = w10j4_open(plain_client, pin_ref)
+  debug_assert(live_ok(ps_check.get("z:" + orphan_ps)).is_none(), "T2 PreparedSweep cleared z: key")
+  match catalog_sweep_retired_since(rig.target, "w1", ORIGIN, ret_ps) {
+    Paths(_, m) => debug_assert(m.contains(orphan_ps), "T2 PreparedSweep commit recorded exact path")
+    _ => panic("T2 expected Paths after PreparedSweep commit")
+  }
+
+  // PreparedCompact: capture from clone_readonly_snapshot, apply, actually commit, verify z: cleared & log recorded.
+  let orphan_pc = base_cat.base + "/objects/bundle/" + crypto::sha256_hex("lsr-t2-pc-bun".to_bytes()) + ".enc"
+  lsr_seed_aged_orphans(plain_client, pin_ref, [orphan_pc], wall0)
+  let ret_pc = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
+  let pc_base = w10j4_open(plain_client, pin_ref)
+  let pc_snap = pc_base.clone_readonly_snapshot()
+  let pc_view = live_ok(LiveView::new(plain_client, "w1", ORIGIN, pc_snap))
+  let pc_heads = live_ok(pc_view.all_heads())
+  let _ = live_ok(pc_snap.sweep(wall0, cached_heads=Some(pc_heads)))
+  let pw_empty : Map[String, PrewrittenEmptyLeaf] = Map::new()
+  let pw_leaves = live_ok(pc_snap.prewrite_dirty_leaves(fn(_) {}, fn() { false }, empty_out=Some(pw_empty)))
+  let pc = match dcu_capture_prepared_compact(pc_snap, Some(pc_heads), false, wall0, false, true, "", true, "", [], pw_leaves, prewritten_empty=Some(pw_empty)) {
+    Some(v) => v
+    None => panic("T2 expected PreparedCompact")
+  }
+  debug_assert(pc.sweep_effect == 2 && !pc.sweep_retired_wildcard && pc.sweep_retired_objects.contains(orphan_pc),
+    "T2 PreparedCompact captured exact path")
+  let pc_dst = w10j4_open(plain_client, pin_ref)
+  let adopted : Array[String] = []
+  dcu_apply_prepared_compact(pc_dst, pc, adopted, sc, nc)
+  live_ok(pc_dst.commit([], wall0))
+  let pc_check = w10j4_open(plain_client, pin_ref)
+  debug_assert(live_ok(pc_check.get("z:" + orphan_pc)).is_none(), "T2 PreparedCompact cleared z: key")
+  match catalog_sweep_retired_since(rig.target, "w1", ORIGIN, ret_pc) {
+    Paths(_, m) => debug_assert(m.contains(orphan_pc), "T2 PreparedCompact commit recorded exact path")
+    _ => panic("T2 expected Paths after PreparedCompact commit")
+  }
   lpu_verify_all(plain_client, h1)
   ca_cleanup(rig.root)
 }
 
-test "live_sweep_retire_conflict T3: conflicting retirements and vp.packs eviction fail closed" (w : World) {
+test "live_sweep_retire_conflict T3: same-page existing/step_present CAS+bundle hits/misses, verified_small, vp.packs eviction, and E2E conflict recovery" (w : World) {
   station_sys::set_world(w)
   let wall0 = 1700000000000L
   let rig = LpuRig::new("lsr-t3")
@@ -293,39 +314,82 @@ test "live_sweep_retire_conflict T3: conflicting retirements and vp.packs evicti
   )) == 0, "T3 seed")
 
   let c0 = w10j4_open(plain_client, pin_ref)
+  let v0 = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c0))
+  let hds0 = live_ok(v0.all_heads())
   let cas_h = f0.keys()[0]
   let cas_path = live_ok(c0.get("c:" + cas_h)).unwrap_or("")
+  let cas_meta = station_replica::FileMeta::{ orig_sha256: cas_h, orig_size: f0[cas_h], stored_sha256: cas_h, stored_size: f0[cas_h], codec: "raw" }
   let bun_h = fb.keys()[0]
   let bun_loc = live_ok(c0.get("b:s:" + bun_h)).unwrap_or("")
   let bun_path = live_ok(live_bundle_path(c0, bun_loc))
+  let bun_meta = station_replica::FileMeta::{ orig_sha256: bun_h, orig_size: fb[bun_h], stored_sha256: bun_h, stored_size: fb[bun_h], codec: "raw" }
   debug_assert(cas_path != "" && bun_loc != "" && bun_path != "", "T3 seeded paths")
 
-  // (a) Direct conflict on verified_cas, verified_small, verified_logs, carry.*, existing, step_present.
-  let v0 = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c0))
-  let r_base = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
-  catalog_note_sweep_retire_paths(rig.target, "w1", ORIGIN, [cas_path])
-
-  let plan_vc = lsr_dummy_plan(c0, v0, r_base)
-  plan_vc.verified_cas.set(cas_h, cas_path)
   let st_empty = live_ok(LiveStagedPass::new(v0))
   let cy_empty = LiveCarry::new()
-  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_base, plan_vc, st_empty, cy_empty), "T3 verified_cas conflicts")
+  let light_empty : Map[String, Int64] = Map::new()
+  let tf_empty : Map[String, Int64] = Map::new()
+  let st_meta_empty : Map[String, station_replica::FileMeta] = Map::new()
+  let unrelated_cas = c0.base + "/objects/cas/" + crypto::sha256_hex("lsr-t3-unrel-cas".to_bytes()) + ".enc"
+  let unrelated_bun = c0.base + "/objects/bundle/" + crypto::sha256_hex("lsr-t3-unrel-bun".to_bytes()) + ".enc"
 
-  let cas_hash_only = match live_retired_cas_hash(cas_path) { Some(h) => h; None => panic("T3 expected hash from .enc") }
-  let plan_ex = lsr_dummy_plan(c0, v0, r_base)
-  plan_ex.existing.set(cas_hash_only, true)
-  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_base, plan_ex, st_empty, cy_empty), "T3 existing hash conflicts")
+  // (a) Same-page existing/step_present (p: missing, c:/b:s: unchanged) with REAL stored_sha256 (not filename!).
+  // CAS hit vs miss:
+  let r_cas_hit = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
+  catalog_note_sweep_retire_paths(rig.target, "w1", ORIGIN, [cas_path])
+  let plan_ex_cas = lsr_dummy_plan(c0, v0, r_cas_hit)
+  plan_ex_cas.existing.set(cas_h, true)
+  plan_ex_cas.inv.present.set(cas_h, true)
+  plan_ex_cas.meta.set(cas_h, cas_meta)
+  let h_cas_req = w8b_make_head(2L, f0, [S3_BATCH])
+  // Locked path (fail_closed_existing=true) must abort immediately without reading leaves.
+  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_cas_hit, plan_ex_cas, st_empty, cy_empty, fail_closed_existing=true),
+    "T3 locked fail_closed_existing must abort on data object retire")
+  // Unlocked rebase path (fail_closed_existing=false) sets data_obj_out and force_resolve_existing catches CAS hit!
+  let data_flag = [false]
+  let prev_cas_hit : Map[String, Bool] = Map::new()
+  debug_assert(!live_plan_retire_check(rig.target, "w1", ORIGIN, r_cas_hit, plan_ex_cas, st_empty, cy_empty, prev_out=Some(prev_cas_hit), data_obj_out=Some(data_flag)),
+    "T3 unlocked defers existing CAS check to force_resolve_existing")
+  debug_assert(data_flag[0] && prev_cas_hit.contains(cas_path), "T3 data_obj_out set and cas_path injected")
+  let cas_hit_res = live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_ex_cas, st_meta_empty, prev_cas_hit, Map::new(), force_resolve_existing=true))
+  debug_assert(cas_hit_res.is_none(), "T3 force_resolve_existing must catch same-page existing CAS hit")
+  // Same check for step_present:
+  let plan_sp_cas = lsr_dummy_plan(c0, v0, r_cas_hit)
+  plan_sp_cas.step_present.set(cas_h, true)
+  plan_sp_cas.inv.present.set(cas_h, true)
+  plan_sp_cas.meta.set(cas_h, cas_meta)
+  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_cas_hit, plan_sp_cas, st_empty, cy_empty, fail_closed_existing=true),
+    "T3 locked fail_closed_existing aborts on step_present")
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_sp_cas, st_meta_empty, prev_cas_hit, Map::new(), force_resolve_existing=true)).is_none(),
+    "T3 force_resolve_existing catches same-page step_present CAS hit")
+  // CAS miss (unrelated CAS retired):
+  let prev_cas_miss : Map[String, Bool] = Map::new()
+  prev_cas_miss.set(unrelated_cas, true)
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_cas_req, true, light_empty, tf_empty, plan_ex_cas, st_meta_empty, prev_cas_miss, Map::new(), force_resolve_existing=true)).is_some(),
+    "T3 unrelated CAS retire must pass force_resolve_existing")
 
-  let plan_sp = lsr_dummy_plan(c0, v0, r_base)
-  plan_sp.step_present.set(cas_hash_only, true)
-  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_base, plan_sp, st_empty, cy_empty), "T3 step_present hash conflicts")
+  // Bundle hit vs miss (same-page b:s:):
+  let plan_ex_bun = lsr_dummy_plan(c0, v0, r_cas_hit)
+  plan_ex_bun.existing.set(bun_h, true)
+  plan_ex_bun.inv.present.set(bun_h, true)
+  plan_ex_bun.meta.set(bun_h, bun_meta)
+  let h_bun_req = w8b_make_head(2L, fb, [S3_BATCH])
+  let prev_bun_hit : Map[String, Bool] = Map::new()
+  prev_bun_hit.set(bun_path, true)
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_ex_bun, st_meta_empty, prev_bun_hit, Map::new(), force_resolve_existing=true)).is_none(),
+    "T3 force_resolve_existing must catch same-page existing bundle hit")
+  let prev_bun_miss : Map[String, Bool] = Map::new()
+  prev_bun_miss.set(unrelated_bun, true)
+  debug_assert(live_ok(live_verify_contended_deps(c0, v0, hds0, h_bun_req, true, light_empty, tf_empty, plan_ex_bun, st_meta_empty, prev_bun_miss, Map::new(), force_resolve_existing=true)).is_some(),
+    "T3 unrelated bundle retire must pass force_resolve_existing")
 
-  // .zst suffix extraction check.
-  let zst_path = c0.base + "/objects/cas/" + cas_hash_only + ".zst"
-  debug_assert(live_retired_cas_hash(zst_path) == Some(cas_hash_only), "T3 .zst CAS hash extraction")
+  // (b) Direct conflict on verified_cas, verified_small, verified_logs, carry.*, and vp.packs eviction.
+  let plan_vc = lsr_dummy_plan(c0, v0, r_cas_hit)
+  plan_vc.verified_cas.set(cas_h, cas_path)
+  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_cas_hit, plan_vc, st_empty, cy_empty), "T3 verified_cas conflicts")
 
-  let log_path = c0.base + "/objects/log/" + crypto::sha256_hex("lsr-t3-log".to_bytes()) + ".enc"
   let r_log = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
+  let log_path = c0.base + "/objects/log/" + crypto::sha256_hex("lsr-t3-log".to_bytes()) + ".enc"
   catalog_note_sweep_retire_paths(rig.target, "w1", ORIGIN, [log_path])
   let st_log = live_ok(LiveStagedPass::new(v0))
   st_log.verified_logs.set(log_path, true)
@@ -336,11 +400,9 @@ test "live_sweep_retire_conflict T3: conflicting retirements and vp.packs evicti
   debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_log, lsr_dummy_plan(c0, v0, r_log), st_empty, cy_log), "T3 carry.logs conflicts")
 
   let cy_cas = LiveCarry::new()
-  let dummy_write = station_replica::S3Write::{ size: 10L, sha256: cas_hash_only, etag: None }
-  cy_cas.cas.set(cas_h, LiveStagedCas::{ stored: cas_h, path: cas_path, proof: dummy_write, uploaded_at_ms: wall0 })
-  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_base, lsr_dummy_plan(c0, v0, r_base), st_empty, cy_cas), "T3 carry.cas conflicts")
+  cy_cas.cas.set(cas_h, LiveStagedCas::{ stored: cas_h, path: cas_path, proof: station_replica::S3Write::{ size: 10L, sha256: cas_h, etag: None }, uploaded_at_ms: wall0 })
+  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_cas_hit, lsr_dummy_plan(c0, v0, r_cas_hit), st_empty, cy_cas), "T3 carry.cas conflicts")
 
-  // (b) Bundle path retired -> evicted from vp.packs & conflicts in live_inventory_retire_conflicts.
   let vp = LiveVerifiedPacks::new()
   vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
   let ent : Map[String, Bool] = Map::new()
@@ -348,17 +410,19 @@ test "live_sweep_retire_conflict T3: conflicting retirements and vp.packs evicti
   debug_assert(vp.record(bun_loc, ent, 1000L, now_wall_ms=wall0), "T3 seed vp")
   let r_bun = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
   catalog_note_sweep_retire_paths(rig.target, "w1", ORIGIN, [bun_path])
-  let cy_bun = LiveCarry::new()
-  cy_bun.bundles.set(bun_path, LiveStagedBundle::{ path: bun_path, locator: bun_loc, proof: station_replica::S3Write::{ size: 10L, sha256: crypto::sha256_hex("b".to_bytes()), etag: None }, entries: [bun_h], uploaded_at_ms: wall0 })
-  debug_assert(live_plan_retire_check(rig.target, "w1", ORIGIN, r_bun, lsr_dummy_plan(c0, v0, r_bun), st_empty, cy_bun), "T3 carry.bundles conflicts")
-  let vs_map : Map[String, String] = Map::new()
-  debug_assert(!live_inventory_retire_conflicts(rig.target, "w1", ORIGIN, c0.base, r_bun, Map::new(), vs_map, Some(vp)), "T3 unrelated bundle evicts vp without abort")
+  let vs_hit : Map[String, String] = Map::new()
+  vs_hit.set(bun_h, bun_loc)
+  debug_assert(live_inventory_retire_conflicts(rig.target, "w1", ORIGIN, c0.base, r_bun, Map::new(), vs_hit, Some(vp)),
+    "T3 non-empty verified_small conflicts")
   debug_assert(!vp.packs.contains(bun_loc), "T3 retired bundle evicted from vp.packs")
-  debug_assert(vp.record(bun_loc, ent, 1000L, now_wall_ms=wall0), "T3 re-seed vp")
-  debug_assert(live_inventory_retire_conflicts(rig.target, "w1", ORIGIN, c0.base, r_bun, Map::new(), vs_map, Some(vp), extra_bundle_path=Some(bun_path)), "T3 matching extra_bundle_path conflicts")
-  debug_assert(!vp.packs.contains(bun_loc), "T3 matching bundle evicted from vp.packs")
+  // Unrelated verified_small must return false.
+  let r_unrel = catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)
+  catalog_note_sweep_retire_paths(rig.target, "w1", ORIGIN, [unrelated_bun])
+  debug_assert(!live_inventory_retire_conflicts(rig.target, "w1", ORIGIN, c0.base, r_unrel, Map::new(), vs_hit, Some(vp)),
+    "T3 non-empty unrelated verified_small returns false")
 
-  // (c) End-to-end live_publish with conflicting retire path aborts with pre_swept (Retry(true)).
+  // (c) End-to-end true conflict: real Catalog::sweep retires a verified object during prewrite,
+  // live_publish aborts (pre_swept/deps_stale/plan_retry), retries, succeeds Ok(0), and lpu_verify_all passes!
   let mut injected_conflict = false
   let send_c = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
@@ -371,17 +435,19 @@ test "live_sweep_retire_conflict T3: conflicting retirements and vp.packs evicti
   let level_c = S3Level::{ ..lpu_level(rig.target, send_c), client: station_replica::S3Client::new(rig.target, fn() { wall0 }, send_c) }
   let retries_c : Array[String] = []
   let h_next = w8b_make_head(2L, f_all, [S3_BATCH])
-  let _ = live_publish(
+  let res_c = live_publish(
     level_c, rig.root, h_next, fn() { Ok(w10j4_open(level_c.client, pin_ref)) },
     lsr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     allow_inv_yield=false, on_retry=fn(r, _, _) { retries_c.push(r) },
   )
+  debug_assert(res_c == Ok(0), "T3 E2E recovers cleanly to Ok(0)")
   debug_assert(injected_conflict && lsr_count_reason(retries_c, "pre_swept") >= 1,
     "T3 conflicting sweep during prewrite must abort with pre_swept")
+  lpu_verify_all(plain_client, h_next)
   ca_cleanup(rig.root)
 }
 
-test "live_sweep_retire_conflict T4: Wildcard on epoch gap, path overflow, synthetic catalog_note_sweep, and legacy heads fail closed" (w : World) {
+test "live_sweep_retire_conflict T4: Wildcard on epoch gap, single-batch and cross-batch >4096 overflow, synthetic catalog_note_sweep, and legacy heads fail closed" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("lsr-t4")
   let base_send = rig.bucket.send(rig.target.bucket)
@@ -399,7 +465,7 @@ test "live_sweep_retire_conflict T4: Wildcard on epoch gap, path overflow, synth
   }
   debug_assert(catalog_sweep_retired_since(rig.target, "w1", "orig-epochs", start_ep) is Wildcard, "T4 epoch eviction gap -> Wildcard")
   debug_assert(live_plan_retire_check(rig.target, "w1", "orig-epochs", start_ep, lsr_dummy_plan(c0, v0, start_ep), st, cy), "T4 epoch gap aborts")
-  debug_assert(catalog_sweep_retired_since(rig.target, "w1", "orig-epochs", start_ep + 1) is Paths(_), "T4 in-window seq returns exact Paths")
+  debug_assert(catalog_sweep_retired_since(rig.target, "w1", "orig-epochs", start_ep + 1) is Paths(_, _), "T4 in-window seq returns exact Paths")
 
   // (b) Single entry path overflow (> CATALOG_SWEEP_RETIRE_LOG_MAX_PATHS = 4096).
   let start_ov = catalog_sweep_retire_seq(rig.target, "w1", "orig-overflow")
@@ -411,13 +477,24 @@ test "live_sweep_retire_conflict T4: Wildcard on epoch gap, path overflow, synth
   debug_assert(catalog_sweep_retired_since(rig.target, "w1", "orig-overflow", start_ov) is Wildcard, "T4 path overflow -> Wildcard")
   debug_assert(live_plan_retire_check(rig.target, "w1", "orig-overflow", start_ov, lsr_dummy_plan(c0, v0, start_ov), st, cy), "T4 path overflow aborts")
 
-  // (c) Synthetic catalog_note_sweep -> Wildcard.
+  // (c) Cross-batch cumulative path overflow (2 batches totaling 4098 > 4096 evicts batch 1 -> Wildcard).
+  let start_cb = catalog_sweep_retire_seq(rig.target, "w1", "orig-crossbatch")
+  let b1 : Array[String] = []
+  let b2 : Array[String] = []
+  for i in 0..<2049 { b1.push("a/" + i.to_string()); b2.push("b/" + i.to_string()) }
+  catalog_note_sweep_retire_paths(rig.target, "w1", "orig-crossbatch", b1)
+  debug_assert(catalog_sweep_retired_since(rig.target, "w1", "orig-crossbatch", start_cb) is Paths(_, _), "T4 batch 1 alone fits")
+  catalog_note_sweep_retire_paths(rig.target, "w1", "orig-crossbatch", b2)
+  debug_assert(catalog_sweep_retired_since(rig.target, "w1", "orig-crossbatch", start_cb) is Wildcard, "T4 cross-batch overflow -> Wildcard")
+  debug_assert(catalog_sweep_retired_since(rig.target, "w1", "orig-crossbatch", start_cb + 1) is Paths(_, _), "T4 batch 2 alone still in window")
+
+  // (d) Synthetic catalog_note_sweep -> Wildcard.
   let start_syn = catalog_sweep_retire_seq(rig.target, "w1", "orig-syn")
   catalog_note_sweep(rig.target, "w1", "orig-syn")
   debug_assert(catalog_sweep_retired_since(rig.target, "w1", "orig-syn", start_syn) is Wildcard, "T4 synthetic catalog_note_sweep -> Wildcard")
   debug_assert(live_plan_retire_check(rig.target, "w1", "orig-syn", start_syn, lsr_dummy_plan(c0, v0, start_syn), st, cy), "T4 synthetic aborts")
 
-  // (d) plan.legacy.length() > 0 with non-empty retire -> fail closed.
+  // (e) plan.legacy.length() > 0 with non-empty retire -> fail closed.
   let start_leg = catalog_sweep_retire_seq(rig.target, "w1", "orig-leg")
   catalog_note_sweep_retire_paths(rig.target, "w1", "orig-leg", [c0.base + "/objects/cas/" + crypto::sha256_hex("lsr-t4-leg".to_bytes()) + ".enc"])
   let plan_leg = lsr_dummy_plan(c0, v0, start_leg)
@@ -429,7 +506,7 @@ test "live_sweep_retire_conflict T4: Wildcard on epoch gap, path overflow, synth
   ca_cleanup(rig.root)
 }
 
-test "live_sweep_retire_conflict T5: 3 consecutive incremental unrelated Catalog::sweep commits converge with 0 plan_retry and 0 pre_swept" (w : World) {
+test "live_sweep_retire_conflict T5: real incremental cursor sweep (max_dirty_pages=1) across multiple buckets converges with 0 plan_retry and 0 pre_swept" (w : World) {
   station_sys::set_world(w)
   let wall0 = 1700000000000L
   let rig = LpuRig::new("lsr-t5")
@@ -446,20 +523,34 @@ test "live_sweep_retire_conflict T5: 3 consecutive incremental unrelated Catalog
   )) == 0, "T5 seed")
 
   let base_cat = w10j4_open(plain_client, pin_ref)
-  let o1 = base_cat.base + "/objects/cas/" + crypto::sha256_hex("lsr-t5-o1".to_bytes()) + ".enc"
-  let o2 = base_cat.base + "/objects/cas/" + crypto::sha256_hex("lsr-t5-o2".to_bytes()) + ".enc"
-  let o3 = base_cat.base + "/objects/bundle/" + crypto::sha256_hex("lsr-t5-o3".to_bytes()) + ".enc"
-  // Place orphans across 3 separate commits so we trigger 3 sequential sweep commits during live_publish.
-  let slices = [o1, o2, o3]
-  let mut injected_slices = 0
+  let _ = clc_expand_b_pages_full(base_cat)
+  let prefixes = csi_all_31_b_prefixes()
+  // Seed 4 aged orphans in 4 distinct B* buckets so max_dirty_pages=1 takes 4 real cursor slices.
+  let orphans : Array[String] = []
+  for i in 0..<4 { orphans.push(csi_orphan_in_bucket(base_cat, prefixes[i], "lsr-t5")) }
+  lsr_seed_aged_orphans(plain_client, pin_ref, orphans, wall0)
+
+  let cursor = [""]
+  let slices = [0]
+  let saw_incomplete = [0]
+  let saw_complete = [false]
+  let run_slice = fn() -> Unit {
+    if saw_complete[0] { return }
+    let (eff, comp, next_cur) = lsr_run_real_sweep(plain_client, pin_ref, wall0, max_dirty_pages=1, start_after=cursor[0])
+    debug_assert(eff == 2, "T5 slice sweep effect must be 2, got " + eff.to_string())
+    slices[0] += 1
+    if !comp {
+      debug_assert(next_cur != cursor[0], "T5 cursor must advance")
+      cursor[0] = next_cur
+      saw_incomplete[0] += 1
+    } else {
+      saw_complete[0] = true
+    }
+  }
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
-    if injected_slices < 3 && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
-      let target_orphan = slices[injected_slices]
-      injected_slices += 1
-      lsr_seed_aged_orphans(rig, plain_client, pin_ref, [target_orphan], wall0)
-      let eff = lsr_run_real_sweep(plain_client, pin_ref, wall0)
-      debug_assert(eff == 2, "T5 slice " + injected_slices.to_string() + " sweep effect must be 2")
+    if slices[0] < 3 && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      run_slice()
     }
     base_send(method, url, h, body)
   }
@@ -478,11 +569,98 @@ test "live_sweep_retire_conflict T5: 3 consecutive incremental unrelated Catalog
     on_retry=fn(r, _, _) { retries.push(r) },
   )
   debug_assert(pub_res == Ok(0), "T5 live_publish must succeed Ok(0)")
-  debug_assert(injected_slices == 3, "T5 injected all 3 sweep slices")
+  debug_assert(slices[0] >= 2 && saw_incomplete[0] >= 2, "T5 ran >=2 incomplete cursor slices, got " + slices[0].to_string() + "/" + saw_incomplete[0].to_string())
+  while !saw_complete[0] { run_slice() }
+  debug_assert(saw_complete[0], "T5 finished sweep with complete=true")
   debug_assert(catalog_sweep_retire_seq(rig.target, "w1", ORIGIN) >= ret0 + 3, "T5 retire seq advanced by >=3")
   debug_assert(lsr_count_reason(retries, "plan_retry") == 0, "T5 expected 0 plan_retry")
   debug_assert(lsr_count_reason(retries, "pre_swept") == 0, "T5 expected 0 pre_swept")
-  debug_assert(ss.commit_retries == 0, "T5 expected 0 commit_retries via rebase, got " + ss.commit_retries.to_string())
+  debug_assert(ss.commit_retries == 0, "T5 expected 0 commit_retries via rebase")
+  lpu_verify_all(plain_client, h1)
+  ca_cleanup(rig.root)
+}
+
+test "live_sweep_retire_conflict T6: P0 regression - prewritten leaf deleted by sweep and rolled out of previous is never adopted" (w : World) {
+  station_sys::set_world(w)
+  let now_ref = [1700000000000L]
+  let rig = LpuRig::new("lsr-t6")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = station_replica::S3Client::new(rig.target, fn() { now_ref[0] }, base_send)
+  let plain_level = S3Level::{ ..lpu_level(rig.target, base_send), client: plain_client }
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+
+  let f0 = rig.parts("lsr-t6-seed", 1, small=false)
+  let h0 = w8b_make_head(1L, f0, [S3_BATCH])
+  debug_assert(live_ok(live_publish(
+    plain_level, rig.root, h0, fn() { Ok(w10j4_open(plain_client, pin_ref)) },
+    lsr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, allow_inv_yield=false,
+  )) == 0, "T6 seed")
+
+  // During live_publish prewrite: capture first prewritten idx/ leaf P, run sweep #1 at T (marks z:P),
+  // sweep #2 at T+25h (retires & deletes P from S3), and one unrelated commit so P rolls out of previous!
+  let mut p_key = ""
+  let mut did_p0 = false
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    let resp = base_send(method, url, h, body)
+    if !did_p0 && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) && resp.is_ok() {
+      did_p0 = true
+      p_key = key
+      // Sweep #1 at T marks z:P (and any newly staged unreferenced f1 CAS).
+      let (e1, _, _) = lsr_run_real_sweep(plain_client, pin_ref, now_ref[0])
+      debug_assert(e1 == 1, "T6 sweep #1 marks P (effect=1), got " + e1.to_string())
+      // Advance to T+25h and keep f1's newly staged object fresh so ONLY prewritten leaf P is aged & retired.
+      now_ref[0] += 90000000L
+      let c_keep = w10j4_open(plain_client, pin_ref)
+      for obj_k in rig.bucket.objects_in(rig.target.bucket).keys() {
+        if obj_k != p_key && obj_k.contains("/objects/cas/") {
+          if live_ok(c_keep.get("z:" + obj_k)).is_some() {
+            live_ok(c_keep.set("z:" + obj_k, Some(now_ref[0].to_string())))
+          }
+        }
+      }
+      if c_keep.changed() { live_ok(c_keep.commit([], now_ref[0])) }
+      // Sweep #2 at T+25h retires P and deletes it from S3.
+      let (e2, _, _) = lsr_run_real_sweep(plain_client, pin_ref, now_ref[0])
+      debug_assert(e2 == 2, "T6 sweep #2 retires P (effect=2), got " + e2.to_string())
+      let objs = rig.bucket.objects_in(rig.target.bucket)
+      let _ = objs.remove(p_key)
+      // Unrelated commit rolls P out of fresh.cat.previous.
+      let c_unrel = w10j4_open(plain_client, pin_ref)
+      live_ok(c_unrel.set("z:" + c_unrel.base + "/objects/cas/" + crypto::sha256_hex("lsr-t6-unrel".to_bytes()) + ".enc", Some(now_ref[0].to_string())))
+      live_ok(c_unrel.commit([], now_ref[0]))
+    }
+    resp
+  }
+  let level = S3Level::{ ..lpu_level(rig.target, send), client: station_replica::S3Client::new(rig.target, fn() { now_ref[0] }, send) }
+
+  let f1 = rig.parts("lsr-t6-next", 1, small=false)
+  for h in f0.keys() { f1.set(h, f0[h]) }
+  let h1 = w8b_make_head(2L, f1, [S3_BATCH])
+  let retries : Array[String] = []
+  let pub_res = live_publish(
+    level, rig.root, h1, fn() { Ok(w10j4_open(level.client, pin_ref)) },
+    lsr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false, on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(did_p0 && p_key != "", "T6 reproduced P0 sweep-delete sequence")
+  debug_assert(pub_res == Ok(0), "T6 live_publish must succeed Ok(0)")
+  debug_assert(lsr_count_reason(retries, "plan_retry") == 0 && lsr_count_reason(retries, "pre_swept") == 0, "T6 no false sweep abort, got " + retries.join(","))
+
+  // Cold reopen with NO local leaf cache: P must not be referenced and every object must be readable.
+  let cold_access = CatalogAccess::{
+    owner: ORIGIN, formerly: false, pin: pin_ref[0],
+    check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) },
+    replay: empty_catalog_replay,
+  }
+  let cold_cat = live_ok(Catalog::open(plain_client, "w1", ORIGIN, Some(cold_access), leaf_cache_root=""))
+  for b in cold_cat.pages.keys() {
+    debug_assert(cold_cat.path(cold_cat.pages[b]) != p_key, "T6 deleted prewritten leaf P must never be adopted")
+  }
+  for h in f1.keys() {
+    let cp = live_ok(cold_cat.get("c:" + h))
+    debug_assert(cp.is_some(), "T6 cold leaf lookup must succeed for " + h)
+  }
   lpu_verify_all(plain_client, h1)
   ca_cleanup(rig.root)
 }

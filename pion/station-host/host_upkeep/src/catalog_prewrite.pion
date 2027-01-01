@@ -26,7 +26,7 @@ struct CatalogSweepRetireState {
 
 enum SweepRetiredSince {
   Unchanged
-  Paths(Map[String, Bool])
+  Paths(Int, Map[String, Bool])
   Wildcard
 }
 
@@ -99,7 +99,7 @@ fn catalog_sweep_retired_since(
       if e.wildcard { return Wildcard }
       for p in e.paths { out.set(p, true) }
     }
-    Paths(out)
+    Paths(st.seq, out)
   })
 }
 

@@ -498,7 +498,7 @@ fn live_commit_pass(
   let res = fn() -> Result[LiveCommitOutcome, String] {
     let gen = head.gen; let ws = head.workspace; let target = level.client.target
     let contended = catalog_mod_seq(target, ws, head.origin) != plan.mod_seq
-    let round_swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq
+    let round_swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq || catalog_sweep_retire_seq(target, ws, head.origin) != plan.sweep_retire_seq
     let obj_swept = round_swept || carry.swept
     if round_swept { carry.swept = true }
     let mut cat = plan.cat
@@ -515,7 +515,7 @@ fn live_commit_pass(
     cat.last_stats.refs_calls = 0
     let mut prev_set : Map[String, Bool] = Map::new()
     let has_legacy_reuse = match legacy_reuse_check { Some(c) => c.entries.length() > 0; None => false }
-    let round_retire_conflict = live_plan_retire_check(target, ws, head.origin, plan.sweep_retire_seq, plan, stager, carry, has_legacy_reuse=has_legacy_reuse, prev_out=Some(prev_set))
+    let round_retire_conflict = live_plan_retire_check(target, ws, head.origin, plan.sweep_retire_seq, plan, stager, carry, has_legacy_reuse=has_legacy_reuse, fail_closed_existing=true, prev_out=Some(prev_set))
     if round_retire_conflict { return Ok(Retry(true)) }
     if contended {
       if allow_contended_retry { return Ok(if round_swept && plan.legacy.length() > 0 { Retry(true) } else { RetryKeepPacks }) }

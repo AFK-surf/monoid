@@ -417,6 +417,7 @@ fn live_verify_contended_deps(
   reverified_small_out : Option[Map[String, String]] = None,
   stop : () -> Bool = fn() { false },
   is_stale_snapshot : () -> Bool = fn() { false },
+  force_resolve_existing : Bool = false,
 ) -> Result[Option[(LiveInventory, Map[String, station_replica::FileMeta])], String] {
   let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
   let required : Map[String, Bool] = Map::new()
@@ -479,13 +480,13 @@ fn live_verify_contended_deps(
             if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
             continue
           }
-          if live_step_present_same(cat, plan.init_pages, hash) {
+          if !force_resolve_existing && live_step_present_same(cat, plan.init_pages, hash) {
             inv.present.set(hash, true)
           } else {
             need_c_check.push(hash)
           }
         } else if plan.step_present.contains(hash) {
-          if live_step_present_same(cat, plan.init_pages, hash) {
+          if !force_resolve_existing && live_step_present_same(cat, plan.init_pages, hash) {
             inv.present.set(hash, true)
           } else {
             need_c_check.push(hash)
