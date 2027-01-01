@@ -328,24 +328,94 @@ test "card-compat P1 #2: active questions SSE open heals legacy clients, restore
   let (out_other, ov_other) = ev.opening_active_questions(viewer_ws2, old_compat, "retry: 3000\n\n")
   debug_assert(out_other == "retry: 3000\n\n" && ov_other.length() == 0, "other workspace must not see ws1 active questions")
 
-  // P2 #3: overflow chunking over 20 active cards with small max_bytes delivers all cards without 16-card truncation.
-  for i in 2..<21 {
+  // P1 #1 + P2 #3: entry-level splitting, oversized single-entry skip, pending_heals drip, slow-consumer stop, and live cancel.
+  let mk_pad = fn(ch : String, n : Int) -> String {
+    let sb = StringBuilder::new()
+    for _ in 0..<n { sb.write_string(ch) }
+    sb.to_string()
+  }
+  let big_pad = mk_pad("x", 450)
+  let huge_pad = mk_pad("y", 2000)
+  ev.shared.active_questions.set("c-split", ActiveQuestionsEntry::{
+    chat_id: "c-split",
+    ws: base_codec::json_str("ws1"),
+    thread_id: 1L,
+    seq: 10L,
+    entries_items: [
+      "{\"seq\":10,\"kind\":\"message\",\"text\":\"PartA " + big_pad + "\",\"card\":" + card_json + "}",
+      "{\"seq\":11,\"kind\":\"edit\",\"target\":10,\"text\":\"Huge " + huge_pad + "\"}",
+      "{\"seq\":12,\"kind\":\"edit\",\"target\":10,\"text\":\"PartB " + big_pad + "\"}",
+    ],
+    shared_row_json: "{\"id\":\"c-split\",\"thread\":1,\"ws\":\"ws1\",\"card\":{\"seq\":10,\"card\":" + card_json + ",\"message\":{\"text\":\"Confirm\"}}}",
+  })
+  let (split_wire, split_pending) = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n", max_bytes=2000)
+  debug_assert(split_wire.to_bytes().length() <= 2000, "opening_wire must never exceed max_bytes")
+  debug_assert(!split_wire.contains(huge_pad), "single entry exceeding chunk_budget must be skipped")
+  let _ = ev.shared.active_questions.remove("c-split")
+  let _ = split_pending
+
+  for i in 2..<12 {
     let cid = "c-extra-" + i.to_string()
     ev.shared.active_questions.set(cid, ActiveQuestionsEntry::{
       chat_id: cid,
       ws: base_codec::json_str("ws1"),
       thread_id: 1L,
       seq: 10L,
-      entries_json: "[{\"seq\":10,\"kind\":\"message\",\"text\":\"Confirm\",\"card\":" + card_json + "}]",
+      entries_items: ["{\"seq\":10,\"kind\":\"message\",\"text\":\"Confirm\",\"card\":" + card_json + "}"],
       shared_row_json: "{\"id\":\"" + cid + "\",\"thread\":1,\"ws\":\"ws1\",\"card\":{\"seq\":10,\"card\":" + card_json + ",\"message\":{\"text\":\"Confirm\"}}}",
-      card_json: rc_json(card_json),
     })
   }
-  let (chunk0, chunks_rest) = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n", max_bytes=1200)
-  debug_assert(chunks_rest.length() >= 1, "20 active cards under 1200B budget must spill into overflow chunks")
-  let all_wire = chunk0 + chunks_rest.join("")
-  debug_assert(all_wire.contains("c-extra-20"), "overflow chunks must deliver past card 16 without truncation")
-  for i in 2..<21 { let _ = ev.shared.active_questions.remove("c-extra-" + i.to_string()) }
+  let (chunk0, pending_heals) = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n", max_bytes=1200)
+  debug_assert(chunk0.to_bytes().length() <= 1200, "opening_wire respects max_bytes strictly")
+  debug_assert(pending_heals.length() >= 1, "overflow cards must return pending_heals instead of synchronous try_more")
+  let drip_inbox = host_mesh::PlaneInbox::new()
+  let drip_ask = host_mesh::MemberAsk::new(viewer_ws1, "GET", "/events", "{}", "", 701L, drip_inbox)
+  ev.register_member(701L, EventClient::{
+    ask: drip_ask, lang: "en", noping: true, running: false, spare: false, rates: false,
+    live: [], live_subs: [], host: false, logs: [], logins: Map::new(), profile_patch: false,
+    compat: old_compat, pending_heals, next_heal_at: now + HEAL_DRIP_MS,
+  })
+  debug_assert(ev.streams_delay(now) >= 0L && ev.streams_delay(now) <= HEAL_DRIP_MS, "streams_delay schedules next heal drip")
+  let mut drip_t = now + HEAL_DRIP_MS
+  let drip_sb = StringBuilder::new()
+  drip_sb.write_string(chunk0)
+  let mut rounds = 0
+  while ev.clients[701L].pending_heals.length() > 0 && rounds < 40 {
+    ev.drip_pending_heals(drip_t, max_bytes=1200)
+    while true {
+      match drip_inbox.input.try_recv() {
+        Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => {
+          debug_assert(text.to_bytes().length() <= 1200, "each drip chunk must stay <= max_bytes")
+          drip_sb.write_string(text)
+        }
+        _ => break
+      }
+    }
+    drip_t += HEAL_DRIP_MS
+    rounds += 1
+  }
+  debug_assert(ev.clients[701L].pending_heals.length() == 0, "all pending_heals drained via tick drip")
+  debug_assert(drip_sb.to_string().contains("c-extra-11"), "drip delivered all overflow cards")
+
+  // Slow/closed consumer stops drip immediately when try_more returns false.
+  let closed_inbox = host_mesh::PlaneInbox::new()
+  closed_inbox.input.close()
+  let closed_ask = host_mesh::MemberAsk::new(viewer_ws1, "GET", "/events", "{}", "", 702L, closed_inbox)
+  ev.register_member(702L, EventClient::{
+    ask: closed_ask, lang: "en", noping: true, running: false, spare: false, rates: false,
+    live: [], live_subs: [], host: false, logs: [], logins: Map::new(), profile_patch: false,
+    compat: old_compat, pending_heals: [PendingCardHeal::{ chat_id: "c-extra-2", thread_id: 1L, entry_idx: 0, sent_shared: false }], next_heal_at: now,
+  })
+  ev.drip_pending_heals(now, max_bytes=1200)
+  debug_assert(ev.clients[702L].pending_heals.length() == 0, "try_more == false must clear pending_heals immediately")
+  ev.gone(702L)
+
+  // Live tell("thread", tid) cancels pending_heals for that thread.
+  ev.clients[701L].pending_heals.push(PendingCardHeal::{ chat_id: "c-extra-2", thread_id: 1L, entry_idx: 0, sent_shared: false })
+  ev.tell("thread", base_codec::json_obj([("id", sql_db::int64_to_json(1L)), ("entries", base_codec::json_arr([]))]), base_codec::json_obj([]), None)
+  debug_assert(ev.clients[701L].pending_heals.length() == 0, "live tell(thread, tid) must cancel pending heals for tid")
+  ev.gone(701L)
+  for i in 2..<12 { let _ = ev.shared.active_questions.remove("c-extra-" + i.to_string()) }
 
   // Once a person replies (settling the card), subsequent SharedOfJob clears active_questions.
   debug_assert(
@@ -406,7 +476,7 @@ test "card-compat R3: handover hydration (legacy 0.1.20459 & new->new), DB-backe
   }
   debug_assert(rev_r.status == 200 && rev_r.body.contains("Edited intro") && rev_r.body.contains("Deploy now?") && rev_r.body.contains("- Yes"), "revisedAfter edit must preserve formatted questions: " + rev_r.body)
 
-  // 2. P1 #3: DB-backed edit projection works with empty active_questions on consecutive tell + replay after settlement.
+  // 2. P1 #3 + P2 #2: DB-backed standalone edit projection (both live tell and replay after post) with empty active_questions.
   let ev = open_member_events(f.dir, f.db, None)
   let (pool, box) = test_events_pool_box()
   attach_test_lane(ev, pool, box)
@@ -420,14 +490,32 @@ test "card-compat R3: handover hydration (legacy 0.1.20459 & new->new), DB-backe
     ("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(11)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(10)), ("text", base_codec::json_str("Edited intro"))])])),
   ])
   let to_ws1 = base_codec::json_obj([("sees", base_codec::json_obj([("ws", base_codec::json_str("ws1"))]))])
-  let before_id = ev.log.at()
   ev.tell("thread", post_data, to_ws1, None)
+  let after_post_id = ev.log.at()
+  let live_inbox = host_mesh::PlaneInbox::new()
+  let live_ask = host_mesh::MemberAsk::new(viewer, "GET", "/events", old_hdrs, "", 801L, live_inbox)
+  ev.register_member(801L, EventClient::{
+    ask: live_ask, lang: "en", noping: true, running: false, spare: false, rates: false,
+    live: [], live_subs: [], host: false, logs: [], logins: Map::new(), profile_patch: false,
+    compat: old_compat, pending_heals: [], next_heal_at: 0L,
+  })
   ev.tell("thread", edit_data, to_ws1, None)
-  // Replay standalone edit frame after settlement with empty active_questions.
-  let (replayed, resumed) = ev.first_told_ready_doc(viewer, "en", Some(before_id), true, fn(_) { None }, headers=old_hdrs)
-  debug_assert(resumed && replayed.contains("Edited intro") && replayed.contains("Deploy now?"), "SSE replay of standalone edit must project from DB even with empty active_questions: " + replayed)
-  let edit_targets = ev.edit_target_cards_for_entries(1L, match prop(edit_data, "entries") { Arr(xs) => xs; _ => [] })
-  debug_assert(edit_targets.contains(10L), "live tell DB lookup finds target card 10 with empty active_questions")
+  let mut live_edit_wire = ""
+  while true {
+    match live_inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => live_edit_wire = live_edit_wire + text
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(_, text))) => live_edit_wire = live_edit_wire + text
+      _ => break
+    }
+  }
+  ev.gone(801L)
+  debug_assert(live_edit_wire.contains("Edited intro") && !live_edit_wire.contains("Intro"), "live edit frame must contain only edit text, not original post: " + live_edit_wire)
+  debug_assert(live_edit_wire.split("Deploy now?").length() == 2 && live_edit_wire.contains("- Yes"), "live standalone edit must include formatted question exactly once: " + live_edit_wire)
+
+  // Replay standalone edit frame after post with empty active_questions.
+  let (replayed, resumed) = ev.first_told_ready_doc(viewer, "en", Some(after_post_id), true, fn(_) { None }, headers=old_hdrs)
+  debug_assert(resumed && replayed.contains("Edited intro") && !replayed.contains("Intro"), "replay after post must contain only standalone edit frame: " + replayed)
+  debug_assert(replayed.split("Deploy now?").length() == 2 && replayed.contains("- Yes"), "replay standalone edit must include formatted question exactly once: " + replayed)
 
   // 3. P1 #1: Legacy 0.1.20459 run/events.json (rowVersion: 9, idle questions row, no activeQuestions) sets needs_active_questions_hydrate.
   let legacy_events = base_codec::json_obj([
@@ -481,4 +569,65 @@ test "card-compat R3: handover hydration (legacy 0.1.20459 & new->new), DB-backe
   ev_legacy.hand_over()
   let ev_new = open_member_events(f.dir, f.db, Some(host_shim::pid().to_int64()))
   debug_assert(!ev_new.shared.needs_active_questions_hydrate && ev_new.shared.active_questions.length() == 1, "new->new handover must round-trip activeQuestions without re-hydration")
+
+  // 5. P2 #1: slim=1 chat-shared parity across GET /chats?shared=1, live tell, replay, and opening_active_questions (strips before & opened).
+  let old_slim_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-shared-slim\":\"1\",\"stillfail-lang\":\"en\"}"
+  let old_slim_compat = runtime_compat_from_headers(old_slim_hdrs)
+  let raw_fat_row = base_codec::json_obj([
+    ("id", base_codec::json_str("c-slim")),
+    ("thread", sql_db::int64_to_json(1L)),
+    ("ws", base_codec::json_str("ws1")),
+    ("opened", base_codec::json_arr([base_codec::json_obj([("led", base_codec::json_bool(true)), ("active", base_codec::json_bool(true))])])),
+    ("card", base_codec::json_obj([
+      ("seq", base_codec::json_int(10)),
+      ("card", rc_json(card_json)),
+      ("before", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str("old"))])])),
+      ("message", base_codec::json_obj([("text", base_codec::json_str("Intro")), ("card", rc_json(card_json))])),
+    ])),
+  ])
+  let expected_slim_row = readops_core::shared_slim_row(readops_core::project_shared_row_cards(raw_fat_row, old_slim_compat.card))
+  let expected_slim_str = base_codec::json_stringify(expected_slim_row)
+  debug_assert(!expected_slim_str.contains("\"before\"") && !expected_slim_str.contains("\"opened\""), "expected slim row strips before and opened")
+  // Live tell + replay:
+  let slim_before_id = ev_new.log.at()
+  let slim_inbox = host_mesh::PlaneInbox::new()
+  let slim_ask = host_mesh::MemberAsk::new(viewer, "GET", "/events", old_slim_hdrs, "", 802L, slim_inbox)
+  ev_new.register_member(802L, EventClient::{
+    ask: slim_ask, lang: "en", noping: true, running: false, spare: false, rates: false,
+    live: [], live_subs: [], host: false, logs: [], logins: Map::new(), profile_patch: false,
+    compat: old_slim_compat, pending_heals: [], next_heal_at: 0L,
+  })
+  ev_new.tell("chat-shared", raw_fat_row, to_ws1, None)
+  let mut live_slim_wire = ""
+  while true {
+    match slim_inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => live_slim_wire = live_slim_wire + text
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(_, text))) => live_slim_wire = live_slim_wire + text
+      _ => break
+    }
+  }
+  ev_new.gone(802L)
+  let (replay_slim_wire, _) = ev_new.first_told_ready_doc(viewer, "en", Some(slim_before_id), true, fn(_) { None }, headers=old_slim_hdrs)
+  let heal_sf = build_heal_shared_frame(ActiveQuestionsEntry::{
+    chat_id: "c-slim", ws: base_codec::json_str("ws1"), thread_id: 1L, seq: 10L,
+    entries_items: [], shared_row_json: base_codec::json_stringify(raw_fat_row),
+  }, old_slim_compat, EVENTS_STREAM_FRAME_MAX)
+  debug_assert(live_slim_wire.contains(expected_slim_str), "live slim chat-shared matches expected slim+projected row: " + live_slim_wire)
+  debug_assert(replay_slim_wire.contains(expected_slim_str), "replay slim chat-shared matches expected slim+projected row: " + replay_slim_wire)
+  debug_assert(heal_sf == "event: chat-shared\ndata: " + expected_slim_str + "\n\n", "opening_active_questions slim chat-shared matches 1:1: " + heal_sf)
+  // Bare id-less slim_shared_frame hardening:
+  let bare_slim = slim_shared_frame("event: chat-shared\ndata: " + base_codec::json_stringify(raw_fat_row) + "\n\n", None)
+  debug_assert(!bare_slim.contains("\"before\"") && !bare_slim.contains("\"opened\""), "slim_shared_frame handles bare id-less frames: " + bare_slim)
+
+  // 6. P1 #2: threadRemoved synchronously evicts active_questions, older in-flight SharedOfJob cannot resurrect it, and deleted thread emits 0 bytes.
+  let stale_gen = ev_new.shared.dirty_gen
+  ev_new.changed([base_codec::json_obj([("type", base_codec::json_str("threadRemoved")), ("id", sql_db::int64_to_json(1L)), ("ws", base_codec::json_str("ws1"))])])
+  debug_assert(ev_new.shared.active_questions.length() == 0, "threadRemoved must evict active_questions synchronously")
+  let stale_done = SharedOfDone::{ ..hdone, dirty_gen: stale_gen, seq: 99L, is_baseline: false }
+  ev_new.shared.seq = 99L
+  ev_new.shared.reading = true
+  ev_new.shared_read_done(stale_done, fn(_) { None }, fn(_) { () })
+  debug_assert(ev_new.shared.active_questions.length() == 0, "older in-flight SharedOfJob must not resurrect threadRemoved active_questions")
+  let (after_del, _) = ev_new.opening_active_questions(viewer, old_compat, "retry: 3000\n\n")
+  debug_assert(after_del == "retry: 3000\n\n", "deleted thread must emit zero heal bytes")
 }

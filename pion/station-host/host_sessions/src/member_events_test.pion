@@ -847,6 +847,8 @@ test "parity(served-programs): MemberEvents automatically coalesces 4 interleave
       logins: Map::new(),
       profile_patch: false,
       compat: runtime_compat_from_headers("{}"),
+      pending_heals: [],
+      next_heal_at: 0L,
     })
     ask
   }
