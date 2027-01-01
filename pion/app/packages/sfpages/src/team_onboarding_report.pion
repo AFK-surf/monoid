@@ -226,7 +226,7 @@ fn TobDebrief::figures(self : TobDebrief) -> Array[(String, Int64)] {
     Some(said) => [("channels", said.stats.channels), ("messages", said.stats.messages), ("threads", said.stats.threads), ("docs", said.stats.docs)]
     Option::None => match self.trail() {
       Some(t) => [("channels", t.channels.items.length().to_int64()), ("threads", collections::arr_fold(t.channels.items.to_array(), 0L, fn(n, l) { n + l.threads })), ("docs", t.docs)]
-      Option::None => if self.face.get() == TobBrief::OnItsWay { [] } else { [("channels", self.r.of(0L, fn(o) { o.signal_channels.items.length().to_int64() + o.restricted_channel_count }))] }
+      Option::None => if self.face.get() == TobBrief::OnItsWay { [] } else { [("channels", self.r.of(0L, fn(o) { o.signal_channels.items.length().to_int64() }))] }
     }
   }
   collections::arr_filter(of, fn(x) { x.1 > 0L })
