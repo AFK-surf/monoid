@@ -513,7 +513,7 @@ pub fn run_builtin_slack_driver(
       env,
       fn(_m) { () },
       instance_id=cfg.id,
-      config=proto::obj([]),
+      config=proto::obj([("host_ack_dedupe", proto::Json::Bool(true))]),
       on_event=Some(on_event),
       media=Some(media_hooks),
       ca_pem=ca_pem,
@@ -674,11 +674,11 @@ fn builtin_slack_process_inbound(
   raw_frame : String,
 ) -> Option[host_connects::InboundAck] {
   if host_runtime::cancelled(stop) { return None }
-  let mut in_ev = slack_restore_lossless_event(raw_frame, base_ev)
-  let is_talk = in_ev.kind == "slack"
+  let is_talk = base_ev.kind == "slack"
   let eff_team = {
     if ev_team_hint != "" { ev_team_hint } else { team_id_slot.with_lock(fn(c) { c.inner }) }
   }
+  let mut in_ev = slack_restore_lossless_event(raw_frame, base_ev, fallback_team_id=eff_team)
   if is_talk && bot_token != "" {
     if raw_frame != "" {
       match slack_hydrate_raw_event_files(w, stop, api_base, bot_token, cfg_id, raw_frame) {

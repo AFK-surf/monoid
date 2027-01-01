@@ -10,6 +10,7 @@ pub let SLACK_MAX_SEEN_ENVELOPES : Int = 256
 // strictly under `effect_policy` `MAX_CONNECT_EVENT_BYTES` (131,072 B). The host restores full lossless
 // text and all raw files (>16) from the original Socket Mode frame keyed by `envelopeId`.
 pub let SLACK_MAX_TEXT_BYTES : Int = 48000
+pub let SLACK_MAX_BRIDGE_EVENT_BYTES : Int = 115000
 pub let SLACK_UPDATE_TEXT_BYTES : Int = 3500
 pub let SLACK_UPDATE_FALLBACK_BYTES : Int = 200
 pub let SLACK_MAX_ATTACHMENTS : Int = 16
@@ -505,6 +506,75 @@ pub fn sl_extract_attachments(ev : proto::Json) -> (Array[proto::Json], Bool) {
     out.push(proto::obj(fields))
   }
   (out, need_hydrate)
+}
+
+fn sl_slim_bridge_atts(atts : Array[proto::Json], drop_thumb : Bool, strip_ref : Bool) -> Array[proto::Json] {
+  let out : Array[proto::Json] = []
+  for a in atts {
+    match a {
+      proto::Json::Obj(fs) => {
+        let next : Array[(String, proto::Json)] = []
+        for kv in fs {
+          if drop_thumb && kv.0 == "thumbUrl" {
+            continue
+          }
+          if strip_ref && kv.0 == "ref" {
+            match kv.1 {
+              proto::Json::Str(u) if u.length() > 128 && !u.starts_with("check_file_info:") && !u.starts_with("unheld:") => {
+                next.push(("ref", proto::js("")))
+                continue
+              }
+              _ => ()
+            }
+          }
+          next.push(kv)
+        }
+        out.push(proto::Json::Obj(next))
+      }
+      _ => out.push(a)
+    }
+  }
+  out
+}
+
+fn sl_build_bridge_obj(fs_base : Array[(String, proto::Json)], text : String, atts : Array[proto::Json]) -> proto::Json {
+  let out : Array[(String, proto::Json)] = []
+  for kv in fs_base { out.push(kv) }
+  out.push(("text", proto::js(text)))
+  if atts.length() > 0 { out.push(("attachments", proto::Json::Arr(atts))) }
+  proto::obj(out)
+}
+
+/// Ensures serialized bridge event JSON stays strictly <= `max_bytes` (115 KB << 131,072 B
+/// `effect_policy` cap). On oversized payloads, sheds duplicate bridge URLs/thumbnails first
+/// and then halves bridge text on UTF-8 boundaries; the host restores lossless full text and
+/// all raw files/URLs from the original Socket Mode frame keyed by `envelopeId`.
+pub fn sl_fit_bridge_event(
+  fs_base : Array[(String, proto::Json)],
+  text : String,
+  atts : Array[proto::Json],
+  max_bytes : Int,
+) -> proto::Json {
+  let obj0 = sl_build_bridge_obj(fs_base, text, atts)
+  if proto::json_len(obj0) <= max_bytes { return obj0 }
+  let atts1 = if atts.length() > 0 { sl_slim_bridge_atts(atts, true, false) } else { atts }
+  if atts.length() > 0 {
+    let obj1 = sl_build_bridge_obj(fs_base, text, atts1)
+    if proto::json_len(obj1) <= max_bytes { return obj1 }
+  }
+  let atts2 = if atts1.length() > 0 { sl_slim_bridge_atts(atts1, true, true) } else { atts1 }
+  if atts1.length() > 0 {
+    let obj2 = sl_build_bridge_obj(fs_base, text, atts2)
+    if proto::json_len(obj2) <= max_bytes { return obj2 }
+  }
+  let mut cap = text.length()
+  while cap > 0 {
+    cap = cap / 2
+    let cut = sl_cut_utf8_bytes(text, cap)
+    let cand = sl_build_bridge_obj(fs_base, cut, atts2)
+    if proto::json_len(cand) <= max_bytes { return cand }
+  }
+  sl_build_bridge_obj(fs_base, "", atts2)
 }
 
 pub fn sl_plain_text(s : String) -> proto::Json {

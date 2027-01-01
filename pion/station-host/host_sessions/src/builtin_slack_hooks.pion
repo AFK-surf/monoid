@@ -704,6 +704,7 @@ fn slack_read_live_link(
             if slack_is_host_routed_frame(txt) {
               let _ = slack_enqueue_host_frame(w, iqueue, host_ctx.connect_id, txt)
             } else {
+              let mut forward = true
               match ack_gate {
                 Some(g) =>
                 if txt.contains("\"events_api\"") {
@@ -712,7 +713,18 @@ fn slack_read_live_link(
                       let mtype = match base_codec::json_get(msg, "type") { Some(Str(s)) => s; _ => "" }
                       if mtype == "events_api" {
                         let eid = match base_codec::json_get(msg, "envelope_id") { Some(Str(s)) => s; _ => "" }
-                        if eid != "" { g.record_inflight(conn, conn_gen, eid, txt) }
+                        if eid != "" {
+                          match g.begin_inbound(conn, conn_gen, eid, txt) {
+                            SlackInboundGateAction::Dispatch => ()
+                            SlackInboundGateAction::AckDelivered => {
+                              ack_ws(eid, None)
+                              forward = false
+                            }
+                            SlackInboundGateAction::DropDuplicateInflight => {
+                              forward = false
+                            }
+                          }
+                        }
                       }
                     }
                     Err(_) => ()
@@ -720,7 +732,9 @@ fn slack_read_live_link(
                 }
                 None => ()
               }
-              (sink.frame)(conn, txt, false)
+              if forward {
+                (sink.frame)(conn, txt, false)
+              }
             }
             host_plugins::LinkEvent::Binary(b) => (sink.frame)(conn, base_codec::base64_encode(b), true)
             host_plugins::LinkEvent::Pong(b) => {

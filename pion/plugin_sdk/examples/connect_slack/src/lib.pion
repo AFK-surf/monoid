@@ -33,6 +33,7 @@ struct SlackState {
   mut pending_ack_conn : Int64
   mut pending_ack_eid : String
   mut pending_ack_id : Int64
+  mut host_ack_dedupe : Bool
   seen_envelopes : Array[String]
 }
 
@@ -52,6 +53,7 @@ let ST : SlackState = SlackState::{
   pending_ack_conn: 0L,
   pending_ack_eid: "",
   pending_ack_id: 0L,
+  host_ack_dedupe: false,
   seen_envelopes: [],
 }
 
@@ -127,6 +129,7 @@ pub fn reset_state() -> Unit {
   ST.pending_ack_conn = 0L
   ST.pending_ack_eid = ""
   ST.pending_ack_id = 0L
+  ST.host_ack_dedupe = false
   ST.seen_envelopes.clear()
   TYP.channel = ""
   TYP.thread_id = ""
@@ -181,8 +184,13 @@ fn emit_status(fx : sdk::Effects, state : String, detail : String) -> Unit {
   let _ = fx.connect_event(proto::obj(fs))
 }
 
-fn start(_ctx : sdk::Ctx) -> proto::InvokeResult {
+fn is_host_ack_dedupe(ctx : sdk::Ctx) -> Bool {
+  ST.host_ack_dedupe || proto::jbool(ctx.config, "host_ack_dedupe").unwrap_or(false)
+}
+
+fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
   ST.stopped = false
+  ST.host_ack_dedupe = proto::jbool(ctx.config, "host_ack_dedupe").unwrap_or(false)
   if ST.auth_stopped {
     return sdk::done(proto::Json::Null)
   }
@@ -268,18 +276,23 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> prot
     schedule_redial(ctx, fx, SLACK_DISCONNECT_REDIAL_MS)
     return fx.finish()
   }
-  // Already-seen envelopes ACK immediately without re-delivering.
-  if eid != "" && sl_has_seen_envelope(ST.seen_envelopes, eid) {
+  let host_dedupe = is_host_ack_dedupe(ctx)
+  // Already-seen envelopes ACK immediately without re-delivering (unless host owns events_api dedupe).
+  if mtype != "events_api" && eid != "" && sl_has_seen_envelope(ST.seen_envelopes, eid) {
     let _ = fx.ws_send(conn, sl_ack_json(eid))
     return fx.finish()
   }
   if mtype == "events_api" {
-    // Deliver-before-ACK: only ACK and record dedup after the host confirms acceptance in `after_event`.
+    if !host_dedupe && eid != "" && sl_has_seen_envelope(ST.seen_envelopes, eid) {
+      let _ = fx.ws_send(conn, sl_ack_json(eid))
+      return fx.finish()
+    }
+    // Deliver-before-ACK: only ACK (and record dedup when host_ack_dedupe is false) after the host confirms acceptance in `after_event`.
     let ev_id = handle_events_api(fx, msg, eid)
     if ev_id == 0L {
       if eid != "" {
         let _ = fx.ws_send(conn, sl_ack_json(eid))
-        sl_record_envelope(ST.seen_envelopes, eid)
+        if !host_dedupe { sl_record_envelope(ST.seen_envelopes, eid) }
       }
       return fx.finish()
     }
@@ -367,10 +380,12 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
   let tts = proto::jstr_or(ev, "thread_ts", ts)
   let ev_bot = proto::jstr_or(ev, "bot_id", "")
   let ev_user = proto::jstr_or(ev, "user", "")
-  let text = sl_cut_utf8_bytes(sl_message_text(ev), SLACK_MAX_TEXT_BYTES)
+  let full_text = sl_message_text(ev)
   let is_own = (ST.bot_id != "" && ev_bot == ST.bot_id) || (ST.bot_uid != "" && ev_user == ST.bot_uid)
+  let is_notice = sl_is_notice(full_text)
+  let text = sl_cut_utf8_bytes(full_text, SLACK_MAX_TEXT_BYTES)
   if is_own {
-    if !sl_is_notice(text) { return 0L }
+    if !is_notice { return 0L }
     let uid = if ev_user != "" { ev_user } else { ev_bot }
     let fs : Array[(String, proto::Json)] = [
       ("type", proto::js("message")),
@@ -386,7 +401,7 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
     if eid != "" { fs.push(("envelopeId", proto::js(eid))) }
     return fx.connect_event(proto::obj(fs))
   }
-  if ev_bot != "" && sl_is_notice(text) {
+  if ev_bot != "" && is_notice {
     let uid = if ev_user != "" { ev_user } else { ev_bot }
     let fs : Array[(String, proto::Json)] = [
       ("type", proto::js("message")),
@@ -405,7 +420,7 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
   let author = if ev_user != "" { ev_user } else { ev_bot }
   if author == "" { return 0L }
   let is_dm = proto::jstr_or(ev, "channel_type", "") == "im"
-  let is_at = etype == "app_mention" || is_dm || (ST.bot_uid != "" && text.contains("<@" + ST.bot_uid + ">"))
+  let is_at = etype == "app_mention" || is_dm || (ST.bot_uid != "" && full_text.contains("<@" + ST.bot_uid + ">"))
   let has_bot_profile = match proto::jget(ev, "bot_profile") { Some(proto::Json::Obj(_)) => true; _ => false }
   let from_bot = subtype == "bot_message" || ev_bot != "" || ev_user == "USLACKBOT" || has_bot_profile
   let (atts, need_hydrate) = sl_extract_attachments(ev)
@@ -416,20 +431,18 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
     ("threadId", proto::js(sl_sanitize_id(tts, 128))),
     ("messageId", proto::js(sl_sanitize_id(ts, 128))),
     ("externalUid", proto::js(sl_sanitize_id(author, 128))),
-    ("text", proto::js(text)),
     ("teamId", proto::js(ev_team)),
     ("addressed", proto::Json::Bool(is_at)),
     ("fromBot", proto::Json::Bool(from_bot)),
     ("slackKind", proto::js("slack")),
   ]
-  if atts.length() > 0 { fs.push(("attachments", proto::Json::Arr(atts))) }
   if need_hydrate { fs.push(("needHydrate", proto::Json::Bool(true))) }
   let ert = proto::jstr_or(ev_model, "runtime", "")
   let emd = proto::jstr_or(ev_model, "model", "")
   if ert != "" { fs.push(("explicitRuntime", proto::js(sl_sanitize_id(ert, 64)))) }
   if emd != "" { fs.push(("explicitModel", proto::js(sl_sanitize_id(emd, 128)))) }
   if eid != "" { fs.push(("envelopeId", proto::js(eid))) }
-  fx.connect_event(proto::obj(fs))
+  fx.connect_event(sl_fit_bridge_event(fs, text, atts, SLACK_MAX_BRIDGE_EVENT_BYTES))
 }
 
 fn handle_interactive(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit {
@@ -671,7 +684,9 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       }
     }
     if eid != "" {
-      sl_record_envelope(ST.seen_envelopes, eid)
+      if !is_host_ack_dedupe(ctx) {
+        sl_record_envelope(ST.seen_envelopes, eid)
+      }
       if conn > 0L && !ST.stopped && !ST.auth_stopped {
         let fx = sdk::effects()
         let _ = fx.ws_send(conn, sl_ack_json(eid))

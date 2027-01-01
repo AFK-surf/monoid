@@ -1027,27 +1027,32 @@ test "builtin_slack_r5_stale_conn_late_taken_drops_ack_and_no_retry" (w : World)
   station_sys::set_world(w)
   let gate = SlackAckGate::new(-1)
   gate.set_live_conn(1L, 1L)
-  gate.record_inflight(1L, 1L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\"}")
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "conn 1 gen 1 dispatches fresh frame")
   let claimed = gate.take_raw_for_submit("env-stale-1")
   sldiff_ck(claimed.is_some(), "conn 1 gen 1 claims inflight frame")
   sldiff_ck(match gate.on_wasm_ack(1L, "{\"envelope_id\":\"env-stale-1\"}") { SlackWasmAckOutcome::Held => true; _ => false }, "ACK held while worker runs")
   // Connection 1 drops and reconnects as connection 2 gen 2.
   gate.close_conn(1L, 1L)
   gate.set_live_conn(2L, 2L)
-  // Late worker completion from conn 1 gen 1 resolves Taken -> must neither ACK nor keep any retry entry.
+  // Late worker completion from conn 1 gen 1 resolves Taken -> recorded in delivered_eids, NO ACK on dead conn 1.
   gate.resolve_inflight(1L, 1L, "env-stale-1", true)
-  // A fresh envelope on conn 2 with the same eid can claim cleanly and is NOT polluted by gen 1.
-  gate.record_inflight(2L, 2L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\",\"v\":2}")
-  match gate.take_raw_for_submit("env-stale-1") {
+  // Redelivery on conn 2 with the same eid gets AckDelivered (0 duplicate delivery to actor!).
+  sldiff_ck(match gate.begin_inbound(2L, 2L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\",\"v\":2}") { SlackInboundGateAction::AckDelivered => true; _ => false }, "conn 2 gen 2 ACKs already-delivered eid without re-delivering")
+  // Separate eid: Refused on conn 1 gen 1 -> NOT in delivered_eids -> conn 2 gen 2 re-dispatches cleanly.
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "env-ref-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-ref-1\",\"v\":1}") { SlackInboundGateAction::Dispatch => true; _ => false }, "refused eid starts on conn 1")
+  sldiff_ck(gate.take_raw_for_submit("env-ref-1").is_some(), "conn 1 claims refused eid")
+  gate.resolve_inflight(1L, 1L, "env-ref-1", false)
+  sldiff_ck(match gate.begin_inbound(2L, 2L, "env-ref-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-ref-1\",\"v\":2}") { SlackInboundGateAction::Dispatch => true; _ => false }, "conn 2 gen 2 re-dispatches after Refused")
+  match gate.take_raw_for_submit("env-ref-1") {
     Some((c, g, raw)) => sldiff_ck(c == 2L && g == 2L && raw.contains("\"v\":2"), "conn 2 gen 2 owns fresh entry cleanly")
     None => sldiff_ck(false, "conn 2 gen 2 failed to claim fresh entry")
   }
   // Old gen 1 resolving again must NOT touch conn 2 gen 2's entry!
-  gate.resolve_inflight(1L, 1L, "env-stale-1", false)
-  sldiff_ck(match gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-stale-1\"}") { SlackWasmAckOutcome::Held => true; _ => false }, "conn 2 gen 2 ACK still held (unaffected by stale gen 1)")
-  // Also verify unsubmitted entry (ignored or seen duplicate) ACKs immediately.
-  gate.record_inflight(2L, 2L, "env-dup-2", "{\"type\":\"events_api\",\"envelope_id\":\"env-dup-2\"}")
-  sldiff_ck(match gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-dup-2\"}") { SlackWasmAckOutcome::AllowNow => true; _ => false }, "unsubmitted duplicate/ignored envelope ACKs immediately")
+  gate.resolve_inflight(1L, 1L, "env-ref-1", false)
+  sldiff_ck(match gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-ref-1\"}") { SlackWasmAckOutcome::Held => true; _ => false }, "conn 2 gen 2 ACK still held (unaffected by stale gen 1)")
+  // Also verify unsubmitted entry (ignored event) ACKs immediately.
+  sldiff_ck(match gate.begin_inbound(2L, 2L, "env-dup-2", "{\"type\":\"events_api\",\"envelope_id\":\"env-dup-2\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "ignored eid dispatched")
+  sldiff_ck(match gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-dup-2\"}") { SlackWasmAckOutcome::AllowNow => true; _ => false }, "unsubmitted ignored envelope ACKs immediately")
 }
 
 test "builtin_slack_r5_64k_newlines_and_18_files_lossless_under_effect_policy" (w : World) {
@@ -1227,4 +1232,199 @@ test "builtin_slack_r5_first_identity_before_open" (w : World) {
     tcp_close(w, lfd)
     sldiff_set_env("STILLFAIL_SLACK_API", "")
   })
+}
+
+test "builtin_slack_r6_single_authority_dedupe_inflight_refused_and_reconnect" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("r6-dedupe")
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let conn_num = AtomicInt::new(0)
+  let acks_c1 : Mutex[Array[String]] = Mutex::new([])
+  let acks_c2 : Mutex[Array[String]] = Mutex::new([])
+  let ws_c1_ready : Channel[Bool] = Channel::new(1)
+  let ws_c2_ready : Channel[Bool] = Channel::new(1)
+  let send_inflight_dup : Channel[Bool] = Channel::new(1)
+  let send_refused_retry : Channel[Bool] = Channel::new(1)
+  let drop_c1 : Channel[Bool] = Channel::new(1)
+  let send_c2_retries : Channel[Bool] = Channel::new(1)
+  let c1_done : Channel[Bool] = Channel::new(1)
+  let c2_done : Channel[Bool] = Channel::new(1)
+  let frame_a = "{\"type\":\"events_api\",\"envelope_id\":\"r6-env-a\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"101.1\",\"user\":\"U1\",\"text\":\"<@U_BOT> alpha\"}}}"
+  let frame_b = "{\"type\":\"events_api\",\"envelope_id\":\"r6-env-b\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"101.2\",\"user\":\"U1\",\"text\":\"<@U_BOT> beta\"}}}"
+  let frame_c = "{\"type\":\"events_api\",\"envelope_id\":\"r6-env-c\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"101.3\",\"thread_ts\":\"101.2\",\"user\":\"U1\",\"text\":\"<@U_BOT> fence\"}}}"
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, cfd); break }
+        spawn(s, fn() -> Unit {
+          let req = slp2_read_http_req(w, cfd)
+          if req.contains("/link") && proto::ascii_lower(req).contains("upgrade: websocket") {
+            let n = conn_num.fetch_add(1) + 1
+            slp2_ws_accept(w, cfd, req)
+            slr3_ws_send_text(w, cfd, "{\"type\":\"hello\"}")
+            if n == 1 {
+              slr3_ws_send_text(w, cfd, frame_a)
+              let _ = ws_c1_ready.send(true)
+              let _ = send_inflight_dup.recv_timeout(5000L)
+              // Duplicate r6-env-a while worker is still holding it!
+              slr3_ws_send_text(w, cfd, frame_a)
+              // Send r6-env-b (Refused first) + same-thread fence r6-env-c so receiving r6-env-c
+              // guarantees worker finished resolve_inflight("r6-env-b", false) before retrying r6-env-b.
+              slr3_ws_send_text(w, cfd, frame_b)
+              slr3_ws_send_text(w, cfd, frame_c)
+              let _ = send_refused_retry.recv_timeout(5000L)
+              slr3_ws_send_text(w, cfd, frame_b)
+              let wsr = Slp2WsReader::new(cfd)
+              for _ in 0..<3 {
+                match wsr.read_frame(w) {
+                  Some((1, txt)) => acks_c1.with_lock(fn(xs) { xs.push(txt) })
+                  _ => ()
+                }
+              }
+              let _ = c1_done.send(true)
+              let _ = drop_c1.recv_timeout(5000L)
+              tcp_close(w, cfd)
+            } else {
+              let _ = ws_c2_ready.send(true)
+              let _ = send_c2_retries.recv_timeout(5000L)
+              // Replay already-delivered r6-env-a on reconnected WS -> AckDelivered without re-delivering!
+              slr3_ws_send_text(w, cfd, frame_a)
+              let wsr = Slp2WsReader::new(cfd)
+              match wsr.read_frame(w) {
+                Some((1, txt)) => acks_c2.with_lock(fn(xs) { xs.push(txt) })
+                _ => ()
+              }
+              let _ = c2_done.send(true)
+              tcp_close(w, cfd)
+            }
+          } else if req.contains("/api/auth.test") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/apps.connections.open") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=r6\"}")
+            tcp_close(w, cfd)
+          } else {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+            tcp_close(w, cfd)
+          }
+        })
+      }
+    })
+    let inbox = host_plugins::ConnectInbox::new()
+    spawn(s, fn() -> Unit {
+      run_builtin_slack_driver(w, dir, sldiff_cfg("sl-r6-dedupe"), host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+    })
+    sldiff_ck(match ws_c1_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "ws conn 1 ready")
+    // Receive r6-env-a and hold its ack channel open while conn 1 sends duplicate r6-env-a + r6-env-b.
+    let ev_a = match inbound.recv_timeout(5000L) {
+      Ok(Some(e)) => e
+      _ => { sldiff_ck(false, "timeout waiting for r6-env-a"); return }
+    }
+    let _ = send_inflight_dup.send(true)
+    // Next inbound event must be r6-env-b (duplicate in-flight r6-env-a dropped!).
+    let ev_b1 = match inbound.recv_timeout(5000L) {
+      Ok(Some(e)) => e
+      _ => { sldiff_ck(false, "timeout waiting for first r6-env-b"); return }
+    }
+    sldiff_ck(ev_b1.message_ts == "101.2", "in-flight duplicate r6-env-a dropped, got " + ev_b1.message_ts)
+    // Refuse first r6-env-b -> must NOT ACK and must NOT enter delivered_eids.
+    match ev_b1.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
+    // Accept r6-env-a -> ACKs r6-env-a.
+    match ev_a.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+    // Wait for same-thread FIFO fence r6-env-c -> guarantees resolve_inflight("r6-env-b", false) completed!
+    let ev_c = match inbound.recv_timeout(5000L) {
+      Ok(Some(e)) => e
+      _ => { sldiff_ck(false, "timeout waiting for FIFO fence r6-env-c"); return }
+    }
+    sldiff_ck(ev_c.message_ts == "101.3", "FIFO fence r6-env-c arrived after Refused r6-env-b")
+    match ev_c.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+    // Now retry r6-env-b on conn 1 -> MUST re-deliver!
+    let _ = send_refused_retry.send(true)
+    let ev_b2 = match inbound.recv_timeout(5000L) {
+      Ok(Some(e)) => e
+      _ => { sldiff_ck(false, "timeout waiting for retried r6-env-b after Refused"); return }
+    }
+    sldiff_ck(ev_b2.message_ts == "101.2", "Refused r6-env-b re-delivered on same eid")
+    match ev_b2.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+    sldiff_ck(match c1_done.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "conn 1 received all 3 ACKs")
+    acks_c1.with_lock(fn(xs) {
+      sldiff_ck(xs.length() == 3 && xs.contains("{\"envelope_id\":\"r6-env-a\"}") && xs.contains("{\"envelope_id\":\"r6-env-b\"}") && xs.contains("{\"envelope_id\":\"r6-env-c\"}"), "conn 1 ACKed r6-env-a, r6-env-c, and retried r6-env-b exactly once each: " + xs.join(","))
+    })
+    // Drop conn 1 and wait for reconnect conn 2.
+    let _ = drop_c1.send(true)
+    sldiff_ck(match ws_c2_ready.recv_timeout(8000L) { Ok(Some(true)) => true; _ => false }, "ws conn 2 reconnected")
+    let _ = send_c2_retries.send(true)
+    sldiff_ck(match c2_done.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "conn 2 ACKed replayed r6-env-a")
+    acks_c2.with_lock(fn(xs) {
+      sldiff_ck(xs.length() == 1 && xs[0] == "{\"envelope_id\":\"r6-env-a\"}", "conn 2 sent AckDelivered for r6-env-a")
+    })
+    // Confirm ZERO duplicate delivery of r6-env-a arrived in inbound.
+    match inbound.recv_timeout(300L) {
+      Ok(Some(dup_ev)) => sldiff_ck(false, "unexpected duplicate delivery after reconnect: " + dup_ev.message_ts)
+      _ => ()
+    }
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
+}
+
+test "builtin_slack_r6_close_conn_preserves_raw_frame_and_source_team_ext_shared" (w : World) {
+  station_sys::set_world(w)
+  // 1. close_conn keeps queued frame raw body intact for take_raw_for_submit.
+  let gate = SlackAckGate::new(-1)
+  gate.set_live_conn(1L, 1L)
+  let pad = StringBuilder::new()
+  for _ in 0..<500 { pad.write_string("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ") }
+  let raw_big = "{\"type\":\"events_api\",\"envelope_id\":\"r6-big-drop\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"ts\":\"110.1\",\"user\":\"U1\",\"text\":\"" + pad.to_string() + "_TAIL\"}}}"
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r6-big-drop", raw_big) { SlackInboundGateAction::Dispatch => true; _ => false }, "dispatch big frame")
+  gate.close_conn(1L, 1L)
+  match gate.take_raw_for_submit("r6-big-drop") {
+    Some((c, g, got_raw)) => sldiff_ck(c == 1L && g == 1L && got_raw == raw_big, "close_conn preserved full >48KB raw frame for queued event")
+    None => sldiff_ck(false, "close_conn must not drop queued unsubmitted raw frame")
+  }
+  // 2. Native slack_classify_ext_shared catches source_team=T2 even when channel was cached internal.
+  let cid = "sl-r6-ext-ch"
+  let ch = "C_INT_THEN_CROSS"
+  host_connects::slack_note_ext_shared_channel(cid, ch, shared=false)
+  let raw_cross = "{\"type\":\"events_api\",\"envelope_id\":\"r6-cross-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"channel\":\"" + ch + "\",\"ts\":\"110.2\",\"user\":\"U1\",\"source_team\":\"T2\",\"text\":\"cross-team\"}}}"
+  let base_ev = host_connects::ConnectInboundEvent::{
+    kind: "slack",
+    connect_id: cid,
+    workspace: "ws1",
+    surface: "",
+    channel: ch,
+    thread_ts: "110.2",
+    message_ts: "110.2",
+    author: "U1",
+    text: "cross-team",
+    attachments: None,
+    is_mention: false,
+    bind_runtime: "",
+    bind_profile: "",
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: None,
+    files_json: "",
+    quoted: "",
+    from_bot: false,
+    ext_shared: false,
+    open_thread_id: "",
+    message_position: "",
+    card_choices: [],
+  }
+  let restored = slack_restore_lossless_event(raw_cross, base_ev)
+  sldiff_ck(restored.ext_shared, "source_team=T2 must mark ext_shared=true even when channel was cached internal")
 }
