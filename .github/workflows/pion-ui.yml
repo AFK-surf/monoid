@@ -2541,7 +2541,7 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      - name: Run sfpages (1/1) + graduated motion judge gates (60/120fps)
+      - name: Run sfpages (1/1) + graduated motion judge gate (60fps)
         id: run-sfpages
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
@@ -2577,7 +2577,7 @@ jobs:
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages $BUILD_ONLY \
             --shard 1/1 \
             --chunk-size 16 --jobs 4 \
-            --motion-fps 60,120 \
+            --motion-fps 60 \
             --motion-chunk-size 4 \
             --motion-include-file chat_body_keyed_wbtest_test.pion \
             --motion-include-file chat_body_node_wbtest_test.pion \
@@ -2592,7 +2592,7 @@ jobs:
             --motion-include-file screen_gestures_wbtest_test.pion \
             --motion-include-file screen_autofit_curtain_wbtest_test.pion \
             ${sfpages_reach_args[@]+"${sfpages_reach_args[@]}"}
-          echo "Phase sfpages + motion (60+120fps): $(( $(date +%s) - T0 ))s"
+          echo "Phase sfpages + motion (60fps): $(( $(date +%s) - T0 ))s"
           if [ "$REACH_WRITE" -eq 1 ]; then
             if python3 -B pion/app/scripts/ci_core_reach.py bundle-meta app-sfpages "$REACH_OUT" &&
               python3 -B pion/app/scripts/ci_core_reach.py bundle-check app-sfpages "$REACH_OUT"; then
@@ -4775,9 +4775,13 @@ jobs:
 
   pion-app-fullstack:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.fullstack == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.fullstack == 'true' || needs.plan.outputs.ui_suites == 'true'))) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
+    # (PR / MQ / main push read the trusted app-sfpages-120 reach bundle artifact)
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -4840,6 +4844,7 @@ jobs:
             !/pion/app/e2e/**
             !/pion/**/*_test.pion
             /pion/fullstack/packages/sffullstack/**/*_test.pion
+            /pion/app/packages/sfpages/**/*_test.pion
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
@@ -4867,6 +4872,7 @@ jobs:
           sh pion/app/scripts/check-toolchain.sh --github-output pion/app/TOOLCHAIN
           src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
             --keep-app-target-tests --keep-tests pion/fullstack/packages/sffullstack/ \
+            --keep-tests pion/app/packages/sfpages/ \
             --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/station/packages HEAD:pion/plugin_registry/packages/plugin_registry \
@@ -4875,6 +4881,20 @@ jobs:
             HEAD:pion/station-main/packages/station_common HEAD:pion/station-main/packages/station_sys)" || exit 1
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+
+      - name: Start taking the trusted app-sfpages-120 reach bundle (PR / merge_group / main push)
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.run_attempt == 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+        run: |
+          if [ -n "$BUILD_ONLY" ]; then
+            exit 0
+          fi
+          rm -rf "$RUNNER_TEMP/app-sfpages-120-reach" "$RUNNER_TEMP/app-sfpages-120-reach.commits" "$RUNNER_TEMP/app-sfpages-120-reach.log"
+          nohup setsid env -u GITHUB_ENV timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take-bundle \
+            "$RUNNER_TEMP/app-sfpages-120-reach" "app-sfpages-120-reach-linux-x64-${{ steps.pin.outputs.pion_sha }}" \
+            > "$RUNNER_TEMP/app-sfpages-120-reach.log" 2>&1 < /dev/null &
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -4912,12 +4932,16 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      - uses: ./.github/actions/ensure-sqlite-dev
+      - name: Ensure sqlite dev library
+        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
+        uses: ./.github/actions/ensure-sqlite-dev
 
       # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
       # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each; a job of its own, as
       # it and sfapp_realsize built cold one after the other passed the 3m cap)
       - name: Run sffullstack (the whole stack's journeys)
+        id: run-sffullstack
+        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -4930,7 +4954,7 @@ jobs:
 
       - name: Check fullstack git cache prune (main / workflow_dispatch)
         id: git-prune
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true' && steps.run-sffullstack.outcome == 'success'
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before git cache prune/save: ${rem}s"
@@ -4957,7 +4981,7 @@ jobs:
 
       - name: Check CAS save budget
         id: save-budget
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.run-sffullstack.outcome == 'success'
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
@@ -4975,6 +4999,80 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      # (after the save: sfpages test objects stay out of the fullstack slot; running the 120fps motion judge here keeps
+      # pion-app-sfpages well under the 3-minute cap without adding a job or shard)
+      - name: Run sfpages motion judge (120fps)
+        id: run-sfpages-120
+        if: needs.plan.result != 'success' || (needs.plan.outputs.ui_suites == 'true' && github.event_name != 'schedule')
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
+        run: |
+          set -euo pipefail
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+          python3 -B pion/app/scripts/ci_core_reach.py heal-manifests "${PION_CACHE_DIR:-$HOME/.cache/pion/cas}" || true
+          REACH_IN="$RUNNER_TEMP/app-sfpages-120-reach-in"
+          REACH_OUT="$RUNNER_TEMP/app-sfpages-120-reach-out"
+          rm -rf "$REACH_IN" "$REACH_OUT"
+          REACH_WRITE=0
+          sfpages_reach_args=()
+          if [ -z "$BUILD_ONLY" ] && [ "${GITHUB_RUN_ATTEMPT:-1}" = "1" ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; }; then
+              REACH_WRITE=1
+              mkdir -p "$REACH_OUT/sfpages"
+              sfpages_reach_args+=(--write-reach-dir "$REACH_OUT/sfpages")
+            fi
+            if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; }; then
+              cat "$RUNNER_TEMP/app-sfpages-120-reach.log" 2>/dev/null || true
+              if [ -d "$RUNNER_TEMP/app-sfpages-120-reach" ] && python3 -B pion/app/scripts/ci_core_reach.py bundle-prepare app-sfpages-120 "$RUNNER_TEMP/app-sfpages-120-reach" "$REACH_IN"; then
+                if [ -n "$(find "$REACH_IN/sfpages" -maxdepth 1 -name '*.json' -print -quit 2>/dev/null)" ]; then
+                  echo "Using app-sfpages-120 reach baseline: $RUNNER_TEMP/app-sfpages-120-reach"
+                  sfpages_reach_args+=(--affected-from-dir "$REACH_IN/sfpages")
+                fi
+              fi
+            fi
+          fi
+          T0="$(date +%s)"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages $BUILD_ONLY \
+            --shard 1/1 \
+            --fps 120 --judge \
+            --chunk-size 4 --jobs 4 \
+            --include-file chat_body_keyed_wbtest_test.pion \
+            --include-file chat_body_node_wbtest_test.pion \
+            --include-file chat_row_parts_wbtest_test.pion \
+            --include-file message_decision_node_wbtest_test.pion \
+            --include-file message_working_glyphs_wbtest_test.pion \
+            --include-file accounts_wbtest_test.pion \
+            --include-file screen_panel_wbtest_test.pion \
+            --include-file screen_keys_hold_wbtest_test.pion \
+            --include-file screen_wbtest_test.pion \
+            --include-file screen_keyboard_fit_wbtest_test.pion \
+            --include-file screen_gestures_wbtest_test.pion \
+            --include-file screen_autofit_curtain_wbtest_test.pion \
+            ${sfpages_reach_args[@]+"${sfpages_reach_args[@]}"}
+          echo "Phase sfpages motion (120fps): $(( $(date +%s) - T0 ))s"
+          if [ "$REACH_WRITE" -eq 1 ]; then
+            if python3 -B pion/app/scripts/ci_core_reach.py bundle-meta app-sfpages-120 "$REACH_OUT" &&
+              python3 -B pion/app/scripts/ci_core_reach.py bundle-check app-sfpages-120 "$REACH_OUT"; then
+              echo "keep_reach=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning title=app-sfpages-120 reach bundle not kept::validation failed"
+            fi
+          fi
+
+      - name: Upload app-sfpages-120 reach bundle (1 day)
+        if: (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.run_attempt == 1 && steps.run-sfpages-120.outcome == 'success' && steps.run-sfpages-120.outputs.keep_reach == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: app-sfpages-120-reach-linux-x64-${{ steps.pin.outputs.pion_sha }}
+          path: ${{ runner.temp }}/app-sfpages-120-reach-out
+          retention-days: 1
+          overwrite: true
 
       - name: Warn if job exceeded 60s budget
         if: always()

@@ -103,9 +103,13 @@ APP_SFPAGES_NAME = re.compile(r"app-sfpages-reach-linux-x64-[0-9a-f]{40}")
 APP_SFPAGES_SNAPSHOTS = (
     "sfpages/default.json",
     "sfpages/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
-    "sfpages/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
 )
 APP_SFPAGES_FILES = ("meta.json", *APP_SFPAGES_SNAPSHOTS)
+APP_SFPAGES_120_NAME = re.compile(r"app-sfpages-120-reach-linux-x64-[0-9a-f]{40}")
+APP_SFPAGES_120_SNAPSHOTS = (
+    "sfpages/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+APP_SFPAGES_120_FILES = ("meta.json", *APP_SFPAGES_120_SNAPSHOTS)
 APP_PAGES_TEST_NAME = re.compile(r"app-pages-test-reach-linux-x64-[0-9a-f]{40}")
 APP_PAGES_TEST_SNAPSHOTS = ("pages_test/default.json",)
 APP_PAGES_TEST_FILES = ("meta.json", *APP_PAGES_TEST_SNAPSHOTS)
@@ -244,6 +248,20 @@ APP_SFPAGES_SPEC = BundleSpec(
     ),
     allow_main_push=True,
 )
+APP_SFPAGES_120_SPEC = BundleSpec(
+    kind="app-sfpages-120",
+    label="app-sfpages-120",
+    name_re=APP_SFPAGES_120_NAME,
+    files=APP_SFPAGES_120_FILES,
+    rules=(
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped sfpages 120fps baseline",
+            drop_files=APP_SFPAGES_120_SNAPSHOTS,
+        ),
+    ),
+    allow_main_push=True,
+)
 APP_PAGES_TEST_SPEC = BundleSpec(
     kind="app-pages-test",
     label="app-pages-test",
@@ -335,6 +353,7 @@ BUNDLE_SPECS: dict[str, BundleSpec] = {
         APP_SMOKE_SPEC,
         APP_REALSIZE_SPEC,
         APP_SFPAGES_SPEC,
+        APP_SFPAGES_120_SPEC,
         APP_PAGES_TEST_SPEC,
         APP_PAGES_MOTION_SPEC,
         APP_UI_MOTION_1_2_SPEC,
