@@ -133,3 +133,84 @@ test "a listed tab's × follows the station's closable and opening" {
   if !(closes_by(shown_tab(r), "browser:u_mail")) { panic("assertion failed: the listed tab shown has its ×") }
   screen_done(r.t)
 }
+
+///|
+test "sign-in card browser screen (until_gone agent tab) never shows ×, never sends screen.close, and ⌘W/Ctrl+W closes only the viewer without forwarding KeyW" {
+  // 1. Even if an older station still marks the agent tab closable: true, opening it via sign-in card (until_gone: true,
+  //    neither userTab nor openUrl) hides ×, rejects tab_closable, and ⌘W closes only the viewer without screen.close or
+  //    forwarding KeyW to remote Chrome.
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=browser_screens())
+  r.state("live", more=unlisted_state(false, false, "Sign in · Example"))
+  r.config()
+  r.frame(1000.0)
+  if !(shown_tab(r).close is Option::None) { panic("sign-in agent tab must never offer ×") }
+  // `browser_screens()` has 2 other user tabs (`u_mail`, `u_gh`) plus `tab-1`; only the 2 user tabs may draw ×.
+  let close_btns = collections::arr_filter(r.t.semantics(), fn(n) { !n.hidden && n.label == tr("web-pages.screen.closeTab") })
+  if close_btns.length() != 2 { panic("sign-in agent tab must not draw its own × button: found \{close_btns.length()}") }
+  let before_inputs = r.inputs().length()
+  r.key_in(true, "w", "KeyW", mod_meta)
+  r.t.run_for(ui::move_most_ms)
+  if !r.told("screen.close").is_empty() { panic("⌘W on sign-in viewer must never send screen.close") }
+  let sent = collections::array_slice_clamp(r.inputs(), before_inputs, r.inputs().length())
+  if collections::arr_iter(sent).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
+    panic("⌘W on sign-in viewer must never forward KeyW into remote Chrome")
+  }
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+    panic("⌘W on sign-in viewer must close the viewer itself")
+  }
+  screen_done(r.t)
+
+  // 2. Station marks active sign-in tab closable: false; Ctrl+W on non-Apple desktop closes only the viewer without
+  //    screen.close or forwarding KeyW to remote Chrome.
+  let signin_screens = codec::Json::Object(collections::ordered_map_from_array([
+    ("browser", codec::Json::True),
+    ("control", codec::Json::True),
+    ("known", codec::Json::True),
+    ("confirmed", codec::Json::True),
+    ("outdated", codec::Json::False),
+    ("screens", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("browser:tab-1")),
+        ("kind", codec::Json::String("browser")),
+        ("openedBy", codec::Json::String("chat:s1")),
+        ("closable", codec::Json::False),
+        ("title", codec::Json::String("Sign in · Example")),
+      ])),
+    ])),
+  ]))
+  let r2 = screen_rig(w=1280.0, h=800.0, platform=1, until_gone=true, screen="browser:tab-1", screens=signin_screens)
+  r2.state("live", more=unlisted_state(false, false, "Sign in · Example"))
+  r2.config()
+  r2.frame(1000.0)
+  let before2 = r2.inputs().length()
+  r2.key_in(true, "w", "KeyW", mod_ctrl)
+  r2.t.run_for(ui::move_most_ms)
+  if !r2.told("screen.close").is_empty() { panic("Ctrl+W on sign-in viewer must never send screen.close") }
+  let sent2 = collections::array_slice_clamp(r2.inputs(), before2, r2.inputs().length())
+  if collections::arr_iter(sent2).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
+    panic("Ctrl+W on sign-in viewer must never forward KeyW into remote Chrome")
+  }
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+    panic("Ctrl+W on sign-in viewer must close the viewer itself")
+  }
+  screen_done(r2.t)
+
+  // 3. Non-closable browser tab opened normally (until_gone: false) ignores ⌘W without forwarding KeyW to remote Chrome.
+  let r3 = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=false, screen="browser:tab-1", screens=signin_screens)
+  r3.state("live", more=unlisted_state(false, false, "Sign in · Example"))
+  r3.config()
+  r3.frame(1000.0)
+  let before3 = r3.inputs().length()
+  r3.key_in(true, "w", "KeyW", mod_meta)
+  r3.key_in(false, "w", "KeyW", mod_meta)
+  r3.t.run_for(ui::move_most_ms)
+  if !r3.told("screen.close").is_empty() { panic("⌘W on non-closable tab must never send screen.close") }
+  let sent3 = collections::array_slice_clamp(r3.inputs(), before3, r3.inputs().length())
+  if collections::arr_iter(sent3).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
+    panic("⌘W on non-closable browser tab must never forward KeyW into remote Chrome")
+  }
+  if !(sfbase::app.nav.top() is sfbase::Page::Screen(_)) {
+    panic("⌘W on non-until_gone non-closable tab should keep viewer open")
+  }
+  screen_done(r3.t)
+}

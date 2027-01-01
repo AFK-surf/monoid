@@ -1,3 +1,8 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "sql_db"
+
 test "member_screen_verb_route dispatches agent close and keeps reload/open-url off login actions" {
   debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 4, "close") == "close-agent", "agent close")
   debug_assert(member_screen_verb_route(false, "chat:c1", "POST", 4, "close") == "", "non-closable agent close")
@@ -10,4 +15,61 @@ test "member_screen_verb_route dispatches agent close and keeps reload/open-url 
   debug_assert(member_screen_verb_route(true, "", "POST", 4, "open-url") == "login-action", "login open-url")
   debug_assert(member_screen_verb_route(true, "chat:c1", "GET", 4, "close") == "", "GET ignored")
   debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 5, "close") == "", "extra path part ignored")
+}
+
+test "project_agent_browser_screens protects active sign-in tabs from screen.close until sign-in completes" {
+  let db = match sql_db::Db::attach(":memory:") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
+  let schema = "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, archived_at INTEGER);" +
+  "CREATE TABLE signin_asks(id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+  "CREATE INDEX signin_asks_by_session ON signin_asks(session, status);"
+  if db.exec(schema).is_err() { panic("schema failed") }
+  if db.exec("INSERT INTO sessions(key, ws, archived_at) VALUES('chat:s1', 'ws-1', NULL)").is_err() { panic("seed session") }
+
+  let viewer = host_mesh::Viewer::{
+    managed_by_org: false,
+    org_mode: "",
+    no_download: false,
+    sub: "u1",
+    email: "lin@example.com",
+    name: "Lin",
+    role: "member",
+    workspace: "ws-1",
+    home: true,
+    device: "d1",
+    lock_base: None,
+    lock_proof: None,
+  }
+  let tab_normal = "11111111111111111111111111111111"
+  let tab_signin = "22222222222222222222222222222222"
+  let live = [
+    host_connects::BrowserScreenInfo::{ id: "browser:" + tab_normal, owner: "chat:s1", title: "Docs", url: "https://example.com/docs", farview: false, closable: true },
+    host_connects::BrowserScreenInfo::{ id: "browser:" + tab_signin, owner: "chat:s1", title: "Sign in", url: "https://example.com/login", farview: false, closable: true },
+  ].to_imm()
+
+  // Active sign-in statuses keep the bound Chrome tab non-closable while leaving sibling agent tabs closable.
+  for status in ["pending", "filling", "code", "person", "left"] {
+    let body = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("g_signin_1")),
+      ("session", base_codec::json_str("chat:s1")),
+      ("tab", base_codec::json_str(tab_signin)),
+      ("status", base_codec::json_str(status)),
+    ]))
+    let _ = db.run(
+      "INSERT INTO signin_asks(id, session, owner, status, body) VALUES('g_signin_1', 'chat:s1', 'lin@example.com', ?1, ?2) ON CONFLICT(id) DO UPDATE SET status=excluded.status, body=excluded.body",
+      [base_codec::json_str(status), base_codec::json_str(body)],
+    )
+    let shown = project_agent_browser_screens(db, viewer, live)
+    debug_assert(shown.length() == 2, "both tabs visible in status " + status)
+    debug_assert(shown[0].id == "browser:" + tab_normal && shown[0].closable, "normal sibling tab remains closable in status " + status)
+    debug_assert(shown[1].id == "browser:" + tab_signin && !shown[1].closable, "active sign-in tab must be closable=false in status " + status)
+    debug_assert(member_screen_verb_route(shown[1].closable, shown[1].owner, "POST", 4, "close") == "", "POST /close must be refused for active sign-in tab in status " + status)
+  }
+
+  // Once the sign-in is finalized (done / ended / cancelled / expired), the tab is closable again.
+  for terminal in ["done", "ended", "cancelled", "expired"] {
+    let _ = db.run("UPDATE signin_asks SET status=?1 WHERE id='g_signin_1'", [base_codec::json_str(terminal)])
+    let shown = project_agent_browser_screens(db, viewer, live)
+    debug_assert(shown.length() == 2 && shown[1].closable, "completed sign-in tab becomes closable again in status " + terminal)
+  }
+  db.close()
 }
