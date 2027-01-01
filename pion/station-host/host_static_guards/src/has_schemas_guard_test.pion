@@ -123,7 +123,15 @@ fn hs_guard_enclosing_fn_bounds(text : String, pos : Int) -> (Int, Int) {
     while cur > 0 && (text.code_unit_at(cur - 1) & 0xFF) != 10 { cur -= 1 }
     let line = text.slice(cur, n)
     if line.starts_with("fn ") || line.starts_with("fn[") || line.starts_with("pub fn ") || line.starts_with("pub fn[") {
-      let open_brace = hs_guard_find_byte(text, cur, 123)
+      let first_brace = hs_guard_find_byte(text, cur, 123)
+      let open_param = hs_guard_find_byte(text, cur, 40)
+      let search_from = if open_param >= 0 && (first_brace < 0 || open_param < first_brace) {
+        let close_param = hs_guard_match_paren(text, open_param)
+        if close_param >= 0 { close_param + 1 } else { cur }
+      } else {
+        cur
+      }
+      let open_brace = hs_guard_find_byte(text, search_from, 123)
       if open_brace >= 0 {
         let close_brace = hs_guard_match_brace(text, open_brace)
         if close_brace >= pos { return (open_brace + 1, close_brace) }
@@ -164,20 +172,23 @@ fn hs_guard_direct_match_open(text : String, fn_start : Int, idx : Int, close_pa
   k
 }
 
-// Allowlist rule 2: direct `.has_schema(s)(...)?` or `ix(<recv>.has_schema(s)(...))?`
+// Allowlist rule 2: direct `.has_schema(s)(...)?`, or `ix(<recv>.has_schema(s)(...))?` in `host_sessions/`
 // (`ix` in `comma_index_db.pion` only converts `Result[T, SqlError]` to `Result[T, String]`).
-fn hs_guard_direct_try(text : String, fn_start : Int, idx : Int, close_paren : Int, fn_end : Int) -> Bool {
+fn hs_guard_direct_try(rel : String, text : String, fn_start : Int, idx : Int, close_paren : Int, fn_end : Int) -> Bool {
   let k = hs_guard_skip_ws_and_comments(text, close_paren + 1, fn_end)
   if k >= fn_end { return false }
   let ch = text.code_unit_at(k) & 0xFF
   if ch == 63 { return true }
-  if ch != 41 { return false }
+  if ch != 41 || !rel.starts_with("host_sessions/") { return false }
   let after_ix = hs_guard_skip_ws_and_comments(text, k + 1, fn_end)
   if after_ix >= fn_end || (text.code_unit_at(after_ix) & 0xFF) != 63 { return false }
   let j = hs_guard_skip_recv_back(text, fn_start, idx)
   if j < fn_start + 3 || text.slice(j - 3, j) != "ix(" { return false }
   let ix_pos = j - 3
-  if ix_pos > fn_start && hs_guard_is_ident_char(text.code_unit_at(ix_pos - 1) & 0xFF) { return false }
+  if ix_pos > fn_start {
+    let prev = text.code_unit_at(ix_pos - 1) & 0xFF
+    if hs_guard_is_ident_char(prev) || prev == 46 || prev == 58 { return false }
+  }
   hs_guard_pos_is_code(text, fn_start, ix_pos)
 }
 
@@ -275,8 +286,9 @@ fn hs_guard_top_arms(body : String) -> Array[(String, String)] {
   arms
 }
 
-fn hs_guard_is_err_pat(pat : String) -> Bool {
-  pat == "Err" || pat.starts_with("Err(") || pat.starts_with("Err ")
+fn hs_guard_is_ok_pat(alt : String) -> Bool {
+  let p = alt.trim()
+  p == "Ok" || p.starts_with("Ok(")
 }
 
 fn hs_guard_is_pure_ident(s : String) -> Bool {
@@ -297,10 +309,6 @@ fn hs_guard_is_unconditional_err_pat(pat : String) -> Bool {
   if p.slice(close + 1, p.length()).trim() != "" { return false }
   let inner = p.slice(4, close).trim()
   inner == "_" || hs_guard_is_pure_ident(inner)
-}
-
-fn hs_guard_is_wild_pat(pat : String) -> Bool {
-  pat == "_" || pat.starts_with("_ ")
 }
 
 fn hs_guard_stmt_exits(seg : String) -> Bool {
@@ -407,29 +415,39 @@ fn hs_guard_split_top_alts(pat_head : String) -> Array[String] {
   alts
 }
 
-// Single-pass source-order evaluation of match arms, expanding top-level `|` patterns.
+// Single-pass source-order positive-allowlist evaluation of match arms, expanding top-level `|` patterns.
+// Only arms where every alternative is strictly `Ok` / `Ok(...)` may continue without failing closed.
 fn hs_guard_check_match_arms(rel : String, kind : String, body : String, found : Array[String]) -> Unit {
+  let mut covered_err = false
   for arm in hs_guard_top_arms(body) {
     let pat = arm.0
     let rhs = arm.1
     let (pat_head, has_guard) = hs_guard_split_pat_guard(pat)
     let alts = hs_guard_split_top_alts(pat_head)
-    let mut matches_err = false
-    let mut unconditional_cover = false
+    let mut all_ok = alts.length() > 0
     for alt in alts {
-      if hs_guard_is_err_pat(alt) || hs_guard_is_wild_pat(alt) {
-        matches_err = true
-        if !has_guard && (hs_guard_is_unconditional_err_pat(alt) || alt == "_") {
+      if !hs_guard_is_ok_pat(alt) { all_ok = false; break }
+    }
+    if all_ok { continue }
+    if !hs_guard_body_exits(rhs) || hs_guard_has_ddl_text(rhs) {
+      found.push(rel + ": `match " + kind + "` non-Ok arm does not fail closed (" + pat + " => " + rhs + ")")
+    }
+    if !has_guard {
+      let mut unconditional_cover = false
+      for alt in alts {
+        if hs_guard_is_unconditional_err_pat(alt) || alt == "_" || hs_guard_is_pure_ident(alt) {
           unconditional_cover = true
+          break
         }
       }
-    }
-    if matches_err {
-      if !hs_guard_body_exits(rhs) || hs_guard_has_ddl_text(rhs) {
-        found.push(rel + ": `match " + kind + "` Err/wildcard arm does not fail closed (" + pat + " => " + rhs + ")")
+      if unconditional_cover {
+        covered_err = true
+        break
       }
-      if unconditional_cover { break }
     }
+  }
+  if !covered_err {
+    found.push(rel + ": `match " + kind + "` lacks an unconditional fail-closed Err arm")
   }
 }
 
@@ -454,7 +472,7 @@ fn hs_guard_check_needle(rel : String, text : String, needle : String, kind : St
       continue
     }
     if !require_always && !hs_guard_has_ddl_text(text.slice(close_paren + 1, fn_end)) { continue }
-    if hs_guard_direct_try(text, fn_start, idx, close_paren, fn_end) { continue }
+    if hs_guard_direct_try(rel, text, fn_start, idx, close_paren, fn_end) { continue }
     let match_open = hs_guard_direct_match_open(text, fn_start, idx, close_paren, fn_end)
     if match_open >= 0 {
       let close_brace = hs_guard_match_brace(text, match_open)
@@ -600,17 +618,38 @@ test "has_schemas guard allowlist rejects non-allowlisted forms and accepts fail
   let _ = hs_guard_check_file("s13f.pion", "fn[T] f(db : Db, _x : T) -> Bool {\n  db.has_schema(\"table\", \"t\").unwrap_or(false)\n}\nfn g(db : Db) -> Result[Unit, SqlError] {\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f13f)
   debug_assert(f13f.length() == 0, "expected generic `fn[T]` boundary to stop before `g`'s DDL, got:\n" + f13f.join("\n"))
 
-  // 14. `ix(...)?` error-converting wrapper allowed; `ix(...)` without `?` rejected;
-  //     read-only singular `is Ok(true)` after unrelated earlier `.exec(...)` allowed.
+  // 14. `ix(...)?` error-converting wrapper allowed only in `host_sessions/` (and not `.ix`/`::ix`);
+  //     `ix(...)` without `?` rejected; read-only singular `is Ok(true)` after earlier `.exec(...)` allowed.
   let f14a : Array[String] = []
-  let _ = hs_guard_check_file("s14a.pion", "fn f(db : Db) -> Result[Bool, String] {\n  let got = ix(db.has_schemas([(\"table\", \"t\")]))?\n  Ok(got[0])\n}\n", f14a)
-  debug_assert(f14a.length() == 0, "expected `ix(db.has_schemas(...))?` to pass, got:\n" + f14a.join("\n"))
+  let _ = hs_guard_check_file("host_sessions/s14a.pion", "fn f(db : Db) -> Result[Bool, String] {\n  let got = ix(db.has_schemas([(\"table\", \"t\")]))?\n  Ok(got[0])\n}\n", f14a)
+  debug_assert(f14a.length() == 0, "expected `ix(db.has_schemas(...))?` in host_sessions/ to pass, got:\n" + f14a.join("\n"))
   let f14b : Array[String] = []
-  let _ = hs_guard_check_file("s14b.pion", "fn f(db : Db) -> Result[Array[Bool], String] {\n  ix(db.has_schemas([(\"table\", \"t\")]))\n}\n", f14b)
+  let _ = hs_guard_check_file("host_sessions/s14b.pion", "fn f(db : Db) -> Result[Array[Bool], String] {\n  ix(db.has_schemas([(\"table\", \"t\")]))\n}\n", f14b)
   debug_assert(f14b.length() == 1, "expected `ix(db.has_schemas(...))` without `?` to be caught, got " + f14b.length().to_string())
   let f14c : Array[String] = []
-  let _ = hs_guard_check_file("s14c.pion", "fn f(db : Db) -> Bool {\n  let _ = db.exec(\"CREATE TABLE IF NOT EXISTS a (id INTEGER)\")\n  db.has_schema(\"index\", \"idx\") is Ok(true)\n}\n", f14c)
+  let _ = hs_guard_check_file("host_sessions/s14c.pion", "fn f(db : Db) -> Bool {\n  let _ = db.exec(\"CREATE TABLE IF NOT EXISTS a (id INTEGER)\")\n  db.has_schema(\"index\", \"idx\") is Ok(true)\n}\n", f14c)
   debug_assert(f14c.length() == 0, "expected read-only singular check after earlier DDL with no trailing DDL to pass, got:\n" + f14c.join("\n"))
+  let f14d : Array[String] = []
+  let _ = hs_guard_check_file("host_devices/s14d.pion", "fn f(db : Db) -> Result[Bool, String] {\n  let got = ix(db.has_schemas([(\"table\", \"t\")]))?\n  Ok(got[0])\n}\n", f14d)
+  debug_assert(f14d.length() == 1, "expected `ix(db.has_schemas(...))?` outside host_sessions/ to be caught, got " + f14d.length().to_string())
+  let f14e : Array[String] = []
+  let _ = hs_guard_check_file("host_sessions/s14e.pion", "fn f(db : Db) -> Result[Bool, String] {\n  let got = obj.ix(db.has_schemas([(\"table\", \"t\")]))?\n  Ok(got[0])\n}\n", f14e)
+  debug_assert(f14e.length() == 1, "expected `obj.ix(db.has_schemas(...))?` to be caught, got " + f14e.length().to_string())
+
+  // 15. Positive-allowlist match arm checks (`other` binding arms, missing unconditional Err arm)
+  //     and default closure `{}` in fn parameter list.
+  let f15a : Array[String] = []
+  let _ = hs_guard_check_file("s15a.pion", "fn f(db : Db) -> Bool {\n  let ok = match db.has_schema(\"table\", \"t\") { Ok(v) => v; other => other.unwrap_or(false) }\n  if !ok { let _ = db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\") }\n  ok\n}\n", f15a)
+  debug_assert(f15a.length() == 1, "expected `other => other.unwrap_or(false)` in DDL fn to be caught, got " + f15a.length().to_string())
+  let f15b : Array[String] = []
+  let _ = hs_guard_check_file("s15b.pion", "fn f(db : Db, retry : Bool) -> Result[Unit, SqlError] {\n  match db.has_schema(\"table\", \"t\") { Ok(true) => return Ok(()); other if retry => (); Ok(false) => (); Err(e) => return Err(e) }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f15b)
+  debug_assert(f15b.length() == 1, "expected `other if retry => ()` in DDL fn to be caught, got " + f15b.length().to_string())
+  let f15c : Array[String] = []
+  let _ = hs_guard_check_file("s15c.pion", "fn f(db : Db) -> Result[Bool, String] {\n  match db.has_schemas([(\"table\", \"t\")]) { Ok(xs) => Ok(xs[0]); other => return Err(\"fail\") }\n}\n", f15c)
+  debug_assert(f15c.length() == 0, "expected unconditional failing-closed `other => return Err(...)` to pass, got:\n" + f15c.join("\n"))
+  let f15d : Array[String] = []
+  let _ = hs_guard_check_file("s15d.pion", "fn f(db : Db, cb : () -> Unit = fn() {}) -> Bool {\n  db.has_schema(\"table\", \"t\").unwrap_or(false)\n}\nfn g(db : Db) -> Result[Unit, SqlError] {\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f15d)
+  debug_assert(f15d.length() == 0, "expected default closure `fn() {}` in params not to break fn bounds, got:\n" + f15d.join("\n"))
 }
 
 test "station-host never swallows has_schemas Err into DDL" (w : World) {
