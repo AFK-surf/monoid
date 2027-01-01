@@ -247,6 +247,7 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
   let home_ws = home_workspace(w, data)
   let profile = effective_launch_profile_artifacts(profile, cloud, c.runtime, row_ws, home_ws)
   let force_disable_claude_artifacts = c.runtime == "claude" && ws_no_claude_artifacts_for(cloud, row_ws, home_ws)
+  let force_disable_claude_subagents = c.runtime == "claude" && ws_no_claude_subagents_for(cloud, row_ws, home_ws)
   let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
   let node_exec = match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   // (runtime.ts `cleanEnv`: the variables the station's owners set for what it starts, a helper's as a turn's)
@@ -255,7 +256,7 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
   let keychain = keychain_fields(station_sys::os_name(), fn() -> Option[String] { no_keychain_dir(data) })
   // (a Codex helper's requests kept together by its profile, as its chat's app-server's: codex.ts `Host.start` `expandRoute(…,
   // profile.id)`, the helper sharing that host in Node, regenerate-title.ts)
-  let opts = station_drivers::OpenOptions::{..base,instructions:instructions,text_only:true,route:if c.runtime == "codex" { profile.id } else { row_key },os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env,has_keychain:keychain.0,stub_dir:keychain.1.unwrap_or(""),sep:path_sep(station_sys::os_name()),node_exec:node_exec,model:c.model,effort:optional(effort),external_token:external,force_disable_claude_artifacts:force_disable_claude_artifacts}
+  let opts = station_drivers::OpenOptions::{..base,instructions:instructions,text_only:true,route:if c.runtime == "codex" { profile.id } else { row_key },os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env,has_keychain:keychain.0,stub_dir:keychain.1.unwrap_or(""),sep:path_sep(station_sys::os_name()),node_exec:node_exec,model:c.model,effort:optional(effort),external_token:external,force_disable_claude_artifacts:force_disable_claude_artifacts,force_disable_claude_subagents:force_disable_claude_subagents}
   let built = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => if renews { s } else { without_renewal_env(s) }; Err(e) => return Err(attempt_elsewhere("open",e)) }
   let inherited = inherits_windows_path(opts.os_name, agent_env, profile.env)
   let spec0 = match apply_own_node_path_to_launch(built, c.runtime, session_env_get(w, "PATH").unwrap_or(""), data, opts.os_name, station_sys::arch_name(), host_upkeep::config_lang(w, data), inherited~, desktop=Some(fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) })) {

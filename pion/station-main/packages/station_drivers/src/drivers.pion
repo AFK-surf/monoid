@@ -81,10 +81,8 @@ pub fn claude_subagent_tools() -> Array[String] {
   ["Agent", "Task"]
 }
 
-/// Whether a built Claude Code launch spec disallows its internal subagent tools (`Agent` / `Task`).
-pub fn claude_spec_disables_subagents(spec : DriverLaunchSpec) -> Bool {
-  if !(spec.runtime is Claude) { return false }
-  let args = spec.args
+/// Whether a Claude Code CLI argument list disallows its internal subagent tools (`Agent` / `Task`).
+pub fn claude_args_disables_subagents(args : Array[String]) -> Bool {
   let mut i = 0
   while i + 1 < args.length() {
     if args[i] == "--disallowedTools" {
@@ -97,6 +95,12 @@ pub fn claude_spec_disables_subagents(spec : DriverLaunchSpec) -> Bool {
     }
   }
   false
+}
+
+/// Whether a built Claude Code launch spec disallows its internal subagent tools (`Agent` / `Task`).
+pub fn claude_spec_disables_subagents(spec : DriverLaunchSpec) -> Bool {
+  if !(spec.runtime is Claude) { return false }
+  claude_args_disables_subagents(spec.args.to_array())
 }
 
 pub fn claude_silent_subagents_matcher() -> String {

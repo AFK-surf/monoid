@@ -40,7 +40,7 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     no_local_tools: false,
     lease: None,
     claude_artifacts: true,
-    recycle_on_end: false,
+    claude_disable_subagents: false,recycle_on_end: false,
     is_takeover: false,
   }
   owner.warm.set("s-stop", stop_slot)
@@ -62,7 +62,7 @@ test "handover stop: settle_for_handover_at finishes stopping warm runner aborte
     no_local_tools: false,
     lease: None,
     claude_artifacts: true,
-    recycle_on_end: false,
+    claude_disable_subagents: false,recycle_on_end: false,
     is_takeover: false,
   }
   owner.warm.set("s-switch", sw_slot)
