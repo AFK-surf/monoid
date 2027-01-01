@@ -36,11 +36,11 @@ pub struct NoticeRow {
   after : Option[base_codec::Json]
 }
 
-/// What notices read the rows with (`NoticesEnv`), as it stands for one station's write: the viewer's email in that
-/// station's workspace (`emailOf`), its members, the station's Slack people, the clock and a new notice's id
-/// (`ids.ts` `localId("n")`).
+/// What notices read the rows with (`NoticesEnv`), as it stands for one station's write: the viewer, as the chats' rows
+/// know them (`views::ViewerMarks::me_json`), that station's workspace's members, the station's Slack people, the clock
+/// and a new notice's id (`ids.ts` `localId("n")`).
 pub struct NoticesLook {
-  email : Option[String]
+  me : base_codec::Json
   members : views::Members
   slack_users : Array[String]
   now : Int64
@@ -273,11 +273,7 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
       m
     }
   }
-  let email = match env.email {
-    Some(e) => base_codec::json_str(e)
-    None => base_codec::json_null()
-  }
-  let me = base_codec::json_obj([("id", email), ("email", email)])
+  let me = env.me
   for change in rows {
     let row = match change.after {
       Some(r) => r
@@ -538,6 +534,9 @@ fn nh_lower(s : String) -> String {
 
 /// `present.ts` `isViewer(me, person, slackUsers)`.
 pub fn notice_is_viewer(me : base_codec::Json, person : String, slack_users : Array[String]) -> Bool {
+  if person == "" {
+    return false
+  }
   match nh_str(base_codec::json_get(me, "id")) {
     Some(id) => if id == person { return true }
     None => ()
@@ -810,6 +809,11 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     return Some(("failed", notice_body("failed", "", nh_js_trim(rest), lang)))
   }
   if connected || !mine_row {
+    return None
+  }
+  // (what an admin alone may answer is no news to any other member, neither as it comes nor as the turn ends on it: only
+  // what is said after it is)
+  if decider is None && !asks_me && now.decision == Some(now.seq) {
     return None
   }
   let unread = match base_codec::json_get(row, "unread") {

@@ -241,8 +241,8 @@ fn ref_row_state_line(
         if session_state::shown_status(agents[i]) == "block" {
           return match (ref_pending(row), ref_asker(row, agents)) {
             (None, by) => said(by.unwrap_or(agents[i]))
-            (Some(_), Some(by)) if !keep_card || op_turn_said(by.as_json(), "need").is_some() => said(by)
-            (Some(c), None) if !keep_card => {
+            (Some(_), Some(by)) if op_turn_said(by.as_json(), "need").is_some() => said(by)
+            (Some(c), _) if !keep_card => {
               let words = views::card_ask_summary(hw_at(c, "card"), hw_s(hw_at(c, "message"), "text"), lang)
               Some((i18n::tr(lang, "core-views.present.need_help", args=[("need", words)]), Some(OpLead::{ kind: "need", text: None, rest: words })))
             }

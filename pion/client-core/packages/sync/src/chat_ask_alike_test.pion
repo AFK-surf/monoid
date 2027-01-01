@@ -1,4 +1,5 @@
 import "base_codec"
+import "effect"
 import "present"
 import "session_state"
 import "store"
@@ -70,4 +71,36 @@ test "a request admins alone answer, in a chat nobody is known to have begun, wa
     let said = cal_said(row, role=c.0).split(" | ")
     ch_must(said[0] == c.1 + "Try the new list" && said[3] == c.2, c.0 + ": " + said[0] + " | " + said[3])
   }
+}
+
+/// What Lin, whom the workspace lists in `role` under `email`, was told of chat 7 in all: once its agent asks with a plugin's
+/// request at its message 3 and works on, once it stops for it, and once it says one thing more. Nobody is known to have
+/// begun the chat.
+fn cal_told(role : String, email~ : String = "lin@example.com") -> Array[String] {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + role + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + cd_members(role).replace("lin@example.com", email) + "}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)])
+  let asks = fn(agent : String) -> String { cal_row([agent], card=CD_PLUGIN, whose="").replace("\"unread\":false", "\"unread\":true") }
+  let works = "{\"key\":\"a\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"lastTurn\":{\"startedAt\":2}}"
+  let stopped = asks(cal_agent("a", "Try the new list", 3))
+  nr_listed(core, [nr_row("c", 7, "run", 2, false, "agent", "on it")])
+  let told : Array[String] = []
+  for row in [asks(works), stopped, stopped.replace("\"last\":{\"seq\":3", "\"last\":{\"seq\":4")] {
+    nr_listed(core, [row])
+    told.push(nr_kinds(core))
+  }
+  told
+}
+
+test "a request admins alone answer is no news to any other member as its turn ends either, whatever address the workspace has of them: what is said after it is" {
+  for c in [("member", "lin@example.com"), ("viewer", "lin@example.com"), ("member", "lin@old.example")] {
+    let told = cal_told(c.0, email=c.1)
+    ch_must(told == ["", "", "done;"], c.0 + " " + c.1 + ": " + told.join(" | "))
+  }
+  for role in ["admin", "owner"] {
+    let told = cal_told(role)
+    ch_must(told == ["wait;", "wait;done;", "wait;done;done;"], role + ": " + told.join(" | "))
+  }
+  // (an account with no address is not who wrote a message that names nobody)
+  ch_must(!present::notice_is_viewer(views::ViewerMarks::new("").with_sub("u-alice").me_json(), "", []), "nobody")
 }

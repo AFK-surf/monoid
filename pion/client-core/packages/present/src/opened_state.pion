@@ -391,7 +391,10 @@ fn op_row_state_line(
       for i in 0..<agents.length() {
         if stood[i].status != "block" { continue }
         if !keep_card && pending is Some(c) {
-          return match views::row_asker(row, c, agents) { Some(a) => said(a); None => Some(op_card_asks(c, lang)) }
+          return match views::row_asker(row, c, agents) {
+            Some(a) if op_turn_said(a.as_json(), "need").is_some() => said(a)
+            _ => Some(op_card_asks(c, lang))
+          }
         }
         return match views::ask_said_by(row, views::asked_of_row(row), agents, agents[i]) { Some(a) => said(a); None => card }
       }
