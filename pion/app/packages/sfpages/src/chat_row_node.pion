@@ -433,10 +433,22 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
         |> ignore
       } else if signals::untracked(sf::comma_look) {
-        // Under Comma look, every tone shares one static icon node: hide with laid_nowhere instead of tearing down.
+        // Under Comma look, every tone shares one static icon node: merge laid_nowhere and style into one
+        // sets_together so hidden initial state still writes laid_nowhere (never unsubscribes) and skips mark_column().
         h.box(fn(m) {
-          m.laid_nowhere(.By(fn() { tone() == "" || renaming() }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-          sf::style_node(m, fn() { if tone() == "" || renaming() { ui::style() } else if !mark_column() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+          sf::style_node_and(m, fn() {
+            if tone() == "" || renaming() {
+              ui::style()
+            } else if !mark_column() {
+              mark_slot()
+            } else if finger {
+              folder_row_mark_finger
+            } else {
+              folder_row_mark
+            }
+          }, fn() { tone() == "" || renaming() }, fn(hidden) {
+            m.laid_nowhere(.Is(hidden), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
           chat_mark_in(m, tone, key=key, echoed~, touch_row=finger, task_icon=true)
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
         |> ignore

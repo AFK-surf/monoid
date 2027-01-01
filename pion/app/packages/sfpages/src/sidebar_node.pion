@@ -1818,8 +1818,8 @@ fn sidebar_warm_chunk(order : Array[Int], warmed : (Int) -> Bool, elapsed : () -
 /// The pool a recycled Home chat row is put by in:
 /// - Under Comma look (`0..2`): split only by whether faces show (`row_with_people`), because all six second-line
 ///   kinds share one unified static icon + lead + rest subtree with zero teardown across recycles.
-/// - Under legacy look (`0..6`): keep animated `wait` and `watch` multi-part icons separate from the unified
-///   static/plain/decision/last pool, each split by `row_with_people`.
+/// - Under legacy look (`0..8`): keep `last` (`Option::None`, zero extra nodes) and animated `wait`/`watch`
+///   multi-part icons separate from the unified `plain`/`decision`/`icon` pool, each split by `row_with_people`.
 fn home_row_shape(item : sfbase::ChatItem, lead : String) -> Int {
   let people = if row_with_people(item, lead) { 1 } else { 0 }
   if sf::comma_look() {
