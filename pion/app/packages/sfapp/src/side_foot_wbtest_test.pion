@@ -178,8 +178,11 @@ test "wide: with no bell in the rail the sidebar's foot says what is wrong with 
     }
   }
   match dot {
-    // (under its chat's head, its left edge where the head's title starts)
-    Some(d) => if !((d.x - hx).abs() <= 0.5) { panic("the dot at \{dmath::format_double_shortest(d.x)}, its chat's title at \{dmath::format_double_shortest(hx)}") }
+    // (under its chat's head: its center shares the head icon's mark column, and the job's name starts where the chat's title starts)
+    Some(d) => {
+      if !((nx - hx).abs() <= 0.5) { panic("the job's name at \{dmath::format_double_shortest(nx)}, its chat's title at \{dmath::format_double_shortest(hx)}") }
+      if !(d.x + d.w < hx) { panic("the dot at \{dmath::format_double_shortest(d.x)}..+\{dmath::format_double_shortest(d.w)}, not left of its chat's title at \{dmath::format_double_shortest(hx)}") }
+    }
     _ => panic("no 6-wide dot on the name's line")
   }
   // pointed at: its stop where its time was, on its name's line's middle
@@ -778,9 +781,10 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     let (nx, ny, nw, nh) = rect("97")
     if !((ny + nh / 2.0 - (fy + fh / 2.0)).abs() <= 1.0 && nx > fx + fw) { panic(at + ": 97 not at the foot's end") }
     if !(ry > hy + hh && (wy + wh / 2.0 - (hy + hh / 2.0)).abs() <= 0.5) { panic(at + ": the head not over its first job") }
-    // (the marks on a line's middle in the list: what is `across` wide and high there)
+    // (the marks on a line's middle in the list: what is `across` wide and high there, taking the topmost painted
+    // match so occluded sidebar icons behind the popover never shadow it)
     let mark = fn(across : Double, line_mid : Double) -> ui::Laid {
-      match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.x >= pop.x && b.x + b.w <= pop.x + pop.w && (b.w - across).abs() < 0.01 && (b.h - across).abs() < 0.01 && (b.y + b.h / 2.0 - line_mid).abs() <= 1.0 }) {
+      match collections::arr_iter(t.boxes_held()).filter(fn(b) { b.kind != "text" && b.x >= pop.x && b.x + b.w <= pop.x + pop.w && (b.w - across).abs() < 0.01 && (b.h - across).abs() < 0.01 && (b.y + b.h / 2.0 - line_mid).abs() <= 1.0 }).last() {
         Some(b) => b
         _ => panic(at + ": no mark \{dmath::format_double_shortest(across)} across on the line at \{dmath::format_double_shortest(line_mid)}")
       }
@@ -790,25 +794,47 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     let foot_icon = mark(15.0, fy + fh / 2.0)
     let chevron = mark(14.0, fy + fh / 2.0)
     let mid = fn(b : ui::Laid) { b.x + b.w / 2.0 }
-    // (one column of marks: a head's icon and the foot's about one middle)
-    if !((mid(head_icon) - mid(foot_icon)).abs() <= 0.5) { panic(at + ": marks' middles " + collections::arr_map([mid(head_icon), mid(foot_icon)], dmath::format_double_shortest).join(" / ")) }
-    // (one line of words: a head's title, the foot's, and its jobs' dots on it; a job's name and its lines under it on
-    // another, past its dot)
-    if !((hx - fx).abs() <= 0.5 && (dot.x - hx).abs() <= 0.5) { panic(at + ": words' starts " + collections::arr_map([hx, fx, dot.x], dmath::format_double_shortest).join(" / ")) }
+    // (one column of marks: a head's icon, a job's dot and the foot's icon all share one middle)
+    if !((mid(head_icon) - mid(foot_icon)).abs() <= 0.5 && (mid(dot) - mid(head_icon)).abs() <= 0.5) { panic(at + ": marks' middles " + collections::arr_map([mid(head_icon), mid(dot), mid(foot_icon)], dmath::format_double_shortest).join(" / ")) }
+    // (one line of words: a head's title, a job's name, its lines under it and the foot's all start on one vertical line)
     let (sx, _, _, _) = rect("已通过 142/160 用例")
-    if !(rx > dot.x + dot.w && (sx - rx).abs() <= 0.5) { panic(at + ": a job's lines start at " + collections::arr_map([rx, sx], dmath::format_double_shortest).join(" / ")) }
+    if !((hx - fx).abs() <= 0.5 && (rx - hx).abs() <= 0.5 && (sx - hx).abs() <= 0.5) { panic(at + ": words' starts " + collections::arr_map([hx, rx, sx, fx], dmath::format_double_shortest).join(" / ")) }
     // (one line of ends: a head's state, a row's time, the foot's chevron's stroke, 3 in from its box's)
     if !((wx + ww - (ax + aw)).abs() <= 0.5 && (chevron.x + chevron.w - sfdesk::open_jobs_chevron_in - (ax + aw)).abs() <= 0.5) { panic(at + ": ends " + collections::arr_map([wx + ww, ax + aw, chevron.x + chevron.w], dmath::format_double_shortest).join(" / ")) }
     if !((ay + ah / 2.0 - (ry + rh / 2.0)).abs() <= 0.5) { panic(at + ": a row's time off its name's line") }
-    // (the states' chips out to the panel's own padding, at its top corners)
-    let chips = collections::arr_filter(t.semantics(), fn(c) { !c.hidden && c.rect.1 < hy && c.rect.0 >= pop.x && c.rect.0 + c.rect.2 <= pop.x + pop.w + 0.5 && (c.label.starts_with("全部") || c.label.starts_with("独立运行 3")) })
+    // (top hairline to first chat head row top == sf::panel_pad (6pt), symmetric with left/right popover insets)
+    let head_row = match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.x >= pop.x && b.x + b.w <= pop.x + pop.w + 0.5 && (b.w - (pop.w - 2.0 * sf::panel_pad)).abs() <= 0.5 && b.y <= hy && b.y + b.h >= hy + hh && b.h <= 44.0 }) {
+      Some(b) => b
+      _ => panic(at + ": no first chat head row box")
+    }
+    let top_rule = match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.h > 0.0 && b.h <= 1.5 && b.w >= pop.w - 1.0 && b.y > pop.y && b.y < head_row.y }) {
+      Some(b) => b
+      _ => panic(at + ": no top rule above first chat head")
+    }
+    let gap_top = head_row.y - (top_rule.y + top_rule.h)
+    let gap_left = head_row.x - pop.x
+    let gap_right = pop.x + pop.w - (head_row.x + head_row.w)
+    if !((gap_top - sf::panel_pad).abs() <= 0.5 && (gap_left - sf::panel_pad).abs() <= 0.5 && (gap_right - sf::panel_pad).abs() <= 0.5) {
+      panic(at + ": first head gaps top=\{dmath::format_double_shortest(gap_top)} left=\{dmath::format_double_shortest(gap_left)} right=\{dmath::format_double_shortest(gap_right)} want \{dmath::format_double_shortest(sf::panel_pad)}")
+    }
+    if comma && !((head_row.h - 32.0).abs() <= 0.5) {
+      panic(at + ": comma head row height \{dmath::format_double_shortest(head_row.h)} want 32")
+    }
+    // (the states' tabs: borderless, compact height, starting at the panel's own padding)
+    let chips = collections::arr_filter(t.semantics(), fn(c) { !c.hidden && c.rect.1 < hy && c.rect.0 >= pop.x && c.rect.0 + c.rect.2 <= pop.x + pop.w + 0.5 && (c.label.starts_with("全部") || c.label.starts_with("进行中") || c.label.starts_with("已归档") || c.label.starts_with("独立运行")) })
     let first = collections::arr_iter(chips).find_first(fn(c) { c.label.starts_with("全部") })
-    let last = collections::arr_iter(chips).find_first(fn(c) { c.label.starts_with("独立运行 3") })
-    match (first, last) {
-      (Some(a), Some(b)) => {
-        if !(a.rect.0 - pop.x <= 6.5 && a.rect.1 - pop.y <= 6.5 && pop.x + pop.w - (b.rect.0 + b.rect.2) <= 6.5) { panic(at + ": the chips \{dmath::format_double_shortest(a.rect.0 - pop.x)}, \{dmath::format_double_shortest(a.rect.1 - pop.y)} in, \{dmath::format_double_shortest(pop.x + pop.w - (b.rect.0 + b.rect.2))} from the end") }
+    match first {
+      Some(a) => {
+        if !(a.rect.0 - pop.x <= 6.5 && a.rect.1 - pop.y <= 6.5) { panic(at + ": the tabs \{dmath::format_double_shortest(a.rect.0 - pop.x)}, \{dmath::format_double_shortest(a.rect.1 - pop.y)} in") }
       }
-      _ => panic(at + ": no chips: " + collections::arr_map(collections::arr_filter(t.semantics(), fn(c) { c.rect.1 < hy && c.rect.1 > pop.y - 2.0 }), fn(c) { c.label }).join("|"))
+      _ => panic(at + ": no tabs: " + collections::arr_map(collections::arr_filter(t.semantics(), fn(c) { c.rect.1 < hy && c.rect.1 > pop.y - 2.0 }), fn(c) { c.label }).join("|"))
+    }
+    for c in chips {
+      let max_h = if comma { 30.0 } else { 38.0 }
+      if c.rect.3 > max_h { panic(at + ": tab " + c.label + " height \{dmath::format_double_shortest(c.rect.3)} > \{dmath::format_double_shortest(max_h)}") }
+      if collections::arr_iter(t.drawn()).any(fn(d) { d.edge.0 > 0.0 && (d.x - c.rect.0).abs() <= 1.0 && (d.y - c.rect.1).abs() <= 1.0 && (d.w - c.rect.2).abs() <= 1.0 && (d.h - c.rect.3).abs() <= 1.0 }) {
+        panic(at + ": tab " + c.label + " has a border")
+      }
     }
     // (the others' never folded under it, nothing folded at all, no middle dot, a chat's title once: its head's alone)
     let seen_heads : Array[(String, Double)] = []
@@ -870,11 +896,11 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with(":") || w.0.contains(":5173") || w.0.starts_with("pnpm ") || w.0.starts_with("node ") }) { panic(at + ": a port or a command in a row") }
     // (nothing of what a job uses of its machine: its CPU or memory)
     if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("CPU") || w.0.ends_with(" MB") || w.0.ends_with(" GB") }) { panic(at + ": a job's CPU or memory said") }
-    // (a chip a state over the list: one pressed, the chats in it alone; 全部 all again)
-    for x in ["全部", "进行中 2", "已归档 2", "独立运行 3"] {
+    // (a tab a state over the list, counting jobs uniformly: one pressed, the chats in it alone; 全部 all again)
+    for x in ["全部", "进行中 5", "已归档 5", "独立运行 3"] {
       if t.find(x) is Option::None { panic(at + ": no chip " + x) }
     }
-    t.tap_text("已归档 2")
+    t.tap_text("已归档 5")
     t.run_for(ui::move_most_ms)
     if !(foot_pop_rect(t, pop, "整理发布清单") is Option::None) || foot_pop_rect(t, pop, "安卓测试版回归") is Option::None || foot_pop_rect(t, pop, "用量日报") is Option::None { panic(at + ": 已归档 picked, not its chats alone") }
     t.tap_text("独立运行 3")
@@ -987,7 +1013,7 @@ test "wide, in English at 1.3 times the words' size: the list alone's chips, cha
     }
     t.tap(chip.0 + chip.2 / 2.0, chip.1 + chip.3 / 2.0)
     t.run_for(ui::move_most_ms)
-    for x in ["Active", "Archived 2", "Standalone 3", "View all background jobs", "97", "Willow"] {
+    for x in ["Active", "Archived 5", "Standalone 3", "View all background jobs", "97", "Willow"] {
       if t.find(x) is Option::None { panic(at + ": no whole " + x + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
     }
     // (what is cut is a job's or a chat's name alone: never a chip, a chat's state, a count, a time or the foot)
