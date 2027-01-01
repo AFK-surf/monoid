@@ -1,4 +1,6 @@
 // Deterministic SQLITE_BUSY regression tests for `has_schemas` fail-closed guards in `host_devices`.
+import "grant_proto"
+import "host_runtime"
 import "sql_db"
 import "sqlite_ffi"
 import "station_sys"
@@ -127,20 +129,106 @@ test "host_devices: ensure_*_schema fail closed under SQLITE_BUSY with zero CREA
   debug_assert(r_card.is_err(), "ensure_card_outbox_in_tx must return Err under SQLITE_BUSY")
   debug_assert(c7 == 0, "ensure_card_outbox_in_tx ran CREATE=" + c7.to_string() + " under busy lock: " + hsb_print_summary(p7))
 
+  // 4. phone_card_outbox: replay_card_outcomes and card_outcome_heads_count must fail closed under SQLITE_BUSY.
+  let busy_store = DevicesStore::{
+    db: db,
+    home_workspace: "ws-1",
+    station_id: "",
+    rig_host_bridge: None,
+    external_card_outbox: false,
+    rig_unsent: host_runtime::RigUnsent::new(),
+    rig_outbox_peers: Mutex::new(Map::new()),
+    titles: PhoneTitleTracker::new(),
+    words: None,
+  }
+  let r_replay = busy_store.replay_card_outcomes(1000L)
+  let r_heads = busy_store.card_outcome_heads_count()
+
   let _ = locker.exec("COMMIT;")
   locker.close()
 
   // Unlocked: genuinely missing tables must still be created cleanly.
-  debug_assert(ensure_rig_outbox_schema(db).is_ok(), "unlocked ensure_rig_outbox_schema creates table")
-  debug_assert(db.has_schema("table", "rig_outbox").unwrap_or(false), "rig_outbox exists after unlock")
-  debug_assert(db.has_schema("index", "rig_outbox_by_rig").unwrap_or(false), "rig_outbox_by_rig exists after unlock")
-  debug_assert(ensure_rig_cloud_revokes_schema(db).is_ok(), "unlocked ensure_rig_cloud_revokes_schema creates table")
-  debug_assert(db.has_schema("table", "rig_cloud_revokes").unwrap_or(false), "rig_cloud_revokes exists after unlock")
-  debug_assert(ensure_card_outbox_in_tx(db).is_ok(), "unlocked ensure_card_outbox_in_tx creates table")
-  debug_assert(db.has_schema("table", "card_outbox").unwrap_or(false), "card_outbox exists after unlock")
+  let u_outbox = ensure_rig_outbox_schema(db)
+  let u_outbox_tbl = db.has_schema("table", "rig_outbox").unwrap_or(false)
+  let u_outbox_idx = db.has_schema("index", "rig_outbox_by_rig").unwrap_or(false)
+  let u_rev = ensure_rig_cloud_revokes_schema(db)
+  let u_rev_tbl = db.has_schema("table", "rig_cloud_revokes").unwrap_or(false)
+  let u_card = ensure_card_outbox_in_tx(db)
+  let u_card_tbl = db.has_schema("table", "card_outbox").unwrap_or(false)
 
   db.close()
   hsb_cleanup(dir, path)
+
+  match r_replay {
+    Err(e) => {
+      let el = ascii_lower(e)
+      debug_assert(el.contains("locked") || el.contains("busy"), "replay_card_outcomes error should mention locked/busy, got: " + e)
+    }
+    Ok(n) => panic("replay_card_outcomes must return Err under SQLITE_BUSY, got Ok(" + n.to_string() + ")")
+  }
+  match r_heads {
+    Err(e) => {
+      let el = ascii_lower(e)
+      debug_assert(el.contains("locked") || el.contains("busy"), "card_outcome_heads_count error should mention locked/busy, got: " + e)
+    }
+    Ok(n) => panic("card_outcome_heads_count must return Err under SQLITE_BUSY, got Ok(" + n.to_string() + ")")
+  }
+  debug_assert(u_outbox.is_ok(), "unlocked ensure_rig_outbox_schema creates table")
+  debug_assert(u_outbox_tbl, "rig_outbox exists after unlock")
+  debug_assert(u_outbox_idx, "rig_outbox_by_rig exists after unlock")
+  debug_assert(u_rev.is_ok(), "unlocked ensure_rig_cloud_revokes_schema creates table")
+  debug_assert(u_rev_tbl, "rig_cloud_revokes exists after unlock")
+  debug_assert(u_card.is_ok(), "unlocked ensure_card_outbox_in_tx creates table")
+  debug_assert(u_card_tbl, "card_outbox exists after unlock")
+}
+
+test "host_devices: create_phone_request_with_card fails closed when threads.thread_ts is missing" {
+  let store = match DevicesStore::open(":memory:", "ws-1") {
+    Ok(s) => s
+    Err(e) => panic("DevicesStore::open: " + e)
+  }
+  let ddl =
+  "CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT, channel TEXT, title TEXT, auto_title TEXT);" +
+  "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, left_at INTEGER, joined_at INTEGER);" +
+  "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, at INTEGER NOT NULL, card TEXT);" +
+  "INSERT INTO threads VALUES(1, 'slack', 'C1', 'Missing thread_ts', NULL);" +
+  "INSERT INTO thread_sessions VALUES(1, 's-missing-col', NULL, 1);"
+  debug_assert(store.db.exec(ddl).is_ok(), "seed missing thread_ts schema")
+  let req = grant_proto::PhoneRequestRecord::{
+    id: "req-missing-col-1",
+    session: "s-missing-col",
+    chat: "",
+    owner: "a@example.com",
+    reason: "debug",
+    at: 1000L,
+    status: grant_proto::GrantStatus::Pending,
+    grant_scope: Some(grant_proto::GrantScope::Idle),
+    exp: None,
+    thread: None,
+    card_ts: None,
+    why: None,
+    last_used_at: None,
+    signed: None,
+    link: None,
+    told_link: None,
+  }
+  let res = store.create_phone_request_with_card(req, 1000L)
+  let mut pending_rows = -1
+  let count_res = store.db.each_row_while(
+    "SELECT COUNT(*) FROM adb_requests WHERE status = 'pending'",
+    [],
+    fn(row : sql_db::RowCursor) -> Bool {
+      pending_rows = row.raw_i64(0).to_int()
+      false
+    },
+  )
+  store.close()
+  debug_assert(count_res.is_ok(), "count adb_requests failed")
+  match res {
+    Err(e) => debug_assert(ascii_lower(e).contains("thread_ts"), "expected thread_ts error, got: " + e)
+    Ok(_) => panic("create_phone_request_with_card must fail when threads.thread_ts is missing")
+  }
+  debug_assert(pending_rows == 0, "expected 0 pending adb_requests rows, got: " + pending_rows.to_string())
 }
 
 test "host_devices: DevicesStore::init_schema creates rig_outbox and rig_outbox_by_rig" (w : World) {
