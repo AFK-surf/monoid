@@ -416,7 +416,10 @@ fn ClientCore::pw_offers(self : ClientCore, ws : String, roster : PcRoster, p : 
       None => ()
     }
     p.offers_at += 1
-    if p.offers_at % PROFILES_SLICE == 0 && self.pw_stops(ws, p) { return Some(false) }
+    if self.profiles_yield_now.is_some() {
+      self.profiles_resume.advanced = true
+      if p.offers_at % PROFILES_SLICE == 0 && self.pw_stops(ws, p) { return Some(false) }
+    }
   }
   Some(true)
 }
@@ -424,10 +427,10 @@ fn ClientCore::pw_offers(self : ClientCore, ws : String, roster : PcRoster, p : 
 /// `pw_offers` at once.
 fn ClientCore::pw_offers_all(self : ClientCore, ws : String, roster : PcRoster) -> Option[Array[(String, String, base_codec::Json)]] {
   let p = PwPartial::new("", None)
-  let saved_yield = self.profiles_yield_now
+  let saved = self.profiles_yield_now
   self.profiles_yield_now = None
   let ok = self.pw_offers(ws, roster, p)
-  self.profiles_yield_now = saved_yield
+  self.profiles_yield_now = saved
   match ok {
     Some(true) => Some(p.offers)
     _ => None
@@ -650,9 +653,6 @@ fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, 
   match self.pw_offers(ws, roster, p) {
     Some(true) => ()
     _ => return None
-  }
-  if p.offers_at > 0 && self.profiles_yield_now.is_some() {
-    self.profiles_resume.advanced = true
   }
   // (the rows shaped before of the accounts not touched: kept, each checked again of its refills as it is said)
   let shaped : Map[String, (Array[String], base_codec::Json)] = Map::new()

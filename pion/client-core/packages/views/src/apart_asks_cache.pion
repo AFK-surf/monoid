@@ -74,10 +74,10 @@ fn fetch_apart_asks(
         } else { batch_chat_asks(db, batch) }
       })
       if memo.gave_way() { return memo.stopped() }
-      if !ok { all_ok = false }
+      if !ok { all_ok = false; pos = end; continue }
       for j in 0..<batch.length() {
         flags[pos + j] = fetched[j]
-        if ok && can_cache && staged.length() < APART_ASKS_CAP { staged.push((batch_keys[j], fetched[j])) }
+        if can_cache && staged.length() < APART_ASKS_CAP { staged.push((batch_keys[j], fetched[j])) }
       }
     }
     pos = end
