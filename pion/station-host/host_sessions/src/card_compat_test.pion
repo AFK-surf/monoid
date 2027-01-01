@@ -348,9 +348,11 @@ test "card-compat P1 #2: active questions SSE open heals legacy clients, restore
     ],
     shared_row_json: "{\"id\":\"c-split\",\"thread\":1,\"ws\":\"ws1\",\"card\":{\"seq\":10,\"card\":" + card_json + ",\"message\":{\"text\":\"Confirm\"}}}",
   })
-  let (split_wire, split_pending) = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n", max_bytes=2000)
-  debug_assert(split_wire.to_bytes().length() <= 2000, "opening_wire must never exceed max_bytes")
+  let (split_wire, split_pending) = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n", max_bytes=2200)
+  debug_assert(split_wire.to_bytes().length() <= 2200, "opening_wire must never exceed max_bytes")
   debug_assert(!split_wire.contains(huge_pad), "single entry exceeding chunk_budget must be skipped")
+  let split_partb = build_heal_thread_frame(1L, ev.shared.active_questions["c-split"].entries_items, 2, old_compat, 1100).0
+  debug_assert(split_partb.contains("PartB") && split_partb.contains("Proceed?"), "split edit sub-frame (start_idx > 0) must still preserve formatted questions from items[0]: " + split_partb)
   let _ = ev.shared.active_questions.remove("c-split")
   let _ = split_pending
 

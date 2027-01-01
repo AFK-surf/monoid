@@ -629,10 +629,20 @@ fn build_heal_thread_frame(
   max_frame_bytes : Int,
 ) -> (String, Int) {
   let n = items.length()
+  let target_cards : Map[Int64, base_codec::Json] = Map::new()
+  if !compat.card.is_full() && n > 0 {
+    if let Ok(first_e) = base_codec::json_parse(items[0]) {
+      let c = prop(first_e, "card")
+      if is_obj(c) {
+        let seq = match prop(first_e, "seq") { Num(v, _) => v.to_int64(); _ => match prop(first_e, "n") { Num(v, _) => v.to_int64(); _ => 0L } }
+        if seq > 0L { target_cards.set(seq, c) }
+      }
+    }
+  }
   let mut idx = start_idx
   while idx < n {
     let raw1 = "event: thread\ndata: {\"id\":" + tid.to_string() + ",\"entries\":[" + items[idx] + "]}\n\n"
-    let proj1 = if compat.full { raw1 } else { project_sse_piece(compat, raw1) }
+    let proj1 = if compat.full { raw1 } else { project_sse_piece(compat, raw1, target_cards=target_cards) }
     if proj1.to_bytes().length() > max_frame_bytes {
       idx += 1
       continue
@@ -643,7 +653,7 @@ fn build_heal_thread_frame(
     while idx < n {
       let cand_joined = joined + "," + items[idx]
       let raw_cand = "event: thread\ndata: {\"id\":" + tid.to_string() + ",\"entries\":[" + cand_joined + "]}\n\n"
-      let proj_cand = if compat.full { raw_cand } else { project_sse_piece(compat, raw_cand) }
+      let proj_cand = if compat.full { raw_cand } else { project_sse_piece(compat, raw_cand, target_cards=target_cards) }
       if proj_cand.to_bytes().length() > max_frame_bytes { break }
       best = proj_cand
       joined = cand_joined
