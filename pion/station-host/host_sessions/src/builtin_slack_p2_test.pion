@@ -1555,11 +1555,21 @@ test "builtin_slack_r7_host_only_ack_interleaving_and_seq_eviction" (w : World) 
   let gate = SlackAckGate::new(-1)
   gate.set_live_conn(1L, 1L)
   // Exact R6 P1-1 interleaving: begin_inbound -> take_raw_for_submit -> resolve_inflight(false) BEFORE Wasm after_event.
-  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-race", "{\"type\":\"events_api\",\"envelope_id\":\"r7-race\",\"v\":1}") { SlackInboundGateAction::Dispatch => true; _ => false }, "initial dispatch")
-  let race_seq = match gate.take_raw_for_submit("r7-race") { Some((_, _, sq, _)) => sq; None => { sldiff_ck(false, "worker claims frame"); 0L } }
+  let raw_race_1 = "{\"type\":\"events_api\",\"envelope_id\":\"r7-race\",\"v\":1}"
+  let raw_race_2 = "{\"type\":\"events_api\",\"envelope_id\":\"r7-race\",\"v\":2}"
+  let frame_taken : Map[String, Int64] = Map::new()
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-race", raw_race_1) { SlackInboundGateAction::Dispatch => true; _ => false }, "initial dispatch")
+  let race_seq = match builtin_slack_take_for_submit(gate, frame_taken, "r7-race") { Some((_, _, sq, _)) => sq; None => { sldiff_ck(false, "worker claims frame"); 0L } }
   gate.resolve_inflight(1L, 1L, "r7-race", race_seq, false)
   // Verify retry enters Dispatch (NOT AckDelivered / NOT DropDuplicateInflight).
-  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-race", "{\"type\":\"events_api\",\"envelope_id\":\"r7-race\",\"v\":2}") { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after resolve_inflight(false) re-dispatches cleanly")
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-race", raw_race_2) { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after resolve_inflight(false) re-dispatches cleanly")
+  // R3 P1-1: old frame A exiting via on_frame_done must NOT remove retry A2 registered on the same conn.
+  builtin_slack_finish_frame_unsubmitted(gate, frame_taken, 1L, raw_race_1, false)
+  sldiff_ck(frame_taken.length() == 0, "frame_taken cleared unconditionally after on_frame_done")
+  match gate.take_raw_for_submit("r7-race") {
+    Some((c, g, seq2, raw)) => sldiff_ck(c == 1L && g == 1L && seq2 > race_seq && raw == raw_race_2, "retry A2 survived old frame A on_frame_done on same conn")
+    None => sldiff_ck(false, "old frame A on_frame_done wrongly deleted same-conn retry A2")
+  }
   // Verify stale seq guard on resolve_inflight: same conn/gen/eid, new seq survives old seq resolve(false).
   sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-seq", "old") { SlackInboundGateAction::Dispatch => true; _ => false }, "insert old seq")
   let old_seq = match gate.take_raw_for_submit("r8-seq") { Some((_, _, sq, _)) => sq; None => { sldiff_ck(false, "claim old seq"); 0L } }
@@ -1611,6 +1621,7 @@ test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) 
   let bad_emit_res = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"connect_event\",\"id\":1,\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"externalUid\":\"U1\",\"messageId\":\"1.1\",\"attachments\":[{\"id\":\"F1\",\"name\":\"a.bin\",\"ref\":\"\",\"size\":1}]}}],\"state\":\"s2\"}"
   let bad_wasm = slr8_wasm(bad_emit_res)
   let bad_sha = crypto::sha256_hex(bad_wasm)
+  let pol_taken : Map[String, Int64] = Map::new()
   let drv_pol = host_plugins::ConnectDriver::new(
     host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()),
     SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, bad_sha, bad_wasm,
@@ -1620,10 +1631,7 @@ test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) 
     instance_id="sl-r8-pol",
     on_event=Some(fn(_ev) { let _ = on_event_calls.fetch_add(1); Ok(()) }),
     on_frame_done=Some(fn(conn, data, binary) {
-      if !binary {
-        let eid = slack_events_api_eid(data)
-        if eid != "" { gate.finish_unsubmitted(conn, eid) }
-      }
+      builtin_slack_finish_frame_unsubmitted(gate, pol_taken, conn, data, binary)
     }),
   )
   let bad_raw = "{\"type\":\"events_api\",\"envelope_id\":\"r8-pol-rej\"}"
@@ -1635,6 +1643,7 @@ test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) 
   // 2b. Real ConnectDriver::frame path: Wasm trap (unreachable) -> on_frame_done clears inflight for reconnect retry.
   let trap_wasm = slr8_wasm("{}", trap_on_frame=true)
   let trap_sha = crypto::sha256_hex(trap_wasm)
+  let trap_taken : Map[String, Int64] = Map::new()
   let drv_trap = host_plugins::ConnectDriver::new(
     host_plugins::PluginTools::new(dir + "/trap", host_plugins::SyncBox::new()),
     SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, trap_sha, trap_wasm,
@@ -1643,10 +1652,7 @@ test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) 
     fn(_m) { () },
     instance_id="sl-r8-trap",
     on_frame_done=Some(fn(conn, data, binary) {
-      if !binary {
-        let eid = slack_events_api_eid(data)
-        if eid != "" { gate.finish_unsubmitted(conn, eid) }
-      }
+      builtin_slack_finish_frame_unsubmitted(gate, trap_taken, conn, data, binary)
     }),
   )
   let trap_raw = "{\"type\":\"events_api\",\"envelope_id\":\"r8-trap-eid\"}"
@@ -1657,6 +1663,7 @@ test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) 
   // 2c. Real ConnectDriver::frame path: early exit Done without returning envelopeId clears inflight.
   let early_wasm = slr8_wasm("{\"status\":\"done\",\"data\":{}}")
   let early_sha = crypto::sha256_hex(early_wasm)
+  let early_taken : Map[String, Int64] = Map::new()
   let drv_early = host_plugins::ConnectDriver::new(
     host_plugins::PluginTools::new(dir + "/early", host_plugins::SyncBox::new()),
     SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, early_sha, early_wasm,
@@ -1665,10 +1672,7 @@ test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) 
     fn(_m) { () },
     instance_id="sl-r8-early",
     on_frame_done=Some(fn(conn, data, binary) {
-      if !binary {
-        let eid = slack_events_api_eid(data)
-        if eid != "" { gate.finish_unsubmitted(conn, eid) }
-      }
+      builtin_slack_finish_frame_unsubmitted(gate, early_taken, conn, data, binary)
     }),
   )
   let early_raw = "{\"type\":\"events_api\",\"envelope_id\":\"r8-early-eid\"}"
@@ -1676,6 +1680,47 @@ test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) 
   sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-early-eid", early_raw) { SlackInboundGateAction::Dispatch => true; _ => false }, "early-exit frame enters gate")
   sldiff_ck(drv_early.frame(1L, early_raw).is_ok(), "early-exit frame finishes Done")
   sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-early-eid", early_raw) { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after early exit without envelopeId dispatches cleanly")
+  // 2d. Real ConnectDriver::frame path (R3 P1-1): on_event claims A, fast Refused + same-conn retry A2
+  // arrive BEFORE frame_with_bg returns -> on_frame_done must keep A2 intact in inflight.
+  let ok_emit_res = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"connect_event\",\"id\":1,\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"externalUid\":\"U1\",\"messageId\":\"1.2\",\"envelopeId\":\"r9-requeue\",\"text\":\"hi\"}}],\"state\":\"s2\"}"
+  let req_wasm = slr8_wasm(ok_emit_res)
+  let req_sha = crypto::sha256_hex(req_wasm)
+  let req_taken : Map[String, Int64] = Map::new()
+  let req_raw1 = "{\"type\":\"events_api\",\"envelope_id\":\"r9-requeue\",\"v\":1}"
+  let req_raw2 = "{\"type\":\"events_api\",\"envelope_id\":\"r9-requeue\",\"v\":2}"
+  let req_seq1 = AtomicInt::new(0)
+  let drv_req = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir + "/requeue", host_plugins::SyncBox::new()),
+    SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, req_sha, req_wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-r9-req",
+    on_event=Some(fn(ev) {
+      let eid = proto::jstr_or(ev.payload, "envelopeId", "")
+      match builtin_slack_take_for_submit(gate, req_taken, eid) {
+        Some((conn, gen, seq, _raw)) => {
+          req_seq1.store(seq.to_int())
+          // Simulate fast Refused + immediate same-conn retry A2 before Wasm frame exits.
+          gate.resolve_inflight(conn, gen, eid, seq, false)
+          sldiff_ck(match gate.begin_inbound(conn, gen, eid, req_raw2) { SlackInboundGateAction::Dispatch => true; _ => false }, "same-conn retry A2 enters gate before A exits")
+          Ok(())
+        }
+        None => Err(("delivery_failed", "missing A1"))
+      }
+    }),
+    on_frame_done=Some(fn(conn, data, binary) {
+      builtin_slack_finish_frame_unsubmitted(gate, req_taken, conn, data, binary)
+    }),
+  )
+  match drv_req.start() { Ok(_) => (); Err(e) => sldiff_ck(false, "requeue driver start failed: " + e) }
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r9-requeue", req_raw1) { SlackInboundGateAction::Dispatch => true; _ => false }, "A1 enters gate")
+  sldiff_ck(drv_req.frame(1L, req_raw1).is_ok(), "real ConnectDriver frame finishes A1")
+  sldiff_ck(req_taken.length() == 0, "req_taken cleared after on_frame_done")
+  match gate.take_raw_for_submit("r9-requeue") {
+    Some((c, g, seq2, raw)) => sldiff_ck(c == 1L && g == 1L && seq2 > req_seq1.load().to_int64() && raw == req_raw2, "real ConnectDriver on_frame_done kept same-conn retry A2")
+    None => sldiff_ck(false, "real ConnectDriver on_frame_done wrongly deleted same-conn retry A2")
+  }
   // 3. Missing inflight raw frame on run_builtin_slack_driver fails closed (no truncated sync delivery, no ACK).
   let miss_dir = sldiff_tmpdir("r8-miss-raw")
   let miss_wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }

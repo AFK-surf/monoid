@@ -274,6 +274,40 @@ pub fn builtin_slack_map_event(
   })
 }
 
+fn builtin_slack_take_for_submit(
+  ack_gate : SlackAckGate,
+  frame_taken : Map[String, Int64],
+  eid : String,
+) -> Option[(Int64, Int64, Int64, String)] {
+  match ack_gate.take_raw_for_submit(eid) {
+    Some((conn, gen, seq, raw)) => {
+      frame_taken.set(eid, conn)
+      Some((conn, gen, seq, raw))
+    }
+    None => None
+  }
+}
+
+fn builtin_slack_finish_frame_unsubmitted(
+  ack_gate : SlackAckGate,
+  frame_taken : Map[String, Int64],
+  conn : Int64,
+  data : String,
+  binary : Bool,
+) -> Unit {
+  let eid = if !binary { slack_events_api_eid(data) } else { "" }
+  let already_taken = if eid != "" {
+    frame_taken.get(eid) == Some(conn)
+  } else {
+    false
+  }
+  // Unconditionally clear per-frame state so an abnormal frame never leaks into the next frame.
+  frame_taken.clear()
+  if eid != "" && !already_taken {
+    ack_gate.finish_unsubmitted(conn, eid)
+  }
+}
+
 /// Runs one built-in Slack plugin driver until cancelled or terminally stopped.
 pub fn run_builtin_slack_driver(
   w : World,
@@ -401,6 +435,7 @@ pub fn run_builtin_slack_driver(
   let ca_pem = host_plugins::env_ca().unwrap_or("")
   let media_hooks = host_plugins::disk_media_hooks(media_dir)
   let ack_gate = SlackAckGate::new(wake)
+  let frame_taken : Map[String, Int64] = Map::new()
   let process_inbound = fn(
     base_ev : host_connects::ConnectInboundEvent,
     payload_json : String,
@@ -470,7 +505,7 @@ pub fn run_builtin_slack_driver(
     let payload_json = proto::json_text(ev.payload)
     let eid = proto::jstr_or(ev.payload, "envelopeId", "")
     let pool_opt = pool_slot.with_lock(fn(o) { o.inner })
-    match (pool_opt, ack_gate.take_raw_for_submit(eid)) {
+    match (pool_opt, builtin_slack_take_for_submit(ack_gate, frame_taken, eid)) {
       (Some(pool), Some((conn, gen, seq, raw))) => {
         let job = SlackPoolJob::{ conn, gen, seq, eid, raw, ev: in_ev, payload_json, ev_team }
         if pool.submit(job) {
@@ -521,10 +556,7 @@ pub fn run_builtin_slack_driver(
       config=proto::obj([("host_ack_dedupe", proto::Json::Bool(true))]),
       on_event=Some(on_event),
       on_frame_done=Some(fn(conn, data, binary) {
-        if !binary {
-          let eid = slack_events_api_eid(data)
-          if eid != "" { ack_gate.finish_unsubmitted(conn, eid) }
-        }
+        builtin_slack_finish_frame_unsubmitted(ack_gate, frame_taken, conn, data, binary)
       }),
       media=Some(media_hooks),
       ca_pem=ca_pem,
