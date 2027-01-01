@@ -535,6 +535,153 @@ test "origin left-jobs handlers prevent terminal shadowing, settle DB-only rows 
   }
   asj_must(found_svc == "service:exited", "exited service must appear despite 205 newer history rows and stopped mem record, got " + found_svc)
   asj_must(found_sched_v == v0 + 2L, "scheduleVersion must be exposed in peer_left_jobs_list_at, got " + found_sched_v.to_string())
+  // R3 P2-2: Stop the surfaced exited service via peer_left_jobs_control_at -> stopped, watch=0, 1 SSE.
+  let _ = db.run("UPDATE jobs SET watch = 1 WHERE id = 'j-svc-old'", [])
+  let svc_sse_before = sse_ids.length()
+  let stop_old_svc = peer_left_jobs_control_at(db, jobs, "w1", "w1", base_codec::json_obj([
+    ("session", base_codec::json_str("chat:orig")),
+    ("jobId", base_codec::json_str("j-svc-old")),
+    ("action", base_codec::json_str("stop")),
+  ]), 5500L)
+  asj_must(stop_old_svc.is_ok(), "stopping surfaced exited service must succeed")
+  match db.first("SELECT state, watch FROM jobs WHERE id = 'j-svc-old'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped" && int_column(row, "watch") == 0L, "j-svc-old must settle to stopped with watch=0")
+    _ => panic("missing j-svc-old")
+  }
+  let mut old_svc_sse = 0
+  for i in svc_sse_before..<sse_ids.length() {
+    if sse_ids[i] == "j-svc-old" { old_svc_sse += 1 }
+  }
+  asj_must(old_svc_sse == 1, "stopping j-svc-old must emit exactly 1 SSE, got " + old_svc_sse.to_string())
+
+  asj_clear_job_hooks(jobs)
+  db.close()
+}
+
+test "R3: stop_stored_group never spawns, pgid reuse is ignored, stale Stopped cache detects live group, and conflicts do not abort sibling cleanup" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("asj-r3-edges")
+  let _ = station_sys::mkdir_p(d + "/jobs/state")
+  let db = wt_setup_db(d)
+  abp_seed_session(db, "chat:r3-a")
+  abp_seed_session(db, "chat:r3-b")
+  let spawns = [0]
+  let sigs : Array[(Int, Int)] = []
+  let probe_calls = [0]
+  let probe_sequence : Array[Int] = [0, -1]
+  let fake_start_ms : Array[Option[Int64]] = [Some(1000L)]
+  let real_b = station_jobs::real_proc_backend()
+  let fake_backend = station_jobs::ProcBackend::{
+    ..real_b,
+    spawn_proc: fn(_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      spawns[0] = spawns[0] + 1
+      Err("unexpected spawn")
+    },
+    spawn_proc_log: None,
+    kill_pid: fn(pgid : Int, sig : Int, _group : Bool) -> Int {
+      if sig == station_sys::SIG_PROBE {
+        let idx = probe_calls[0]
+        probe_calls[0] = idx + 1
+        if idx < probe_sequence.length() { probe_sequence[idx] } else { -1 }
+      } else {
+        sigs.push((pgid, sig))
+        0
+      }
+    },
+    proc_start_time_ms: fn(_pgid : Int) -> Option[Int64] { fake_start_ms[0] },
+  }
+  let jobs = station_jobs::JobManager::new(
+    d,
+    station_jobs::sys_fs(),
+    fake_backend,
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+
+  // (1) P1-1: Group alive on first probe, vanishes on second probe -> ZERO spawns, DB settles to stopped.
+  let vanishing = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r3-vanish", "chat:r3-a", "tok-r3-v", station_jobs::JobState::Running, Some(1000L)), pgid: Some(7100) }
+  asj_must(station_store::insert_job(db, saved_job(vanishing)).is_ok(), "insert vanishing job")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7100, 1000, 'job', 'job: vanish')", []).is_ok(), "insert vanish process")
+  let vanish_res = settle_db_only_job_stop(db, jobs, "j-r3-vanish", "chat:r3-a", 5000L)
+  asj_must(match vanish_res { Ok(("stopped", true)) => true; _ => false }, "vanished live group settles stopped")
+  asj_must(spawns[0] == 0, "stop_stored_group must NEVER spawn")
+  match db.first("SELECT state FROM jobs WHERE id = 'j-r3-vanish'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped", "vanishing job persisted stopped")
+    _ => panic("missing j-r3-vanish")
+  }
+
+  // (2) P1-2(a): pgid reused by task B whose leader exited (proc_start_time_ms=None, SIG_PROBE=0) ->
+  //     stopping old task A sends 0 signals, preserves B's processes row, and settles A to stopped.
+  probe_calls[0] = 0
+  probe_sequence.clear()
+  probe_sequence.push(0)
+  probe_sequence.push(0)
+  fake_start_ms[0] = None
+  sigs.clear()
+  let reused_a = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r3-old-a", "chat:r3-a", "tok-r3-a", station_jobs::JobState::Running, Some(1000L)), pgid: Some(7200) }
+  asj_must(station_store::insert_job(db, saved_job(reused_a)).is_ok(), "insert old task A")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7200, 90000, 'job', 'job: B')", []).is_ok(), "insert reused process for B")
+  asj_must(settle_db_only_job_stop(db, jobs, "j-r3-old-a", "chat:r3-a", 5100L) is Ok(("stopped", true)), "old task A settles stopped")
+  asj_must(sigs.length() == 0, "must send 0 signals to reused pgid")
+  asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7200 AND started_at = 90000", []) is Ok(Some(_)), "task B processes row must stay intact")
+
+  // (3) P1-2(b): Stale Stopped memory cache masking DB running + live matching process group ->
+  //     strict path detects live group, sends SIG_TERM via stop_stored_group, returns ("stopping", true),
+  //     and keeps processes row intact.
+  probe_calls[0] = 0
+  probe_sequence.clear()
+  probe_sequence.push(0)
+  probe_sequence.push(0)
+  fake_start_ms[0] = Some(2000L)
+  sigs.clear()
+  let live_db = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r3-stale-cache", "chat:r3-a", "tok-r3-sc", station_jobs::JobState::Running, Some(2000L)), pgid: Some(7300) }
+  let stale_mem = station_jobs::JobRecord::{ ..live_db, state: station_jobs::JobState::Stopped, pgid: None }
+  asj_must(station_store::insert_job(db, saved_job(live_db)).is_ok(), "insert live_db")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7300, 2000, 'job', 'job: sc')", []).is_ok(), "insert live_db process")
+  asj_must(jobs.load_from_store(stale_mem), "load stale Stopped cache")
+  let sc_res = settle_stopped_local_job(db, jobs, stale_mem, "chat:r3-a", 5200L)
+  asj_must(match sc_res { Ok(("stopping", true)) => true; _ => false }, "stale cache with live group must return stopping")
+  asj_must(sigs.length() == 1 && sigs[0].0 == 7300 && sigs[0].1 == station_sys::SIG_TERM, "must send SIG_TERM to 7300")
+  asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7300", []) is Ok(Some(_)), "live processes row must stay intact while stopping")
+  asj_must(spawns[0] == 0, "stop_stored_group must still have 0 spawns")
+
+  // (4) P1-3(a): Single conflict inside stop_archived_session_db_jobs must not skip sibling job.
+  let c1_db = asj_make_record(d, "j-r3-c1", "chat:r3-b", "tok-r3-c1-new", station_jobs::JobState::Running, Some(3000L))
+  let c1_mem = asj_make_record(d, "j-r3-c1", "chat:r3-b", "tok-r3-c1-old", station_jobs::JobState::Stopped, Some(1000L))
+  let sib_db = asj_make_record(d, "j-r3-sib", "chat:r3-b", "tok-r3-sib", station_jobs::JobState::Running, Some(1000L))
+  asj_must(station_store::insert_job(db, saved_job(c1_db)).is_ok(), "insert c1_db")
+  asj_must(jobs.load_from_store(c1_mem), "load c1_mem conflict")
+  asj_must(station_store::insert_job(db, saved_job(sib_db)).is_ok(), "insert sib_db")
+  let arch_res = stop_archived_session_jobs(db, jobs, "chat:r3-b", 6000L)
+  asj_must(arch_res.is_err(), "stop_archived_session_jobs must return conflict error")
+  match db.first("SELECT state FROM jobs WHERE id = 'j-r3-sib'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped", "sibling job must still be stopped despite earlier conflict")
+    _ => panic("missing j-r3-sib")
+  }
+
+  // (5) P1-3(b): Multi-session archive_chat_at continues archiving sibling session even when first session has a conflict.
+  let owner = wt_test_owner(d)
+  let _ = db.run("INSERT INTO sessions(key,conv,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('chat:r3-p','chat:r3-p','ember','chat:r3-p','claude','cc','/w','tok-p',0,1,1)", [])
+  let _ = db.run("INSERT INTO sessions(key,conv,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('chat:r3-k','chat:r3-p','ember','chat:r3-k','claude','cc','/w','tok-k',0,1,1)", [])
+  let p_db = asj_make_record(d, "j-r3-p-c", "chat:r3-p", "tok-p-new", station_jobs::JobState::Running, Some(3000L))
+  let p_mem = asj_make_record(d, "j-r3-p-c", "chat:r3-p", "tok-p-old", station_jobs::JobState::Stopped, Some(1000L))
+  let k_db = asj_make_record(d, "j-r3-k-ok", "chat:r3-k", "tok-k-ok", station_jobs::JobState::Running, Some(1000L))
+  asj_must(station_store::insert_job(db, saved_job(p_db)).is_ok(), "insert p_db")
+  asj_must(jobs.load_from_store(p_mem), "load p_mem conflict")
+  asj_must(station_store::insert_job(db, saved_job(k_db)).is_ok(), "insert k_db")
+  let multi_res = archive_chat_at(db, jobs, owner, None, "chat:r3-p", 6500L)
+  asj_must(multi_res.is_err(), "archive_chat_at must propagate first error")
+  asj_must(owner.archived.contains("chat:r3-p") && owner.archived.contains("chat:r3-k"), "all sessions in outcome must be pushed to owner.archived")
+  match db.first("SELECT state FROM jobs WHERE id = 'j-r3-k-ok'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped", "child session job must still be stopped despite parent session conflict")
+    _ => panic("missing j-r3-k-ok")
+  }
+
+  // (6) P2-1: Preserved natural terminal state is reported verbatim (not rewritten to "stopped").
+  let ex_p2 = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r3-ex-ret", "chat:r3-a", "tok-ex-ret", station_jobs::JobState::Exited, Some(1000L)), ended_at: Some(3000L), exit_code: Some(0) }
+  asj_must(station_store::insert_job(db, saved_job(ex_p2)).is_ok(), "insert ex_p2")
+  asj_must(match settle_db_only_job_stop(db, jobs, "j-r3-ex-ret", "chat:r3-a", 7000L) { Ok(("exited", false)) => true; _ => false }, "natural exited state must be returned verbatim")
 
   asj_clear_job_hooks(jobs)
   db.close()
