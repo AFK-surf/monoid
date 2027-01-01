@@ -3487,3 +3487,146 @@ test "w38d view_as_json_from reuses unchanged History and Lock Json pointers wit
   let lj_back = view_as_json_from(Some((lv_wp, lj_wp)), lv0)
   rv_must(base_codec::json_stringify(lj_back) == base_codec::json_stringify(view_as_json(lv0)), "lock waiting_people Some->None & own None->Some byte parity")
 }
+
+test "untyped topic keyed specs shrink list prepend/drop/reorder deltas and share_keys_in_order handles duplicates" {
+  // 1) resources: 8 groups x 3 processes, prepend 1 group & update 1 process.
+  let mk_res = fn(prepend : Bool, tweak_proc : Bool) -> base_codec::Json {
+    let gs : Array[base_codec::Json] = []
+    if prepend {
+      gs.push(base_codec::json_obj([
+        ("key", base_codec::json_str("ws1/st0\nnew")),
+        ("title", base_codec::json_str("New")),
+        ("processes", base_codec::json_arr([])),
+      ]))
+    }
+    for g in 0..<8 {
+      let ps : Array[base_codec::Json] = []
+      for p in 0..<3 {
+        let cpu = if tweak_proc && g == 3 && p == 1 { 99.5 } else { 12.5 }
+        ps.push(base_codec::json_obj([
+          ("key", base_codec::json_str("ws1/st0\n" + (1000 + g * 10 + p).to_string())),
+          ("pid", base_codec::json_int(1000 + g * 10 + p)),
+          ("name", base_codec::json_str("worker-" + p.to_string())),
+          ("cpu", base_codec::json_num(cpu)),
+          ("memory", base_codec::json_int64(536870912L)),
+        ]))
+      }
+      gs.push(base_codec::json_obj([
+        ("key", base_codec::json_str("ws1/st0\ng-" + g.to_string())),
+        ("title", base_codec::json_str("Chat group " + g.to_string())),
+        ("processes", base_codec::json_arr(ps)),
+      ]))
+    }
+    base_codec::json_obj([
+      ("tiles", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("cpu")), ("value", base_codec::json_str("50%"))])])),
+      ("kinds", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("chats")), ("label", base_codec::json_str("Chats"))])])),
+      ("groups", base_codec::json_arr(gs)),
+      ("stations", base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str("ws1/st0")), ("net", base_codec::json_bool(true))])])),
+    ])
+  }
+  let r0 = mk_res(false, false)
+  let r1 = mk_res(true, false)
+  let r2 = mk_res(false, true)
+  let rspec = spec_for_topic("resources")
+  rv_must(rspec.is_some(), "resources spec registered")
+  let r_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(r0, r1, None))).to_bytes().length()
+  let r_keyed_ops = diff_keyed(r0, r1, rspec)
+  let r_keyed = base_codec::json_stringify(base_codec::json_arr(r_keyed_ops)).to_bytes().length()
+  rv_must(r_keyed * 4 < r_unkeyed, "resources prepend delta much smaller: keyed=" + r_keyed.to_string() + " unkeyed=" + r_unkeyed.to_string())
+  rv_must(json_equal(apply_keyed(r0, r_keyed_ops), r1), "resources prepend round-trip")
+  let r_proc_ops = diff_keyed(r0, r2, rspec)
+  rv_must(json_equal(apply_keyed(r0, r_proc_ops), r2), "resources proc patch round-trip")
+
+  // 2) stationResources: groups[].key -> processes[].pid
+  let srs_spec = spec_for_topic("stationResources")
+  rv_must(srs_spec.is_some(), "stationResources spec registered")
+  let mk_srs = fn(add_pid : Bool) -> base_codec::Json {
+    let ps : Array[base_codec::Json] = []
+    if add_pid { ps.push(base_codec::json_obj([("pid", base_codec::json_int(999)), ("name", base_codec::json_str("new"))])) }
+    for p in 0..<12 { ps.push(base_codec::json_obj([("pid", base_codec::json_int(100 + p)), ("name", base_codec::json_str("proc-" + p.to_string()))])) }
+    base_codec::json_obj([("groups", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("g0")), ("processes", base_codec::json_arr(ps))])]))])
+  }
+  let sr0 = mk_srs(false)
+  let sr1 = mk_srs(true)
+  let sr_ops = diff_keyed(sr0, sr1, srs_spec)
+  let sr_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(sr0, sr1, None))).to_bytes().length()
+  let sr_keyed = base_codec::json_stringify(base_codec::json_arr(sr_ops)).to_bytes().length()
+  rv_must(sr_keyed < sr_unkeyed && json_equal(apply_keyed(sr0, sr_ops), sr1), "stationResources prepend smaller & round-trips")
+
+  // 3) pick: options[].model (26 items), accounts[].id, contexts[].id, combos[model,runtime,effort], makers[].id
+  let pspec = spec_for_topic("pick")
+  rv_must(pspec.is_some(), "pick spec registered")
+  let mk_pick = fn(prepend_opt : Bool, edit_idx : Int) -> base_codec::Json {
+    let opts : Array[base_codec::Json] = []
+    if prepend_opt { opts.push(base_codec::json_obj([("model", base_codec::json_str("m-new")), ("name", base_codec::json_str("New Model"))])) }
+    for i in 0..<26 {
+      opts.push(base_codec::json_obj([
+        ("model", base_codec::json_str("model-" + i.to_string())),
+        ("name", base_codec::json_str(if i == edit_idx { "Edited " + i.to_string() } else { "Model " + i.to_string() })),
+      ]))
+    }
+    base_codec::json_obj([
+      ("options", base_codec::json_arr(opts)),
+      ("accounts", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("a1")), ("quota", base_codec::json_int(50))])])),
+      ("contexts", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c1")), ("text", base_codec::json_str("200K"))])])),
+      ("combos", base_codec::json_arr([base_codec::json_obj([("model", base_codec::json_str("m1")), ("runtime", base_codec::json_str("r1")), ("effort", base_codec::json_str("high"))])])),
+      ("makers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("mk1")), ("title", base_codec::json_str("Maker"))])])),
+    ])
+  }
+  let pk0 = mk_pick(false, -1)
+  let pk1 = mk_pick(true, -1)
+  let pk_ops = diff_keyed(pk0, pk1, pspec)
+  let pk_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(pk0, pk1, None))).to_bytes().length()
+  let pk_keyed = base_codec::json_stringify(base_codec::json_arr(pk_ops)).to_bytes().length()
+  rv_must(pk_keyed * 4 < pk_unkeyed && json_equal(apply_keyed(pk0, pk_ops), pk1), "pick prepend smaller & round-trips")
+
+  // 4) screens: screens[].id -> views[].id
+  let scspec = spec_for_topic("screens")
+  rv_must(scspec.is_some(), "screens spec registered")
+  let mk_sc = fn(prepend : Bool) -> base_codec::Json {
+    let scs : Array[base_codec::Json] = []
+    if prepend { scs.push(base_codec::json_obj([("id", base_codec::json_str("s-new")), ("title", base_codec::json_str("New")), ("views", base_codec::json_arr([]))])) }
+    for i in 0..<6 {
+      scs.push(base_codec::json_obj([
+        ("id", base_codec::json_str("s-" + i.to_string())),
+        ("title", base_codec::json_str("Screen " + i.to_string())),
+        ("views", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("v-" + i.to_string())), ("name", base_codec::json_str("Tab"))])])),
+      ]))
+    }
+    base_codec::json_obj([("screens", base_codec::json_arr(scs))])
+  }
+  let sc0 = mk_sc(false)
+  let sc1 = mk_sc(true)
+  let sc_ops = diff_keyed(sc0, sc1, scspec)
+  let sc_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(sc0, sc1, None))).to_bytes().length()
+  let sc_keyed = base_codec::json_stringify(base_codec::json_arr(sc_ops)).to_bytes().length()
+  rv_must(sc_keyed * 2 < sc_unkeyed && json_equal(apply_keyed(sc0, sc_ops), sc1), "screens prepend smaller & round-trips")
+
+  // 5) newChat.presets & profiles.machineLogins are registered.
+  rv_must(spec_for_topic("newChat").is_some() && spec_for_topic("profiles").is_some(), "newChat/profiles specs registered")
+
+  // 6) share_keys_in_order: >8 unique same-order reuses unchanged pointers; duplicate key in >8 falls back preserving last duplicate.
+  let pk_edit = mk_pick(false, 1)
+  let shared = SharedValue::{ source: pk0, value: pk0 }.next(pk_edit, pspec, ShareWork::new()).value
+  guard base_codec::json_get(pk0, "options") is Some(base_codec::Json::Arr(o0)) &&
+  base_codec::json_get(shared, "options") is Some(base_codec::Json::Arr(o1)) else { panic("pick options") }
+  for i in 0..<26 {
+    if i == 1 { rv_must(!physical_equal(o0[i], o1[i]), "edited pick option replaced") }
+    else { rv_must(physical_equal(o0[i], o1[i]), "unchanged pick option reused at " + i.to_string()) }
+  }
+  // Duplicate keys with span=12 (>8): must fall back to Map and preserve last occurrence.
+  let dup_old : Array[base_codec::Json] = []
+  let first_dup = base_codec::json_obj([("id", base_codec::json_str("dup")), ("n", base_codec::json_int(1))])
+  let last_dup = base_codec::json_obj([("id", base_codec::json_str("dup")), ("n", base_codec::json_int(1))])
+  dup_old.push(first_dup)
+  for i in 1..<11 { dup_old.push(base_codec::json_obj([("id", base_codec::json_str("k" + i.to_string())), ("n", base_codec::json_int(i))])) }
+  dup_old.push(last_dup)
+  let dup_next : Array[base_codec::Json] = []
+  dup_next.push(base_codec::json_obj([("id", base_codec::json_str("dup")), ("n", base_codec::json_int(1))]))
+  for i in 1..<11 { dup_next.push(base_codec::json_obj([("id", base_codec::json_str("k" + i.to_string())), ("n", base_codec::json_int(i))])) }
+  dup_next.push(base_codec::json_obj([("id", base_codec::json_str("dup")), ("n", base_codec::json_int(1))]))
+  let dup_spec = Some(spec_items("id"))
+  let dup_shared = share_node(base_codec::json_arr(dup_old), base_codec::json_arr(dup_old), base_codec::json_arr(dup_next), dup_spec, ShareWork::new())
+  guard dup_shared is base_codec::Json::Arr(ds) else { panic("dup array") }
+  rv_must(physical_equal(ds[0], last_dup) && !physical_equal(ds[0], first_dup), "duplicate key >8 must preserve last duplicate pointer")
+}
