@@ -171,3 +171,24 @@ test "titles_unify: a station's search hit worded here: a title given as it is, 
   tu_must(search_hit_chat_title(" ", "slack", "D99", "zh") == ("私信", false), "an unnamed DM in Chinese") // non-ui: the DM's words in Chinese
   tu_must(search_hit_chat_title("", "chat", "D99", "en") == ("New chat", true), "an own chat is never a DM")
 }
+
+test "titles_unify: all six title helpers handle titled, untitled, and rename inputs" {
+  tu_must(chat_title_of(tu_json("{\"surface\":\"chat\",\"title\":\" Alpha \"}"), "en") == "Alpha", "chat_title_of titled")
+  tu_must(chat_title_of(tu_json("{\"surface\":\"chat\"}"), "en") == "New chat", "chat_title_of untitled")
+  tu_must(chat_title_of_named(tu_json("{\"thread\":{\"surface\":\"chat\",\"title\":\" Beta \"}}"), "en") == "Beta", "chat_title_of_named titled")
+  tu_must(chat_title_of_named(tu_json("{\"thread\":{\"surface\":\"chat\"}}"), "en") == "New chat", "chat_title_of_named untitled")
+  tu_must(chat_title_first([None, Some(" Gamma ")], "en") == "Gamma", "chat_title_first titled")
+  tu_must(chat_title_first([None, Some(" ")], "en") == "New chat", "chat_title_first untitled")
+  tu_must(chat_row_title(tu_json("{\"title\":\" Delta \"}"), "en") == "Delta", "chat_row_title titled")
+  tu_must(chat_row_title(tu_json("{\"title\":\"\"}"), "en") == "New chat", "chat_row_title untitled")
+  tu_must(chat_row_title(tu_json("{\"title\":\"Delta\"}"), "en", rename=Some(" Renamed ")) == "Renamed", "chat_row_title rename")
+  tu_must(chat_row_title(tu_json("{\"title\":\"Delta\"}"), "en", rename=Some(" ")) == "New chat", "chat_row_title cleared rename")
+  tu_must(chat_view_title(tu_json("{\"title\":\" Epsilon \"}"), None, None, "en") == "Epsilon", "chat_view_title titled")
+  tu_must(chat_view_title(tu_json("{}"), None, None, "en") == "New chat", "chat_view_title untitled")
+  tu_must(chat_view_title(tu_json("{\"title\":\"Epsilon\"}"), None, Some(" Renamed "), "en") == "Renamed", "chat_view_title rename")
+  tu_must(chat_view_title(tu_json("{\"title\":\"Epsilon\"}"), None, Some(""), "en") == "New chat", "chat_view_title cleared rename")
+  tu_must(chat_cold_offline_title(tu_json("{\"title\":\" Zeta \"}"), None, "en") == "Zeta", "chat_cold_offline_title titled")
+  tu_must(chat_cold_offline_title(tu_json("{}"), None, "en") == "Chat unavailable", "chat_cold_offline_title untitled")
+  tu_must(chat_cold_offline_title(tu_json("{\"title\":\"Zeta\"}"), Some(" Offline Rename "), "en") == "Offline Rename", "chat_cold_offline_title rename")
+  tu_must(chat_cold_offline_title(tu_json("{\"title\":\"Zeta\"}"), Some(" "), "en") == "Chat unavailable", "chat_cold_offline_title cleared rename")
+}
