@@ -28,6 +28,8 @@ export { VERSIONED, isImmutableRelease } from "./release-names.ts";
  * each data center keeps its copy on its own, so a file put again under its name (a stable run made twice of one
  * version, FB-138) would otherwise be answered there with the first bytes for as long as the copy lives, against a feed
  * naming the second's. Not knowing (`current` failing), the copy is served, as the read it stands for would fail too.
+ * Callers may pass `options.immutable` to cache paths outside `isImmutableRelease` and `options.revalidate: false`
+ * for strictly write-once objects (such as UUIDv4 `staged/ci-natives/*`) to skip origin `current()` checks on hits.
  */
 export async function cachedRelease(
   request: Request,
@@ -35,8 +37,11 @@ export async function cachedRelease(
   file: string,
   load: () => Promise<Response>,
   current: () => Promise<string | null>,
+  options?: { immutable?: boolean; revalidate?: boolean },
 ): Promise<Response> {
-  if (!isImmutableRelease(file) || request.headers.has("range") || (request.method !== "GET" && request.method !== "HEAD")) return load();
+  const immutable = options?.immutable ?? isImmutableRelease(file);
+  const revalidate = options?.revalidate ?? true;
+  if (!immutable || request.headers.has("range") || (request.method !== "GET" && request.method !== "HEAD")) return load();
   const cache = typeof caches !== "undefined" ? (caches as unknown as { default?: Cache }).default : undefined;
   if (!cache) return load();
   const url = new URL(request.url);
@@ -47,9 +52,11 @@ export async function cachedRelease(
   let hit = fresh ? undefined : await cache.match(cacheKey).catch(() => undefined);
   // (a copy with no ETag, from before copies were kept only with one, is never the object: dropped unasked)
   const hitEtag = normalizeEtag(hit?.headers.get("etag") ?? null);
-  const now = hit && hitEtag !== null ? await current().then((etag) => ({ etag: normalizeEtag(etag) }), (error: unknown) => ({ error })) : undefined;
+  const now = revalidate && hit && hitEtag !== null
+    ? await current().then((etag) => ({ etag: normalizeEtag(etag) }), (error: unknown) => ({ error }))
+    : undefined;
   if (now && "error" in now) console.error(`release ${file}: its ETag not read, the edge's copy served:`, now.error);
-  else if (hit && (hitEtag === null || now?.etag !== hitEtag)) {
+  else if (hit && (hitEtag === null || (revalidate && now?.etag !== hitEtag))) {
     // (not waited for: a tee's branch is cancelled only with its other one)
     void hit.body?.cancel().catch(() => undefined);
     hit = undefined;
@@ -149,11 +156,17 @@ export async function upstreamRelease(request: Request, upstream: string, file: 
   return new Response(answer.body, { status: answer.status, headers });
 }
 
-export async function serveRelease(request: Request, bucket: ReleaseBucket | undefined, file: string, type: string): Promise<Response> {
+export async function serveRelease(
+  request: Request,
+  bucket: ReleaseBucket | undefined,
+  file: string,
+  type: string,
+  cacheControl?: string,
+): Promise<Response> {
   const headers: Record<string, string> = {
     "content-type": type,
     "accept-ranges": "bytes",
-    "cache-control": isImmutableRelease(file) ? "public, max-age=31536000, immutable" : "no-store",
+    "cache-control": cacheControl ?? (isImmutableRelease(file) ? "public, max-age=31536000, immutable" : "no-store"),
   };
   // A face is fetched by pages of other origins too: the desktop app's (app://), the test channel's.
   if (file.startsWith("fonts/")) headers["access-control-allow-origin"] = "*";
@@ -179,11 +192,11 @@ export async function serveRelease(request: Request, bucket: ReleaseBucket | und
   // If-Range resumes only the same representation (RFC 9110 13.1.5). We advertise an ETag, not a
   // Last-Modified date: only an exact strong tag matches; a date or a weak tag needs the whole file.
   const condition = request.headers.get("if-range");
-  if (condition !== null && (!condition.startsWith('"') || condition !== head.httpEtag)) return serveRelease(new Request(request.url), bucket, file, type);
+  if (condition !== null && (!condition.startsWith('"') || condition !== head.httpEtag)) return serveRelease(new Request(request.url), bucket, file, type, cacheControl);
   const size = head.size;
   const ranges = parseRanges(asked, size);
   // Not a range this understands: the whole file, as for a request without one.
-  if (ranges === null) return serveRelease(new Request(request.url), bucket, file, type);
+  if (ranges === null) return serveRelease(new Request(request.url), bucket, file, type, cacheControl);
   if (!ranges.length) return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } });
   const etag = { etag: head.httpEtag };
   if (ranges.length === 1) {
@@ -194,7 +207,7 @@ export async function serveRelease(request: Request, bucket: ReleaseBucket | und
     if (!object) return notFound();
     if (object.httpEtag !== head.httpEtag) {
       await object.body.cancel();
-      return serveRelease(new Request(request.url), bucket, file, type);
+      return serveRelease(new Request(request.url), bucket, file, type, cacheControl);
     }
     return new Response(object.body, { status: 206, headers: { ...headers, ...etag, "content-range": `bytes ${start}-${end - 1}/${size}`, "content-length": String(end - start) } });
   }
