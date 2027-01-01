@@ -69,3 +69,44 @@ test "meter_snapshot_from_json preserves Int64 misses beyond double safe integer
   expect(snap.top_by_steps_misses[0] == 9007199254740993L, "exact int64 misses")
   expect(snap.top_by_ms[0] == "00000000000000ff 10st×1 1ms 9007199254740993miss SELECT big", "exact int64 miss line")
 }
+
+test "meter_snapshot_from_json totals all entries beyond top-8 and ignores negatives" {
+  let json =
+  "{\"entries\":[" +
+  "{\"fp\":\"01\",\"steps\":100,\"calls\":10,\"us\":10000,\"text\":\"SELECT s1\"}," +
+  "{\"fp\":\"02\",\"steps\":90,\"calls\":9,\"us\":9000,\"text\":\"SELECT s2\"}," +
+  "{\"fp\":\"03\",\"steps\":80,\"calls\":8,\"us\":8000,\"text\":\"SELECT s3\"}," +
+  "{\"fp\":\"04\",\"steps\":70,\"calls\":7,\"us\":7000,\"text\":\"SELECT s4\"}," +
+  "{\"fp\":\"05\",\"steps\":60,\"calls\":6,\"us\":6000,\"text\":\"SELECT s5\"}," +
+  "{\"fp\":\"06\",\"steps\":50,\"calls\":5,\"us\":5000,\"text\":\"SELECT s6\"}," +
+  "{\"fp\":\"07\",\"steps\":40,\"calls\":4,\"us\":4000,\"text\":\"SELECT s7\"}," +
+  "{\"fp\":\"08\",\"steps\":30,\"calls\":3,\"us\":3000,\"text\":\"SELECT s8\"}," +
+  "{\"fp\":\"09\",\"steps\":20,\"calls\":2,\"us\":2000,\"text\":\"SELECT tail1\"}," +
+  "{\"fp\":\"10\",\"steps\":10,\"calls\":1,\"us\":1500,\"text\":\"SELECT tail2\"}," +
+  "{\"fp\":\"11\",\"steps\":-5,\"calls\":-2,\"us\":-900,\"text\":\"SELECT neg\"}" +
+  "]}"
+  let snap = meter_snapshot_from_json(json, most=8)
+  expect(snap.top_by_steps.length() == 8 && snap.top_by_ms.length() == 8, "top-8 capped")
+  // Top-8 sums: us=52000, steps=520, calls=52; full non-negative sums include tail1+tail2.
+  expect(snap.total_us == 55500L && snap.total_us > 52000L, "total_us covers tail: " + snap.total_us.to_string())
+  expect(snap.total_steps == 550L && snap.total_steps > 520L, "total_steps covers tail: " + snap.total_steps.to_string())
+  expect(snap.total_calls == 55L && snap.total_calls > 52L, "total_calls covers tail: " + snap.total_calls.to_string())
+  let zero = meter_snapshot_from_json(json, most=0)
+  expect(zero.total_us == 0L && zero.total_steps == 0L && zero.total_calls == 0L, "most=0 zeroes totals")
+}
+
+test "meter_snapshot_from_json includes top-level other overflow bucket in totals only" {
+  let json =
+  "{\"entries\":[{\"fp\":\"01\",\"steps\":100,\"calls\":2,\"us\":4000,\"text\":\"SELECT named\"}]," +
+  "\"other\":{\"steps\":350,\"calls\":7,\"us\":12000}}"
+  let s = meter_snapshot_from_json(json, most=8)
+  expect(s.top_by_steps.length() == 1 && s.top_by_ms.length() == 1, "only named entries in top lists")
+  expect(s.total_us == 16000L && s.total_steps == 450L && s.total_calls == 9L, "totals include other bucket")
+
+  let only_other = meter_snapshot_from_json("{\"entries\":[],\"other\":{\"steps\":90,\"calls\":3,\"us\":7500}}", most=8)
+  expect(only_other.top_by_steps.length() == 0, "no named entries")
+  expect(only_other.total_us == 7500L && only_other.total_steps == 90L && only_other.total_calls == 3L, "other-only totals")
+
+  let neg_other = meter_snapshot_from_json("{\"entries\":[],\"other\":{\"steps\":-5,\"calls\":-1,\"us\":-200}}", most=8)
+  expect(neg_other.total_us == 0L && neg_other.total_steps == 0L && neg_other.total_calls == 0L, "negative other clamped")
+}

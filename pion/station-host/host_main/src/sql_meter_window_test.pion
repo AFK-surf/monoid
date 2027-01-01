@@ -45,11 +45,14 @@ fn sample_meter_snapshot() -> sql_db::MeterTopSnapshot {
     top_by_steps: ["0000000000000001 900st×3 2ms SELECT hot"],
     top_by_steps_misses: [14L],
     top_by_ms: ["0000000000000002 10st×1 180ms 750miss SELECT cold"],
+    total_us: 250000L,
+    total_steps: 1500L,
+    total_calls: 12L,
   }
 }
 
 fn empty_meter_snapshot() -> sql_db::MeterTopSnapshot {
-  sql_db::MeterTopSnapshot::{ top_by_steps: [], top_by_steps_misses: [], top_by_ms: [] }
+  sql_db::MeterTopSnapshot::{ top_by_steps: [], top_by_steps_misses: [], top_by_ms: [], total_us: 0L, total_steps: 0L, total_calls: 0L }
 }
 
 test "sql meter flush emits warn on slow trigger with aligned fields and resets window" {
@@ -73,6 +76,9 @@ test "sql meter flush emits warn on slow trigger with aligned fields and resets 
   debug_assert(rec.at == "store" && rec.message == "sql steps", "at/message match")
   debug_assert(sql_log_str(rec, "trigger") == "slow", "trigger=slow")
   debug_assert(sql_log_i64(rec, "windowSec") == 25L, "windowSec=25")
+  debug_assert(sql_log_i64(rec, "totalMs") == 250L, "totalMs=250")
+  debug_assert(sql_log_i64(rec, "totalSteps") == 1500L, "totalSteps=1500")
+  debug_assert(sql_log_i64(rec, "totalCalls") == 12L, "totalCalls=12")
   match sql_log_field(rec, "top") {
     Some(base_codec::Json::Arr(a)) => debug_assert(a.length() == 1 && base_codec::json_eq(a[0], base_codec::json_str("0000000000000001 900st×3 2ms SELECT hot")), "top exact")
     _ => panic("missing top")
@@ -240,4 +246,76 @@ test "sql meter flush appends read cache extra_fields, omits on zero delta, and 
   debug_assert(extra_calls == 2 && logs.length() == 2, "extra_fields called twice")
   debug_assert(sql_log_field(logs[1], "searchCorpus") is None, "searchCorpus omitted on zero delta")
   debug_assert(sql_log_field(logs[1], "outflowCache") is None, "outflowCache omitted on zero delta")
+}
+
+test "sql meter flush emits full totalMs/totalSteps/totalCalls across entries beyond top-8" {
+  let json =
+  "{\"entries\":[" +
+  "{\"fp\":\"01\",\"steps\":100,\"calls\":10,\"us\":10000,\"text\":\"SELECT s1\"}," +
+  "{\"fp\":\"02\",\"steps\":90,\"calls\":9,\"us\":9000,\"text\":\"SELECT s2\"}," +
+  "{\"fp\":\"03\",\"steps\":80,\"calls\":8,\"us\":8000,\"text\":\"SELECT s3\"}," +
+  "{\"fp\":\"04\",\"steps\":70,\"calls\":7,\"us\":7000,\"text\":\"SELECT s4\"}," +
+  "{\"fp\":\"05\",\"steps\":60,\"calls\":6,\"us\":6000,\"text\":\"SELECT s5\"}," +
+  "{\"fp\":\"06\",\"steps\":50,\"calls\":5,\"us\":5000,\"text\":\"SELECT s6\"}," +
+  "{\"fp\":\"07\",\"steps\":40,\"calls\":4,\"us\":4000,\"text\":\"SELECT s7\"}," +
+  "{\"fp\":\"08\",\"steps\":30,\"calls\":3,\"us\":3000,\"text\":\"SELECT s8\"}," +
+  "{\"fp\":\"09\",\"steps\":25,\"calls\":4,\"us\":20000,\"text\":\"SELECT tail1\"}," +
+  "{\"fp\":\"10\",\"steps\":15,\"calls\":2,\"us\":1000,\"text\":\"SELECT tail2\"}" +
+  "]}"
+  let state = SqlMeterWindow::{ last_take_us: 0L }
+  let logs : Array[RecordedSqlLog] = []
+  let take_fn = fn(most : Int) -> sql_db::MeterTopSnapshot { sql_db::meter_snapshot_from_json(json, most=most) }
+  let emit_fn = fn(level : host_upkeep::LogLevel, at : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push(RecordedSqlLog::{ level, at, message: msg, fields })
+  }
+  debug_assert(flush_sql_meter_with(state, 300000000L, 0, take_fn, emit_fn), "flushed")
+  debug_assert(logs.length() == 1, "one log")
+  debug_assert(sql_log_i64(logs[0], "totalMs") == 73L, "totalMs=73 includes tail")
+  debug_assert(sql_log_i64(logs[0], "totalSteps") == 560L, "totalSteps=560 includes tail")
+  debug_assert(sql_log_i64(logs[0], "totalCalls") == 58L, "totalCalls=58 includes tail")
+}
+
+test "sql meter flush emits other-only window and skips empty entries with zero or missing other" {
+  let state = SqlMeterWindow::{ last_take_us: 0L }
+  let logs : Array[RecordedSqlLog] = []
+  let mut snap = sql_db::meter_snapshot_from_json("{\"entries\":[]}", most=8)
+  let mut extra_calls = 0
+  let take_fn = fn(_most : Int) -> sql_db::MeterTopSnapshot { snap }
+  let emit_fn = fn(level : host_upkeep::LogLevel, at : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push(RecordedSqlLog::{ level, at, message: msg, fields })
+  }
+  let extra_fn = fn() -> Array[(String, base_codec::Json)] {
+    extra_calls += 1
+    [("marker", base_codec::json_int(extra_calls))]
+  }
+
+  // Empty entries with missing other must skip without draining extra_fields.
+  debug_assert(!flush_sql_meter_with(state, 300000000L, 0, take_fn, emit_fn, extra_fields=extra_fn), "missing other skipped")
+  debug_assert(extra_calls == 0 && logs.length() == 0, "no drain on missing other")
+
+  // Empty entries with explicit zero other must skip without draining extra_fields.
+  snap = sql_db::meter_snapshot_from_json("{\"entries\":[],\"other\":{\"steps\":0,\"calls\":0,\"us\":0}}", most=8)
+  debug_assert(!flush_sql_meter_with(state, 600000000L, 0, take_fn, emit_fn, extra_fields=extra_fn), "zero other skipped")
+  debug_assert(extra_calls == 0 && logs.length() == 0, "no drain on zero other")
+
+  // Empty entries with non-zero other must emit empty top arrays, totals, and drain extra_fields.
+  snap = sql_db::meter_snapshot_from_json("{\"entries\":[],\"other\":{\"steps\":90,\"calls\":3,\"us\":7500}}", most=8)
+  debug_assert(flush_sql_meter_with(state, 900000000L, 0, take_fn, emit_fn, extra_fields=extra_fn), "other-only flushed")
+  debug_assert(extra_calls == 1 && logs.length() == 1, "other-only drained extra_fields")
+  match sql_log_field(logs[0], "top") {
+    Some(base_codec::Json::Arr(a)) => debug_assert(a.length() == 0, "empty top array")
+    _ => panic("missing top")
+  }
+  match sql_log_field(logs[0], "topMisses") {
+    Some(base_codec::Json::Arr(a)) => debug_assert(a.length() == 0, "empty topMisses array")
+    _ => panic("missing topMisses")
+  }
+  match sql_log_field(logs[0], "topByMs") {
+    Some(base_codec::Json::Arr(a)) => debug_assert(a.length() == 0, "empty topByMs array")
+    _ => panic("missing topByMs")
+  }
+  debug_assert(sql_log_i64(logs[0], "totalMs") == 7L, "other-only totalMs=7")
+  debug_assert(sql_log_i64(logs[0], "totalSteps") == 90L, "other-only totalSteps=90")
+  debug_assert(sql_log_i64(logs[0], "totalCalls") == 3L, "other-only totalCalls=3")
+  debug_assert(sql_log_i64(logs[0], "marker") == 1L, "extra_fields attached")
 }
