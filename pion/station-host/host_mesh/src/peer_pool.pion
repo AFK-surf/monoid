@@ -670,21 +670,39 @@ fn Plane::pool_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
   true
 }
 
-fn Plane::pool_front_conn_closed(self : Plane, conn : Int64, ok : base_codec::Json) -> Unit {
+fn Plane::pool_cancel_probe(self : Plane, pc : PooledConn) -> Unit {
+  if pc.check_call_id != 0L {
+    let _ = self.net.pool.by_call.remove(pc.check_call_id)
+    pc.check_call_id = 0L
+  }
+  pc.check_older = false
+}
+
+fn Plane::pool_front_conn_closed(self : Plane, conn : Int64, ok : base_codec::Json) -> Bool {
   match self.pool_find_conn(conn) {
-    Some(pc) if pc.closed_call_id != 0L && !pc.front_closed_queued => {
-      pc.front_closed_queued = true
-      self.deliver(pc.closed_call_id, "", ok, None)
+    Some(pc) => {
+      if pc.closed_call_id != 0L && !pc.front_closed_queued {
+        pc.front_closed_queued = true
+        self.pool_cancel_probe(pc)
+        self.deliver(pc.closed_call_id, "", ok, None)
+      }
+      true
     }
-    _ => ()
+    None => false
   }
 }
 
-fn Plane::pool_mark_closed_queued(self : Plane, conn : Int64, serial : Int64) -> Unit {
-  if serial == 0L { return }
+fn Plane::pool_front_conn_closed_err(self : Plane, conn : Int64, err : String) -> Bool {
   match self.pool_find_conn(conn) {
-    Some(pc) if pc.closed_call_id == serial => pc.front_closed_queued = true
-    _ => ()
+    Some(pc) => {
+      if pc.closed_call_id != 0L && !pc.front_closed_queued {
+        pc.front_closed_queued = true
+        self.pool_cancel_probe(pc)
+        self.deliver(pc.closed_call_id, err, base_codec::json_obj([]), None)
+      }
+      true
+    }
+    None => false
   }
 }
 
@@ -833,7 +851,7 @@ fn Plane::pool_peer_arrived(self : Plane, peer : String, inbound_conn : Int64) -
   self.sync_offline_clear(peer)
   for k in self.net.pool.conns.keys() {
     match self.net.pool.conns.get(k) {
-      Some(pc) if pc.peer == peer && pc.conn != inbound_conn && !pc.gone && !pc.closed_heard => self.pool_probe_now(pc)
+      Some(pc) if pc.peer == peer && pc.conn != inbound_conn && !pc.gone && !pc.closed_heard && !pc.front_closed_queued => self.pool_probe_now(pc)
       _ => ()
     }
   }
@@ -873,6 +891,7 @@ fn Plane::pool_tick_dials(self : Plane, now : Int64) -> Unit {
 }
 
 fn Plane::pool_tick_waiting_close(self : Plane, pc : PooledConn, now : Int64, secs : Int64 = 0L) -> Unit {
+  if pc.front_closed_queued && !pc.closed_heard { return }
   if pc.waiting_close.length() == 0 { return }
   let kept : Array[WaitingClose] = []
   for w in pc.waiting_close {
@@ -976,6 +995,7 @@ fn Plane::pool_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
   self.pool_drain_tick(now)
   for key in self.net.pool.conns.keys() {
     let pc = match self.net.pool.conns.get(key) { Some(v) => v; None => continue }
+    if pc.front_closed_queued && !pc.closed_heard { continue }
     self.pool_tick_waiting_close(pc, now, secs=secs)
     self.pool_tick_pending_probe(pc, now)
     if pc.in_flight == 0 && pc.waiting_close.length() == 0 && pc.pending_probe.length() == 0 {
@@ -1000,6 +1020,7 @@ fn Plane::pool_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
   }
   for conn in self.net.pool.closing_by_conn.keys() {
     let pc = match self.net.pool.closing_by_conn.get(conn) { Some(v) => v; None => continue }
+    if pc.front_closed_queued && !pc.closed_heard { continue }
     self.pool_tick_waiting_close(pc, now, secs=secs)
     if pc.waiting_close.length() == 0 {
       let _ = self.net.pool.closing_by_conn.remove(conn)

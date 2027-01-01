@@ -323,7 +323,11 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if q.connection<0L || d.error!="" || (q.deadline<=now && !(q.stage is End)) {
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     let open_closed = q.stage is Open && q.connection >= 0L && (is_closed_open_error(d.error) || handoff_reset)
-    if q.pooled && d.error != "" && q.deadline > now && !(q.stage is Connect) {
+    let close_queued = q.pooled && q.connection >= 0L && match self.pool_find_conn(q.connection) {
+      Some(pc) => pc.front_closed_queued && !pc.closed_heard
+      None => false
+    }
+    if q.pooled && (d.error != "" || close_queued) && (q.deadline > now || close_queued) && !(q.stage is Connect) {
       let why = if q.stage is Open { "the other station could not open stream before write: " + d.error } else { d.error }
       self.pool_handle_stream_error(q, why, now, pre_write, secs=secs, handoff_reset=handoff_reset)
       return true

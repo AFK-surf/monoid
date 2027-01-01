@@ -397,6 +397,21 @@ fn Plane::sock_close(self : Plane, sid : Int64) -> Unit {
   }
 }
 
+fn front_has_pending_closed_watch(f : FrontLink, conn : Int64) -> Bool {
+  for id in f.closed_asks.keys() {
+    if f.closed_asks[id] == conn { return true }
+  }
+  false
+}
+
+fn front_has_pending_closed_ask(f : FrontLink, conn : Int64) -> Bool {
+  for id in f.asks.keys() {
+    let a = f.asks[id]
+    if a.op == "conn.closed" && a.conn == conn && a.serial != 0L { return true }
+  }
+  false
+}
+
 // The link gone (the front ended or is not reached): what waited on it fails, its streams and control socket are
 // closed, and it is opened anew a while later (front.ts `#watch`), the endpoint bound again on it.
 fn Plane::front_lost(self : Plane, why : String) -> Unit {
@@ -409,6 +424,12 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
   f.queue.clear()
   f.held.clear()
   f.line=Bytes::new(0)
+  for id in f.closed_asks.keys() {
+    let conn = f.closed_asks[id]
+    if !front_has_pending_closed_ask(f, conn) {
+      let _ = self.pool_front_conn_closed_err(conn, why)
+    }
+  }
   for a in f.asks.keys() { let asked=f.asks[a]; if asked.serial!=0L { self.deliver(asked.serial,why,base_codec::json_obj([]),None) } }
   f.asks.clear()
   f.watched_conns.clear()
@@ -595,9 +616,17 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
     Some(conn) => {
       let _ = f.closed_asks.remove(n)
       let _ = f.asks.remove(n)
-      let why = base_codec::json_get(said, "ok")
-      self.pool_front_conn_closed(conn, why.unwrap_or(base_codec::json_null()))
-      match why { Some(v) => f.closed_whys.set(conn, v); None => () }
+      match base_codec::json_get(said, "ok") {
+        Some(v) => {
+          f.closed_whys.set(conn, v)
+          let _ = self.pool_front_conn_closed(conn, v)
+        }
+        None => {
+          if !front_has_pending_closed_ask(f, conn) {
+            let _ = self.pool_front_conn_closed(conn, base_codec::json_null())
+          }
+        }
+      }
       self.front_forget(conn)
       return
     }
@@ -609,15 +638,22 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   match station_common::json_str_field(said,"error") {
     // (asked as the front let go of the connection: why it closed was said to the watch of it)
     Some(_) if asked.op=="conn.closed" && f.closed_whys.contains(asked.conn) => {
-      self.pool_mark_closed_queued(asked.conn, asked.serial)
-      self.deliver(asked.serial,"",f.closed_whys[asked.conn],None)
+      let why = f.closed_whys[asked.conn]
+      if !self.pool_front_conn_closed(asked.conn, why) {
+        self.deliver(asked.serial,"",why,None)
+      }
       return
     }
-    Some(e) => {
-      if asked.op=="conn.closed" { self.pool_mark_closed_queued(asked.conn, asked.serial) }
-      self.deliver(asked.serial,e,base_codec::json_obj([]),None)
+    Some(e) if asked.op=="conn.closed" => {
+      if front_has_pending_closed_watch(f, asked.conn) && self.pool_find_conn(asked.conn).is_some() {
+        return
+      }
+      if !self.pool_front_conn_closed_err(asked.conn, e) {
+        self.deliver(asked.serial,e,base_codec::json_obj([]),None)
+      }
       return
     }
+    Some(e) => { self.deliver(asked.serial,e,base_codec::json_obj([]),None); return }
     None => ()
   }
   let ok=base_codec::json_get(said,"ok").unwrap_or(base_codec::json_null())
@@ -653,10 +689,14 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
         }
       }
     }
-    _ => {
-      if asked.op=="conn.closed" { self.pool_mark_closed_queued(asked.conn, asked.serial) }
-      self.deliver(asked.serial,"",match ok { Obj(_) => ok; _ => base_codec::json_obj([]) },None)
+    "conn.closed" => {
+      let payload = match ok { Obj(_) => ok; _ => base_codec::json_obj([]) }
+      if !f.closed_whys.contains(asked.conn) { f.closed_whys.set(asked.conn, payload) }
+      if !self.pool_front_conn_closed(asked.conn, payload) {
+        self.deliver(asked.serial,"",payload,None)
+      }
     }
+    _ => self.deliver(asked.serial,"",match ok { Obj(_) => ok; _ => base_codec::json_obj([]) },None)
   }
 }
 
