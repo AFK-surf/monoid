@@ -163,11 +163,12 @@ test "listed point UNION ALL: direct active hit skips 4,100 same-session aliases
   cor_ok(db.exec("BEGIN IMMEDIATE"))
   cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','other','other','DirectOther',1,0,99.0,0,'{\"id\":\"other\",\"session\":\"other\",\"title\":\"DirectOther\",\"opener\":{\"led\":true}}',NULL,1,8)"))
   cor_ok(db.exec(
-    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i <= 4100) " +
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 4100) " +
     "INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) " +
     "SELECT 'ws/a','alias-'||i,'other','Alias',1000+i,0,CAST(i AS REAL),0," +
     "json_object('id','alias-'||i,'session','other','title','Alias','opener',json_object('led',json('true'))),NULL,1,8 FROM r"
   ))
+  cor_must(ur_count(db, "SELECT count(*) FROM chat") == 4101, "exact 4,100 aliases + 1 direct = 4,101 rows")
   cor_must(!cor_ok(store::derive_chat_step_in(db, 5000)), "4101 rows derived")
   cor_ok(db.exec("COMMIT"))
   let target = [("ws/a", "other")]
