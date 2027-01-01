@@ -1136,26 +1136,49 @@ fn pv_stage() -> PvStage {
   PvStage::{ root: Option::None, embed: Option::None, next_query: Option::None, ui_actions: [], patch: collections::ordered_map_new(), asks: [] }
 }
 
-///|
-/// Runs `op` with `fields` (and `nowMs` if not already present) as a chain of its own, `press` the person's it is of (0: none).
-fn pv_run(v : PluginView, op : Int, fields : Array[(String, proto::Json)], press : Int) -> Result[Unit, String] {
-  let mut has_now = false
-  for f in fields {
-    if f.0 == "nowMs" {
-      has_now = true
-      break
-    }
-  }
-  if !has_now {
-    fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
-  }
-  pv_go(v, pv_chain(op, press), op, proto::json_text(proto::obj(fields)))
+enum PvExecCmd {
+  Run(Int, Array[(String, proto::Json)], Int)
+  Go(PvChain, Int, String)
+  Event(codec::Json, Int)
 }
 
-///|
-/// Press `c` on from `op` with `req` till it ends or waits for an answer, on one press's fuel, what it set shown then;
-/// fails it open where anything goes wrong, nothing of this run of it shown.
-fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, String] {
+///| Single cold entry for plugin view Wasm execution so event/init/data dispatchers stay cold out of hot.wasm.
+fn pv_exec_cold(v : PluginView, cmd : PvExecCmd) -> Result[Unit, String] {
+  let (c, op, req) = match cmd {
+    .Event(ev, press) => {
+      match v.state.untracked() {
+        PluginViewState::Live | PluginViewState::Failed(_) => ()
+        _ => return Ok(())
+      }
+      let ev_p = match proto::parse_json(ev.stringify()) {
+        Ok(proto::Json::Obj(fs)) => fs
+        _ => []
+      }
+      let fields : Array[(String, proto::Json)] = []
+      for f in ev_p {
+        if f.0 == "id" || f.0 == "type" || f.0 == "label" || f.0 == "key" || f.0 == "value" {
+          fields.push(f)
+        }
+      }
+      fields.push(("state", pv_state_proto(v)))
+      let req_fields = [("event", proto::Json::Obj(fields)), ("nowMs", proto::ji((plugin_view_clock.v)()))]
+      (pv_chain(proto::OP_UI_EVENT, press), proto::OP_UI_EVENT, proto::json_text(proto::obj(req_fields)))
+    }
+    .Run(op, fields, press) => {
+      let mut has_now = false
+      for f in fields {
+        if f.0 == "nowMs" {
+          has_now = true
+          break
+        }
+      }
+      if !has_now {
+        fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
+      }
+      (pv_chain(op, press), op, proto::json_text(proto::obj(fields)))
+    }
+    .Go(c, op, req) => (c, op, req)
+  }
   let (m, bytes) = match (v.manifest, v.bytes) {
     (Some(m), Some(b)) => (m, b)
     _ => return Err("not loaded")
@@ -1179,7 +1202,7 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
       plugin_view_drop(v)
       // (none of this run was shown, its steps with it)
       c.steps = steps
-      pv_go(v, c, op, pv_resumed(v, Option::None, c.state, c.results))
+      pv_exec_cold(v, .Go(c, op, pv_resumed(v, Option::None, c.state, c.results)))
     }
     Err(e) => {
       // (its instance let go of, begun again at the next press; the tree as it was)
@@ -1188,6 +1211,19 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
       Err(e)
     }
   }
+}
+
+///|
+/// Runs `op` with `fields` (and `nowMs` if not already present) as a chain of its own, `press` the person's it is of (0: none).
+fn pv_run(v : PluginView, op : Int, fields : Array[(String, proto::Json)], press : Int) -> Result[Unit, String] {
+  pv_exec_cold(v, .Run(op, fields, press))
+}
+
+///|
+/// Press `c` on from `op` with `req` till it ends or waits for an answer, on one press's fuel, what it set shown then;
+/// fails it open where anything goes wrong, nothing of this run of it shown.
+fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, String] {
+  pv_exec_cold(v, .Go(c, op, req))
 }
 
 ///|
@@ -1454,22 +1490,7 @@ fn pv_codec(j : proto::Json) -> codec::Json {
 /// What happened in the view (viz_run_action_map's event for press `press` of the person's, or the app's own for none,
 /// 0): its `OP_UI_EVENT`, the view's state beside it.
 pub fn plugin_view_event(v : PluginView, ev : codec::Json, press : Int) -> Unit {
-  match v.state.untracked() {
-    PluginViewState::Live | PluginViewState::Failed(_) => ()
-    _ => return
-  }
-  let ev_p = match proto::parse_json(ev.stringify()) {
-    Ok(proto::Json::Obj(fs)) => fs
-    _ => []
-  }
-  let fields : Array[(String, proto::Json)] = []
-  for f in ev_p {
-    if f.0 == "id" || f.0 == "type" || f.0 == "label" || f.0 == "key" || f.0 == "value" {
-      fields.push(f)
-    }
-  }
-  fields.push(("state", pv_state_proto(v)))
-  pv_run(v, proto::OP_UI_EVENT, [("event", proto::Json::Obj(fields))], press) |> ignore
+  pv_exec_cold(v, .Event(ev, press)) |> ignore
 }
 
 ///|
