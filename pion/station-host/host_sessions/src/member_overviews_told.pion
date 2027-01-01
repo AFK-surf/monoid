@@ -82,11 +82,13 @@ fn MemberEvents::clear_told_overviews(self : MemberEvents) -> Unit {
 // A background change the overview shows (events.ts `overviewSoon`): told at once when quiet, a burst once after
 // `OVERVIEW_SOON_MS`.
 fn MemberEvents::overview_soon(self : MemberEvents) -> Unit {
+  self.overviews.resume_cache.invalidate()
   if self.clients.length() == 0 { return }
   self.overviews.soon(overview_now())
 }
 
 fn OverviewsTold::soon(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
   let rested = self.rest_end(now)
   let at = if paced > rested { paced } else { rested }
@@ -105,6 +107,7 @@ fn OverviewsTold::rest_end(self : OverviewsTold, now : Int64) -> Int64 { if self
 // here and never publishes itself, since making the overviews holds the actor. Told at once when quiet;
 // what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off.
 fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let at = self.rest_end(now)
   if self.due < 0L || at < self.due { self.due = at }
 }
@@ -112,6 +115,7 @@ fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
 // What a person did changed it (`Request::PersonChangedOverview`): told at once when quiet, and never held by the rest
 // longer than a burst of such changes is put together for. The rest is counted anew after it (`made`).
 fn OverviewsTold::person_asked(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let rested = self.rest_end(now)
   let at = if rested - now > OVERVIEW_PERSON_MS { now + OVERVIEW_PERSON_MS } else { rested }
   if self.due < 0L || at < self.due { self.due = at }
@@ -126,6 +130,7 @@ fn OverviewsTold::made(self : OverviewsTold, now : Int64, took_ms : Int64) -> Un
 // A round can finish dozens of account checks together. Each answer goes back at once,
 // but all streams (including local ones) share one publication deadline. Never postpone it.
 fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let at = now + OVERVIEW_PERSON_MS
   if self.due < 0L || at < self.due { self.due = at }
 }
@@ -134,6 +139,7 @@ fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
 let OVERVIEW_ACCOUNTS_BG_MS : Int64 = 5000L
 
 fn OverviewsTold::accounts_changed_background(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let soonest = now + OVERVIEW_ACCOUNTS_BG_MS
   let rested = self.rest_end(now)
   let min_at = if rested > soonest { rested } else { soonest }

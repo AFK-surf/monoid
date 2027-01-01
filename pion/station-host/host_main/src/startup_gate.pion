@@ -99,6 +99,7 @@ fn run_serving_bg_fanout(
   wal_ckpt_start : Option[Channel[Bool]] = None,
   wal_ckpt_once : Option[AtomicInt] = None,
   grace_ms : () -> Int64 = fn() -> Int64 { 0L },
+  on_settle : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let close_wal = fn() -> Unit {
     match wal_ckpt_start {
@@ -109,9 +110,15 @@ fn run_serving_bg_fanout(
       None => ()
     }
   }
-  if !presence_gate.wait(token) {
+  let abort_gate = fn() -> Unit {
     close_wal()
     serving_bg_gate.settle(false)
+    if !host_runtime::cancelled(token) {
+      on_settle()
+    }
+  }
+  if !presence_gate.wait(token) {
+    abort_gate()
     return
   }
   let ok_serv = match on_serving.recv_unless(token) {
@@ -119,8 +126,7 @@ fn run_serving_bg_fanout(
     _ => false
   }
   if !ok_serv {
-    close_wal()
-    serving_bg_gate.settle(false)
+    abort_gate()
     return
   }
   let wait_ms = grace_ms()
@@ -129,8 +135,7 @@ fn run_serving_bg_fanout(
     let _ = never.recv_until(token, wait_ms)
   }
   if host_runtime::cancelled(token) {
-    close_wal()
-    serving_bg_gate.settle(false)
+    abort_gate()
     return
   }
   match wal_ckpt_start {
@@ -141,4 +146,5 @@ fn run_serving_bg_fanout(
     None => ()
   }
   serving_bg_gate.settle(true)
+  on_settle()
 }

@@ -1,13 +1,15 @@
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "sql_db"
+import "station_cloud"
 
 // Short-lived shared overview cache for `GET /events` reconnect storms.
 // Any publish, mutating member route (non-GET/HEAD), actor request, state change, pending
 // status write, DB write (commit seq / total_changes), or TTL expiry invalidates
 // the cache immediately so stale overview bytes are never served.
 
-let RESUME_OVERVIEW_TTL_MS : Int64 = 2000L
+let RESUME_OVERVIEW_TTL_MS : Int64 = 10000L
 
 struct ResumeOverviewEntry {
   batch : OverviewBatch
@@ -15,6 +17,30 @@ struct ResumeOverviewEntry {
   created_mono_ms : Int64
   db_commit_seq : Int
   db_total_changes : Int64
+  config_gen : Int
+  mesh_gen : Int
+  config_fp : Option[String]
+  cloud_fp : Option[String]
+}
+
+fn resume_overview_stamp(data : String) -> Option[(Int, Int, Option[String], Option[String])] {
+  let cfg_gen = host_native::config_generation()
+  let mesh_gen = host_native::mesh_generation()
+  if data == "" {
+    return Some((cfg_gen, mesh_gen, None, None))
+  }
+  let cfg_fp = match host_native::file_fingerprint(data + "/config.json") {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  let cloud_fp = match host_native::file_fingerprint(station_cloud::state_path(data)) {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  if host_native::config_generation() != cfg_gen || host_native::mesh_generation() != mesh_gen {
+    return None
+  }
+  Some((cfg_gen, mesh_gen, cfg_fp, cloud_fp))
 }
 
 struct ResumeOverviewCache {
@@ -67,13 +93,29 @@ fn ResumeOverviewCache::seed_batch(
   now_mono : Int64,
   db_commit_seq : Int,
   db_total_changes : Int64,
+  data~ : String = "",
+  stamp~ : Option[(Int, Int, Option[String], Option[String])] = None,
 ) -> Unit {
+  let eff = match stamp {
+    Some(s) => s
+    None => match resume_overview_stamp(data) {
+      Some(s) => s
+      None => {
+        self.entry = None
+        return
+      }
+    }
+  }
   self.entry = Some(ResumeOverviewEntry::{
     batch,
     docs: Map::new(),
     created_mono_ms: now_mono,
     db_commit_seq,
     db_total_changes,
+    config_gen: eff.0,
+    mesh_gen: eff.1,
+    config_fp: eff.2,
+    cloud_fp: eff.3,
   })
 }
 
@@ -99,6 +141,7 @@ fn ResumeOverviewCache::entry_valid(
   db : sql_db::Db,
   now_mono : Int64,
   pending_status : Bool,
+  data~ : String = "",
 ) -> Bool {
   if pending_status { return false }
   match self.entry {
@@ -113,7 +156,10 @@ fn ResumeOverviewCache::entry_valid(
       if db.total_changes() != e.db_total_changes {
         return false
       }
-      true
+      match resume_overview_stamp(data) {
+        Some((cg, mg, cfp, clfp)) => cg == e.config_gen && mg == e.mesh_gen && cfp == e.config_fp && clfp == e.cloud_fp
+        None => false
+      }
     }
   }
 }
@@ -131,8 +177,9 @@ fn ResumeOverviewCache::get_or_build_doc(
   prepare_batch : () -> Unit,
   make_batch : () -> OverviewBatch,
   build_doc : (OverviewBatch, host_mesh::Viewer) -> Option[OverviewDoc],
+  data~ : String = "",
 ) -> Option[OverviewDoc] {
-  if !self.entry_valid(db, now_mono, has_pending_status()) {
+  if !self.entry_valid(db, now_mono, has_pending_status(), data=data) {
     self.invalidate()
   }
   let mut keep_entry = true
@@ -143,6 +190,9 @@ fn ResumeOverviewCache::get_or_build_doc(
       if has_pending_status() { keep_entry = false }
       let db_commit_seq = sql_db::file_stamp_commit_seq()
       let db_total_changes = db.total_changes()
+      let stamp = resume_overview_stamp(data)
+      if stamp.is_none() { keep_entry = false }
+      let (cfg_gen, mesh_gen, cfg_fp, cloud_fp) = stamp.unwrap_or((0, 0, None, None))
       let batch = make_batch()
       self.batch_builds = self.batch_builds + 1
       let fresh = ResumeOverviewEntry::{
@@ -151,6 +201,10 @@ fn ResumeOverviewCache::get_or_build_doc(
         created_mono_ms: now_mono,
         db_commit_seq,
         db_total_changes,
+        config_gen: cfg_gen,
+        mesh_gen: mesh_gen,
+        config_fp: cfg_fp,
+        cloud_fp: cloud_fp,
       }
       if keep_entry { self.entry = Some(fresh) }
       fresh

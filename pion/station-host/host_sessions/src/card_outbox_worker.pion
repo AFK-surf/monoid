@@ -464,6 +464,7 @@ pub fn actor_card_tick(
   card_worker : CardOutcomeWorker,
   stop : host_runtime::CancelToken,
   box : host_runtime::Mailbox[Request],
+  allow_vault_repair~ : Bool = true,
 ) -> (Bool, Int64) {
   if !serving {
     return (outcomes_ready, CARD_OUTBOX_IDLE_MS)
@@ -480,19 +481,21 @@ pub fn actor_card_tick(
   if !card_worker.ready {
     card_worker.set_ready(true, now_tick)
   }
-  if card_worker.vault_repair_at >= 0L && now_tick >= card_worker.vault_repair_at {
-    match repair_vault_cards(db, card_worker.vault_through) {
-      Ok(VaultRepair::Done) => card_worker.vault_repair_at = -1L
-      Ok(VaultRepair::More(through)) => {
-        card_worker.vault_through = through
-        card_worker.wake(now_tick)
-        card_worker.vault_repair_at = now_tick
+  if allow_vault_repair {
+    if card_worker.vault_repair_at >= 0L && now_tick >= card_worker.vault_repair_at {
+      match repair_vault_cards(db, card_worker.vault_through) {
+        Ok(VaultRepair::Done) => card_worker.vault_repair_at = -1L
+        Ok(VaultRepair::More(through)) => {
+          card_worker.vault_through = through
+          card_worker.wake(now_tick)
+          card_worker.vault_repair_at = now_tick
+        }
+        Ok(VaultRepair::Wait) | Err(_) => card_worker.vault_repair_at = now_tick + CARD_OUTBOX_RETRY_MS
       }
-      Ok(VaultRepair::Wait) | Err(_) => card_worker.vault_repair_at = now_tick + CARD_OUTBOX_RETRY_MS
     }
-  }
-  if card_worker.vault_repair_at >= 0L && card_worker.vault_repair_at - now_tick < outcomes_wait {
-    outcomes_wait = card_worker.vault_repair_at - now_tick
+    if card_worker.vault_repair_at >= 0L && card_worker.vault_repair_at - now_tick < outcomes_wait {
+      outcomes_wait = card_worker.vault_repair_at - now_tick
+    }
   }
   let card_wait = card_worker.step_host(on, db, db_path, now_tick, stop, box)
   let wait = if outcomes_wait < card_wait { outcomes_wait } else { card_wait }

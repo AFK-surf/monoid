@@ -48,6 +48,8 @@ pub struct GardenChatSync {
   stop_word : Int64
   debounce_ms : Int64
   memory : Option[MemoryWatch]
+  start_ready : Option[(AtomicInt, host_runtime::CancelToken)]
+  on_db_ready : Option[Channel[Bool]]
 }
 
 enum GcSyncStep {
@@ -109,6 +111,8 @@ pub fn GardenChatSync::start_with_debounce(
   stop : host_runtime::CancelToken,
   debounce_ms : Int64,
   memory : Option[MemoryWatch] = None,
+  start_ready~ : Option[(AtomicInt, host_runtime::CancelToken)] = None,
+  on_db_ready~ : Option[Channel[Bool]] = None,
 ) -> GardenChatSync {
   let child_stop = host_runtime::CancelToken::child(stop)
   let sync = GardenChatSync::{
@@ -131,6 +135,8 @@ pub fn GardenChatSync::start_with_debounce(
     stop_word: unsafe { gc_stop_word_addr(sql_db::stop_word()) },
     debounce_ms: if debounce_ms < 0L { 0L } else { debounce_ms },
     memory: memory,
+    start_ready: start_ready,
+    on_db_ready: on_db_ready,
   }
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("garden_chat_sync", fn() -> Unit { sync.run(w) }) })
   sync
@@ -142,8 +148,9 @@ pub fn GardenChatSync::start(
   data : String,
   stop : host_runtime::CancelToken,
   memory : Option[MemoryWatch] = None,
+  start_ready~ : Option[(AtomicInt, host_runtime::CancelToken)] = None,
 ) -> GardenChatSync {
-  GardenChatSync::start_with_debounce(w, loose, data, stop, GARDEN_CHAT_SYNC_DEBOUNCE_MS, memory=memory)
+  GardenChatSync::start_with_debounce(w, loose, data, stop, GARDEN_CHAT_SYNC_DEBOUNCE_MS, memory=memory, start_ready=start_ready)
 }
 
 pub fn GardenChatSync::stop(self : GardenChatSync) -> Unit {
