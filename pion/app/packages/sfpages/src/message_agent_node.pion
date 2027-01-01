@@ -33,9 +33,8 @@ fn agent_piece_needs_tail(m : sfbase::Message) -> Bool {
 }
 
 ///|
-/// The card an agent's message shows in place of its words (prose_with_files'), by kind: a vault item's, a phone's, a
-/// sign-in's, a rig's, a password's, a plugin ask's; "" none. Read off message_card_node's own (in_place_of), so the words are never left out for a
-/// card it does not draw.
+/// The card an agent's message shows in place of its words (prose_with_files'), by kind, "" none: read off
+/// message_card_node's own (in_place_of), so the words are never left out for a card it does not draw.
 fn agent_card_kind(m : sfbase::Message) -> String {
   match in_place_of(m) {
     InPlace::Vault => "vault"

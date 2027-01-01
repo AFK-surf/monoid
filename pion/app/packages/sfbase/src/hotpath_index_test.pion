@@ -80,6 +80,27 @@ test "F84 answered_at: whose cards what is on its way from here answers, of many
   card(208, "held-last", "a6", ",\"decision\":{\"resolved\":true,\"dismissed\":false}")
   let held = set_going([quoting("sending", []), quoting("sending", ["held-last"])], msgs)
   if !(held == "") { panic("held back, yet set going: " + held) }
+  // (a request that waits is shown under the words its agent said next, which are the chat's last word all the same:
+  // what is sent sets that agent going only where it answers the request)
+  said("{\"seq\":210,\"ts\":\"next\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a3\",\"name\":\"A\"},\"text\":\"please approve\"}")
+  card(209, "waits", "a3", "")
+  for case in [(words, ""), ([quoting("sending", ["next"])], ""), ([quoting("sending", ["waits"])], "a3 queued")] {
+    let got = set_going(case.0, msgs)
+    if !(got == case.1) { panic("a request under its agent's next words: set going " + got + " for " + case.1) }
+  }
+  // (of two, the one answered is shown before those words: it is the newer, so the one under them is asked no more)
+  card(212, "answered", "a1", ",\"decision\":{\"resolved\":true,\"dismissed\":false}")
+  said("{\"seq\":213,\"ts\":\"then\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a1\",\"name\":\"A\"},\"text\":\"please approve\"}")
+  card(211, "older", "a1", "")
+  for case in [(words, ""), ([quoting("sending", ["older"])], ""), ([quoting("sending", ["answered"])], "a1 queued")] {
+    let got = set_going(case.0, msgs)
+    if !(got == case.1) { panic("two requests around their agent's next words: set going " + got + " for " + case.1) }
+  }
+  // (a line of the system's is nobody's word: what comes under it is under the card before it)
+  card(214, "under", "a3", "")
+  said("{\"seq\":215,\"ts\":\"line\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"restarted\"}")
+  let under = set_going(words, msgs)
+  if !(under == "a3 queued") { panic("a card under the system's own line: set going " + under) }
 }
 
 ///|
