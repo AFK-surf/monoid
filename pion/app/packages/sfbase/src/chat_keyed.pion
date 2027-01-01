@@ -736,8 +736,7 @@ pub fn chat_sent_card(r : ChatRef, ms : ChatMessages) -> Option[(String, Message
     }
     i = i - 1
   }
-  guard card is Some((_, m)) else { return Option::None }
-  guard m.decision is Some(d) && !d.resolved else { return Option::None }
+  guard card is Some((_, m)) && card_takes_words(m) else { return Option::None }
   guard collections::arr_iter(sending).any(fn(l) { m.seq <= l.newest }) else { return Option::None }
   card
 }
