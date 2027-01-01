@@ -849,11 +849,14 @@ pub fn project_entries_cards(
   let out : Array[base_codec::Json] = Array::with_capacity(items.length())
   for item in items {
     if cc_is_obj(item) && cc_str(item, "kind") == "edit" && !cc_is_obj(json_val_or_null(item, "card")) {
-      let orig_text = cc_str(item, "text")
-      if orig_text.trim() != "" {
+      if let Some(base_codec::Json::Str(orig_text)) = json_val(item, "text") {
         if let Some(t) = cc_entry_target(item) {
           if let Some(orig_card) = cards_by_seq.get(t) {
-            if let Some(block) = format_card_fallback(orig_card, None, words, keep_images=true, include_reply_hint=include_reply_hint) {
+            let quotes_raw = match json_val(item, "quotes") {
+              Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => Some(base_codec::json_stringify(base_codec::json_arr(xs)))
+              _ => None
+            }
+            if let Some(block) = format_card_fallback(orig_card, quotes_raw, words, keep_images=true, include_reply_hint=include_reply_hint) {
               out.push(cc_with_key(item, "text", base_codec::json_str(cc_append_fallback(orig_text, block))))
               continue
             }

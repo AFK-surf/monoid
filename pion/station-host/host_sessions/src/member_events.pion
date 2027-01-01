@@ -250,7 +250,6 @@ fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk,
   opening.write_string(first)
   self.opening_live(client, opening)
   let mut opening_wire = project_sse_piece(compat, opening.to_string())
-  opening_wire = self.opening_active_questions(ask.viewer, compat, opening_wire)
   let mut omitted_live = false
   if opening_wire.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
     let fallback = StringBuilder::new()
@@ -262,6 +261,7 @@ fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk,
     omitted_live = true
     opening_wire = project_sse_piece(compat, fallback.to_string())
   }
+  opening_wire = self.opening_active_questions(ask.viewer, compat, opening_wire)
   let headers = [("content-type","text/event-stream"),("cache-control","no-store"),("stillfail-usage-days","1")]
   if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
   if running {
@@ -517,6 +517,30 @@ fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
   self.tell_live(session, live_clear(session))
 }
 
+fn MemberEvents::active_question_targets_for_thread(self : MemberEvents, tid : Int64) -> Map[Int64, base_codec::Json] {
+  let out : Map[Int64, base_codec::Json] = Map::new()
+  if tid <= 0L || self.shared.active_questions.length() == 0 { return out }
+  for qid in self.shared.active_questions.keys() {
+    if let Some(aq) = self.shared.active_questions.get(qid) {
+      if aq.thread_id == tid { out.set(aq.seq, aq.card_json) }
+    }
+  }
+  out
+}
+
+fn sse_thread_id_of_frame(frame : String) -> Int64 {
+  let marker = "\ndata: "
+  let at = frame.index_of(marker)
+  if at < 0 { return 0L }
+  let rest = frame.slice(at + marker.length(), frame.length()) // cap: SSE data line suffix after "\ndata: "
+  let nl = rest.index_of("\n")
+  let payload = if nl >= 0 { rest.slice(0, nl) } else { rest } // cap: single SSE data line payload
+  match base_codec::json_parse(payload) {
+    Ok(v) => match prop(v, "id") { Num(n, _) => n.to_int64(); _ => 0L }
+    Err(_) => 0L
+  }
+}
+
 // Appends id-less `event: thread` frames for active non-archived `questions` cards visible to `viewer`
 // so legacy clients heal previously cached blank cards in place and upgraded clients restore native cards.
 fn MemberEvents::opening_active_questions(self : MemberEvents, viewer : host_mesh::Viewer, compat : RuntimeCompat, opening_wire : String) -> String {
@@ -561,7 +585,18 @@ fn MemberEvents::first_told_ready_doc(self : MemberEvents, viewer : host_mesh::V
     for e in self.log.after(since.unwrap_or("")) {
       if self.replays(viewer,lang,e) {
         let mut piece = if slim { slim_shared_frame(e.text, None) } else { e.text }
-        if !compat.full { piece = project_sse_piece(compat, piece) }
+        if !compat.full {
+          let edit_targets = if !compat.card.is_full() && self.shared.active_questions.length() > 0 && piece.contains("event: thread\n") && piece.contains("\"kind\":\"edit\"") {
+            self.active_question_targets_for_thread(sse_thread_id_of_frame(piece))
+          } else {
+            Map::new()
+          }
+          piece = if edit_targets.length() > 0 {
+            project_sse_piece(compat, piece, target_cards=edit_targets)
+          } else {
+            project_sse_piece(compat, piece)
+          }
+        }
         let piece_bytes = piece.to_bytes().length()
         if bytes + piece_bytes > EVENTS_STREAM_FRAME_MAX {
           resumes = false
@@ -790,16 +825,11 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
   let same_members : Array[Int64] = []
   let compact_members : Array[Int64] = []
   let mut compact = ""
-  let edit_targets : Map[Int64, base_codec::Json] = Map::new()
-  if name == "thread" && self.shared.active_questions.length() > 0 && logged.text.contains("\"kind\":\"edit\"") {
+  let edit_targets = if name == "thread" && self.shared.active_questions.length() > 0 && logged.text.contains("\"kind\":\"edit\"") {
     let tid = match prop(data, "id") { Num(n, _) => n.to_int64(); _ => 0L }
-    if tid > 0L {
-      for qid in self.shared.active_questions.keys() {
-        if let Some(aq) = self.shared.active_questions.get(qid) {
-          if aq.thread_id == tid { edit_targets.set(aq.seq, aq.card_json) }
-        }
-      }
-    }
+    self.active_question_targets_for_thread(tid)
+  } else {
+    Map::new()
   }
   for token in self.clients.keys() {
     let c = self.clients[token]
@@ -807,8 +837,13 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
     let slim = name == "chat-shared" && c.compat.shared_slim
     if slim && compact == "" { compact = slim_shared_frame(logged.text, Some(data)) }
     let frame = if slim { compact } else { logged.text }
-    let piece = if c.compat.full { frame } else { project_sse_piece(c.compat, frame) }
-    let piece = if edit_targets.length() > 0 && !c.compat.card.is_full() { project_sse_piece(c.compat, frame, target_cards=edit_targets) } else { piece }
+    let piece = if c.compat.full {
+      frame
+    } else if edit_targets.length() > 0 && !c.compat.card.is_full() {
+      project_sse_piece(c.compat, frame, target_cards=edit_targets)
+    } else {
+      project_sse_piece(c.compat, frame)
+    }
     if piece != frame { let _ = c.ask.try_more(piece, false) }
     else if slim { compact_members.push(token) }
     else { same_members.push(token) }

@@ -1084,11 +1084,10 @@ fn project_thread_entry_views(
       Some(base_codec::Json::Obj(_)) => continue
       _ => ()
     }
-    let txt = match readops_core::json_val(v, "text") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
+    match readops_core::json_val(v, "text") {
+      Some(base_codec::Json::Str(_)) => ()
+      _ => continue
     }
-    if txt.trim() == "" { continue }
     match readops_core::json_val(v, "target") {
       Some(base_codec::Json::Num(t, _)) => {
         let tid = t.to_int64()

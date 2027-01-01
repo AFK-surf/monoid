@@ -47,9 +47,16 @@ test "readops_core card_compat: capability matrix, images, reply_hint, options/t
     ("target", base_codec::json_int(10)),
     ("text", base_codec::json_str("Updated intro")),
   ])
-  let proj = project_entries_cards([entry1, edit1], c_old)
+  let edit_empty = base_codec::json_obj([
+    ("seq", base_codec::json_int(12)),
+    ("kind", base_codec::json_str("edit")),
+    ("target", base_codec::json_int(10)),
+    ("text", base_codec::json_str("")),
+  ])
+  let proj = project_entries_cards([entry1, edit1, edit_empty], c_old)
   let e1_text = cc_str(proj[0], "text")
   let e2_text = cc_str(proj[1], "text")
+  let e3_text = cc_str(proj[2], "text")
   if !e1_text.contains("Ship?") || !e1_text.contains("![diagram](arch.png)") || e1_text.contains(words_en.reply_hint) {
     panic("entry1 degraded text mismatch: " + e1_text)
   }
@@ -57,10 +64,14 @@ test "readops_core card_compat: capability matrix, images, reply_hint, options/t
   if !e2_text.contains("Updated intro") || !e2_text.contains("Ship?") {
     panic("same-page edit must preserve formatted questions: " + e2_text)
   }
+  if !e3_text.contains("Ship?") || !e3_text.contains("- Yes") {
+    panic("empty-text edit must still preserve formatted questions: " + e3_text)
+  }
   // Idempotent second pass on edit + entry.
   let proj2 = project_entries_cards(proj, c_old)
   if base_codec::json_stringify(proj2[0]) != base_codec::json_stringify(proj[0]) ||
-  base_codec::json_stringify(proj2[1]) != base_codec::json_stringify(proj[1]) {
+  base_codec::json_stringify(proj2[1]) != base_codec::json_stringify(proj[1]) ||
+  base_codec::json_stringify(proj2[2]) != base_codec::json_stringify(proj[2]) {
     panic("project_entries_cards must be strictly idempotent")
   }
 

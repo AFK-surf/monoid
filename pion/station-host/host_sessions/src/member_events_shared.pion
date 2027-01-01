@@ -76,13 +76,15 @@ fn active_questions_for_rows(
     _ => return body
   }
   let found : Array[base_codec::Json] = []
-  let names_fields : Array[(String, base_codec::Json)] = []
+  let names_pairs : Array[base_codec::Json] = []
   for k in names_map.keys() {
-    if let Some(v) = names_map.get(k) { names_fields.push((k, base_codec::json_str(v))) }
+    if let Some(v) = names_map.get(k) {
+      names_pairs.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)]))
+    }
   }
   let ask_doc = base_codec::json_obj([
     ("lang", base_codec::json_str("zh")),
-    ("names", base_codec::json_obj(names_fields)),
+    ("names", base_codec::json_arr(names_pairs)),
     ("args", base_codec::json_obj([])),
   ])
   for row in rows {
@@ -96,7 +98,7 @@ fn active_questions_for_rows(
     let tid = match prop(row, "thread") { Num(n, _) => n.to_int64(); _ => 0L }
     let seq = match prop(card_wrap, "seq") { Num(n, _) => n.to_int64(); _ => 0L }
     if tid <= 0L || seq <= 0L { continue }
-    let entries = match readops_views::thread_entry_and_edits(conn.db, builders_core::ShellClient::new(), data, "/", ask_doc, tid, seq) {
+    let entries = match readops_views::thread_entry_and_edits(conn.db, builders_core::ShellClient::new(), data, peer_path_sep(), ask_doc, tid, seq) {
       Ok(vs) if vs.length() > 0 => vs
       _ => continue
     }

@@ -184,6 +184,13 @@ test "card-compat P1 #1 & P2 #2: sharedChats/changed/shared ETag parity, slim, S
     ).is_ok(),
     "insert cross-page edit entry 11",
   )
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,12,'12.1','edit','agent','s-1',10,'',1002)",
+      [],
+    ).is_ok(),
+    "insert cross-page empty-text edit entry 12",
+  )
   let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let conn = ReadConn::of(f.db)
   let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
@@ -197,6 +204,11 @@ test "card-compat P1 #1 & P2 #2: sharedChats/changed/shared ETag parity, slim, S
   }
   debug_assert(cross_r.status == 200, "cross-page entries 200: " + cross_r.body)
   debug_assert(cross_r.body.contains("Updated intro") && cross_r.body.contains("Ship now?") && cross_r.body.contains("![shot](a.png)"), "cross-page edit must carry formatted question and preserve image: " + cross_r.body)
+  let cross_empty_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/threads/1/entries", "after=11", now) {
+    Some(r) => r
+    None => panic("expected empty-text edit reply")
+  }
+  debug_assert(cross_empty_r.status == 200 && cross_empty_r.body.contains("Ship now?") && cross_empty_r.body.contains("- Yes"), "cross-page empty-text edit must still preserve formatted questions: " + cross_empty_r.body)
 
   // 2. GET /chats?shared=1 (slim) and POST /changed/shared produce identical ETag for old client, distinct from new client.
   let shared_old_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/chats", "shared=1", now) {
@@ -259,6 +271,13 @@ test "card-compat P1 #2: active questions SSE open heals legacy clients, restore
     ).is_ok(),
     "insert active questions entry",
   )
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,11,'11.1','edit','person','lin@example.com',10,'Confirm edited',1001)",
+      [],
+    ).is_ok(),
+    "insert person edit to verify authorName from names_map",
+  )
   let ev = open_member_events(f.dir, f.db, None)
   let (pool, box) = test_events_pool_box()
   attach_test_lane(ev, pool, box)
@@ -271,7 +290,7 @@ test "card-compat P1 #2: active questions SSE open heals legacy clients, restore
     dirty_gen: 1L,
     data: f.dir,
     db_path: f.dir + "/stillfail.db",
-    names: ImmArray::new(),
+    names: ImmArray::from_array([("lin@example.com", "Lin Example")]),
     sessions: ImmArray::new(),
     threads: ImmArray::new(),
     whole: true,
@@ -294,10 +313,11 @@ test "card-compat P1 #2: active questions SSE open heals legacy clients, restore
   let old_compat = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}")
   let new_compat = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.20460\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\",\"stillfail-lang\":\"en\"}")
 
-  // Legacy client gets id-less event: thread with degraded text card.
+  // Legacy client gets id-less event: thread with degraded text card and resolved authorName.
   let out_old = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n")
   debug_assert(out_old.contains("event: thread\ndata: ") && !out_old.contains("\nid: "), "id-less thread refresh frame")
   debug_assert(out_old.contains("\"type\":\"text\"") && out_old.contains("Proceed?"), "legacy SSE open heals to text card: " + out_old)
+  debug_assert(out_old.contains("\"authorName\":\"Lin Example\""), "active_questions must pass names pairs so authorName resolves: " + out_old)
 
   // Modern/upgraded client gets id-less event: thread with native questions card.
   let out_new = ev.opening_active_questions(viewer_ws1, new_compat, "retry: 3000\n\n")
@@ -310,7 +330,7 @@ test "card-compat P1 #2: active questions SSE open heals legacy clients, restore
   // Once a person replies (settling the card), subsequent SharedOfJob clears active_questions.
   debug_assert(
     f.db.run(
-      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,11,'11.1','message','person','lin@example.com','Yes',1002)",
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,12,'12.1','message','person','lin@example.com','Yes',1002)",
       [],
     ).is_ok(),
     "insert reply settling card",
