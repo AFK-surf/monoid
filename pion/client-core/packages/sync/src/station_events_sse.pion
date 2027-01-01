@@ -447,9 +447,7 @@ fn StationEvents::apply_sse_job(
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let st = j_str(payload, "state")
   let open = st == "running" || (st == "paused" && j_str(payload, "kind") == "schedule") || (st == "exited" && !j_is_null_or_absent(payload, "port"))
-  let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open, session FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> store::JobRowHeld {
-    store::JobRowHeld::{ ord: r.col_double(0), json: r.col_text(1), chat: r.col_opt_text(2), open: r.col_int(3) == 1, session: r.col_opt_text(4) }
-  }) {
+  let existing = match store::job_row_read(b.db, self.station, jid) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => found
   }
@@ -457,7 +455,7 @@ fn StationEvents::apply_sse_job(
   // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`;
   // where that is just what the job's open row holds after, the detail reads it there)
   let listed = job_listed(payload)
-  match store::session_detail_job_in_burst(b, self.station, sess, listed, open_row=open && base_codec::json_matches_canonical(listed, raw)) {
+  match store::session_detail_job_in_burst(b, self.station, sess, listed, open_row=open && base_codec::json_matches_canonical(listed, raw), known_job=Some((jid, existing))) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
     sql::SqlResult::Ok(false) => ()

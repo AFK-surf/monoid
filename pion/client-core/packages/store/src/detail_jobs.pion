@@ -359,7 +359,13 @@ let JOB_BY_ID : String = " FROM session_job INDEXED BY session_job_jid WHERE sta
 let JOB_SLOT_BY_ID : String = " FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3"
 let JOB_BY_ID_META : String = " FROM session_job sj INDEXED BY session_job_jid LEFT JOIN session_job_meta m ON m.station=sj.station AND m.key=sj.key AND m.ord=sj.ord WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3"
 
-fn edit_slot(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[(Bool, Int64)] {
+fn edit_slot(
+  b : sql::Burst,
+  st : String,
+  key : String,
+  edit : JobsEdit,
+  known_job~ : Option[(String, Option[JobRowHeld])] = None,
+) -> sql::SqlResult[(Bool, Int64)] {
   match edit {
     JobsEdit::Out(want) => job_write(b.run_typed("DELETE" + JOB_BY_ID, jobs_params(st, key, sj_quote(want))))
     JobsEdit::In(job, id, open_row) => {
@@ -370,30 +376,60 @@ fn edit_slot(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql:
       let cols = session_job_cols(job)
       match id {
         Some(want) => {
-          let said = "SELECT sj.ord, " + sj_text("sj") + ", substr(sj.json,-1)=' ', "
+          let known_open_opt : Option[Option[String]] = match known_job {
+            Some((kj_id, held_opt)) if want == "\"" + kj_id + "\"" =>
+            match held_opt {
+              Some(h) if h.open && h.session == Some(key) => Some(Some(h.json))
+              _ => Some(None)
+            }
+            _ => None
+          }
+          let text_expr = match known_open_opt {
+            Some(Some(_)) => "CASE WHEN substr(sj.json,-1)=' ' THEN '' ELSE sj.json END"
+            Some(None) => "CASE WHEN substr(sj.json,-1)=' ' THEN rtrim(sj.json) ELSE sj.json END"
+            None => sj_text("sj")
+          }
+          let said = "SELECT sj.ord, " + text_expr + ", substr(sj.json,-1)=' ', "
           let read_q = if with_meta {
             said + "coalesce(m.is_service, -1), coalesce(m.tone, ''), coalesce(m.ended_at, 0)" + JOB_BY_ID_META + " ORDER BY sj.ord LIMIT 1"
           } else {
             said + "0, '', 0" + JOB_SLOT_BY_ID + " ORDER BY sj.ord LIMIT 1"
           }
           match row_typed(b.db, read_q, jobs_params(st, key, want), fn(r : sql::SqlRow) -> SlotHeld {
-            SlotHeld::{ ord: r.col_int64(0), text: r.col_text(1), left: r.col_int(2) == 1, cols: (r.col_int(3), r.col_text(4), r.col_int64(5)) }
+            let is_left = r.col_int(2) == 1
+            let held_text = match (known_open_opt, is_left) {
+              (Some(Some(oj_json)), true) => oj_json
+              _ => r.col_text(1)
+            }
+            SlotHeld::{ ord: r.col_int64(0), text: held_text, left: is_left, cols: (r.col_int(3), r.col_text(4), r.col_int64(5)) }
           }) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(Some(held)) => {
               let changed = held.text != text
               let cols_same = !with_meta || held.cols == cols
               // (left to the job's open row, which this burst writes: the slot moves only with what its own columns say)
-              if held.left && left && cols_same { return sql::SqlResult::Ok((changed, 0L)) }
+              if held.left && left && cols_same {
+                slot_cache_put(b.db, st, key, want, held.ord, true, with_meta, held.cols, "")
+                return sql::SqlResult::Ok((changed, 0L))
+              }
               if !changed && !(held.left && !left) {
-                if !with_meta || held.cols.0 != -1 { return sql::SqlResult::Ok((false, 0L)) }
+                if !with_meta || held.cols.0 != -1 {
+                  if !held.left && !left {
+                    slot_cache_put(b.db, st, key, want, held.ord, false, with_meta, held.cols, text)
+                  }
+                  return sql::SqlResult::Ok((false, 0L))
+                }
                 return match meta_slot(b, st, key, held.ord, job, cols) {
                   sql::SqlResult::Ok(_) => sql::SqlResult::Ok((false, 1L))
                   sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
                 }
               }
+              let before_slot = slot_cache_gens(b.db)
               return match slot_text_put(b, st, key, held.ord, job, want_text, with_meta) {
-                sql::SqlResult::Ok(n) => sql::SqlResult::Ok((changed, n))
+                sql::SqlResult::Ok(n) => {
+                  slot_cache_after_write(b.db, before_slot, st, key, want, held.ord, left, with_meta, cols, if left { "" } else { text })
+                  sql::SqlResult::Ok((changed, n))
+                }
                 sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
               }
             }
@@ -404,7 +440,19 @@ fn edit_slot(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql:
       }
       match row_typed(b.db, "SELECT coalesce(min(ord),1)-1 FROM session_job WHERE station=? AND key=?", tr_params_typed(st, key), fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(n) => job_slot(b, st, key, n.unwrap_or(0L), job, want_text, cols)
+        sql::SqlResult::Ok(n) => {
+          let new_ord = n.unwrap_or(0L)
+          let before_slot = slot_cache_gens(b.db)
+          match job_slot(b, st, key, new_ord, job, want_text, cols) {
+            sql::SqlResult::Ok(res) => {
+              if let Some(want) = id {
+                slot_cache_after_write(b.db, before_slot, st, key, want, new_ord, left, with_meta, cols, if left { "" } else { text })
+              }
+              sql::SqlResult::Ok(res)
+            }
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          }
+        }
       }
     }
   }
@@ -428,9 +476,15 @@ fn JobGens::wrote(self : JobGens, db : sql::Sql, st : String, key : String, n : 
   preserve_projections(db, st, key, self.session, self.detail, self.jobs, 0L, 0L, n)
 }
 
-fn patch_split_jobs(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[Bool] {
+fn patch_split_jobs(
+  b : sql::Burst,
+  st : String,
+  key : String,
+  edit : JobsEdit,
+  known_job~ : Option[(String, Option[JobRowHeld])] = None,
+) -> sql::SqlResult[Bool] {
   let g = JobGens::of(b.db)
-  match apply_split_jobs(b, st, key, edit) {
+  match apply_split_jobs(b, st, key, edit, known_job~) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((changed, writes)) => {
       if writes > 0L { g.wrote(b.db, st, key, writes) }
@@ -439,7 +493,33 @@ fn patch_split_jobs(b : sql::Burst, st : String, key : String, edit : JobsEdit) 
   }
 }
 
-fn apply_split_jobs(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[(Bool, Int64)] {
+fn apply_split_jobs(
+  b : sql::Burst,
+  st : String,
+  key : String,
+  edit : JobsEdit,
+  known_job~ : Option[(String, Option[JobRowHeld])] = None,
+) -> sql::SqlResult[(Bool, Int64)] {
+  match edit {
+    JobsEdit::In(job, Some(want), open_row) if has_session_job(b.db) => {
+      let known_open_opt : Option[Option[String]] = match known_job {
+        Some((kj_id, held_opt)) if want == "\"" + kj_id + "\"" =>
+        match held_opt {
+          Some(h) if h.open && h.session == Some(key) => Some(Some(h.json))
+          _ => Some(None)
+        }
+        _ => None
+      }
+      let left = open_row && sj_leaves(job)
+      let text = base_codec::json_stringify(job)
+      let with_meta = has_session_job_meta(b.db)
+      let cols = session_job_cols(job)
+      if let Some(changed) = slot_cache_hit(b.db, st, key, want, left, text, known_open_opt, with_meta, cols) {
+        return sql::SqlResult::Ok((changed, 0L))
+      }
+    }
+    _ => ()
+  }
   let (hit, raw) = match row_typed(b.db, JOBS_EDIT_READ, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String]) {
     (r.col_int(0) == 1, r.col_opt_text(1))
   }) {
@@ -447,7 +527,7 @@ fn apply_split_jobs(b : sql::Burst, st : String, key : String, edit : JobsEdit) 
     sql::SqlResult::Ok(row) => row.unwrap_or((false, None))
   }
   if hit && raw == Some("s") && has_session_job(b.db) {
-    return edit_slot(b, st, key, edit)
+    return edit_slot(b, st, key, edit, known_job~)
   }
   let jobs = match parsed_opt(raw) {
     Some(base_codec::Json::Arr(xs)) => xs
