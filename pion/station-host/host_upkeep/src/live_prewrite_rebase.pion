@@ -102,6 +102,131 @@ fn live_rebase_cleanup_err(
   cur_plan.cat.release_caches()
 }
 
+fn live_retired_cas_hash(path : String) -> Option[String] {
+  let marker = "/objects/cas/"
+  let idx = path.index_of(marker)
+  if idx < 0 { return None }
+  let tail = path.slice(idx + marker.length(), path.length())
+  let stem = if tail.ends_with(".enc") || tail.ends_with(".zst") {
+    tail.slice(0, tail.length() - 4)
+  } else {
+    tail
+  }
+  if station_replica::is_hash(stem) { Some(stem) } else { None }
+}
+
+fn live_locator_bundle_path(base : String, locator : String) -> Option[String] {
+  let fields = locator.split(" ")
+  if fields.length() != 4 || !station_replica::is_hash(fields[0]) || !station_replica::is_hash(fields[1]) {
+    return None
+  }
+  Some(base + "/objects/bundle/" + fields[0] + ".enc")
+}
+
+fn live_inventory_retire_conflicts(
+  target : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  base : String,
+  from_seq : Int,
+  verified_cas : Map[String, String],
+  verified_small : Map[String, String],
+  verified_packs : Option[LiveVerifiedPacks],
+  extra_bundle_path : Option[String] = None,
+) -> Bool {
+  match catalog_sweep_retired_since(target, ws, origin, from_seq) {
+    Unchanged => false
+    Wildcard => true
+    Paths(retired) => {
+      if retired.length() == 0 { return false }
+      if let Some(vp) = verified_packs {
+        let drop_locs : Array[String] = []
+        for loc in vp.packs.keys() {
+          match live_locator_bundle_path(base, loc) {
+            Some(bp) => if retired.contains(bp) { drop_locs.push(loc) }
+            None => drop_locs.push(loc)
+          }
+        }
+        for loc in drop_locs { vp.remove(loc) }
+      }
+      match extra_bundle_path {
+        Some(bp) if retired.contains(bp) => return true
+        _ => ()
+      }
+      for h in verified_cas.keys() {
+        if retired.contains(verified_cas[h]) { return true }
+      }
+      for h in verified_small.keys() {
+        match live_locator_bundle_path(base, verified_small[h]) {
+          Some(bp) => if retired.contains(bp) { return true }
+          None => return true
+        }
+      }
+      false
+    }
+  }
+}
+
+fn live_plan_retire_check(
+  target : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  from_seq : Int,
+  plan : LivePlan,
+  stager : LiveStagedPass,
+  carry : LiveCarry,
+  has_legacy_reuse : Bool = false,
+  prev_out : Option[Map[String, Bool]] = None,
+) -> Bool {
+  match catalog_sweep_retired_since(target, ws, origin, from_seq) {
+    Unchanged => false
+    Wildcard => true
+    Paths(retired) => {
+      if plan.legacy.length() > 0 || has_legacy_reuse { return true }
+      if retired.length() == 0 { return false }
+      for h in plan.verified_cas.keys() {
+        if retired.contains(plan.verified_cas[h]) { return true }
+      }
+      for h in plan.verified_small.keys() {
+        match live_locator_bundle_path(plan.cat.base, plan.verified_small[h]) {
+          Some(bp) => if retired.contains(bp) { return true }
+          None => return true
+        }
+      }
+      for k in stager.verified_logs.keys() {
+        if retired.contains(k) { return true }
+      }
+      for k in plan.prior_objects.keys() {
+        if retired.contains(k) { return true }
+      }
+      for b in stager.bundles {
+        if retired.contains(b.path) { return true }
+      }
+      for c in stager.cas_order {
+        if retired.contains(c.path) { return true }
+      }
+      for h in carry.cas.keys() {
+        if retired.contains(carry.cas[h].path) { return true }
+      }
+      for p in carry.bundles.keys() {
+        if retired.contains(p) { return true }
+      }
+      for b in carry.logs.keys() {
+        if retired.contains(carry.logs[b].path) { return true }
+      }
+      for p in retired.keys() {
+        if let Some(h) = live_retired_cas_hash(p) {
+          if plan.existing.contains(h) || plan.step_present.contains(h) { return true }
+        }
+      }
+      if let Some(ps) = prev_out {
+        for p in retired.keys() { ps.set(p, true) }
+      }
+      false
+    }
+  }
+}
+
 fn live_rebase_abort(
   outcome : LiveCommitOutcome,
   cur_pw : LivePrewrite,
@@ -113,8 +238,12 @@ fn live_rebase_abort(
   origin : String,
   carry : LiveCarry,
   reason : String,
+  retire_conflict : Option[Bool] = None,
 ) -> Result[LiveRebaseOutcome, String] {
-  let retire_swept = reason == "pre_swept" || catalog_sweep_retire_seq(target, ws, origin) != init_sweep_retire_seq
+  let retire_swept = reason == "pre_swept" || match retire_conflict {
+    Some(c) => c
+    None => catalog_sweep_retire_seq(target, ws, origin) != init_sweep_retire_seq
+  }
   if retire_swept || catalog_sweep_seq(target, ws, origin) != cur_sweep_seq { carry.swept = true }
   live_rebase_attach_tracked(cur_pw, tracked_paths)
   Ok(AbortToRetry(outcome, cur_pw, if retire_swept { "pre_swept" } else { reason }))
@@ -312,7 +441,7 @@ fn live_rebase_prewrite_loop(
       live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
       return Err(S3_STOPPED)
     }
-    if catalog_sweep_retire_seq(target, ws, origin) != cur_plan.sweep_retire_seq {
+    if live_plan_retire_check(target, ws, origin, cur_plan.sweep_retire_seq, cur_plan, stager, carry, prev_out=Some(prev_set_union)) {
       release_current(cur_plan, cur_pw)
       return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "pre_swept")
     }
@@ -328,7 +457,8 @@ fn live_rebase_prewrite_loop(
       }
       Err(e) if live_is_stale_read_error(e) => {
         release_current(cur_plan, cur_pw)
-        return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
+        let rc = live_plan_retire_check(target, ws, origin, cur_plan.sweep_retire_seq, cur_plan, stager, carry)
+        return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod", retire_conflict=Some(rc))
       }
       Err(e) => {
         live_rebase_cleanup_err(level, cur_plan.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
@@ -338,9 +468,10 @@ fn live_rebase_prewrite_loop(
     if fresh.cat.replayed {
       fresh.cat.release_caches()
       release_current(cur_plan, cur_pw)
-      return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
+      let rc = live_plan_retire_check(target, ws, origin, cur_plan.sweep_retire_seq, cur_plan, stager, carry)
+      return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod", retire_conflict=Some(rc))
     }
-    if fresh.sweep_retire_seq != cur_plan.sweep_retire_seq {
+    if live_plan_retire_check(target, ws, origin, cur_plan.sweep_retire_seq, cur_plan, stager, carry, prev_out=Some(prev_set_union)) {
       fresh.cat.release_caches()
       release_current(cur_plan, cur_pw)
       return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "pre_swept")
@@ -364,7 +495,8 @@ fn live_rebase_prewrite_loop(
     if !live_heads_unchanged(fresh_heads, init_heads_sig) {
       fresh.cat.release_caches()
       release_current(cur_plan, cur_pw)
-      return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "heads_changed")
+      let rc = live_plan_retire_check(target, ws, origin, cur_plan.sweep_retire_seq, cur_plan, stager, carry)
+      return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "heads_changed", retire_conflict=Some(rc))
     }
     let target_tombstone = match fresh.cat.get("h:" + head.gen) {
       Ok(Some("-")) => true
@@ -456,7 +588,8 @@ fn live_rebase_prewrite_loop(
       Ok(Some(pair)) => pair
       Ok(None) => {
         fresh.cat.release_caches()
-        return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "deps_stale")
+        let rc = live_plan_retire_check(target, ws, origin, cur_plan.sweep_retire_seq, cur_plan, stager, carry)
+        return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "deps_stale", retire_conflict=Some(rc))
       }
       Err(e) if stop() || e == S3_STOPPED => {
         live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
@@ -543,7 +676,8 @@ fn live_rebase_prewrite_loop(
         Ok(true) => ()
         Ok(false) => {
           fresh.cat.release_caches()
-          return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "staged_stale")
+          let rc = live_plan_retire_check(target, ws, origin, next_plan.sweep_retire_seq, next_plan, stager, carry)
+          return live_rebase_abort(Retry(true), cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "staged_stale", retire_conflict=Some(rc))
         }
         Err(e) if stop() || e == S3_STOPPED => {
           live_rebase_cleanup_err(level, fresh.cat, cur_plan, cur_pw, tracked_paths, tracked_seen)
@@ -587,7 +721,7 @@ fn live_rebase_prewrite_loop(
       reuse_leaves=Some(accum_leaves),
       reuse_head=accum_head,
       should_abort=fn() -> Bool {
-        catalog_sweep_retire_seq(target, ws, origin) != fresh_retire
+        live_plan_retire_check(target, ws, origin, fresh_retire, next_plan, stager, carry)
       },
     ) {
       Ok(v) => v
@@ -610,10 +744,12 @@ fn live_rebase_prewrite_loop(
     }
     if new_pw.put_err.is_some() && catalog_mod_seq(target, ws, origin) == fresh.mod_seq {
       release_current(cur_plan, cur_pw)
-      return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "put_err")
+      let rc = live_plan_retire_check(target, ws, origin, cur_plan.sweep_retire_seq, cur_plan, stager, carry)
+      return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "put_err", retire_conflict=Some(rc))
     }
   }
   live_rebase_track_all(tracked_paths, tracked_seen, cur_pw.all_paths)
   release_current(cur_plan, cur_pw)
-  live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "rebase_exhausted")
+  let rc = live_plan_retire_check(target, ws, origin, cur_plan.sweep_retire_seq, cur_plan, stager, carry)
+  live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_sweep_retire_seq, cur_plan.sweep_seq, target, ws, origin, carry, "rebase_exhausted", retire_conflict=Some(rc))
 }

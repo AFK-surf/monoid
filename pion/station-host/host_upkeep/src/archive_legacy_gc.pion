@@ -291,6 +291,7 @@ fn catalog_apply_sweep_buckets(
     for mark in to_mark { cat.set(mark, Some(now_str))? }
     for k in to_retire {
       cat.retired.set(k, true)
+      if !k.starts_with(cat.base + "/idx/") { cat.sweep_retired_objects.push(k) }
       if !cat.live_object(k) { cat.archive_mutated = true }
       cat.set("z:" + k, None)?
     }

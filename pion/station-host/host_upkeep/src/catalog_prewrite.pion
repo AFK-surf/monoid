@@ -9,18 +9,98 @@ let CATALOG_WARM_LOADED_MAX : Int = 4096
 let CATALOG_WARM_OPENED_LIMIT : Int = 512
 let CATALOG_WARM_OPENED_MAX : Int = 2048
 let CATALOG_STALE_PREWRITE_RETRY_MIN : Int = 3
-let CATALOG_SWEEP_RETIRE_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+let CATALOG_SWEEP_RETIRE_LOG_MAX_EPOCHS : Int = 64
+let CATALOG_SWEEP_RETIRE_LOG_MAX_PATHS : Int = 4096
+
+struct CatalogSweepRetireEntry {
+  seq : Int
+  wildcard : Bool
+  paths : Array[String]
+}
+
+struct CatalogSweepRetireState {
+  mut seq : Int
+  entries : Array[CatalogSweepRetireEntry]
+  mut total_paths : Int
+}
+
+enum SweepRetiredSince {
+  Unchanged
+  Paths(Map[String, Bool])
+  Wildcard
+}
+
+let CATALOG_SWEEP_RETIRE : Mutex[Map[String, CatalogSweepRetireState]] = Mutex::new(Map::new())
 
 fn catalog_sweep_retire_seq(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Int {
-  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_RETIRE_SEQ.with_lock(fn(m) { m.get(k).unwrap_or(0) })
+  let k = catalog_fence_key(t, ws, origin)
+  CATALOG_SWEEP_RETIRE.with_lock(fn(m) {
+    match m.get(k) { Some(st) => st.seq; None => 0 }
+  })
 }
 
 fn catalog_note_sweep_mark(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
   let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
 }
 
+fn catalog_note_sweep_retire_entry_key(k : String, wildcard : Bool, paths : Array[String]) -> Unit {
+  CATALOG_SWEEP_RETIRE.with_lock(fn(m) {
+    let st = match m.get(k) {
+      Some(s) => s
+      None => {
+        let s = CatalogSweepRetireState::{ seq: 0, entries: [], total_paths: 0 }
+        m.set(k, s)
+        s
+      }
+    }
+    st.seq += 1
+    let is_wild = wildcard || paths.length() > CATALOG_SWEEP_RETIRE_LOG_MAX_PATHS
+    let kept : Array[String] = []
+    if !is_wild {
+      for p in paths { kept.push(p) }
+      st.total_paths += kept.length()
+    }
+    st.entries.push(CatalogSweepRetireEntry::{ seq: st.seq, wildcard: is_wild, paths: kept })
+    while st.entries.length() > CATALOG_SWEEP_RETIRE_LOG_MAX_EPOCHS ||
+    st.total_paths > CATALOG_SWEEP_RETIRE_LOG_MAX_PATHS {
+      let old = st.entries.remove(0)
+      st.total_paths -= old.paths.length()
+    }
+  })
+}
+
 fn catalog_note_sweep_retire_key(k : String) -> Unit {
-  CATALOG_SWEEP_RETIRE_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
+  catalog_note_sweep_retire_entry_key(k, true, [])
+}
+
+fn catalog_note_sweep_retire_paths(
+  t : station_replica::NormalizedS3Target, ws : String, origin : String, paths : Array[String],
+) -> Unit {
+  let k = catalog_fence_key(t, ws, origin)
+  catalog_note_sweep_retire_entry_key(k, false, paths)
+  catalog_note_sweep_mark(t, ws, origin)
+}
+
+fn catalog_sweep_retired_since(
+  t : station_replica::NormalizedS3Target, ws : String, origin : String, from_seq : Int,
+) -> SweepRetiredSince {
+  let k = catalog_fence_key(t, ws, origin)
+  CATALOG_SWEEP_RETIRE.with_lock(fn(m) -> SweepRetiredSince {
+    let st = match m.get(k) {
+      Some(s) => s
+      None => return if from_seq == 0 { Unchanged } else { Wildcard }
+    }
+    if from_seq == st.seq { return Unchanged }
+    if from_seq < 0 || from_seq > st.seq { return Wildcard }
+    if st.entries.length() == 0 || st.entries[0].seq > from_seq + 1 { return Wildcard }
+    let out : Map[String, Bool] = Map::new()
+    for e in st.entries {
+      if e.seq <= from_seq { continue }
+      if e.wildcard { return Wildcard }
+      for p in e.paths { out.set(p, true) }
+    }
+    Paths(out)
+  })
 }
 
 struct PrewrittenLeaf {
@@ -399,6 +479,8 @@ fn Catalog::clone_readonly_snapshot(self : Catalog, bound_loaded_limit : Option[
     released: released,
     archive_mutated: self.archive_mutated,
     sweep_effect: 0,
+    sweep_retired_objects: [],
+    sweep_retired_wildcard: false,
     allocated: allocated,
     unpublished: None,
     seed: self.seed,

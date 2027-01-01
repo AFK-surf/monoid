@@ -266,7 +266,7 @@ fn live_inventory_verified_inner(
 ) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
   let eff_retire_seq = if init_sweep_retire_seq >= 0 { init_sweep_retire_seq } else { catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) }
-  if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  if live_inventory_retire_conflicts(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, eff_retire_seq, st.verified_cas, st.verified_small, verified_packs) { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if wanted.length() == 0 { return Ok(st) }
   let mut packs_added = 0
   let start_mod_seq = snap.mod_seq
@@ -373,7 +373,7 @@ fn live_inventory_verified_inner(
   let mut last_flush_mono_ms = now_mono_ms()
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
-    if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+    if live_inventory_retire_conflicts(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, eff_retire_seq, st.verified_cas, st.verified_small, verified_packs, extra_bundle_path=live_locator_bundle_path(snap.cat.base, locator)) { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
     if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
       if let Some(ss) = step_stats { ss.packs_added += packs_added }
       if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
@@ -415,7 +415,7 @@ fn live_inventory_verified_inner(
     }
   }
   groups.clear(); b_seq.clear()
-  if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  if live_inventory_retire_conflicts(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, eff_retire_seq, st.verified_cas, st.verified_small, verified_packs) { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if allow_inv_yield && packs_added > 0 && has_newer_head() {
     if let Some(ss) = step_stats { ss.packs_added += packs_added }
     if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
