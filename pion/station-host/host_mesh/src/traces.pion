@@ -6,6 +6,7 @@ import "host_native"
 // 60 s `TRACE_RATE_LIMIT_NS` backoff (matching cloud's `Retry-After: 60`), and non-HTTP local/network errors (`status == 0`)
 // are treated as transient and bounded to `TRACE_MAX_RETRIES` attempts.
 import "base_codec"
+import "host_runtime"
 import "station_cloud"
 import "station_common"
 import "station_sys"
@@ -594,29 +595,62 @@ unsafe fn trace_err_cstr(buf : Ptr, cap : Int) -> String {
   bytes_from_ptr(buf, n).to_string().trim()
 }
 
-pub fn post_cloud_traces_json(data : String, spans_json : String, version : String, now_ms : Int64) -> Result[Unit, String] {
-  post_cloud_traces_with(data, spans_json, version, now_ms, fn(url : String, headers : String, body : String) -> Result[Int, String] {
-    let payload = body.to_bytes()
-    let out = unsafe { ptr_alloc(12L) }
-    let err_cap = 512
-    let err_buf = unsafe { ptr_alloc(err_cap.to_int64()) }
-    let raw = unsafe { hn_http_full_err("POST".as_cstr(), url.as_cstr(), headers.as_cstr(), bytes_data_ptr(payload), payload.length(), -1, 5000, 16384, out, ptr_offset(out, 4L), ptr_offset(out, 8L), err_buf, err_cap) }
-    let _ = payload.length()
-    if ptr_is_null(raw) {
-      let detail = unsafe { trace_err_cstr(err_buf, err_cap) }
-      unsafe { ptr_free(err_buf) }
-      unsafe { ptr_free(out) }
-      if detail != "" {
-        return Err("still.fail cloud unreachable: " + detail)
-      }
-      return Err("still.fail cloud unreachable")
-    }
-    let status = unsafe { ptr_read_i32(out, 0L) }
+fn post_cloud_traces_send_http(url : String, headers : String, body : String, wake : Int) -> Result[Int, String] {
+  let payload = body.to_bytes()
+  let out = unsafe { ptr_alloc(12L) }
+  let err_cap = 512
+  let err_buf = unsafe { ptr_alloc(err_cap.to_int64()) }
+  let raw = unsafe { hn_http_full_err("POST".as_cstr(), url.as_cstr(), headers.as_cstr(), bytes_data_ptr(payload), payload.length(), wake, 5000, 16384, out, ptr_offset(out, 4L), ptr_offset(out, 8L), err_buf, err_cap) }
+  let _ = payload.length()
+  if ptr_is_null(raw) {
+    let detail = unsafe { trace_err_cstr(err_buf, err_cap) }
     unsafe { ptr_free(err_buf) }
     unsafe { ptr_free(out) }
-    unsafe { ptr_free(raw) }
-    Ok(status)
+    if detail != "" {
+      return Err("still.fail cloud unreachable: " + detail)
+    }
+    return Err("still.fail cloud unreachable")
+  }
+  let status = unsafe { ptr_read_i32(out, 0L) }
+  unsafe { ptr_free(err_buf) }
+  unsafe { ptr_free(out) }
+  unsafe { ptr_free(raw) }
+  Ok(status)
+}
+
+/// Posts a JSON array of OTLP spans to the enrolled control plane's configured telemetry endpoint
+/// signed with the station key (matching `station/src/cloud/plane.ts:70-120`).
+/// Returns `Ok(())` with zero HTTP requests when not enrolled or when the provider disables telemetry (e.g. Comma).
+/// When `stop` is supplied, cancels the in-flight HTTP POST on cancellation and returns `Ok(())`
+/// so shutdown never stalls for the 5 s timeout or logs spurious dropped-trace warnings.
+pub fn post_cloud_traces_json(
+  data : String,
+  spans_json : String,
+  version : String,
+  now_ms : Int64,
+  stop~ : Option[(World, host_runtime::CancelToken)] = None,
+) -> Result[Unit, String] {
+  match stop {
+    Some((_, tok)) if host_runtime::cancelled(tok) => return Ok(())
+    _ => ()
+  }
+  let mut cancelled_send = false
+  let res = post_cloud_traces_with(data, spans_json, version, now_ms, fn(url : String, headers : String, body : String) -> Result[Int, String] {
+    match stop {
+      None => post_cloud_traces_send_http(url, headers, body, -1)
+      Some((w, tok)) => {
+        if host_runtime::cancelled(tok) { cancelled_send = true; return Ok(200) }
+        let wake = host_runtime::subscribe(tok)
+        let sent = post_cloud_traces_send_http(url, headers, body, wake)
+        if wake >= 0 { host_runtime::unsubscribe(w, tok, wake) }
+        match sent {
+          Err(_) if host_runtime::cancelled(tok) => { cancelled_send = true; Ok(200) }
+          other => other
+        }
+      }
+    }
   })
+  if cancelled_send { Ok(()) } else { res }
 }
 
 // A posted message's span under its sender's request: kept where it failed or was slow (`alwaysKeep`), and one in 16 of

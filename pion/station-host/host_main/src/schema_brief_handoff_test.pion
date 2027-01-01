@@ -1,0 +1,145 @@
+// Tests for `sql_db::Db::close_to_brief`, `Db::attach` reuse from `BRIEF`,
+// and `open_schema_db_detail` handing its parsed existing-store connection to `BRIEF`.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+let sbh_counter : AtomicInt = AtomicInt::new(0)
+
+fn sbh_dir(tag : String) -> String {
+  let n = sbh_counter.fetch_add(1)
+  let dir = station_sys::tmpdir() + "/pr25-brief-" + tag + "-" + host_shim::pid().to_string() + "-" + n.to_string()
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn sbh_done(path : String) -> Unit {
+  sql_db::drop_brief(path=path)
+  for tail in ["", "-wal", "-shm", "-journal"] { let _ = station_sys::unlink(path + tail) }
+  let dir = nodepath::dirname("/", path)
+  if dir != "" && dir != "/" { let _ = station_sys::rmdir(dir) }
+}
+
+fn sbh_open_count() -> Int64 {
+  let (n, _, _, _) = sqlite_ffi::table_use()
+  n
+}
+
+fn sbh_busy_timeout(db : sql_db::Db) -> Int {
+  match db.first("PRAGMA busy_timeout", []) {
+    Ok(Some(row)) => sql_db::row_int(row, "timeout")
+    _ => -1
+  }
+}
+
+fn sbh_wal_size(path : String) -> Int64 {
+  match station_sys::stat_raw(path + "-wal") {
+    Some(meta) => match parse_stat_meta(meta) {
+      Ok(m) => m.size
+      Err(_) => -1L
+    }
+    None => 0L
+  }
+}
+
+test "close_to_brief clears no_ckpt_on_close and hands handle to Db::attach with new busy_timeout" (w : World) {
+  station_sys::set_world(w)
+  sql_db::drop_brief()
+  sql_db::set_brief_refused(false)
+  let path = sbh_dir("handoff") + "/s.db"
+  let seed = match sql_db::Db::create(path, wait_ms=250) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  debug_assert(seed.set_journal_wal().is_ok(), "wal")
+  debug_assert(seed.exec("CREATE TABLE items (v INTEGER)").is_ok(), "ddl")
+  seed.close()
+
+  let base = sbh_open_count()
+  let db1 = match sql_db::Db::attach(path, wait_ms=111) { Ok(d) => d; Err(e) => panic("attach db1: " + e.message) }
+  debug_assert(db1.set_no_ckpt_on_close(true), "set_no_ckpt_on_close(true)")
+  debug_assert(db1.set_busy_timeout_ms(1234).is_ok(), "set_busy_timeout_ms(1234)")
+  debug_assert(db1.run("INSERT INTO items (v) VALUES (?1)", [base_codec::json_int(1)]).is_ok(), "insert 1")
+  db1.close_to_brief()
+  debug_assert(sbh_open_count() == base + 1L, "close_to_brief parked connection in BRIEF")
+
+  // Next Db::attach reuses the parked handle, resets busy_timeout to 777, and keeps brief=false.
+  let db2 = match sql_db::Db::attach(path, wait_ms=777) { Ok(d) => d; Err(e) => panic("attach db2: " + e.message) }
+  debug_assert(sbh_open_count() == base + 1L, "Db::attach reused parked BRIEF handle")
+  debug_assert(db2.total_changes() == 1L, "Db::attach got the same underlying SQLite connection")
+  let timeout = sbh_busy_timeout(db2)
+  debug_assert(timeout == 777, "Db::attach reset busy_timeout to 777, got " + timeout.to_string())
+  // Insert another row and close db2: it must NOT re-park (brief=false) and must checkpoint WAL (no_ckpt_on_close=false).
+  debug_assert(db2.run("INSERT INTO items (v) VALUES (?1)", [base_codec::json_int(2)]).is_ok(), "insert 2")
+  db2.close()
+  debug_assert(sbh_open_count() == base, "db2.close() did not re-park into BRIEF")
+  let wal_after = sbh_wal_size(path)
+  debug_assert(wal_after == 0L, "db2.close() checkpointed WAL because no_ckpt_on_close was cleared, wal bytes=" + wal_after.to_string())
+  sbh_done(path)
+}
+
+test "close_to_brief rejects dirty, isolated, and refused connections without parking" (w : World) {
+  station_sys::set_world(w)
+  sql_db::drop_brief()
+  sql_db::set_brief_refused(false)
+  let path = sbh_dir("reject") + "/s.db"
+  let seed = match sql_db::Db::create(path, wait_ms=250) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  debug_assert(seed.set_journal_wal().is_ok(), "wal")
+  debug_assert(seed.exec("CREATE TABLE items (v INTEGER)").is_ok(), "ddl")
+  seed.close()
+
+  let base = sbh_open_count()
+  let check_rejected = fn(label : String, setup : (sql_db::Db) -> Unit) -> Unit {
+    let db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic("attach " + label + ": " + e.message) }
+    setup(db)
+    db.close_to_brief()
+    debug_assert(sbh_open_count() == base, "rejected " + label + " must not stay parked")
+  }
+  check_rejected("query_only", fn(db : sql_db::Db) -> Unit { debug_assert(db.set_query_only(true).is_ok(), "query_only") })
+  check_rejected("in_tx", fn(db : sql_db::Db) -> Unit { debug_assert(db.exec("BEGIN").is_ok(), "begin") })
+  check_rejected("temp_table", fn(db : sql_db::Db) -> Unit { debug_assert(db.exec("CREATE TEMP TABLE tmp_x (a)").is_ok(), "temp") })
+  check_rejected("raw_handle_exposed", fn(db : sql_db::Db) -> Unit { debug_assert(db.handle_id() != 0L, "handle_id") })
+
+  let iso = match sql_db::Db::attach_isolated(path, wait_ms=250) { Ok(d) => d; Err(e) => panic("attach_isolated: " + e.message) }
+  iso.close_to_brief()
+  debug_assert(sbh_open_count() == base, "isolated connection must not stay parked")
+
+  sql_db::set_brief_refused(true)
+  check_rejected("brief_refused", fn(db : sql_db::Db) -> Unit { let _ = db.set_no_ckpt_on_close(true) })
+  sql_db::set_brief_refused(false)
+  sbh_done(path)
+}
+
+test "open_schema_db_detail hands existing-store connection to BRIEF for the next Db::attach" (w : World) {
+  station_sys::set_world(w)
+  sql_db::drop_brief()
+  sql_db::set_brief_refused(false)
+  // Warm any lazy test-only fresh-schema `:memory:` template before measuring live handle counts.
+  let warm_path = sbh_dir("warm") + "/stillfail.db"
+  debug_assert(open_schema_db_detail(warm_path, 900L, no_ckpt_on_close=true) is Ok((_, true)), "warm fresh")
+  sbh_done(warm_path)
+  let path = sbh_dir("schema") + "/stillfail.db"
+  let base = sbh_open_count()
+
+  // Fresh store is closed normally and NOT parked.
+  debug_assert(open_schema_db_detail(path, 1000L, no_ckpt_on_close=true) is Ok((_, true)), "fresh open_schema_db_detail")
+  debug_assert(sbh_open_count() == base, "fresh store must not be parked")
+
+  // Existing store with default no_ckpt_on_close=false closes normally (allowing close checkpoint).
+  debug_assert(open_schema_db_detail(path, 1500L) is Ok((_, false)), "default close open_schema_db_detail")
+  debug_assert(sbh_open_count() == base, "default close existing store must not be parked")
+
+  // Existing store with no_ckpt_on_close=true (production open_schema path) hands its parsed connection to BRIEF.
+  debug_assert(open_schema_db_detail(path, 2000L, no_ckpt_on_close=true) is Ok((_, false)), "existing open_schema_db_detail")
+  debug_assert(sbh_open_count() == base + 1L, "existing open_schema_db_detail parked connection")
+
+  // Subsequent Db::attach takes over that parked connection with its own busy_timeout.
+  let db = match sql_db::Db::attach(path, wait_ms=654) { Ok(d) => d; Err(e) => panic("attach after open_schema: " + e.message) }
+  debug_assert(sbh_open_count() == base + 1L, "Db::attach reused open_schema connection")
+  let timeout = sbh_busy_timeout(db)
+  debug_assert(timeout == 654, "busy_timeout reset to 654, got " + timeout.to_string())
+  db.close()
+  debug_assert(sbh_open_count() == base, "closing attached db did not re-park")
+  sbh_done(path)
+}

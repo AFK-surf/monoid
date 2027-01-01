@@ -221,7 +221,9 @@ fn run_trace_export_loop(w : World, data : String, trace_tx : TraceExportQueue, 
     wall_ms=fn() -> Int64 { clock_now_ms(w) },
     on_drop=fn(d : host_mesh::TraceDropLog) -> Unit { io_eprintln(w, "WARN telemetry: traces dropped count=" + d.count.to_string() + " error=" + d.error) },
   )
-  drain_trace_exports(bg, trace_tx, stop, data, version, fn() -> Int64 { clock_now_ms(w) }, host_mesh::post_cloud_traces_json)
+  drain_trace_exports(bg, trace_tx, stop, data, version, fn() -> Int64 { clock_now_ms(w) }, fn(d : String, j : String, v : String, t : Int64) -> Result[Unit, String] {
+    host_mesh::post_cloud_traces_json(d, j, v, t, stop=Some((w, stop)))
+  })
 }
 
 fn drain_trace_exports(
