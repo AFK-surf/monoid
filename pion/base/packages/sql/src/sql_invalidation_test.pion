@@ -398,3 +398,260 @@ test "all_within auto-rollback settles pending soon batch via note_within_error"
   }
   db.close()
 }
+
+test "all rollback and savepoint rollback entry points bump any_table_gen and generation once and clear occupied" {
+  let in_tx = [false]
+  let fail_sp = [false]
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let sql = match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(17))]))
+      }
+      if op == "sql.inTransaction" {
+        return shell::AskResult::Ok(base_codec::json_bool(in_tx[0]))
+      }
+      if fail_sp[0] && (op == "sql.all" || op == "sql.exec" || op == "sql.run") && sql.contains("missing_sp") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "no such savepoint: missing_sp" })
+      }
+      if op == "sql.exec" || op == "sql.all" || op == "sql.run" {
+        let low = sql_ascii_lower(sql.trim())
+        if low.starts_with("begin") || (low.starts_with("savepoint ") && !low.contains("rollback")) { in_tx[0] = true }
+        if low == "rollback" || low == "rollback;" || low == "rollback transaction" || low == "commit" || low == "commit;" || low.starts_with("rollback;") { in_tx[0] = false }
+      }
+      if op == "sql.all" {
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      if op == "sql.run" {
+        return shell::AskResult::Ok(base_codec::json_int(0))
+      }
+      shell::AskResult::Ok(base_codec::json_bool(true))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let db = unwrap_sql(Sql::open(sh, "rb_all_paths"))
+  let b = budget(steps=Some(10000L))
+  let expect_rb_bump = fn(label : String, f : () -> Unit, want_wal_same : Bool) -> Unit {
+    let a0 = db.table_generation("alpha")
+    let b0 = db.table_generation("beta")
+    let w0 = db.write_generation()
+    let wal0 = db.wal_dirty_writes()
+    let _ = db.watch_table("alpha", "reader", false)
+    db.occupied = Some(8192L)
+    f()
+    if db.table_generation("alpha") != a0 + 1L || db.table_generation("beta") != b0 + 1L || db.write_generation() != w0 + 1L || db.occupied.is_some() {
+      panic(label + ": expected +1 alpha/beta/write_gen and occupied=None, got da=" + (db.table_generation("alpha") - a0).to_string() + " db=" + (db.table_generation("beta") - b0).to_string() + " dw=" + (db.write_generation() - w0).to_string() + " occ=" + db.occupied.is_some().to_string())
+    }
+    if want_wal_same && db.wal_dirty_writes() != wal0 {
+      panic(label + ": must not bump wal_dirty_writes")
+    }
+    if db.watched_since("alpha", "reader", a0).is_some() {
+      panic(label + ": watched_since must invalidate after rollback")
+    }
+  }
+  let expect_no_bump = fn(label : String, f : () -> Unit, check_wgen_occ : Bool) -> Unit {
+    let a0 = db.table_generation("alpha")
+    let b0 = db.table_generation("beta")
+    let w0 = db.write_generation()
+    db.occupied = Some(4096L)
+    f()
+    if db.table_generation("alpha") != a0 || db.table_generation("beta") != b0 {
+      panic(label + ": must not bump any_table_gen")
+    }
+    if check_wgen_occ && (db.write_generation() != w0 || db.occupied != Some(4096L)) {
+      panic(label + ": must not bump write_generation or clear occupied")
+    }
+  }
+  let assert_done_rows = fn(r : Within[Array[Array[base_codec::Json]]], label : String) -> Unit {
+    match r { Within::Done(_) => (); _ => panic("expected Within::Done for " + label) }
+  }
+  let assert_done_int = fn(r : Within[Int], label : String) -> Unit {
+    match r { Within::Done(_) => (); _ => panic("expected Within::Done for " + label) }
+  }
+
+  // Negative assertions: SELECT / BEGIN / COMMIT / SAVEPOINT / RELEASE keep any_table_gen unchanged
+  // (and query-style entry points also keep write_generation and occupied unchanged).
+  expect_no_bump("db.all SELECT", fn() -> Unit { let _ = unwrap_sql(db.all("SELECT 1")) }, true)
+  expect_no_bump("db.all_within SELECT", fn() -> Unit { assert_done_rows(db.all_within(b, "SELECT 1"), "all_within SELECT") }, true)
+  expect_no_bump("db.query_each SELECT", fn() -> Unit { let _ = unwrap_sql(db.query_each("SELECT 1", [], fn(_r : SqlRow) -> Bool { true })) }, true)
+  expect_no_bump("db.exec BEGIN IMMEDIATE", fn() -> Unit { let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE")) }, false)
+  expect_no_bump("db.exec COMMIT", fn() -> Unit { let _ = unwrap_sql(db.exec("COMMIT")) }, false)
+  expect_no_bump("db.exec SAVEPOINT sp", fn() -> Unit { let _ = unwrap_sql(db.exec("SAVEPOINT sp")) }, false)
+  expect_no_bump("db.exec RELEASE SAVEPOINT sp", fn() -> Unit { let _ = unwrap_sql(db.exec("RELEASE SAVEPOINT sp")) }, false)
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+  expect_no_bump("db.all BEGIN", fn() -> Unit { let _ = unwrap_sql(db.all("BEGIN")) }, true)
+  expect_no_bump("db.all SAVEPOINT sp", fn() -> Unit { let _ = unwrap_sql(db.all("SAVEPOINT sp")) }, true)
+  expect_no_bump("db.all RELEASE SAVEPOINT sp", fn() -> Unit { let _ = unwrap_sql(db.all("RELEASE SAVEPOINT sp")) }, true)
+  expect_no_bump("db.all COMMIT", fn() -> Unit { let _ = unwrap_sql(db.all("COMMIT")) }, true)
+  expect_no_bump("db.all_within BEGIN", fn() -> Unit { assert_done_rows(db.all_within(b, "BEGIN"), "all_within BEGIN") }, true)
+  expect_no_bump("db.all_within SAVEPOINT sp", fn() -> Unit { assert_done_rows(db.all_within(b, "SAVEPOINT sp"), "all_within SAVEPOINT") }, true)
+  expect_no_bump("db.all_within RELEASE SAVEPOINT sp", fn() -> Unit { assert_done_rows(db.all_within(b, "RELEASE SAVEPOINT sp"), "all_within RELEASE") }, true)
+  expect_no_bump("db.all_within COMMIT", fn() -> Unit { assert_done_rows(db.all_within(b, "COMMIT"), "all_within COMMIT") }, true)
+
+  // Bare ROLLBACK paths: all, run, all_within, run_within, query_each (shell-backed).
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("bare db.all ROLLBACK", fn() -> Unit { let _ = unwrap_sql(db.all("ROLLBACK")) }, true)
+  if owner_is_active(db.tx_owner) { panic("bare db.all ROLLBACK must clear tx_owner to Idle") }
+
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("bare db.run ROLLBACK", fn() -> Unit { let _ = unwrap_sql(db.run("ROLLBACK")) }, false)
+  if owner_is_active(db.tx_owner) { panic("bare db.run ROLLBACK must clear tx_owner to Idle") }
+
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("bare db.all_within ROLLBACK", fn() -> Unit { assert_done_rows(db.all_within(b, "ROLLBACK"), "bare all_within ROLLBACK") }, true)
+  if owner_is_active(db.tx_owner) { panic("bare db.all_within ROLLBACK must clear tx_owner to Idle") }
+
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("bare db.run_within ROLLBACK", fn() -> Unit { assert_done_int(db.run_within(b, "ROLLBACK"), "bare run_within ROLLBACK") }, false)
+  if owner_is_active(db.tx_owner) { panic("bare db.run_within ROLLBACK must clear tx_owner to Idle") }
+
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("bare db.query_each ROLLBACK", fn() -> Unit { let _ = unwrap_sql(db.query_each("ROLLBACK", [], fn(_r : SqlRow) -> Bool { true })) }, true)
+  if owner_is_active(db.tx_owner) { panic("bare db.query_each ROLLBACK must clear tx_owner to Idle") }
+
+  // Bare ROLLBACK TO savepoint paths (keeps Bare tx_owner active).
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let _ = unwrap_sql(db.exec("SAVEPOINT sp"))
+  expect_rb_bump("bare db.all ROLLBACK TO sp", fn() -> Unit { let _ = unwrap_sql(db.all("ROLLBACK TO sp")) }, true)
+  if !(db.tx_owner is TxOwner::Bare(_)) { panic("bare db.all ROLLBACK TO sp must keep Bare tx_owner") }
+  expect_rb_bump("bare db.all_within ROLLBACK TO sp", fn() -> Unit { assert_done_rows(db.all_within(b, "ROLLBACK TO sp"), "bare all_within ROLLBACK TO sp") }, true)
+  expect_rb_bump("bare db.all ROLLBACK TRANSACTION TO sp", fn() -> Unit { let _ = unwrap_sql(db.all("ROLLBACK TRANSACTION TO sp")) }, true)
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+
+  // Managed Burst inside Soon: user savepoint rollback via all / run / exec / query_each / all_within.
+  let _ = unwrap_sql(db.in_soon_tx(schedule, fn(mb : Burst) -> SqlResult[Unit] {
+    expect_no_bump("managed mb.exec SAVEPOINT user_sp", fn() -> Unit { let _ = unwrap_sql(mb.exec("SAVEPOINT user_sp")) }, false)
+    expect_no_bump("managed mb.all SAVEPOINT user_sp2", fn() -> Unit { let _ = unwrap_sql(mb.all("SAVEPOINT user_sp2")) }, true)
+    expect_no_bump("managed mb.all RELEASE SAVEPOINT user_sp2", fn() -> Unit { let _ = unwrap_sql(mb.all("RELEASE SAVEPOINT user_sp2")) }, true)
+    let sw0 = db.soon_write_count
+    expect_rb_bump("managed mb.all ROLLBACK TO user_sp", fn() -> Unit { let _ = unwrap_sql(mb.all("ROLLBACK TO user_sp")) }, true)
+    expect_rb_bump("managed mb.all ROLLBACK TO SAVEPOINT user_sp", fn() -> Unit { let _ = unwrap_sql(mb.all("ROLLBACK TO SAVEPOINT user_sp")) }, true)
+    expect_rb_bump("managed mb.run ROLLBACK TO user_sp", fn() -> Unit { let _ = unwrap_sql(mb.run("ROLLBACK TO user_sp")) }, false)
+    expect_rb_bump("managed mb.exec ROLLBACK TO user_sp", fn() -> Unit { let _ = unwrap_sql(mb.exec("ROLLBACK TO user_sp")) }, false)
+    expect_rb_bump("managed mb.exec ROLLBACK TO SAVEPOINT user_sp", fn() -> Unit { let _ = unwrap_sql(mb.exec("ROLLBACK TO SAVEPOINT user_sp")) }, true)
+    expect_rb_bump("managed mb.query_each ROLLBACK TO user_sp", fn() -> Unit { let _ = unwrap_sql(mb.query_each("ROLLBACK TO user_sp", [], fn(_r : SqlRow) -> Bool { true })) }, true)
+    expect_rb_bump("managed db.all_within ROLLBACK TO user_sp", fn() -> Unit { assert_done_rows(db.all_within(b, "ROLLBACK TO user_sp"), "managed all_within ROLLBACK TO user_sp") }, true)
+    if db.soon_write_count != sw0 { panic("managed user_sp rollback must not bump soon_write_count") }
+    if !owner_is_soon(db.tx_owner) { panic("managed user_sp rollback must keep Soon tx_owner") }
+    // Rejected ROLLBACK inside managed tx leaves generations and occupied unchanged.
+    expect_no_bump("managed rejected mb.all ROLLBACK", fn() -> Unit {
+      match mb.all("ROLLBACK") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected reject") }
+    }, true)
+    expect_no_bump("managed mb.exec RELEASE SAVEPOINT user_sp", fn() -> Unit { let _ = unwrap_sql(mb.exec("RELEASE SAVEPOINT user_sp")) }, false)
+    SqlResult::Ok(())
+  }))
+  db.rollback_soon()
+
+  // Managed Plain Burst: b.all("ROLLBACK TO user_sp") invalidates too.
+  let _ = unwrap_sql(Burst::new(db).in_tx(fn(pb : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(pb.exec("SAVEPOINT user_sp"))
+    expect_rb_bump("plain pb.all ROLLBACK TO user_sp", fn() -> Unit { let _ = unwrap_sql(pb.all("ROLLBACK TO user_sp")) }, true)
+    if !(db.tx_owner is TxOwner::Plain(_, false)) { panic("plain pb.all ROLLBACK TO user_sp must keep Plain tx_owner") }
+    SqlResult::Ok(())
+  }))
+
+  // MultiStmt containing ROLLBACK TO / ROLLBACK invalidates across exec and all.
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("multi db.exec SAVEPOINT sp; ROLLBACK TO sp", fn() -> Unit { let _ = unwrap_sql(db.exec("SAVEPOINT sp; ROLLBACK TO sp")) }, false)
+  expect_rb_bump("multi db.exec ROLLBACK; SELECT 1", fn() -> Unit { let _ = unwrap_sql(db.exec("ROLLBACK; SELECT 1")) }, false)
+  expect_rb_bump("multi db.all SAVEPOINT sp; ROLLBACK TO sp", fn() -> Unit { let _ = unwrap_sql(db.all("SAVEPOINT sp; ROLLBACK TO sp")) }, false)
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+
+  // Failed ROLLBACK TO on bare fails open identically across all / exec / run.
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  fail_sp[0] = true
+  expect_rb_bump("failed bare db.all ROLLBACK TO missing_sp", fn() -> Unit {
+    match db.all("ROLLBACK TO missing_sp") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
+  }, true)
+  fail_sp[0] = false
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+
+  // Direct note_tx_sql calls also invalidate on ROLLBACK / ROLLBACK TO (both Bare and Managed).
+  db.tx_owner = TxOwner::Bare(42L)
+  expect_rb_bump("direct note_tx_sql ROLLBACK", fn() -> Unit { db.note_tx_sql("ROLLBACK", allow_multi=false) }, true)
+  if owner_is_active(db.tx_owner) { panic("direct note_tx_sql ROLLBACK must clear Bare owner") }
+  db.tx_owner = TxOwner::Soon(43L, 1L)
+  expect_rb_bump("direct note_tx_sql ROLLBACK TO managed", fn() -> Unit { db.note_tx_sql("ROLLBACK TO user_sp", allow_multi=false) }, true)
+  if !owner_is_soon(db.tx_owner) { panic("direct note_tx_sql ROLLBACK TO must preserve Soon owner") }
+  db.tx_owner = TxOwner::Idle
+  db.close()
+}
+
+test "native query_each invalidates on ROLLBACK and ROLLBACK TO without bumping on SELECT or BEGIN" {
+  let in_tx = [false]
+  let sh0 = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Err(shell::ShellError::{ message: "unexpected shell ask" })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let sh = shell::Shell::{ ..sh0, direct_sql_dir: Some("/tmp/unused-sql-invalidation-test") }
+  let drv = SqlDriver::{
+    open: fn(_dir : String, _name : String) -> Result[Int, shell::ShellError] { Ok(1) },
+    attach: fn(_path : String, _create : Bool, _wait : Int) -> Result[Int, shell::ShellError] { Ok(1) },
+    delete_db: fn(_dir : String, _name : String) -> Result[Unit, shell::ShellError] { Ok(()) },
+    close: fn(_id : Int) -> Unit {},
+    exec: fn(_id : Int, sql : String) -> Result[Unit, shell::ShellError] {
+      let low = sql_ascii_lower(sql.trim())
+      if low.starts_with("begin") || low.starts_with("savepoint ") { in_tx[0] = true }
+      if low == "rollback" || low == "commit" { in_tx[0] = false }
+      Ok(())
+    },
+    run: fn(_id : Int, _sql : String, _p : Array[SqlParam], _b : Option[Budget]) -> Result[Int, shell::ShellError] { Ok(0) },
+    all: fn(_id : Int, _sql : String, _p : Array[SqlParam], _b : Option[Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] { Ok([]) },
+    query_each: fn(_id : Int, sql : String, _p : Array[SqlParam], _on_row : (SqlRow) -> Bool, _b : Option[Budget]) -> Result[Unit, shell::ShellError] {
+      let low = sql_ascii_lower(sql.trim())
+      if low.starts_with("begin") || (low.starts_with("savepoint ") && !low.contains("rollback")) { in_tx[0] = true }
+      if low == "rollback" || low == "commit" { in_tx[0] = false }
+      Ok(())
+    },
+    in_transaction: fn(_id : Int) -> Result[Bool, shell::ShellError] { Ok(in_tx[0]) },
+    begin: fn(_id : Int, _b : Budget) -> Result[Unit, shell::ShellError] { Ok(()) },
+    end: fn(_id : Int, _commit : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([])) },
+    meter: fn(_take : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([])) },
+    total: fn() -> (Int64, Int64) { (0L, 0L) },
+    cache_misses: fn() -> Int64 { 0L },
+    turn_top: fn(_ms : Int64) -> base_codec::Json { base_codec::json_obj([]) },
+    open_wal_bytes: fn(_id : Int) -> Int64 { 0L },
+    set_wal_fg: fn(_id : Int, _fg : Bool) -> Unit {},
+    wal_owed_frames: fn(_id : Int) -> Int { 0 },
+    wal_kick: fn(_id : Int) -> Unit {},
+  }
+  register_native_driver(Some(drv))
+  let db = unwrap_sql(Sql::open(sh, "native_rb"))
+  if !db.use_native {
+    register_native_driver(None)
+    panic("expected use_native=true")
+  }
+  let a0 = db.table_generation("alpha")
+  let w0 = db.write_generation()
+  db.occupied = Some(1024L)
+  let _ = unwrap_sql(db.query_each("SELECT 1", [], fn(_r : SqlRow) -> Bool { true }))
+  let _ = unwrap_sql(db.query_each("BEGIN", [], fn(_r : SqlRow) -> Bool { true }))
+  let _ = unwrap_sql(db.query_each("SAVEPOINT sp", [], fn(_r : SqlRow) -> Bool { true }))
+  if db.table_generation("alpha") != a0 || db.write_generation() != w0 || db.occupied != Some(1024L) {
+    register_native_driver(None)
+    panic("native query_each SELECT/BEGIN/SAVEPOINT must not bump generations or clear occupied")
+  }
+  let _ = unwrap_sql(db.query_each("ROLLBACK TO sp", [], fn(_r : SqlRow) -> Bool { true }))
+  if db.table_generation("alpha") != a0 + 1L || db.table_generation("beta") != a0 + 1L || db.write_generation() != w0 + 1L || db.occupied.is_some() {
+    register_native_driver(None)
+    panic("native query_each ROLLBACK TO sp must bump generations by +1 and clear occupied")
+  }
+  db.occupied = Some(2048L)
+  let _ = unwrap_sql(db.query_each("ROLLBACK", [], fn(_r : SqlRow) -> Bool { true }))
+  if db.table_generation("alpha") != a0 + 2L || db.write_generation() != w0 + 2L || db.occupied.is_some() || owner_is_active(db.tx_owner) {
+    register_native_driver(None)
+    panic("native query_each ROLLBACK must bump generations by +1, clear occupied, and reset tx_owner")
+  }
+  db.close()
+  register_native_driver(None)
+}

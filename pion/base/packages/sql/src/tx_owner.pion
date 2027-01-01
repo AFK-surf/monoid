@@ -322,6 +322,16 @@ fn is_tx_control_kind(k : StmtKind) -> Bool {
   k is StmtKind::TxBegin || k is StmtKind::TxCommit || k is StmtKind::TxRollback || k is StmtKind::Savepoint || k is StmtKind::Release || k is StmtKind::RollbackTo
 }
 
+fn is_rollback_kind(k : StmtKind) -> Bool {
+  k is StmtKind::TxRollback || k is StmtKind::RollbackTo
+}
+
+fn Sql::note_rollback(self : Sql) -> Unit {
+  self.generation += 1L
+  self.any_table_gen += 1L
+  self.occupied = None
+}
+
 fn multi_stmt_has_kind(sql : String, only_commit : Bool) -> Bool {
   let f = sql_multi_flags(sql)
   f < 0 || (f & (if only_commit { 4 } else { 2 })) != 0
@@ -408,9 +418,12 @@ fn sql_is_plain_tx_end(sql : String) -> Bool {
 }
 
 /// Apply transaction ownership transition after a statement returned `Ok` from the driver.
-fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_multi : Bool = true) -> Unit {
+/// Pass `invalidate_rollback=false` from entry points that already invalidated pre-driver.
+fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_multi : Bool = true, invalidate_rollback : Bool = true) -> Unit {
+  let kind = classify_stmt(sql)
+  if invalidate_rollback && is_rollback_kind(kind) { self.note_rollback() }
   if owner_is_managed(self.tx_owner) { return }
-  match classify_stmt(sql) {
+  match kind {
     StmtKind::ReadOnly | StmtKind::WalCheckpoint | StmtKind::RollbackTo | StmtKind::Write => ()
     StmtKind::TxBegin | StmtKind::Savepoint => if self.tx_owner is TxOwner::Idle { self.enter_bare_tx(ro_before) }
     StmtKind::TxCommit | StmtKind::TxRollback => if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }

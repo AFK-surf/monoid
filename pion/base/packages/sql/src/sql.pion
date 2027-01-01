@@ -695,7 +695,7 @@ fn Sql::exec_now(
     }
     shell::AskResult::Ok(_) => {
       if !allow_settle && !internal_sp {
-        self.note_tx_sql(sql, ro_before=ro_before, allow_multi=true)
+        self.note_tx_sql(sql, ro_before=ro_before, allow_multi=true, invalidate_rollback=false)
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if !allow_settle && (kind2 is StmtKind::TxCommit) && sql_is_plain_tx_end(sql) && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
@@ -803,7 +803,7 @@ fn Sql::run_ask(
       res
     }
     shell::AskResult::Ok(ans) => {
-      self.note_tx_sql(sql, ro_before=ro_before, allow_multi=false)
+      self.note_tx_sql(sql, ro_before=ro_before, allow_multi=false, invalidate_rollback=false)
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if self.closed {
         return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
@@ -905,6 +905,8 @@ fn Sql::all_checked(
       self.note_write(q, false)
       self.occupied = None
       if self.tx_owner is TxOwner::Soon(_, _) { self.soon_write_count += 1L }
+    } else if is_rollback_kind(kind2) {
+      self.note_rollback()
     }
   }
   let b = if is_pure_read { self.read_budget() } else { None }
@@ -932,7 +934,7 @@ fn Sql::all_checked(
     }
     SqlResult::Ok(rows) => {
       if !is_pure_read && !is_ckpt {
-        self.note_tx_sql(q, ro_before=ro_before, allow_multi=false)
+        self.note_tx_sql(q, ro_before=ro_before, allow_multi=false, invalidate_rollback=false)
         if !is_tx_control_kind(kind) { self.note_wal_write(rows.length(), json_payload_bytes(params)) }
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
