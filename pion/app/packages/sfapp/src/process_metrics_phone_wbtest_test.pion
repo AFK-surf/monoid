@@ -1,0 +1,9 @@
+///|
+test "phone station process tiles have room for transfer rates at large system text sizes" {
+  let t = screen_in("settings-station-processes", ("phone", 360.0, 740.0, 2, ""), "zh", font_scale=1.6, latin=Some((real_latin, real_latin_bold)))
+  match (t.rect_of("20.5%"), t.rect_of("508 MB")) {
+    (Some(cpu), Some(mem)) => if mem.1 <= cpu.1 { panic("The CPU and memory tiles still share a line at large text sizes") }
+    _ => panic("The two metric tiles should be present")
+  }
+  if t.lines_of("↓ 2.9 MB/s") != ["↓ 2.9 MB/s"] { panic("The disk read rate should fit on one line") }
+}
