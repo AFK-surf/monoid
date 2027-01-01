@@ -573,7 +573,7 @@ pub fn PeopleNames::learn_channel(self : PeopleNames, connect : String, channel 
 }
 
 // A connection of `connect` begun: what it learned before is let go (`profile`'s names are its surface's).
-fn PeopleNames::forget(self : PeopleNames, connect : String) -> Unit {
+pub fn PeopleNames::forget(self : PeopleNames, connect : String) -> Unit {
   self.names.with_lock(fn(all) {
     let _ = all.remove(connect)
   })

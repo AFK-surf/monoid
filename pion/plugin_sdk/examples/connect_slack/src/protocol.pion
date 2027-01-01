@@ -6,7 +6,7 @@ import "plugin_proto" as proto
 pub let SLACK_API_ORIGIN : String = "https://slack.com/api"
 pub let SLACK_NOTICE_MARK : String = "\u{2063}"
 pub let SLACK_MAX_SEEN_ENVELOPES : Int = 256
-pub let SLACK_MAX_TEXT_BYTES : Int = 60000
+pub let SLACK_MAX_TEXT_BYTES : Int = 65536
 pub let SLACK_UPDATE_TEXT_BYTES : Int = 3500
 pub let SLACK_UPDATE_FALLBACK_BYTES : Int = 200
 pub let SLACK_MAX_ATTACHMENTS : Int = 16
@@ -419,7 +419,15 @@ pub fn sl_message_text(m : proto::Json) -> String {
   parts.join("\n\n")
 }
 
+fn sl_positive_int(v : Option[proto::Json]) -> Option[Int64] {
+  match v {
+    Some(proto::Json::Int(n)) if n > 0L => Some(n)
+    _ => None
+  }
+}
+
 /// Maps Slack `files[]` into `v1alpha2` `attachments[]` (up to `SLACK_MAX_ATTACHMENTS`)
+/// preserving native `thumbUrl`, `width`, `height`, and unheld file entries,
 /// plus a flag indicating if any file needs `files.info` hydration (`check_file_info`).
 pub fn sl_extract_attachments(ev : proto::Json) -> (Array[proto::Json], Bool) {
   let out : Array[proto::Json] = []
@@ -428,19 +436,41 @@ pub fn sl_extract_attachments(ev : proto::Json) -> (Array[proto::Json], Bool) {
     if out.length() >= SLACK_MAX_ATTACHMENTS { break }
     let id = sl_sanitize_file_id(proto::jstr_or(f, "id", ""))
     if id == "" { continue }
-    if proto::jstr_or(f, "file_access", "") == "check_file_info" {
+    let is_check = proto::jstr_or(f, "file_access", "") == "check_file_info"
+    if is_check {
       need_hydrate = true
     }
     let mode = proto::jstr_or(f, "mode", "")
     let held = mode != "tombstone" && mode != "hidden_by_limit" && mode != "external"
     let dl = proto::jstr_or(f, "url_private_download", "")
     let raw_url = if dl != "" { dl } else { proto::jstr_or(f, "url_private", "") }
-    let ref_url = if held && raw_url != "" && raw_url.length() <= 4000 {
-      raw_url
-    } else if proto::jstr_or(f, "file_access", "") == "check_file_info" {
+    let ref_url = if is_check {
       "check_file_info:" + id
+    } else if held && raw_url != "" && raw_url.length() <= 4000 {
+      raw_url
     } else {
-      continue
+      "unheld:" + id
+    }
+    let thumb = {
+      let t0 = proto::jstr_or(f, "thumb_video", "")
+      if t0 != "" { t0 } else {
+        let t1 = proto::jstr_or(f, "thumb_720", "")
+        if t1 != "" { t1 } else {
+          let t2 = proto::jstr_or(f, "thumb_480", "")
+          if t2 != "" { t2 } else {
+            let t3 = proto::jstr_or(f, "thumb_360", "")
+            if t3 != "" { t3 } else { proto::jstr_or(f, "thumb_160", "") }
+          }
+        }
+      }
+    }
+    let width = match sl_positive_int(proto::jget(f, "original_w")) {
+      Some(v) => Some(v)
+      None => sl_positive_int(proto::jget(f, "thumb_video_w"))
+    }
+    let height = match sl_positive_int(proto::jget(f, "original_h")) {
+      Some(v) => Some(v)
+      None => sl_positive_int(proto::jget(f, "thumb_video_h"))
     }
     let raw_name = {
       let n = proto::jstr_or(f, "name", "")
@@ -453,12 +483,23 @@ pub fn sl_extract_attachments(ev : proto::Json) -> (Array[proto::Json], Bool) {
       let n = proto::jint_or(f, "size", 0L)
       if n < 0L { 0L } else { n }
     }
-    out.push(proto::obj([
+    let fields : Array[(String, proto::Json)] = [
       ("id", proto::js(id)),
       ("name", proto::js(sl_sanitize_filename(raw_name, id))),
       ("ref", proto::js(ref_url)),
       ("size", proto::ji(size)),
-    ]))
+    ]
+    if held && thumb != "" && thumb.length() <= 4000 {
+      fields.push(("thumbUrl", proto::js(thumb)))
+    }
+    match (width, height) {
+      (Some(w_px), Some(h_px)) => {
+        fields.push(("width", proto::ji(w_px)))
+        fields.push(("height", proto::ji(h_px)))
+      }
+      _ => ()
+    }
+    out.push(proto::obj(fields))
   }
   (out, need_hydrate)
 }

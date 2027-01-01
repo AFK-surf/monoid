@@ -16,10 +16,18 @@ import "host_runtime"
 import "plugin_proto" as proto
 import "station_sys"
 
-fn slp2_ws_read_frame(w : World, fd : Int) -> Option[(Int, String)] {
-  let mut buf = Bytes::new(0)
+struct Slp2WsReader {
+  fd : Int
+  mut buf : Bytes
+}
+
+fn Slp2WsReader::new(fd : Int) -> Slp2WsReader {
+  Slp2WsReader::{ fd, buf: Bytes::new(0) }
+}
+
+fn Slp2WsReader::read_frame(self : Slp2WsReader, w : World) -> Option[(Int, String)] {
   let read_more = fn(cur : Bytes) -> Option[Bytes] {
-    let chunk_s = tcp_read(w, fd, 65536)
+    let chunk_s = tcp_read(w, self.fd, 65536)
     if chunk_s == "" { return None }
     let chunk = chunk_s.to_bytes()
     let merged = Bytes::new(cur.length() + chunk.length())
@@ -27,29 +35,37 @@ fn slp2_ws_read_frame(w : World, fd : Int) -> Option[(Int, String)] {
     chunk.blit_to(merged, 0, cur.length(), chunk.length())
     Some(merged)
   }
-  while buf.length() < 2 {
-    buf = match read_more(buf) { Some(b) => b; None => return None }
+  while self.buf.length() < 2 {
+    self.buf = match read_more(self.buf) { Some(b) => b; None => return None }
   }
-  let op = buf[0].to_int() & 0x0F
-  let masked = (buf[1].to_int() & 0x80) != 0
-  let mut len = buf[1].to_int() & 0x7F
+  let op = self.buf[0].to_int() & 0x0F
+  let masked = (self.buf[1].to_int() & 0x80) != 0
+  let mut len = self.buf[1].to_int() & 0x7F
   let mut off = 2
   if len == 126 {
-    while buf.length() < 4 {
-      buf = match read_more(buf) { Some(b) => b; None => return None }
+    while self.buf.length() < 4 {
+      self.buf = match read_more(self.buf) { Some(b) => b; None => return None }
     }
-    len = ((buf[2].to_int() & 0xFF) << 8) | (buf[3].to_int() & 0xFF)
+    len = ((self.buf[2].to_int() & 0xFF) << 8) | (self.buf[3].to_int() & 0xFF)
     off = 4
   }
   let mask_off = off
   if masked { off = off + 4 }
-  while buf.length() < off + len {
-    buf = match read_more(buf) { Some(b) => b; None => return None }
+  while self.buf.length() < off + len {
+    self.buf = match read_more(self.buf) { Some(b) => b; None => return None }
   }
   let msg = Bytes::new(len)
   for i in 0..<len {
-    let b = buf[off + i].to_int() & 0xFF
-    msg[i] = (if masked { b ^ (buf[mask_off + (i % 4)].to_int() & 0xFF) } else { b }).to_byte()
+    let b = self.buf[off + i].to_int() & 0xFF
+    msg[i] = (if masked { b ^ (self.buf[mask_off + (i % 4)].to_int() & 0xFF) } else { b }).to_byte()
+  }
+  let rem_len = self.buf.length() - (off + len)
+  if rem_len > 0 {
+    let rem = Bytes::new(rem_len)
+    self.buf.blit_to(rem, off + len, 0, rem_len)
+    self.buf = rem
+  } else {
+    self.buf = Bytes::new(0)
   }
   Some((op, msg.to_string()))
 }
@@ -122,7 +138,8 @@ test "builtin_slack_p2_refused_and_timeout_emit_no_ack" (w : World) {
             slr3_ws_send_text(w, cfd, "{\"type\":\"events_api\",\"envelope_id\":\"p2-timeout\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"10.2\",\"user\":\"U1\",\"text\":\"<@U_BOT> stall\"}}}")
             // Frame 3: Taken -> MUST be the first and only ACK.
             slr3_ws_send_text(w, cfd, "{\"type\":\"events_api\",\"envelope_id\":\"p2-taken\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"10.3\",\"user\":\"U1\",\"text\":\"<@U_BOT> ok\"}}}")
-            match slp2_ws_read_frame(w, cfd) {
+            let wsr = Slp2WsReader::new(cfd)
+            match wsr.read_frame(w) {
               Some((1, txt)) => ws_acks.with_lock(fn(xs) { xs.push(txt) })
               _ => ()
             }
@@ -145,31 +162,43 @@ test "builtin_slack_p2_refused_and_timeout_emit_no_ack" (w : World) {
     spawn(s, fn() -> Unit {
       run_builtin_slack_driver(w, dir, sldiff_cfg("sl-p2-ack"), host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
     })
-    // Event 1: reply Refused.
-    match inbound.recv_timeout(5000L) {
-      Ok(Some(ev1)) => match ev1.ack {
-        Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }
-        None => sldiff_ck(false, "ev1 missing ack")
-      }
-      _ => sldiff_ck(false, "timeout waiting for ev1")
-    }
-    // Event 2: intentionally do NOT answer ack (forces 2.5s INBOUND_TAKEN_MS timeout).
-    match inbound.recv_timeout(5000L) {
-      Ok(Some(ev2)) => sldiff_ck(ev2.message_ts == "10.2" && ev2.ack.is_some(), "ev2 arrived with ack channel")
-      _ => sldiff_ck(false, "timeout waiting for ev2")
-    }
-    // Event 3: arrives after 2.5s timeout; reply Taken -> ONLY p2-taken gets ACKed.
-    match inbound.recv_timeout(8000L) {
-      Ok(Some(ev3)) => match ev3.ack {
-        Some(ch) => {
-          sldiff_ck(ev3.message_ts == "10.3", "ev3 is p2-taken")
-          let _ = ch.send(host_connects::InboundAck::Taken)
+    // Receive all 3 events in any order (4-worker pool runs distinct threads concurrently).
+    // Reply Refused to 10.1 immediately, hold 10.2 unanswered (2.5s timeout), and defer
+    // Taken for 10.3 until all 3 have arrived so any bogus ACK from 10.1/10.2 would beat it.
+    let mut saw_refused = false
+    let mut saw_timeout = false
+    let mut taken_ack : Option[Channel[host_connects::InboundAck]] = None
+    for _ in 0..<3 {
+      match inbound.recv_timeout(8000L) {
+        Ok(Some(ev)) =>
+        if ev.message_ts == "10.1" {
+          match ev.ack {
+            Some(ch) => { saw_refused = true; let _ = ch.send(host_connects::InboundAck::Refused) }
+            None => sldiff_ck(false, "ev1 missing ack")
+          }
+        } else if ev.message_ts == "10.2" {
+          sldiff_ck(ev.ack.is_some(), "ev2 arrived with ack channel")
+          saw_timeout = true
+        } else if ev.message_ts == "10.3" {
+          match ev.ack {
+            Some(ch) => { taken_ack = Some(ch) }
+            None => sldiff_ck(false, "ev3 missing ack")
+          }
+        } else {
+          sldiff_ck(false, "unexpected event ts=" + ev.message_ts)
         }
-        None => sldiff_ck(false, "ev3 missing ack")
+        _ => sldiff_ck(false, "timeout waiting for one of ev1/ev2/ev3")
       }
-      _ => sldiff_ck(false, "timeout waiting for ev3")
     }
-    let _ = done.recv_timeout(5000L)
+    sldiff_ck(saw_refused && saw_timeout && taken_ack.is_some(), "saw all 3 events (10.1, 10.2, 10.3)")
+    match taken_ack {
+      Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }
+      None => ()
+    }
+    match done.recv_timeout(5000L) {
+      Ok(Some(true)) => ()
+      _ => sldiff_ck(false, "timeout waiting for p2-taken ACK")
+    }
     host_runtime::cancel(stop)
     inbox.nudge()
     let wfd = tcp_connect(w, "127.0.0.1", port)
@@ -238,12 +267,13 @@ test "builtin_slack_p2_live_ws_ping_and_stale_disconnect" (w : World) {
           slp2_ws_accept(w, cfd, req)
           slr3_ws_send_text(w, cfd, "{\"type\":\"hello\"}")
           // Stay completely silent (no pong!) so watchdog sends Ping then stale-disconnects.
-          match slp2_ws_read_frame(w, cfd) {
+          let wsr = Slp2WsReader::new(cfd)
+          match wsr.read_frame(w) {
             Some((9, _)) => { let _ = saw_ping.fetch_add(1) }
             _ => ()
           }
           // Hold socket open silently until client stale-disconnects.
-          let _ = slp2_ws_read_frame(w, cfd)
+          let _ = wsr.read_frame(w)
           tcp_close(w, cfd)
         } else if req.contains("/api/auth.test") {
           sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
@@ -323,8 +353,9 @@ test "builtin_slack_p2_slash_suggestion_view_and_oversized_press" (w : World) {
             slr3_ws_send_text(w, cfd, "{\"type\":\"interactive\",\"envelope_id\":\"p2-badview\",\"payload\":{\"type\":\"view_submission\",\"team\":{\"id\":\"T1\"},\"user\":{\"id\":\"U1\"},\"view\":{\"callback_id\":\"stillfail-new-chat\",\"private_metadata\":\"{\\\"channel\\\":\\\"C1\\\"}\",\"state\":{\"values\":{\"model\":{\"model\":{\"selected_option\":{\"value\":\"[\\\"claude\\\",\\\"claude-sonnet-4\\\"]\"}}},\"words\":{\"words\":{\"value\":\"   \"}}}}}}}")
             slr3_ws_send_text(w, cfd, "{\"type\":\"interactive\",\"envelope_id\":\"p2-okview\",\"payload\":{\"type\":\"view_submission\",\"team\":{\"id\":\"T1\"},\"user\":{\"id\":\"U1\"},\"view\":{\"callback_id\":\"stillfail-new-chat\",\"private_metadata\":\"{\\\"channel\\\":\\\"C1\\\"}\",\"state\":{\"values\":{\"model\":{\"model\":{\"selected_option\":{\"value\":\"[\\\"claude\\\",\\\"claude-sonnet-4\\\"]\"}}},\"words\":{\"words\":{\"value\":\"Launch!\"}}}}}}}")
             slr3_ws_send_text(w, cfd, big_press)
+            let wsr = Slp2WsReader::new(cfd)
             for _ in 0..<5 {
-              match slp2_ws_read_frame(w, cfd) {
+              match wsr.read_frame(w) {
                 Some((1, txt)) => acks.with_lock(fn(xs) { xs.push(txt) })
                 _ => break
               }
@@ -371,7 +402,10 @@ test "builtin_slack_p2_slash_suggestion_view_and_oversized_press" (w : World) {
       }
       _ => sldiff_ck(false, "timeout waiting for oversized block_actions")
     }
-    let _ = done.recv_timeout(5000L)
+    match done.recv_timeout(5000L) {
+      Ok(Some(true)) => ()
+      _ => sldiff_ck(false, "timeout waiting for all 5 interactive ACKs")
+    }
     host_runtime::cancel(stop)
     models_q.close()
     upgrades_q.close()
@@ -384,12 +418,22 @@ test "builtin_slack_p2_slash_suggestion_view_and_oversized_press" (w : World) {
   })
   sldiff_ck(views_open_hits.load() == 1, "/sf triggered views.open exactly once")
   acks.with_lock(fn(xs) {
-    let joined = xs.join("\n")
-    sldiff_ck(joined.contains("\"envelope_id\":\"p2-sf\""), "/sf ACKed")
-    sldiff_ck(joined.contains("\"envelope_id\":\"p2-sug\"") && joined.contains("\"options\""), "block_suggestion ACKed with options")
-    sldiff_ck(joined.contains("\"envelope_id\":\"p2-badview\"") && joined.contains("\"response_action\":\"errors\""), "invalid view_submission ACKed with errors")
-    sldiff_ck(joined.contains("\"envelope_id\":\"p2-okview\""), "valid view_submission ACKed")
-    sldiff_ck(joined.contains("\"envelope_id\":\"p2-bigpress\""), "oversized block_actions ACKed")
+    sldiff_ck(xs.length() == 5, "expected 5 interactive ACKs (got " + xs.length().to_string() + ")")
+    let by_eid : Map[String, String] = Map::new()
+    for raw in xs {
+      match base_codec::json_parse(raw) {
+        Ok(j) => {
+          let eid = match base_codec::json_get(j, "envelope_id") { Some(Str(s)) => s; _ => "" }
+          by_eid.set(eid, raw)
+        }
+        Err(_) => sldiff_ck(false, "invalid JSON ACK: " + raw)
+      }
+    }
+    sldiff_ck(by_eid.contains("p2-sf"), "/sf ACKed")
+    sldiff_ck(by_eid.get("p2-sug").unwrap_or("").contains("\"options\""), "block_suggestion ACKed with options")
+    sldiff_ck(by_eid.get("p2-badview").unwrap_or("").contains("\"response_action\":\"errors\""), "invalid view_submission ACKed with errors")
+    sldiff_ck(by_eid.contains("p2-okview"), "valid view_submission ACKed")
+    sldiff_ck(by_eid.contains("p2-bigpress"), "oversized block_actions ACKed")
   })
 }
 
@@ -668,4 +712,223 @@ test "builtin_slack_p2_interactive_queue_full_is_bounded" (w : World) {
   sldiff_ck(drained == SLACK_INTERACTIVE_QUEUE_CAP, "queue held exact bounded count (" + drained.to_string() + ")")
   sldiff_ck(saw_recover, "recovery frame delivered after drain")
   sldiff_ck(!slack_enqueue_host_frame(w, q, "sl-qfull", overflow), "enqueue after close returns false without panicking")
+}
+
+test "builtin_slack_p2_slow_files_info_does_not_block_other_channels" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("p2-slow-hydrate")
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
+  let release_a : Channel[Bool] = Channel::new(1)
+  let a_started : Channel[Bool] = Channel::new(1)
+  let acks : Mutex[Array[String]] = Mutex::new([])
+  let b_msg_acked : Channel[Bool] = Channel::new(1)
+  let b_btn_acked : Channel[Bool] = Channel::new(1)
+  let a1_acked : Channel[Bool] = Channel::new(1)
+  let a2_acked : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    sldiff_ck(lfd >= 0, "listen loopback")
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, cfd); break }
+        spawn(s, fn() -> Unit {
+          let req = slp2_read_http_req(w, cfd)
+          if req.contains("/link") && proto::ascii_lower(req).contains("upgrade: websocket") {
+            slp2_ws_accept(w, cfd, req)
+            slr3_ws_send_text(w, cfd, "{\"type\":\"hello\"}")
+            // Channel A #1 triggers slow files.info blocked on `release_a`.
+            slr3_ws_send_text(w, cfd, "{\"type\":\"events_api\",\"envelope_id\":\"a-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"CA\",\"ts\":\"50.1\",\"thread_ts\":\"50.1\",\"user\":\"U1\",\"text\":\"<@U_BOT> slow file\",\"files\":[{\"id\":\"FA1\",\"name\":\"big.png\",\"file_access\":\"check_file_info\"}]}}}")
+            // Channel A #2 shares thread 50.1 -> MUST wait strictly behind A #1 (FIFO).
+            slr3_ws_send_text(w, cfd, "{\"type\":\"events_api\",\"envelope_id\":\"a-2\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"CA\",\"ts\":\"50.2\",\"thread_ts\":\"50.1\",\"user\":\"U1\",\"text\":\"<@U_BOT> second in A\"}}}")
+            // Channel B message + ordinary button MUST arrive & ACK immediately while A #1 is blocked!
+            slr3_ws_send_text(w, cfd, "{\"type\":\"events_api\",\"envelope_id\":\"b-msg\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"CB\",\"ts\":\"60.1\",\"user\":\"U2\",\"text\":\"<@U_BOT> fast B\"}}}")
+            slr3_ws_send_text(w, cfd, "{\"type\":\"interactive\",\"envelope_id\":\"b-btn\",\"payload\":{\"type\":\"block_actions\",\"team\":{\"id\":\"T1\"},\"user\":{\"id\":\"U2\"},\"channel\":{\"id\":\"CB\"},\"message\":{\"ts\":\"60.0\"},\"actions\":[{\"action_id\":\"sf_answer\",\"value\":\"yes\"}]}}")
+            let wsr = Slp2WsReader::new(cfd)
+            for _ in 0..<4 {
+              match wsr.read_frame(w) {
+                Some((1, txt)) => {
+                  acks.with_lock(fn(xs) { xs.push(txt) })
+                  if txt.contains("\"b-msg\"") { let _ = b_msg_acked.send(true) }
+                  if txt.contains("\"b-btn\"") { let _ = b_btn_acked.send(true) }
+                  if txt.contains("\"a-1\"") { let _ = a1_acked.send(true) }
+                  if txt.contains("\"a-2\"") { let _ = a2_acked.send(true) }
+                }
+                _ => break
+              }
+            }
+            tcp_close(w, cfd)
+          } else if req.contains("/api/auth.test") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/apps.connections.open") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=slow\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/files.info") {
+            let _ = a_started.send(true)
+            let _ = release_a.recv_timeout(8000L)
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"file\":{\"id\":\"FA1\",\"name\":\"big.png\",\"size\":999,\"url_private_download\":\"https://files.slack.com/files-pri/T1/big.png\",\"thumb_720\":\"https://files.slack.com/t720.png\",\"original_w\":800,\"original_h\":600}}")
+            tcp_close(w, cfd)
+          } else {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+            tcp_close(w, cfd)
+          }
+        })
+      }
+    })
+    let inbox = host_plugins::ConnectInbox::new()
+    spawn(s, fn() -> Unit {
+      run_builtin_slack_driver(w, dir, sldiff_cfg("sl-p2-slow"), host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+    })
+    // Wait until Channel A #1 is actually blocked inside `files.info`.
+    sldiff_ck(match a_started.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "Channel A files.info started")
+    // Channel B message AND button MUST arrive before `release_a` is sent!
+    let mut got_b_msg = false
+    let mut got_b_btn = false
+    for _ in 0..<2 {
+      match inbound.recv_timeout(2000L) {
+        Ok(Some(ev)) => {
+          if ev.kind == "slack" && ev.channel == "CB" && ev.message_ts == "60.1" {
+            got_b_msg = true
+            match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+          } else if ev.kind == "slack-press" {
+            got_b_btn = true
+          } else {
+            sldiff_ck(false, "unexpected event while Channel A blocked: " + ev.kind + " " + ev.channel + ":" + ev.message_ts)
+          }
+        }
+        _ => sldiff_ck(false, "Channel B event stalled behind Channel A slow files.info")
+      }
+    }
+    sldiff_ck(got_b_msg && got_b_btn, "Channel B message and button arrived while Channel A blocked")
+    sldiff_ck(match b_msg_acked.recv_timeout(2000L) { Ok(Some(true)) => true; _ => false }, "Channel B message ACKed while Channel A blocked")
+    sldiff_ck(match b_btn_acked.recv_timeout(2000L) { Ok(Some(true)) => true; _ => false }, "Channel B button ACKed while Channel A blocked")
+    // Channel A #1 must NOT have ACKed yet.
+    acks.with_lock(fn(xs) {
+      for x in xs { sldiff_ck(!x.contains("\"a-1\"") && !x.contains("\"a-2\""), "Channel A must not ACK before Taken") }
+    })
+    // Now release Channel A's slow `files.info` and verify strict FIFO ordering + hydrated metadata.
+    let _ = release_a.send(true)
+    match inbound.recv_timeout(5000L) {
+      Ok(Some(ev_a1)) => {
+        sldiff_ck(ev_a1.channel == "CA" && ev_a1.message_ts == "50.1", "Channel A #1 arrived first (FIFO)")
+        sldiff_ck(ev_a1.files_json.contains("\"thumbUrl\"") && ev_a1.files_json.contains("\"width\":800"), "hydrated metadata preserved on worker")
+        match ev_a1.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+      _ => sldiff_ck(false, "timeout waiting for Channel A #1")
+    }
+    sldiff_ck(match a1_acked.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "Channel A #1 ACKed after Taken")
+    match inbound.recv_timeout(5000L) {
+      Ok(Some(ev_a2)) => {
+        sldiff_ck(ev_a2.channel == "CA" && ev_a2.message_ts == "50.2", "Channel A #2 arrived strictly after #1 (FIFO)")
+        match ev_a2.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+      _ => sldiff_ck(false, "timeout waiting for Channel A #2")
+    }
+    sldiff_ck(match a2_acked.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "Channel A #2 ACKed after Taken")
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
+}
+
+test "builtin_slack_p2_http_date_and_shared_people_cache" (w : World) {
+  station_sys::set_world(w)
+  // 1. P2-2: HTTP Date header recorded -> `slack-stop` event populates local timestamp ms in `text`.
+  let off = host_connects::slack_record_http_date("sl-p2-date", "Tue, 14 Nov 2023 22:13:20 GMT", 1700000005000L)
+  sldiff_ck(off == Some(5000L), "HTTP Date offset recorded (+5000ms)")
+  let stop_ev = host_plugins::ConnectEvent::{
+    plugin: BUILTIN_SLACK_PLUGIN_ID,
+    instance_id: "sl-p2-date",
+    ws: SLDIFF_WS,
+    event_type: "message",
+    author: "plugin:" + BUILTIN_SLACK_PLUGIN_ID + ":U1",
+    payload: proto::obj([
+      ("teamId", proto::js("T1")),
+      ("channel", proto::js("C1")),
+      ("threadId", proto::js("100.1")),
+      ("messageId", proto::js("stop:1700000010.000000")),
+      ("text", proto::js("1700000010.000000")),
+      ("slackKind", proto::js("slack-stop")),
+    ]),
+    ts: "1700000010.000000",
+  }
+  match builtin_slack_map_event(sldiff_cfg("sl-p2-date"), stop_ev, None) {
+    Some(mapped) => {
+      sldiff_ck(mapped.kind == "slack-stop" && mapped.message_ts == "1700000010.000000", "stop event preserves event_ts")
+      sldiff_ck(mapped.text == "1700000015000", "stop event populates local_at ms from Date header (got '" + mapped.text + "')")
+    }
+    None => sldiff_ck(false, "stop event mapped to None")
+  }
+  // 2. P2-3: Passed-in shared PeopleNames receives author name immediately before disk persistence.
+  let dir = sldiff_tmpdir("p2-shared-people")
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let shared_people = host_connects::PeopleNames::new()
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, cfd); break }
+        spawn(s, fn() -> Unit {
+          let req = slp2_read_http_req(w, cfd)
+          if req.contains("/link") && proto::ascii_lower(req).contains("upgrade: websocket") {
+            slp2_ws_accept(w, cfd, req)
+            slr3_ws_send_text(w, cfd, "{\"type\":\"hello\"}")
+            slr3_ws_send_text(w, cfd, "{\"type\":\"events_api\",\"envelope_id\":\"ppl-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"70.1\",\"user\":\"U_ALICE\",\"text\":\"<@U_BOT> hi\"}}}")
+            let wsr = Slp2WsReader::new(cfd)
+            let _ = wsr.read_frame(w)
+            tcp_close(w, cfd)
+          } else if req.contains("/api/auth.test") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/apps.connections.open") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=ppl\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/users.info") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"user\":{\"id\":\"U_ALICE\",\"real_name\":\"Alice Lin\",\"profile\":{\"display_name\":\"Alice Lin\"}}}")
+            tcp_close(w, cfd)
+          } else {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+            tcp_close(w, cfd)
+          }
+        })
+      }
+    })
+    let inbox = host_plugins::ConnectInbox::new()
+    spawn(s, fn() -> Unit {
+      run_builtin_slack_driver(w, dir, sldiff_cfg("sl-p2-ppl"), host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir, people=Some(shared_people))
+    })
+    match inbound.recv_timeout(5000L) {
+      Ok(Some(ev)) => {
+        // Before replying Taken (so before post-ACK disk persistence!), shared PeopleNames MUST already know Alice Lin.
+        sldiff_ck(shared_people.known("sl-p2-ppl", "U_ALICE") == Some("Alice Lin"), "shared PeopleNames populated before ACK/persist")
+        match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+      _ => sldiff_ck(false, "timeout waiting for U_ALICE message")
+    }
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
 }

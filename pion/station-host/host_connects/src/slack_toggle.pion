@@ -33,23 +33,14 @@ pub fn slack_plugin_enabled() -> Bool {
   }
 }
 
-pub fn load_builtin_slack_wasm() -> Result[Bytes, String] {
-  match station_sys::env_get("STILLFAIL_SLACK_PLUGIN_WASM") {
-    Some(p) if p.trim() != "" => {
-      let path = p.trim()
-      let bytes = match station_sys::read_file_strict(path) {
-        Ok(b) => b
-        Err(_) => return Err("cannot read STILLFAIL_SLACK_PLUGIN_WASM: " + path)
-      }
-      let got = crypto::sha256_hex(bytes)
-      if got != BUILTIN_SLACK_WASM_SHA256 {
-        return Err("builtin slack wasm sha256 mismatch: got " + got + " expected " + BUILTIN_SLACK_WASM_SHA256)
-      }
-      return Ok(bytes)
-    }
-    _ => ()
-  }
-  let cached : Option[Result[ImmBytes, String]] = BUILTIN_SLACK_WASM_CACHE.with_lock(fn(c) {
+/// Loads and SHA-256 verifies a Slack Wasm module once into `cache` (freezing any external override
+/// path at first read so later file deletion/mutation cannot cause 0-handler or 2-handler split-brain).
+fn load_builtin_slack_wasm_cached(
+  cache : Mutex[SlackWasmCache],
+  override_path : Option[String],
+  expected_sha256 : String,
+) -> Result[Bytes, String] {
+  let cached : Option[Result[ImmBytes, String]] = cache.with_lock(fn(c) {
     if !c.loaded {
       None
     } else if c.ok {
@@ -63,35 +54,61 @@ pub fn load_builtin_slack_wasm() -> Result[Bytes, String] {
     Some(Err(e)) => return Err(e)
     None => ()
   }
-  let res : Result[ImmBytes, String] = match base_codec::base64_decode(builtin_slack_wasm_b64()) {
-    Some(bytes) => {
-      let got = crypto::sha256_hex(bytes)
-      if got == BUILTIN_SLACK_WASM_SHA256 {
-        Ok(bytes.to_imm())
-      } else {
-        Err("embedded builtin slack wasm sha256 mismatch: got " + got)
+  let res : Result[ImmBytes, String] = match override_path {
+    Some(p) if p.trim() != "" => {
+      let path = p.trim()
+      match station_sys::read_file_strict(path) {
+        Ok(bytes) => {
+          let got = crypto::sha256_hex(bytes)
+          if got == expected_sha256 {
+            Ok(bytes.to_imm())
+          } else {
+            Err("builtin slack wasm sha256 mismatch: got " + got + " expected " + expected_sha256)
+          }
+        }
+        Err(_) => Err("cannot read STILLFAIL_SLACK_PLUGIN_WASM: " + path)
       }
     }
-    None => Err("embedded builtin slack wasm base64 invalid")
-  }
-  BUILTIN_SLACK_WASM_CACHE.with_lock(fn(c) {
-    c.loaded = true
-    match res {
-      Ok(b) => {
-        c.ok = true
-        c.bytes = b
-        c.err = ""
+    _ =>
+    match base_codec::base64_decode(builtin_slack_wasm_b64()) {
+      Some(bytes) => {
+        let got = crypto::sha256_hex(bytes)
+        if got == expected_sha256 {
+          Ok(bytes.to_imm())
+        } else {
+          Err("embedded builtin slack wasm sha256 mismatch: got " + got)
+        }
       }
-      Err(e) => {
-        c.ok = false
-        c.err = e
+      None => Err("embedded builtin slack wasm base64 invalid")
+    }
+  }
+  cache.with_lock(fn(c) {
+    if !c.loaded {
+      c.loaded = true
+      match res {
+        Ok(b) => {
+          c.ok = true
+          c.bytes = b
+          c.err = ""
+        }
+        Err(e) => {
+          c.ok = false
+          c.err = e
+        }
       }
     }
   })
-  match res {
-    Ok(b) => Ok(b.to_bytes())
-    Err(e) => Err(e)
-  }
+  cache.with_lock(fn(c) {
+    if c.ok { Ok(c.bytes.to_bytes()) } else { Err(c.err) }
+  })
+}
+
+pub fn load_builtin_slack_wasm() -> Result[Bytes, String] {
+  load_builtin_slack_wasm_cached(
+    BUILTIN_SLACK_WASM_CACHE,
+    station_sys::env_get("STILLFAIL_SLACK_PLUGIN_WASM"),
+    BUILTIN_SLACK_WASM_SHA256,
+  )
 }
 
 pub fn slack_plugin_active() -> Bool {
@@ -148,5 +165,22 @@ pub fn slack_api_override(raw : String) -> Option[String] {
     Some(s)
   } else {
     None
+  }
+}
+
+/// Single-point validation boundary for built-in Slack Web API base URL:
+/// - unset or blank -> official `https://slack.com/api`
+/// - valid loopback URL -> normalized URL
+/// - invalid or non-loopback URL -> `Err(reason)` (never falls back to re-reading env).
+pub fn resolve_slack_api_base(raw_opt : Option[String]) -> Result[String, String] {
+  match raw_opt {
+    None => Ok("https://slack.com/api")
+    Some(raw) => {
+      if raw.trim() == "" { return Ok("https://slack.com/api") }
+      match slack_api_override(raw) {
+        Some(ov) => Ok(ov)
+        None => Err("builtin slack rejected non-loopback or invalid STILLFAIL_SLACK_API")
+      }
+    }
   }
 }
