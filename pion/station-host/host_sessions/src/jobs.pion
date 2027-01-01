@@ -428,6 +428,27 @@ fn resolve_job_spawn_options(
   }
 }
 
+fn wrap_win_job_log_spawn_options(
+  opts : station_sys::SpawnOptions,
+  windows : Bool,
+  log_path : String,
+  resolve_shell : (Map[String, String]) -> Result[String, String],
+  resolve_runner : () -> Option[String],
+) -> Result[station_sys::SpawnOptions, String] {
+  let resolved = resolve_job_spawn_options(opts, windows, resolve_shell)?
+  if !windows || log_path == "" { return Ok(resolved) }
+  // MSYS2/Git Bash requires FILE_WRITE_DATA on inherited stdout/stderr, which creates NUL holes after
+  // in-place log truncation; relay through `stillfail-runner --job-log` so only the relay holds the
+  // pure FILE_APPEND_DATA handle while the child writes to a normal pipe.
+  let runner = match resolve_runner() {
+    Some(r) => r
+    None => return Err("stillfail-runner.exe not found for Windows job log relay")
+  }
+  let args : Array[String] = ["--job-log", log_path, "--", resolved.program]
+  for arg in resolved.args { args.push(arg) }
+  Ok(station_sys::SpawnOptions::{ ..resolved, program: runner, args: args })
+}
+
 // What a job starts with before its own variables (jobs.ts `startEnv()`): the station's environment with config.json's
 // `agentEnv` over it, read again at each start, the station's internal ones left out and this machine kept out of a
 // proxy (station_drivers `clean_env`).
@@ -447,12 +468,17 @@ fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
       }
     },
     spawn_proc_log: Some(fn(event_id : Int64, opts : station_sys::SpawnOptions, log_path : String) -> Result[station_sys::ChildProcess, String] {
-      match resolve_job_spawn_options(opts, windows, fn(env) {
+      let resolve_shell = fn(env : Map[String, String]) -> Result[String, String] {
         host_runtime::posix_shell_with(env, windows, station_sys::env_get, fn(path : String) -> Bool {
           match station_sys::stat_raw_err(path) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
         })
-      }) {
-        Ok(resolved) => real.spawn_to_log(event_id, resolved, Some(log_path))
+      }
+      match wrap_win_job_log_spawn_options(opts, windows, log_path, resolve_shell, fn() { host_upkeep::win_runner(w) }) {
+        Ok(wrapped) => if windows {
+          (real.spawn_proc)(event_id, wrapped)
+        } else {
+          real.spawn_to_log(event_id, wrapped, Some(log_path))
+        }
         Err(msg) => Err(msg)
       }
     }),

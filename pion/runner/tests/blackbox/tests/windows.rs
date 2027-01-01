@@ -1146,3 +1146,124 @@ fn suspend_holds_every_thread_and_resume_lets_them_go() {
     assert_eq!(status("--suspend", &["x".to_string()]), Some(2));
     assert_eq!(status("--suspend", &[]), Some(2));
 }
+
+/// `--job-log`: relays child stdout/stderr over a pipe into a relay-only pure `FILE_APPEND_DATA`
+/// handle so MSYS2/Git Bash works, in-place truncation leaves zero NUL holes, non-zero exit codes
+/// propagate, and a detached grandchild holding the write end does not stall leader exit.
+#[test]
+fn job_log_relays_output_across_truncation_and_git_bash() {
+    let dir = tmpdir("job-log");
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("job.log");
+
+    // 1. Missing parent directory fails closed with 127.
+    let bad_log = dir.join("missing").join("job.log");
+    let bad = runner_command()
+        .args(["--job-log", bad_log.to_str().unwrap(), "--", "cmd", "/d", "/c", "echo nope"])
+        .status()
+        .unwrap();
+    assert_eq!(bad.code(), Some(127));
+
+    // 2. Native child writes before and after in-place truncation (File::set_len(0) uses
+    //    SetFileInformationByHandle(FileEndOfFileInfo=0)) with zero NUL bytes and exit code 7.
+    //    Register the directory change notification before spawning so we wait on a kernel event
+    //    without polling sleeps or missing the first write.
+    let wdir: Vec<u16> = dir.display().to_string().encode_utf16().chain(Some(0)).collect();
+    let watch = unsafe {
+        windows_sys::Win32::Storage::FileSystem::FindFirstChangeNotificationW(
+            wdir.as_ptr(),
+            0,
+            windows_sys::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_FILE_NAME
+                | windows_sys::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_SIZE
+                | windows_sys::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_LAST_WRITE,
+        )
+    };
+    assert_ne!(watch, windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE);
+    let mut child = runner_command()
+        .args([
+            "--job-log",
+            log.to_str().unwrap(),
+            "--",
+            "cmd",
+            "/d",
+            "/c",
+            "echo before-trunc & set /p _= & echo after-trunc & exit /b 7",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    loop {
+        if log.exists() && fs::read_to_string(&log).unwrap_or_default().contains("before-trunc") {
+            break;
+        }
+        unsafe {
+            WaitForSingleObject(watch, INFINITE);
+            windows_sys::Win32::Storage::FileSystem::FindNextChangeNotification(watch);
+        }
+    }
+    unsafe { windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification(watch) };
+    OpenOptions::new().write(true).open(&log).unwrap().set_len(0).unwrap();
+    writeln!(stdin).unwrap();
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(7));
+    let after = fs::read(&log).unwrap();
+    assert!(!after.contains(&0), "post-truncate log must have zero NUL bytes: {after:?}");
+    let after_text = String::from_utf8_lossy(&after);
+    assert!(after_text.contains("after-trunc"), "missing after-trunc in {after_text:?}");
+    assert!(!after_text.contains("before-trunc"), "stale before-trunc remained in {after_text:?}");
+
+    // 3. Detached grandchild inheriting stdout/stderr must not block leader exit.
+    let gc_log = dir.join("grandchild.log");
+    let started = Instant::now();
+    let gc = runner_command()
+        .args([
+            "--job-log",
+            gc_log.to_str().unwrap(),
+            "--",
+            "cmd",
+            "/d",
+            "/c",
+            "echo leader-done & start \"\" /b ping -n 10 127.0.0.1 & exit /b 3",
+        ])
+        .status()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(gc.code(), Some(3));
+    assert!(elapsed < Duration::from_secs(5), "grandchild stalled --job-log for {elapsed:?}");
+    let gc_text = fs::read_to_string(&gc_log).unwrap();
+    assert!(gc_text.contains("leader-done"), "missing leader-done in {gc_text:?}");
+
+    // 4. Git Bash / MSYS2 stdout, stderr, and external utility work with non-zero exit code 9.
+    let mut candidates = Vec::new();
+    if let Ok(p) = std::env::var("CLAUDE_CODE_GIT_BASH_PATH") {
+        candidates.push(PathBuf::from(p));
+    }
+    candidates.push(PathBuf::from(r"C:\Program Files\Git\bin\sh.exe"));
+    candidates.push(PathBuf::from(r"C:\Program Files\Git\usr\bin\sh.exe"));
+    if let Some(sh) = candidates.into_iter().find(|p| p.is_file()) {
+        let sh_log = dir.join("sh.log");
+        let sh_status = runner_command()
+            .args([
+                "--job-log",
+                sh_log.to_str().unwrap(),
+                "--",
+                sh.to_str().unwrap(),
+                "-c",
+                "echo MSYS_OUT_OK; echo MSYS_ERR_OK >&2; uname -s; exit 9",
+            ])
+            .status()
+            .unwrap();
+        assert_eq!(sh_status.code(), Some(9));
+        let sh_text = fs::read_to_string(&sh_log).unwrap();
+        assert!(sh_text.contains("MSYS_OUT_OK"), "missing stdout in {sh_text:?}");
+        assert!(sh_text.contains("MSYS_ERR_OK"), "missing stderr in {sh_text:?}");
+        assert!(
+            sh_text.contains("MINGW") || sh_text.contains("MSYS") || sh_text.contains("CYGWIN"),
+            "missing uname output in {sh_text:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -218,6 +218,38 @@ try {
     assert.ok(afterBuf.toString("utf8").includes("after-truncate-line"), "post-truncate line must be present");
     step("1. NUL-hole regression passed (zero NUL bytes after in-place 64 MiB rotation)");
 
+    // 1b. MSYS2/Git Bash stdout, stderr, and uname work through --job-log relay with zero NUL bytes
+    //     even across in-place 64 MiB rotation.
+    const j1b = await startJob(
+      "msys-nul-check",
+      `echo msys-stdout-ok; echo msys-stderr-ok >&2; uname -s; "${nodeExe}" "${toShPath(writerScript)}" "${pipeId}_sh"`,
+    );
+    const w1b = await waitClient("ready", late);
+    await waitUntil("msys lines logged", () => {
+      if (!existsSync(j1b.log)) return false;
+      const t = readFileSync(j1b.log, "utf8");
+      return t.includes("msys-stdout-ok") && t.includes("msys-stderr-ok") && /MINGW|MSYS|CYGWIN/.test(t) && t.includes("before-truncate");
+    }, late);
+    appendFileSync(j1b.log, "pad\n".repeat(JOB_LOG_CAP / 4 + 16));
+    const upkeepRes1b = await fetch(`http://127.0.0.1:${mcpPort}/parts/ask/upkeep`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify([Date.now()]),
+      signal: late,
+    });
+    assert.equal(upkeepRes1b.status, 200, await upkeepRes1b.text());
+    await waitUntil("j1b log rotated in place", () => statSync(j1b.log).size === 0 && existsSync(`${j1b.log}.1`), late);
+    w1b.send("go");
+    await waitUntil("j1b exited", () => row("SELECT state, exit_code FROM jobs WHERE id = ?", j1b.id)?.state === "exited", late);
+    assert.equal(row("SELECT exit_code FROM jobs WHERE id = ?", j1b.id)?.exit_code, 0, "MSYS2 job must exit 0");
+    await gone(runner, [w1b.pid], late);
+    cleanupPids.delete(w1b.pid);
+    const afterBuf1b = readFileSync(j1b.log);
+    assert.ok(afterBuf1b.length < 4096, `expected small post-truncate j1b log, got ${afterBuf1b.length} bytes`);
+    assert.equal(afterBuf1b.indexOf(0), -1, "post-truncate j1b log must contain zero NUL bytes");
+    assert.ok(afterBuf1b.toString("utf8").includes("after-truncate-line"), "j1b post-truncate line must be present");
+    step("1b. MSYS2/Git Bash stdout/stderr/uname and zero-NUL rotation passed");
+
     // 2a. Detached grandchild terminated on natural leader exit (ProcExit -> TerminateJobObject).
     const j2a = await startJob("gc-exit", `"${nodeExe}" "${toShPath(spawnGcScript)}" "${pipeId}" "${toShPath(grandchildScript)}" "gc_exit"`);
     const p2a = await waitClient("parent", late);

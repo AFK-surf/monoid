@@ -614,6 +614,274 @@ static void finish(void) {
   }
 }
 
+static void write_log_all(HANDLE log_h, const uint8_t *buf, DWORD n, bool *write_failed) {
+  if (*write_failed)
+    return;
+  DWORD off = 0;
+  while (off < n) {
+    DWORD wrote = 0;
+    if (!WriteFile(log_h, buf + off, n - off, &wrote, NULL) || wrote == 0) {
+      *write_failed = true;
+      return;
+    }
+    off += wrote;
+  }
+}
+
+static int open_job_log_append(const char *log_path, HANDLE *out_h) {
+  *out_h = INVALID_HANDLE_VALUE;
+  wchar_t *wlog = wide(log_path);
+  if (!wlog)
+    return -1;
+  // Pure FILE_APPEND_DATA (no FILE_WRITE_DATA) so in-place truncation never leaves NUL holes.
+  // Kept non-inheritable: only this relay holds the log handle; children write through a pipe
+  // with GENERIC_WRITE so MSYS2/Git Bash stdout and stderr keep working.
+  SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, FALSE};
+  HANDLE h = CreateFileW(wlog, FILE_APPEND_DATA | SYNCHRONIZE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  free(wlog);
+  if (h == INVALID_HANDLE_VALUE)
+    return -1;
+  bool safe = (GetFileType(h) == FILE_TYPE_DISK);
+  if (safe) {
+    FILE_ATTRIBUTE_TAG_INFO tag = {0};
+    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag))) {
+      safe = false;
+    } else if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (tag.ReparseTag & 0x20000000u) != 0) {
+      safe = false;
+    }
+  }
+  if (!safe) {
+    CloseHandle(h);
+    return -1;
+  }
+  *out_h = h;
+  return 0;
+}
+
+static int create_job_log_pipe(HANDLE *out_rd, HANDLE *out_wr) {
+  static volatile LONG seq = 0;
+  LONG id = InterlockedIncrement(&seq);
+  LARGE_INTEGER qpc = {0};
+  QueryPerformanceCounter(&qpc);
+  wchar_t name[160];
+  swprintf(name, 160, L"\\\\.\\pipe\\stillfail-joblog-%lu-%llx-%llx-%ld", (unsigned long)GetCurrentProcessId(),
+           (unsigned long long)GetTickCount64(), (unsigned long long)qpc.QuadPart, (long)id);
+  HANDLE rd = CreateNamedPipeW(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                               PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, CHUNK,
+                               CHUNK, 0, &owner);
+  if (rd == INVALID_HANDLE_VALUE)
+    return -1;
+  SECURITY_ATTRIBUTES sa_inherit = {sizeof(sa_inherit), NULL, TRUE};
+  HANDLE wr = CreateFileW(name, GENERIC_WRITE, 0, &sa_inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (wr == INVALID_HANDLE_VALUE) {
+    CloseHandle(rd);
+    return -1;
+  }
+  *out_rd = rd;
+  *out_wr = wr;
+  return 0;
+}
+
+// Relay child stdout/stderr over an overlapped pipe into a parent-only pure FILE_APPEND_DATA log handle.
+// Runs inside the caller's Job Object (no breakaway or nested job) so TerminateJobObject stops the whole tree
+// and station handover leaves the relay and child alive.
+int win_job_log(const char *line, const char *log_path) {
+  if (!line || !line[0] || !log_path || !log_path[0])
+    return 127;
+  HANDLE log_h = INVALID_HANDLE_VALUE;
+  if (open_job_log_append(log_path, &log_h) != 0) {
+    fprintf(stderr, "stillfail-runner: cannot open job log\n");
+    return 127;
+  }
+  HANDLE rd = INVALID_HANDLE_VALUE, wr = INVALID_HANDLE_VALUE;
+  if (create_job_log_pipe(&rd, &wr) != 0) {
+    drop(&log_h);
+    fprintf(stderr, "stillfail-runner: cannot create job log pipe\n");
+    return 127;
+  }
+  HANDLE opened_nul = INVALID_HANDLE_VALUE;
+  HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
+  DWORD orig_in_flags = 0;
+  bool restore_in_flags = false;
+  HANDLE child_in = INVALID_HANDLE_VALUE;
+  if (h_in && h_in != INVALID_HANDLE_VALUE && GetHandleInformation(h_in, &orig_in_flags) &&
+      SetHandleInformation(h_in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
+    child_in = h_in;
+    restore_in_flags = ((orig_in_flags & HANDLE_FLAG_INHERIT) == 0);
+  } else {
+    SECURITY_ATTRIBUTES sa_inherit = {sizeof(sa_inherit), NULL, TRUE};
+    opened_nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa_inherit, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+    child_in = opened_nul;
+  }
+  if (child_in == INVALID_HANDLE_VALUE) {
+    drop(&rd);
+    drop(&wr);
+    drop(&log_h);
+    fprintf(stderr, "stillfail-runner: cannot prepare stdin\n");
+    return 127;
+  }
+
+  HANDLE inherit_list[2];
+  DWORD inherit_count = 0;
+  inherit_list[inherit_count++] = child_in;
+  if (wr != child_in)
+    inherit_list[inherit_count++] = wr;
+
+  SIZE_T attr_size = 0;
+  InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+  LPPROC_THREAD_ATTRIBUTE_LIST attr_list = malloc(attr_size);
+  wchar_t *cmd = wide(line);
+  if (!attr_list || !cmd || !InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) ||
+      !UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit_list,
+                                 (SIZE_T)inherit_count * sizeof(HANDLE), NULL, NULL)) {
+    if (attr_list) {
+      DeleteProcThreadAttributeList(attr_list);
+      free(attr_list);
+    }
+    free(cmd);
+    if (restore_in_flags)
+      (void)SetHandleInformation(h_in, HANDLE_FLAG_INHERIT, 0);
+    drop(&opened_nul);
+    drop(&rd);
+    drop(&wr);
+    drop(&log_h);
+    fprintf(stderr, "stillfail-runner: cannot prepare child attributes\n");
+    return 127;
+  }
+
+  STARTUPINFOEXW si = {0};
+  si.StartupInfo.cb = sizeof(si);
+  si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  si.StartupInfo.hStdInput = child_in;
+  si.StartupInfo.hStdOutput = wr;
+  si.StartupInfo.hStdError = wr;
+  si.lpAttributeList = attr_list;
+
+  PROCESS_INFORMATION pi = {0};
+  DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+  BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, flags, NULL, NULL, &si.StartupInfo, &pi);
+  DeleteProcThreadAttributeList(attr_list);
+  free(attr_list);
+  free(cmd);
+  if (restore_in_flags)
+    (void)SetHandleInformation(h_in, HANDLE_FLAG_INHERIT, 0);
+  drop(&opened_nul);
+  drop(&wr);
+  if (!ok) {
+    drop(&rd);
+    drop(&log_h);
+    fprintf(stderr, "stillfail-runner: cannot start command\n");
+    return 127;
+  }
+  drop(&pi.hThread);
+
+  HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  uint8_t *buf = malloc(CHUNK);
+  if (!ev || !buf) {
+    TerminateProcess(pi.hProcess, 127);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    drop(&pi.hProcess);
+    drop(&rd);
+    drop(&log_h);
+    drop(&ev);
+    free(buf);
+    return 127;
+  }
+
+  OVERLAPPED ov;
+  memset(&ov, 0, sizeof(ov));
+  bool read_pending = false;
+  bool pipe_closed = false;
+  bool child_done = false;
+  bool write_failed = false;
+
+  while (!child_done && !pipe_closed) {
+    if (!read_pending) {
+      memset(&ov, 0, sizeof(ov));
+      ov.hEvent = ev;
+      ResetEvent(ev);
+      DWORD n = 0;
+      if (ReadFile(rd, buf, CHUNK, &n, &ov)) {
+        if (n == 0)
+          pipe_closed = true;
+        else
+          write_log_all(log_h, buf, n, &write_failed);
+        continue;
+      }
+      if (GetLastError() == ERROR_IO_PENDING) {
+        read_pending = true;
+      } else {
+        pipe_closed = true;
+        continue;
+      }
+    }
+    HANDLE wait_h[2] = {pi.hProcess, ev};
+    DWORD wait_r = WaitForMultipleObjects(2, wait_h, FALSE, INFINITE);
+    if (wait_r == WAIT_OBJECT_0) {
+      child_done = true;
+    } else if (wait_r == WAIT_OBJECT_0 + 1) {
+      read_pending = false;
+      DWORD n = 0;
+      if (!GetOverlappedResult(rd, &ov, &n, FALSE) || n == 0)
+        pipe_closed = true;
+      else
+        write_log_all(log_h, buf, n, &write_failed);
+    } else {
+      break;
+    }
+  }
+
+  if (read_pending) {
+    CancelIoEx(rd, &ov);
+    DWORD n = 0;
+    if (GetOverlappedResult(rd, &ov, &n, TRUE) && n > 0)
+      write_log_all(log_h, buf, n, &write_failed);
+    read_pending = false;
+  }
+
+  if (!child_done) {
+    WaitForSingleObject(pi.hProcess, INFINITE);
+  } else if (!pipe_closed) {
+    // Drain bytes already buffered after the leader exits without blocking indefinitely
+    // on a detached grandchild that still holds the pipe write end.
+    DWORD drained = 0;
+    const DWORD MAX_POST_EXIT_DRAIN = 16u * 1024u * 1024u;
+    while (drained < MAX_POST_EXIT_DRAIN) {
+      DWORD avail = 0;
+      if (!PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) || avail == 0)
+        break;
+      DWORD want = avail > CHUNK ? CHUNK : avail;
+      memset(&ov, 0, sizeof(ov));
+      ov.hEvent = ev;
+      ResetEvent(ev);
+      DWORD n = 0;
+      if (!ReadFile(rd, buf, want, &n, &ov)) {
+        if (GetLastError() != ERROR_IO_PENDING)
+          break;
+        if (!GetOverlappedResult(rd, &ov, &n, TRUE))
+          break;
+      }
+      if (n == 0)
+        break;
+      write_log_all(log_h, buf, n, &write_failed);
+      drained += n;
+    }
+  }
+
+  DWORD exit_code = 1;
+  if (!GetExitCodeProcess(pi.hProcess, &exit_code))
+    exit_code = 1;
+  drop(&pi.hProcess);
+  drop(&rd);
+  drop(&log_h);
+  drop(&ev);
+  free(buf);
+  return (int)exit_code;
+}
+
 int win_launch(const char *line, const char *cwd, int c, int r, int kind, const char *limit) {
   bool wrapper = kind == 1;
   int fail = wrapper ? 127 : -1;

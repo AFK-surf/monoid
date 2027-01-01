@@ -618,3 +618,43 @@ test "resolve_job_spawn_options maps /bin/sh to Git Bash on Windows and leaves P
     Err(e) => debug_assert(e == "no git bash", "propagates resolver error: " + e)
   }
 }
+
+test "wrap_win_job_log_spawn_options routes Windows job logs through stillfail-runner --job-log" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-win-log-relay")
+  let fake_sh = dir + "/sh.exe"
+  let fake_runner = dir + "/stillfail-runner.exe"
+  let log_path = dir + "/job.log"
+  let base_opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "echo hi"],
+    env: Some(["CLAUDE_CODE_GIT_BASH_PATH=" + fake_sh, "PATH=" + dir]),
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let resolve = fn(env : Map[String, String]) -> Result[String, String] {
+    match host_runtime::git_shell(fn(k) { env.get(k).unwrap_or("") }, fn(p) { p == fake_sh }) {
+      Some(sh) => Ok(sh)
+      None => Err("no git bash")
+    }
+  }
+  match wrap_win_job_log_spawn_options(base_opts, false, log_path, resolve, fn() { None }) {
+    Ok(o) => debug_assert(o.program == "/bin/sh" && o.args == ["-c", "echo hi"], "posix leaves spawn unchanged")
+    Err(e) => panic("posix wrap failed: " + e)
+  }
+  match wrap_win_job_log_spawn_options(base_opts, true, log_path, resolve, fn() { Some(fake_runner) }) {
+    Ok(o) => debug_assert(
+      o.program == fake_runner && o.args == ["--job-log", log_path, "--", fake_sh, "-c", "echo hi"],
+      "windows wraps resolved Git Bash with --job-log relay, got " + o.program,
+    )
+    Err(e) => panic("windows wrap failed: " + e)
+  }
+  match wrap_win_job_log_spawn_options(base_opts, true, log_path, resolve, fn() { None }) {
+    Ok(o) => panic("expected missing runner error, got " + o.program)
+    Err(e) => debug_assert(e.contains("stillfail-runner.exe"), "explains missing runner: " + e)
+  }
+}

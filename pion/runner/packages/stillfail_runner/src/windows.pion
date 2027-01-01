@@ -1,4 +1,5 @@
 extern "C" fn win_launch(line : Ptr, cwd : Ptr, c : Int, r : Int, kind : Int, limit : Ptr) -> Int = "win_launch"
+extern "C" fn win_job_log(line : Ptr, log_path : Ptr) -> Int = "win_job_log"
 extern "C" fn win_ps() -> Int = "win_ps"
 extern "C" fn win_apart() -> Int = "win_apart"
 extern "C" fn win_pause(pid : Int, pause : Int) -> Int = "win_pause"
@@ -19,7 +20,7 @@ fn env(key : String, fallback : String) -> String {
   if ptr_is_null(p) { fallback } else { unsafe { bytes_from_ptr(p, strlen(p).to_int()) }.to_string() }
 }
 
-fn start(w : World, a : Args) -> Int {
+fn build_win_cmdline(w : World, a : Args) -> Option[String] {
   let path = env("PATH", "")
   let ext = env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
   let exists = fn(p : String) -> Bool { fs_exists(w, p) && !fs_is_dir(w, p) }
@@ -31,10 +32,17 @@ fn start(w : World, a : Args) -> Int {
   let words : Array[String] = []
   let script = batch(args[0])
   for arg in args {
-    if script && (arg.contains("\n") || arg.contains("\r")) { return if a.mode == "--job" { 127 } else { -1 } }
+    if script && (arg.contains("\n") || arg.contains("\r")) { return None }
     words.push(if script { batch_arg(arg) } else { quote_arg(arg) })
   }
-  let line = if script { quote_arg(env("COMSPEC", "cmd.exe")) + " /d /s /c \"" + words.join(" ") + "\"" } else { words.join(" ") }
+  Some(if script { quote_arg(env("COMSPEC", "cmd.exe")) + " /d /s /c \"" + words.join(" ") + "\"" } else { words.join(" ") })
+}
+
+fn start(w : World, a : Args) -> Int {
+  let line = match build_win_cmdline(w, a) {
+    Some(l) => l
+    None => return if a.mode == "--job" { 127 } else { -1 }
+  }
   let limit = memory(env("STILLFAIL_JOB_MEMORY_LIMIT_BYTES", ""))
   let cwd = a.cwd.unwrap_or("")
   let kind = if a.mode == "--job" { 1 } else if a.mode == "--relay-pty" { 2 } else { 0 }
@@ -43,6 +51,13 @@ fn start(w : World, a : Args) -> Int {
 
 fn special(w : World, a : Args) -> Int {
   if a.mode == "--ps" { return unsafe { win_ps() } }
+  if a.mode == "--job-log" {
+    let line = match build_win_cmdline(w, a) {
+      Some(l) => l
+      None => return 127
+    }
+    return unsafe { win_job_log(line.as_cstr(), a.log.as_cstr()) }
+  }
   if a.mode == "--job" {
     if (unsafe { rr_session() }) != 0 { return 127 }
     return start(w, a)
