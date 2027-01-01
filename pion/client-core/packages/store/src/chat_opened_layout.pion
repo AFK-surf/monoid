@@ -4,6 +4,7 @@
 //
 // The new table fills beside the old, whose triggers copy what is written meanwhile, by whichever version of the app.
 // Then one short transaction changes the names, whose time does not grow with the lists. The old rows go a few a step.
+import "shell"
 import "sql"
 
 pub let OPENED_COLUMNS : String = "(station TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, id, archived))"
@@ -156,16 +157,95 @@ fn opened_layout_drain_range(db : sql::Sql, table : String, cols : Array[String]
     sql::SqlResult::Ok(_) => ()
   }
   if has_bound && exprs.length() == cols.length() {
+    match db.exec("SAVEPOINT opened_layout_rng") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     let del = "DELETE FROM " + table + " WHERE (" + pk + ") <= (" + exprs.join(", ") + ")"
     match db.run_typed(del, params=bound) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(gone) => if gone > 0 { return sql::SqlResult::Ok(true) }
+      sql::SqlResult::Err(e) => {
+        let _ = db.exec("ROLLBACK TO SAVEPOINT opened_layout_rng; RELEASE SAVEPOINT opened_layout_rng")
+        return sql::SqlResult::Err(e)
+      }
+      sql::SqlResult::Ok(gone) => {
+        if gone > 0 && gone <= limit {
+          return match db.exec("RELEASE SAVEPOINT opened_layout_rng") {
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+          }
+        }
+        // Range delete violated bound (e.g. COLLATE NOCASE table ordering differs from binary hex bound):
+        // roll back and delete at most `limit` rows by exact typed/byte equality.
+        match db.exec("ROLLBACK TO SAVEPOINT opened_layout_rng; RELEASE SAVEPOINT opened_layout_rng") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        return opened_layout_drain_exact_batch(db, table, cols, limit, more_after)
+      }
     }
   }
   match db.exec("DROP TABLE IF EXISTS " + table) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(more_after)
   }
+}
+
+fn opened_layout_drain_exact_batch(db : sql::Sql, table : String, cols : Array[String], limit : Int, more_after : Bool) -> sql::SqlResult[Bool] {
+  let pk = cols.join(", ")
+  let sel : Array[String] = []
+  for c in cols {
+    sel.push(c)
+    sel.push("typeof(" + c + ")")
+    sel.push("CASE WHEN typeof(" + c + ") IN ('blob', 'text') THEN hex(CAST(" + c + " AS BLOB)) ELSE NULL END")
+  }
+  let q = "SELECT " + sel.join(", ") + " FROM " + table + " ORDER BY " + pk + " LIMIT " + limit.to_string()
+  let rows_del : Array[(String, Array[sql::SqlParam])] = []
+  match db.query_each(q, [], fn(r : sql::SqlRow) -> Bool {
+    let conds : Array[String] = []
+    let params : Array[sql::SqlParam] = []
+    for i in 0..<cols.length() {
+      let base = i * 3
+      let col = cols[i]
+      let ty = r.col_text(base + 1)
+      if ty == "null" {
+        conds.push(col + " IS NULL")
+      } else if ty == "integer" {
+        conds.push("(typeof(" + col + ") = 'integer' AND " + col + " = ?)")
+        params.push(sql::SqlParam::Int64(r.col_int64(base)))
+      } else if ty == "real" {
+        conds.push("(typeof(" + col + ") = 'real' AND " + col + " = ?)")
+        params.push(sql::SqlParam::Double(r.col_double(base)))
+      } else if ty == "blob" {
+        let hx = r.col_text(base + 2)
+        if !opened_hex_valid(hx) { return false }
+        conds.push("(typeof(" + col + ") = 'blob' AND hex(" + col + ") = '" + hx + "')")
+      } else {
+        let hx = r.col_text(base + 2)
+        if !opened_hex_valid(hx) { return false }
+        conds.push("(typeof(" + col + ") = 'text' AND hex(CAST(" + col + " AS BLOB)) = '" + hx + "')")
+      }
+    }
+    rows_del.push(("DELETE FROM " + table + " WHERE " + conds.join(" AND "), params))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if rows_del.length() == 0 {
+    return match db.exec("DROP TABLE IF EXISTS " + table) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(more_after)
+    }
+  }
+  let mut deleted = 0
+  for item in rows_del {
+    match db.run_typed(item.0, params=item.1) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(g) => deleted += g
+    }
+  }
+  if deleted > 0 { return sql::SqlResult::Ok(true) }
+  sql::SqlResult::Err(shell::ShellError::{ message: "opened_layout exact batch deleted 0 rows from " + table })
 }
 
 pub fn maint_opened_layout(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {

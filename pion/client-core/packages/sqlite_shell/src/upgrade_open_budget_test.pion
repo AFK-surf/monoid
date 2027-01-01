@@ -47,15 +47,21 @@ fn uob_log(msg : String) -> Unit {
   let _ = unsafe { uob_puts(str_data_ptr(s)) }
 }
 
-fn uob_file_bytes(path : String) -> Int64 {
+fn uob_file_bytes(path : String, must_exist : Bool) -> Int64 {
   let p = path + "\u{0}"
   let m = "rb\u{0}"
   let fp = unsafe { uob_fopen(str_data_ptr(p), str_data_ptr(m)) }
-  if ptr_is_null(fp) { return 0L }
-  let _ = unsafe { uob_fseek(fp, 0L, 2) }
+  if ptr_is_null(fp) {
+    if must_exist { panic("upgrade_open_budget: cannot open WAL file: " + path) }
+    return 0L
+  }
+  let seek_rc = unsafe { uob_fseek(fp, 0L, 2) }
   let sz = unsafe { uob_ftell(fp) }
   let _ = unsafe { uob_fclose(fp) }
-  if sz < 0L { 0L } else { sz }
+  if seek_rc != 0 || sz < 0L {
+    panic("upgrade_open_budget: failed to measure WAL file size: " + path)
+  }
+  sz
 }
 
 /// Applies the production connection-scoped PRAGMAs on `sql.open` (not persisted in the DB header),
@@ -158,7 +164,7 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   seed.close()
   s_seed.dispose()
 
-  let wal_before = uob_file_bytes(wal_path)
+  let wal_before = uob_file_bytes(wal_path, false)
 
   // Cold open on the real 4 KiB WAL file with production connection PRAGMAs and params guard.
   let s_open = SqliteShell::new(effect::Runtime::new())
@@ -174,7 +180,7 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
     open_top_stmts += uob_count_stmts(s_open.ran[i])
   }
   let open_changes = uob_int(db, "SELECT total_changes()")
-  let wal_open_bytes = uob_file_bytes(wal_path) - wal_before
+  let wal_open_bytes = uob_file_bytes(wal_path, true) - wal_before
   let freelist_after_open = uob_int(db, "PRAGMA freelist_count")
 
   // Deterministic structural assertions: zero synchronous DROP TABLE of live caches, zero DML row writes on open.
@@ -340,6 +346,14 @@ fn uob_count_stmts(sql : String) -> Int {
       i = if i + 1 < n { i + 2 } else { n }
       continue
     }
+    // Bracketed identifier: [...]
+    if c == 91 {
+      has_token = true
+      i += 1
+      while i < n && sql.code_unit_at(i) != 93 { i += 1 }
+      if i < n { i += 1 }
+      continue
+    }
     // Quoted literal or identifier: '...', "...", `...`
     if c == 39 || c == 34 || c == 96 {
       has_token = true
@@ -416,5 +430,9 @@ fn uob_test_count_stmts() -> Unit {
   uob_must(
     uob_count_stmts("CREATE TEMP TRIGGER t2 BEFORE UPDATE ON x BEGIN UPDATE y SET a = \"p;q\"; END") == 1,
     "temp trigger without trailing semi",
+  )
+  uob_must(
+    uob_count_stmts("SELECT 1 AS [--]; SELECT 2;") == 2,
+    "bracket ident containing comment chars",
   )
 }

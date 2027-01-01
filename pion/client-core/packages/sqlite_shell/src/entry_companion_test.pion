@@ -347,3 +347,22 @@ test "trigger compat mid-fill preserves valid tuple cursor and finishes backfill
   rebuilt.close()
   s.dispose()
 }
+
+test "trigger compat rejects future .heic trigger drift and resets backfill cursor" {
+  let heic_put = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|.heic|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0)); END"
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ec_open(s, "ec-trig-heic")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"a.png\"}]}')")
+  ec_exec(db, "DROP TRIGGER entry_media_put")
+  ec_exec(db, heic_put)
+  db.close()
+
+  let from = s.ran.length()
+  let rebuilt = ec_open(s, "ec-trig-heic")
+  ec_must(ec_ran_has(s, from, "DROP TABLE entry_media"), ".heic drift dropped table")
+  ec_must(ec_count(rebuilt, "SELECT count(*) FROM entry_media") == 0, ".heic drift emptied table")
+  ec_must(ec_meta(rebuilt, store::ENTRY_MEDIA_FILL_KEY) == "1", ".heic drift reset cursor to 1")
+  ec_must(!rebuilt.verified_tables.contains(store::ENTRY_MEDIA_READY) && store::maint_entry_media_pending(rebuilt), ".heic drift pending")
+  rebuilt.close()
+  s.dispose()
+}

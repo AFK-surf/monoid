@@ -772,3 +772,162 @@ test "opened_rowid_upgrade R3: 2-step hex drain handles 1000 invalid UTF-8 keys 
   db.close()
   s.dispose()
 }
+
+test "opened_rowid_upgrade R4: externally renamed chat_opened_named_was repairs rewritten triggers on reopen and drain" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-ext-rename-was"
+  s.seed_empty_account(name)
+  let db0 = oru_ok(store::open_account_db(s.sh, name), "initial open").db
+  oru_seed_state(db0)
+  // Simulate external ALTER TABLE RENAME that makes SQLite rewrite chat_opened_named_drop_* to chat_opened_named_was
+  // and move chat_opened_pack_edge_* onto chat_opened_named_was.
+  oru_ok(db0.exec("ALTER TABLE chat_opened_named RENAME TO chat_opened_named_was"), "external rename")
+  db0.close()
+
+  let db1 = oru_ok(store::open_account_db(s.sh, name), "reopen after external rename").db
+  oru_must(oru_has_obj(db1, "table", "chat_opened_named"), "live named recreated")
+  oru_must(oru_has_obj(db1, "table", "chat_opened_named_was"), "was kept for drain")
+  let _ = oru_drain_all(db1, 64)
+  oru_must(!oru_has_obj(db1, "table", "chat_opened_named_was"), "was drained and dropped")
+  // Verify every trigger has the right owner table and no _was reference.
+  let rows = oru_ok(
+    db1.all("SELECT name, tbl_name, lower(sql) FROM sqlite_master WHERE type='trigger' AND (name LIKE 'chat_opened_named_drop_%' OR name LIKE 'chat_opened_pack_edge_%' OR name LIKE 'chat_opened_pack_moved_%')"),
+    "inspect repaired triggers",
+  )
+  oru_must(rows.length() >= 10, "expected all opened triggers present, got " + rows.length().to_string())
+  for row in rows {
+    let tn = sql::col_text(row, 0)
+    let owner = sql::col_text(row, 1)
+    let tsql = sql::col_text(row, 2)
+    oru_must(!tsql.contains("_was"), "trigger still references _was: " + tn)
+    if tn.starts_with("chat_opened_named_drop_") {
+      oru_must(owner == "chat", "named_drop trigger owner wrong: " + tn + " -> " + owner)
+    } else if tn.starts_with("chat_opened_pack_edge_") {
+      oru_must(owner == "chat_opened_named", "pack_edge trigger owner wrong: " + tn + " -> " + owner)
+    } else if tn.starts_with("chat_opened_pack_moved_") {
+      oru_must(owner == "moved", "pack_moved trigger owner wrong: " + tn + " -> " + owner)
+    }
+  }
+  // Verify INSERT/UPDATE/DELETE INTO chat all succeed after *_was is dropped.
+  oru_ok(
+    db1.exec("INSERT INTO chat (station, archived, id, ord, thread, session, title, archived_mark, mine, made, json) VALUES ('ws/s0', 0, 'sub-r4', 10, 99, 'sub-r4', 'Sub R4', 0, 1, 1, '{\"id\":\"sub-r4\"}')"),
+    "chat INSERT after repair",
+  )
+  oru_ok(db1.exec("UPDATE chat SET title = 'Sub R4 upd' WHERE station = 'ws/s0' AND archived = 0 AND id = 'sub-r4'"), "chat UPDATE after repair")
+  oru_ok(db1.exec("DELETE FROM chat WHERE station = 'ws/s0' AND archived = 0 AND id = 'sub-r4'"), "chat DELETE after repair")
+  db1.close()
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R4: orphan edge trigger drop locked error returns Err" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-orphan-edge-locked"
+  s.seed_empty_account(name)
+  let db0 = oru_ok(store::open_account_db(s.sh, name), "initial open").db
+  oru_ok(db0.exec("DROP TABLE chat_opened_edge"), "drop edge leaving orphan triggers")
+  db0.close()
+
+  let fsh = oru_fault_shell(s, "DROP TRIGGER chat_opened_pack_edge_", "database table is locked", true)
+  match store::open_account_db(fsh, name) {
+    Ok(_) => panic("expected open_account_db to fail when orphan edge trigger drop hits database table is locked")
+    Err(e) => oru_must(e.to_string().contains("locked"), "expected locked error, got: " + e.to_string())
+  }
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R4: pack CREATE SQLITE_CORRUPT and interrupted_history trigger error both return Err" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name1 = "oru-pack-create-corrupt"
+  s.seed_empty_account(name1)
+  let db1 = oru_ok(store::open_account_db(s.sh, name1), "open1").db
+  oru_ok(db1.exec(
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_ins;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_upd;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_ins;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_upd;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_del;" +
+    "DROP TABLE chat_opened_edge;" +
+    "DROP TABLE chat_opened_pack;",
+  ), "drop pack and edge")
+  db1.close()
+  let fsh1 = oru_fault_shell(s, "CREATE TABLE IF NOT EXISTS chat_opened_pack", "SQLITE_CORRUPT: database disk image is malformed", false)
+  match store::open_account_db(fsh1, name1) {
+    Ok(_) => panic("expected SQLITE_CORRUPT on pack CREATE TABLE to return Err")
+    Err(e) => {
+      let msg = e.to_string()
+      oru_must(msg.contains("corrupt") || msg.contains("CORRUPT") || msg.contains("malformed"), "expected corrupt err: " + msg)
+    }
+  }
+
+  let name2 = "oru-interrupted-history"
+  s.seed_empty_account(name2)
+  let db2 = oru_ok(store::open_account_db(s.sh, name2), "open2").db
+  oru_downgrade_table(db2, false, true, false)
+  db2.close()
+  let fsh2 = oru_fault_shell(s, "RENAME TO chat_opened_named_was", "SQLITE_ERROR: error in trigger interrupted_history: no such table: main.missing", false)
+  match store::open_account_db(fsh2, name2) {
+    Ok(_) => panic("expected interrupted_history trigger error to return Err")
+    Err(e) => oru_must(e.to_string().contains("interrupted_history"), "expected interrupted_history err: " + e.to_string())
+  }
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R4: pick_free_index_name skips colliding table name chat_opened_named_id_v2" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-idx-skip-table"
+  s.seed_empty_account(name)
+  let db0 = oru_ok(store::open_account_db(s.sh, name), "open0").db
+  oru_downgrade_table(db0, false, true, false)
+  oru_ok(db0.exec("CREATE TABLE chat_opened_named_id_v2 (x INTEGER)"), "create colliding table")
+  db0.close()
+
+  let db1 = oru_ok(store::open_account_db(s.sh, name), "reopen with colliding table").db
+  oru_must(oru_has_obj(db1, "table", "chat_opened_named_id_v2"), "colliding table untouched")
+  oru_must(!oru_has_obj(db1, "index", "chat_opened_named_id_v2"), "v2 not created as index")
+  oru_must(oru_has_obj(db1, "index", "chat_opened_named_id_v3"), "skipped v2 and created v3")
+  db1.close()
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R4: COLLATE NOCASE 128-row drain deletes strictly <= 64 per step without premature drop" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-nocase-drain"
+  s.seed_empty_account(name)
+  let db = oru_ok(store::open_account_db(s.sh, name), "open").db
+  oru_ok(db.exec(
+    "CREATE TABLE chat_opened_named_was (station TEXT COLLATE NOCASE NOT NULL, req_id TEXT NOT NULL, PRIMARY KEY (station, req_id)) WITHOUT ROWID;" +
+    "BEGIN;" +
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 64) " +
+    "INSERT INTO chat_opened_named_was SELECT 'A' || printf('%03d', i), 'r' FROM r;" +
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 64) " +
+    "INSERT INTO chat_opened_named_was SELECT 'a' || printf('%03d', i + 64), 'r' FROM r;" +
+    "COMMIT;"
+  ), "seed 128 COLLATE NOCASE rows")
+  oru_must(oru_int(db, "SELECT count(*) FROM chat_opened_named_was") == 128, "128 rows seeded")
+  let mut steps = 0
+  while steps < 20 {
+    steps += 1
+    let before = if oru_has_obj(db, "table", "chat_opened_named_was") { oru_int(db, "SELECT count(*) FROM chat_opened_named_was") } else { -1 }
+    if before < 0 { break }
+    let more = match store::maint_opened_layout(db, None, 64) {
+      store::MaintStepped::More(m) => m
+      store::MaintStepped::Failed(msg) => panic("nocase drain failed: " + msg)
+      store::MaintStepped::Out => panic("nocase drain out")
+      store::MaintStepped::Refused(msg) => panic("nocase drain refused: " + msg)
+    }
+    let after = if oru_has_obj(db, "table", "chat_opened_named_was") { oru_int(db, "SELECT count(*) FROM chat_opened_named_was") } else { -1 }
+    if after < 0 {
+      oru_must(before == 0, "nocase dropped with remaining rows: " + before.to_string())
+      oru_must(!more, "nocase expected more=false after drop")
+      break
+    }
+    let delta = before - after
+    oru_must(delta > 0 && delta <= 64, "nocase step delta out of bounds: " + delta.to_string())
+    if !more { break }
+  }
+  oru_must(!oru_has_obj(db, "table", "chat_opened_named_was"), "nocase table dropped after drain")
+  oru_must(steps >= 2, "expected at least 2 steps for 128 rows, got " + steps.to_string())
+  db.close()
+  s.dispose()
+}
