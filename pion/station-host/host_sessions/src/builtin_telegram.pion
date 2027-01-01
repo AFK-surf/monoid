@@ -56,7 +56,7 @@ let BUILTIN_TG_MAX_MISSES : Int = 5
 let BUILTIN_TG_MANIFEST : String =
 "{\"schema\":1,\"id\":\"monoid.connect.telegram\",\"version\":\"0.1.0\",\"name\":\"Telegram connect\"," +
 "\"summary\":\"Built-in Telegram Bot API long-polling bridge.\",\"abi\":\"monoid-plugin-v1\"," +
-"\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+"\"apiVersions\":{\"connect\":\"v1.0\"}," +
 "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_TG_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
 "\"contributes\":{\"connect\":{\"kind\":\"telegram\",\"identityMode\":\"claimed\",\"label\":\"Telegram\"," +
 "\"transports\":[\"http_poll\"],\"capabilities\":[\"threads\",\"reply_to\",\"cards.options\",\"cards.text\",\"cards.close\",\"attachments_in\",\"attachments_out\",\"edit\",\"delete\",\"typing\",\"verify\"]}}," +

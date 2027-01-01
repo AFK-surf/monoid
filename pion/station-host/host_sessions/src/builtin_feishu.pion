@@ -37,7 +37,7 @@ fn builtin_fs_manifest_json(allow_private_ip : Bool) -> String {
   let ap = if allow_private_ip { "true" } else { "false" }
   "{\"schema\":1,\"id\":\"monoid.connect.feishu\",\"version\":\"0.1.0\",\"name\":\"Feishu connect\"," +
   "\"summary\":\"Built-in Feishu / Lark outbound binary WebSocket bridge.\",\"abi\":\"monoid-plugin-v1\"," +
-  "\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+  "\"apiVersions\":{\"connect\":\"v1.0\"}," +
   "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_FS_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
   "\"contributes\":{\"connect\":{\"kind\":\"feishu\",\"identityMode\":\"claimed\",\"label\":\"Feishu\"," +
   "\"transports\":[\"ws\"],\"capabilities\":[\"threads\",\"reply_to\",\"cards.options\",\"cards.text\",\"attachments_in\",\"attachments_out\",\"typing\",\"edit\"]}}," +

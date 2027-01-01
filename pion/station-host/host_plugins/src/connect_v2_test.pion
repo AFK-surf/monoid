@@ -841,8 +841,8 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
 //    single-trap generation bump + restart, and async_transport try_send backpressure.
 test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and async queue cap" (w : World) {
   station_sys::set_world(w)
-  // (a) api_supports_of("connect") advertises both v1alpha1 and v1alpha2.
-  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1, v1alpha2", "connect advertises v1alpha1 and v1alpha2")
+  // (a) api_supports_of("connect") advertises v1alpha1, v1alpha2, and v1.0.
+  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1, v1alpha2, v1.0", "connect advertises v1alpha1, v1alpha2, and v1.0")
   // (b) Mixed batch: EmitConnectEvent + invalid long-poll (disallowed host) must emit event EXACTLY ONCE.
   let ev_eff = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"room-1\",\"externalUid\":\"alice\",\"messageId\":\"once-1\",\"text\":\"hi\"}}"
   let bad_poll = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://evil.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
