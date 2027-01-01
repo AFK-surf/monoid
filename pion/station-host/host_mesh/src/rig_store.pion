@@ -153,13 +153,19 @@ pub fn take_rig_add_in_store(
 /// Returns `(admitted_rigs, waiting_rigs)` for workspace `ws` on a full station.
 /// Unlocked workspaces admit all listed rigs; locked workspaces admit only rigs verified by
 /// `station_rig::RigAdds::holds` (including persisted `rig_adds` rows in `stillfail.db`).
-fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
+fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
+  match cache {
+    Some(rc) => match rc.rigs_info.get(ws) { Some(v) => return v; None => () }
+    None => ()
+  }
   let self_id = match store.state { Some(s) => s.station; None => return ([], []) }
-  for m in store.memberships(secs.to_double()) {
+  let ms = match cache { Some(rc) => rc.all_memberships(); None => store.memberships(secs.to_double()) }
+  let mut out : (Array[station_cloud::Rig], Array[station_cloud::Rig]) = ([], [])
+  for m in ms {
     if m.workspace != ws { continue }
-    if m.is_restricted() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) {
-      return ([], [])
-    }
+    if m.is_restricted() { break }
+    let wait = match cache { Some(rc) => rc.waiting(ws); None => waiting_for_lock(store, ws, secs) }
+    if wait || (m.locked && store.chain(ws=Some(ws)).is_none()) { break }
     let eff_lock = store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) })
     let admitted : Array[station_cloud::Rig] = []
     let waiting : Array[station_cloud::Rig] = []
@@ -183,9 +189,11 @@ fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64) ->
       }
       None => ()
     }
-    return (admitted, waiting)
+    out = (admitted, waiting)
+    break
   }
-  ([], [])
+  match cache { Some(rc) => rc.rigs_info.set(ws, out); None => () }
+  out
 }
 
 fn collect_rig_ips_into(out : Map[String, Array[String]], rigs_val : Option[base_codec::Json]) -> Unit {

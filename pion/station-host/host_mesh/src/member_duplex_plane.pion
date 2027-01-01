@@ -679,8 +679,9 @@ fn full_member_of(store : station_cloud::CloudStore, ws : String, secs : Int64) 
 
 // Re-checks active `stillfail/http/1` peer device tunnels and connections when `cloud.json`, rosters,
 // or workspace memberships change: immediately cuts tunnels for left/removed workspaces or evicted peers.
-fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
+fn Plane::peer_duplex_check(self : Plane, secs : Int64, cache~ : Option[RecheckCache] = None) -> Unit {
   let store = self.client.store
+  let snap = match cache { Some(c) => c; None => RecheckCache::new(store, self.client.key.id, secs) }
   for token in self.members.duplex.keys() {
     let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
     if !d.is_peer { continue }
@@ -690,12 +691,12 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
     // A web request (`full_peer`) goes as its station or this one leaves `ws` or becomes org oneway;
     // a device tunnel as neither is in `ws` at all.
     let ws_gone = if d.full_peer {
-      store.removed() || match store.membership(ws, secs.to_double()) { Some(m) => m.is_oneway(); None => true }
+      snap.removed || match snap.membership_of(ws) { Some(m) => m.is_oneway(); None => true }
     } else {
-      store.removed() || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
+      snap.removed || (store.rig_in(ws).is_none() && snap.membership_of(ws).is_none())
     }
-    let still = if d.full_peer { peer_http_allowed(store, ws, peer, secs) } else { device_tunnel_allowed(store, ws, peer, secs, true) }
-    let peer_gone = store.peers_current && !still
+    let still = if d.full_peer { peer_http_allowed(store, ws, peer, secs, cache=Some(snap)) } else { device_tunnel_allowed_cached(store, ws, peer, secs, true, Some(snap)) }
+    let peer_gone = snap.peers_current && !still
     if ws_gone || peer_gone {
       self.duplex_cut(token, d)
     }
@@ -703,12 +704,12 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
   for conn in self.forwards.conns.keys() {
     let peer = match self.forwards.conns.get(conn) { Some(p) => p; None => continue }
     let mut still_member = false
-    if !store.removed() {
-      if !store.peers_current {
+    if !snap.removed {
+      if !snap.peers_current {
         still_member = true
       } else {
-        for m in store.memberships(secs.to_double()) {
-          if device_tunnel_allowed(store, m.workspace, peer, secs, true) || org_oneway_forward_peer(store, m.workspace, peer, secs) {
+        for m in snap.all_memberships() {
+          if device_tunnel_allowed_cached(store, m.workspace, peer, secs, true, Some(snap)) || org_oneway_forward_peer(store, m.workspace, peer, secs, cache=Some(snap)) {
             still_member = true
             break
           }
