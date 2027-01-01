@@ -349,6 +349,7 @@ fn ClientCore::cancel_stale_older_prefetches(self : ClientCore) -> Unit {
 
 /// Forget the moved windows of `station` (its workspace dropped) or of one chat (its last subscription gone).
 fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
+  self.clear_older_pending_prefix(prefix)
   let ks = self.chat_pages.keys()
   for i in 0..<ks.length() {
     if ks[i].starts_with(prefix) {
@@ -365,6 +366,12 @@ fn ClientCore::forget_chat_pages_for_stations(
   station_set : Map[String, Bool],
   soh_prefixes : Array[String],
 ) -> Unit {
+  let oks = self.chat_sub_targets.older_telemetry.keys()
+  for ok in oks {
+    if (ws_prefix.length() > 0 && ok.starts_with(ws_prefix)) || key_matches_station_soh(ok, station_set, soh_prefixes) {
+      self.chat_sub_targets.older_telemetry.remove(ok)
+    }
+  }
   let ks = self.chat_pages.keys()
   for i in 0..<ks.length() {
     let k = ks[i]
@@ -644,6 +651,7 @@ fn ClientCore::page_entries_said(self : ClientCore, p : ChatPage, st : String, t
 
 /// The window of `(station, thread)` moved (`store.invalidate` of its `thread` topic): its `chat` topic read again.
 fn ClientCore::chat_page_moved(self : ClientCore, station : String, thread : Int, first : Int, last : Option[Int]) -> Unit {
+  self.clear_older_pending(station, thread.to_int64())
   let page = self.open_chat_page(station, thread, false)
   page.at = None
   page.at_offset = None
@@ -692,43 +700,6 @@ fn ClientCore::call_station_param(self : ClientCore, params : base_codec::Json) 
 
 fn chat_param_missing(lang : String, field : String) -> protocol::CoreError {
   protocol::CoreError::{ code: "invalid_params", message: i18n::tr(lang, "core-misc.params.missing", [("field", field)]) }
-}
-
-/// Keep the first `CHAT_WINDOW` visible messages in the direction the person paged.
-fn cap_chat_window(p : ChatPage, raw : Array[(Int, base_codec::Json)], older : Bool) -> Unit {
-  let mut shown = 0
-  let mut start = 0
-  let mut stop = raw.length()
-  for i in 0..<raw.length() {
-    let pos = if older { i } else { raw.length() - i - 1 }
-    let (_, item) = raw[pos]
-    if store::entry_json_shown(item) {
-      shown += 1
-      if shown > CHAT_WINDOW {
-        if older { stop = pos; p.last = Some(raw[pos - 1].0) }
-        else { start = pos + 1 }
-        break
-      }
-    }
-  }
-  if stop > start { p.first = Some(raw[start].0) }
-  if start == 0 && stop == raw.length() { p.entries = Some(raw) }
-  else {
-    let kept : Array[(Int, base_codec::Json)] = []
-    for i in start..<stop { kept.push(raw[i]) }
-    p.entries = Some(kept)
-  }
-}
-
-fn page_more(id : Int64, more : Bool) -> protocol::CoreEvent {
-  protocol::CoreEvent::Ok(id, base_codec::json_obj([("more", base_codec::json_bool(more))]), None)
-}
-
-fn raw_has_shown(raw : Array[(Int, base_codec::Json)]) -> Bool {
-  for pair in raw {
-    if store::entry_json_shown(pair.1) { return true }
-  }
-  false
 }
 
 /// Quietly prefetch the next older page right below what is already contiguously cached (`cache_first`)
@@ -863,6 +834,7 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     }
     cap_chat_window(p, prior, true)
     p.note_older_prepend(prior, prepended_len, prev_raw, before, prev_last, prev_gap, jump)
+    self.note_older_pending(st, th.to_int64(), "")
     self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
     page_more(id, p.first.unwrap_or(1) > 1)
   }
@@ -1158,6 +1130,7 @@ fn ClientCore::call_chat_latest(self : ClientCore, id : Int64, params : base_cod
   self.page_entries_said(page, st, th, base_rows)
   // (asked now: a jump asked before it, still on its way, moves nothing once it comes)
   self.end_unpaged_arounds(st, th, false)
+  self.clear_older_pending(st, th.to_int64())
   let jump = self.chat_page_jump(page)
   let latest = self.chat_latest(st, th)
   if page.last.is_none() && page.shown_last() >= latest {
@@ -1356,6 +1329,7 @@ fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_cod
       let token = match self.chat_pages.get(chat_page_key(st, th)) {
         Some(p) => {
           p.calls.push(c)
+          self.clear_older_pending(st, th.to_int64())
           Some((p, self.chat_page_jump(p)))
         }
         None => {
@@ -1425,6 +1399,7 @@ fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : 
     None => {
       if call.is_none() { self.end_unpaged_arounds(st, th, false) }
       let p = self.open_chat_page(st, th, self.requested_chat_rows(st, Some(th), None) > 0, window_rows=base_rows)
+      self.clear_older_pending(st, th.to_int64())
       (p, self.chat_page_jump(p))
     }
   }
@@ -1463,32 +1438,6 @@ fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : 
     }
   }, page=Some(page), call=call)
   None
-}
-
-struct OlderPrependPending {
-  target_entries : Array[(Int, base_codec::Json)]; prepended : Array[(Int, base_codec::Json)]
-  prev_entries : Array[(Int, base_codec::Json)]; prev_first : Int; prev_last : Option[Int]; prev_has_gap : Bool; jump_gen : Int
-}
-struct OlderPrependFrame {
-  topic_key : String; station : String; thread : Int; host_lang : String; host_offset : Int; host_viewer : String; host_online : Bool; compact : Bool
-  auth_gen : Int; account_epoch : Int64; now_minute : Int64; read_cursor : Int
-  bound_chat_id : String; bound_session : String; req_session : Option[String]; req_chat_id : Option[String]
-  volatile_snap : Array[(String, Option[String])]; db : sql::Sql; guard_ : store::DbGuard
-  mut entries : Array[(Int, base_codec::Json)]; mut edits_past : Array[(Int, base_codec::Json)]
-  thread_read : store::ThreadRead; chat_doc : base_codec::Json; overview : base_codec::Json
-  mut view : core_bus::TypedChatView; mut pending : Option[OlderPrependPending]
-}
-fn older_entry_target(j : base_codec::Json) -> Option[Int64] {
-  match base_codec::json_get(j, "target") {
-    Some(base_codec::Json::Num(n, repr)) =>
-    if repr.length() > 0 && !repr.contains(".") && !repr.contains("e") && !repr.contains("E") { base_codec::parse_int64_str(repr) }
-    else if n == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.floor() == n { Some(n.to_int64()) }
-    else { None }
-    _ => None
-  }
-}
-fn older_has_thread_param(t : protocol::Topic) -> Bool {
-  match t.param("thread") { Some(base_codec::Json::Null) | None => false; Some(_) => true }
 }
 
 /// Number of individual messages built for a subscribed chat page.

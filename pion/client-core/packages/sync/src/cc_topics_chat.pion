@@ -260,84 +260,6 @@ pub fn ClientCore::answer_chat_topic(
   out
 }
 
-fn ClientCore::answer_chat_topic_made(
-  self : ClientCore,
-  id : Int64,
-  topic : protocol::Topic,
-  host : TopicHost,
-  for_sub : Bool,
-  attend_session : Option[String],
-  read_parent : Option[ChatOpenReadParent],
-  page_read : Bool,
-) -> Option[protocol::CoreEvent] {
-  // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`; then as it goes
-  // out, `output.ts` `shape`: its agents' jobs left out of a compact one, `compactChat`, what `present.ts` puts in it)
-  self.chat_open_sync.last_wait_reason = ""
-  self.attention_asked = Map::new()
-  // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
-  let make_from = self.spent_begin()
-  let mut older_fg_from = -1L
-  let mut older_miss = ""
-  if for_sub && !page_read && self.chat_page_reads.deps.reading.is_none() {
-    older_fg_from = self.fg_step_from()
-    match self.try_chat_older_incremental(id, topic, host) {
-      OlderTry::Hit(ev) => { self.fg_step_end("older", "hit", older_fg_from); self.spent_end("chat.make", make_from); return Some(ev) }
-      OlderTry::HitStatus(ev) => { self.fg_step_end("older", "hit_status", older_fg_from); self.spent_end("chat.make", make_from); return Some(ev) }
-      OlderTry::Miss(why) => older_miss = why
-      OlderTry::Skip => ()
-    }
-  }
-  let projection = ChatProjection::{ for_sub, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
-  let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent, page_read=page_read)
-  self.spent_end("chat.make", make_from)
-  let asked = self.attention_asked
-  self.attention_asked = Map::new()
-  match made {
-    Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v0))) => {
-      let tabs_from = self.spent_begin()
-      let tabbed = if page_read {
-        present::chat_known_runtime_agents_typed(v0)
-      } else {
-        self.with_chat_tabs(present::chat_known_runtime_agents_typed(self.chat_attention_again(topic, v0, asked, host)), topic)
-      }
-      self.spent_end("chat.tabs", tabs_from)
-      let compact = topic.param_bool("compact") == Some(true)
-      let station = topic.param_nonempty_str("station").unwrap_or(self.station)
-      let shape_from = self.spent_begin()
-      let shaped = self.chat_shown_out(
-        if compact { views::compact_chat_view(tabbed) } else { tabbed },
-        station,
-        host,
-        topic=Some(topic),
-        page=projection.page,
-        raw_jobs=if compact { Map::new() } else { projection.raw_jobs },
-        thread_times=projection.thread_times,
-      )
-      self.spent_end("chat.shape", shape_from)
-      if let Some((pg, _, _)) = projection.page { self.save_older_prepend_frame(pg, topic, host, shaped) }
-      if older_miss.length() > 0 { self.fg_step_end("older", older_miss, older_fg_from) }
-      Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(shaped)))
-    }
-    other => { if older_miss.length() > 0 { self.fg_step_end("older", older_miss, older_fg_from) }; other }
-  }
-}
-
-// with_chat_tabs needs real job IDs for open tabs and for canReopen.
-fn ClientCore::chat_tabs_has_service(self : ClientCore, key : String) -> Bool {
-  let prefs = match self.current_prefs_doc() { sql::SqlResult::Ok(p) => p; _ => return true }
-  let tabs = match base_codec::json_get(prefs, "chatTabs") { Some(t) => t; None => return false }
-  let kept = match base_codec::json_get(tabs, key) { Some(k) => k; None => return false }
-  let service = fn(batch : base_codec::Json) -> Bool {
-    for tab in present::cj_arr(batch, "tabs") {
-      if tab is base_codec::Json::Str(k) && k.starts_with("service:") { return true }
-    }
-    false
-  }
-  if service(kept) { return true }
-  for batch in present::cj_arr(kept, "closed") { if service(batch) { return true } }
-  false
-}
-
 fn ClientCore::answer_chat_view(
   self : ClientCore,
   id : Int64,
@@ -680,7 +602,8 @@ fn ClientCore::answer_chat_view(
       if projection.for_sub && eff_th is Some(th) {
         self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact)
         projection.page = Some((page, final_st, th))
-        self.stage_older_frame_meta(page, orig_st, final_st, th, th_opt, sess_opt, final_sess, chat_id_opt, explicit_id_verified, topic, page_read, entries, online, compact, compact_view, edits_past, held, row, part, known_read, j0.elsewhere.items.length() > 0, first_items.length() > 0)
+        let raw_read_cursor = if thread_read_cell.length() > 0 { match thread_read_cell[0] { Some(n) => Some(n.to_int64()); None => None } } else { None }
+        self.stage_older_frame_meta(id, page, orig_st, final_st, th, th_opt, sess_opt, final_sess, chat_id_opt, explicit_id_verified, attend_session, topic, page_read, entries, online, compact, compact_view, edits_past, held, row, part, raw_read_cursor, known_read, j0.elsewhere.items.length() > 0, first_items.length() > 0)
       }
       return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(shown)))
     }

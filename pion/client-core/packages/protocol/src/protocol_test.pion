@@ -596,3 +596,26 @@ test "protocol: a new chat's session topics are parsed as said, its `new:<client
     }
   }
 }
+
+test "protocol: chat topic keeps optional chatId on the wire" {
+  let raw_with = match base_codec::json_parse("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\",\"chatId\":\"b1\",\"compact\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match parse_topic(raw_with) {
+    Some(t) => {
+      protocol_must(t.param_str("chatId") == Some("b1"), "chatId preserved on wire")
+      protocol_must(t.param_str("session") == Some("s1"), "session preserved on wire")
+      protocol_must(t.param_bool("compact") == Some(true), "compact preserved on wire")
+    }
+    None => panic("chat with chatId failed to parse")
+  }
+  let raw_without = match base_codec::json_parse("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match parse_topic(raw_without) {
+    Some(t) => protocol_must(t.param_str("chatId").is_none(), "absent chatId stays None")
+    None => panic("chat without chatId failed to parse")
+  }
+}

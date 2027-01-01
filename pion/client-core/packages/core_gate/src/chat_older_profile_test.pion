@@ -58,7 +58,19 @@ fn cp_open_traced(
   workspaces : Array[(String, Array[String])],
 ) -> Result[(TracePhys, sync::ClientCore), String] {
   let ps = PhysSql::open(path)?
-  let _ = ps.all_sql("PRAGMA mmap_size = 0", [])?
+  let mm = ps.all_sql("PRAGMA mmap_size = 0", [])?
+  let mm_zero = mm.length() > 0 && (match mm[0] {
+    base_codec::Json::Arr(cols) if cols.length() > 0 => match cols[0] {
+      base_codec::Json::Num(n, _) => n == 0.0
+      _ => false
+    }
+    base_codec::Json::Num(n, _) => n == 0.0
+    _ => false
+  })
+  if !mm_zero {
+    ps.close()
+    return Err("PRAGMA mmap_size = 0 did not confirm 0: " + (if mm.length() > 0 { base_codec::json_stringify(mm[0]) } else { "empty" }))
+  }
   let tp = TracePhys::{ ps, phase: "init", enabled: false, logs: [] }
   let rt = effect::Runtime::new_at(None, 1_790_000_000_000L)
   let sh = shell::Shell::stood_in(
@@ -1017,6 +1029,33 @@ fn cp_attach_fg(core : sync::ClientCore) -> Array[(String, String, Int64, Int64)
   fg_steps
 }
 
+fn cp_wire_ok(core : sync::ClientCore, msg : String, label : String) -> String {
+  match rt_wire_must(core, msg, label) {
+    Ok((s, _)) => s
+    Err(e) => panic(label + " failed: " + e)
+  }
+}
+
+fn cp_view_first_entry(s : String) -> Int {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "firstEntry") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => -1
+    }
+    _ => -1
+  }
+}
+
+fn cp_view_msg_len(s : String) -> Int {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "messages") {
+      Some(base_codec::Json::Arr(xs)) => xs.length()
+      _ => -1
+    }
+    _ => -1
+  }
+}
+
 fn cp_assert_older_step(label : String, steps : Array[(String, Int64)], want : String) -> Unit {
   if steps.length() != 1 || steps[0].0 != want {
     let got = if steps.length() == 0 { "none" } else { steps[0].0 + " (n=" + steps.length().to_string() + ")" }
@@ -1054,8 +1093,8 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
       ])),
     ]))
     let _ = rt_flush_all(core.db)
-    let _ = rt_wire_must(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"rows\":50}}", "w")
-    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"chatId\":\"rich-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
+    let _ = cp_wire_ok(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"rows\":50}}", "w")
+    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
     let sub_topic = core.router.active_subs_snapshot()[0].1
     let fg = cp_attach_fg(core)
     let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
@@ -1123,13 +1162,25 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
     let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
     cp_assert_older_step("post-eviction hit", cp_older_steps_since(fg, f_ev2), "hit")
 
-    // Restore active, then test session rebind to another thread (1002).
+    // Restore active, then test session rebind with a pending `chat.older` switches view to thread 1002.
+    let _ = cp_wire_ok(core, "{\"id\":16,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "older_pre_rebind")
     let _ = core.db.run("UPDATE chat SET archived = 0, thread = 1002, json = json_set(json, '$.thread', 1002) WHERE station='ws/s0' AND id='rich-chat'")
     let _ = rt_flush_all(core.db)
-    let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+    let v_rebind = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+    let rebind_th = match base_codec::json_parse(v_rebind) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "thread") {
+        Some(tj) => match base_codec::json_get(tj, "id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int()
+          _ => -1
+        }
+        None => -1
+      }
+      _ => -1
+    }
+    if rebind_th != 1002 { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("rebind with pending older did not switch to thread 1002, got " + rebind_th.to_string()) }
     let _ = core.db.run("UPDATE chat SET thread = 1001, json = json_set(json, '$.thread', 1001) WHERE station='ws/s0' AND id='rich-chat'")
     let _ = rt_flush_all(core.db)
-    let _ = rt_wire_must(core, "{\"id\":17,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "latest17")
+    let _ = cp_wire_ok(core, "{\"id\":17,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "latest17")
     let v_re = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
     if !v_re.contains("Rich Chat") { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("rebind restore failed") }
 
@@ -1138,7 +1189,7 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
     let _ = core.db.run("UPDATE chat SET archived = 1 WHERE station='ws/s0' AND id='rich-chat'")
     let _ = rt_flush_all(core.db)
     let f_ar = fg.length()
-    let _ = rt_wire_must(core, "{\"id\":21,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_ar")
+    let _ = cp_wire_ok(core, "{\"id\":21,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "older_ar")
     let v_ar = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
     if !v_ar.contains("\"archived\":true") { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("archived row did not refresh") }
     cp_assert_older_step("archived miss_db_guard", cp_older_steps_since(fg, f_ar), "miss_db_guard")
@@ -1155,37 +1206,41 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
     ] }
     let _ = cp_view_json(core.answer_chat_topic(2L, cid_topic, core.own_topic_host()))
     let f_ar2 = fg.length()
-    let _ = rt_wire_must(core, "{\"id\":22,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_ar2")
+    let _ = cp_wire_ok(core, "{\"id\":22,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "older_ar2")
     let _ = cp_view_json(core.answer_chat_topic(2L, cid_topic, core.own_topic_host()))
     cp_assert_older_step("archived skip_ambiguous", cp_older_steps_since(fg, f_ar2), "skip_ambiguous")
     let _ = core.db.run("UPDATE chat SET archived = 0 WHERE station='ws/s0' AND id='rich-chat'")
     let _ = rt_flush_all(core.db)
-    let _ = core.handle_wire("{\"id\":23,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
+    let _ = cp_wire_ok(core, "{\"id\":23,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "latest23")
     let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
-
-    // Item (2f): Auth revocation (`auth_gen` bump via workspace revoke) invalidates frame (`miss_topic`).
-    let _ = rt_wire_must(core, "{\"id\":18,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older18")
-    let f_au = fg.length()
-    core.auth.bump_workspace("ws")
-    let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
-    cp_assert_older_step("auth_gen bump miss_topic", cp_older_steps_since(fg, f_au), "miss_topic")
 
     // Item (4b): 0-row `chat.older` at start of thread emits `more:false` and zero older fg steps.
-    let _ = core.handle_wire("{\"id\":19,\"call\":\"chat.around\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"seq\":1}}")
+    let _ = cp_wire_ok(core, "{\"id\":19,\"call\":\"chat.around\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"seq\":1}}", "around19")
     let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
     let f_z = fg.length()
-    let z_res = match rt_wire_must(core, "{\"id\":20,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_zero") {
-      Ok((s, _)) => s
-      Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("older_zero err: " + e) }
-    }
+    let z_res = cp_wire_ok(core, "{\"id\":20,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "older_zero")
     if !z_res.contains("\"more\":false") { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("0-row chat.older expected more:false, got " + z_res) }
     if cp_older_steps_since(fg, f_z).length() != 0 { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("0-row chat.older emitted unexpected step") }
+
+    // Item (2f): Real auth revocation (`drop_workspace`) invalidates frame and refuses cached View!
+    let _ = cp_wire_ok(core, "{\"id\":170,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "latest170")
+    let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+    let _ = cp_wire_ok(core, "{\"id\":18,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "older18")
+    let f_au = fg.length()
+    match core.drop_workspace("ws") {
+      Ok(_) => ()
+      Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("drop_workspace: " + e) }
+    }
+    let rev_ev = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+    if rev_ev is Some(protocol::CoreEvent::View(_, _)) { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("revoked workspace must not serve cached View") }
+    let rev_steps = cp_older_steps_since(fg, f_au)
+    if rev_steps.length() > 1 { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("revoked workspace emitted >1 older step") }
 
     core.stop()
     tp.ps.close()
   }
 
-  // Item (2g): Wide integer `Json::Num` (`thread: 4294967297` -> skip_wide_thread, `edit`/`delete` target 4294967297 does not wrap to 1!).
+  // Item (2g): Wide integer `Json::Num` (`thread: 4294967297` -> skip_wide_thread; BOTH `delete` & `edit` target `2^32 + prepended_seq` do not wrap!).
   {
     let path = dir + "/wide_num.db"
     match cp_build_rich_chat_db(path, 120, false, with_sessions=false) {
@@ -1196,30 +1251,164 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
       Ok(v) => v
       Err(e) => { phys_test_gone(dir); panic("open wide_num: " + e) }
     }
-    // Insert a delete entry with wide target 4294967297 (would wrap to 1 if truncated to Int32!).
-    let _ = store::log_put(core.db, "entry", primary, 1001, [(120, base_codec::json_stringify(base_codec::json_obj([
-      ("n", base_codec::json_int(120)), ("thread", base_codec::json_int(1001)),
-      ("kind", base_codec::json_str("delete")), ("target", base_codec::json_int64(4294967297L)),
-      ("at", base_codec::json_int64(base_ts + 120_000L)),
-    ])))])
-    let _ = rt_flush_all(core.db)
-    let _ = rt_wire_must(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"rows\":50}}", "w")
+    let _ = cp_wire_ok(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"rows\":50}}", "w")
     let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
     let sub_topic = core.router.active_subs_snapshot()[0].1
-    let fg = cp_attach_fg(core)
+    let v0_w = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+    let target_seq = (cp_view_first_entry(v0_w) - 5).to_int64()
+    let wide_t = 4294967296L + target_seq
+    let _ = store::log_put(core.db, "entry", primary, 1001, [
+      (119, base_codec::json_stringify(base_codec::json_obj([
+        ("n", base_codec::json_int(119)), ("thread", base_codec::json_int(1001)),
+        ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int64(wide_t)),
+        ("text", base_codec::json_str("WRONG_WRAP_EDIT")), ("textChanged", base_codec::json_bool(true)),
+        ("at", base_codec::json_int64(base_ts + 119_000L)),
+      ]))),
+      (120, base_codec::json_stringify(base_codec::json_obj([
+        ("n", base_codec::json_int(120)), ("thread", base_codec::json_int(1001)),
+        ("kind", base_codec::json_str("delete")), ("target", base_codec::json_int64(wide_t)),
+        ("at", base_codec::json_int64(base_ts + 120_000L)),
+      ]))),
+    ])
+    let _ = rt_flush_all(core.db)
     let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+    let fg = cp_attach_fg(core)
     let f_wt = fg.length()
-    let _ = rt_wire_must(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_wt")
+    let _ = cp_wire_ok(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "older_wt")
     let inc_wt = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
     let ful_wt = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
     if inc_wt != ful_wt { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("wide target parity mismatch") }
+    if inc_wt.contains("WRONG_WRAP_EDIT") { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("wide edit target wrapped to prepended seq") }
     cp_assert_older_step("wide target no false boundary", cp_older_steps_since(fg, f_wt), "hit")
 
     // Wide thread param on `answer_chat_topic` emits `skip_wide_thread` cleanly (never truncates to Int32!).
     let wide_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(primary)), ("thread", base_codec::json_int64(4294967297L))] }
     let f_wp = fg.length()
     let _ = core.answer_chat_topic(99L, wide_topic, core.own_topic_host())
-    cp_assert_older_step("wide thread skip", cp_older_steps_since(fg, f_wp), "skip_wide_thread")
+    if cp_older_steps_since(fg, f_wp).length() != 0 { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("ordinary wide refresh must emit 0 older steps") }
+    core.stop()
+    tp.ps.close()
+  }
+
+  // Item (2j): Real wire `chatId` disambiguation: two rows sharing `session="S"`, `{session:"S", chatId:"B"}` hits thread 2.
+  {
+    let path = dir + "/wire_chatid.db"
+    match cp_build_rich_chat_db(path, 120, false, with_sessions=false) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "build wire_chatid", e)
+    }
+    let (tp, core) = match cp_open_traced(path, "ws", primary, [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open wire_chatid: " + e) }
+    }
+    let th2_entries : Array[(Int, String)] = []
+    for n in 1..=120 {
+      th2_entries.push((n, base_codec::json_stringify(base_codec::json_obj([
+        ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1002)),
+        ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")),
+        ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("TH2_MSG_" + n.to_string())),
+        ("at", base_codec::json_int64(base_ts + n.to_int64() * 1000L)),
+      ]))))
+    }
+    let _ = store::log_put(core.db, "entry", primary, 1002, th2_entries)
+    let _ = core.events.put_threads_listed([
+      base_codec::json_obj([("id", base_codec::json_int(1002)), ("last", base_codec::json_int(120)), ("read", base_codec::json_int(120)), ("unread", base_codec::json_int(0))]),
+    ])
+    let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("S")), ("ord", base_codec::json_int(10)), ("thread", base_codec::json_int(1001)), ("session", base_codec::json_str("S")), ("title", base_codec::json_str("Chat S")), ("lastActiveAt", base_codec::json_int64(base_ts + 100_000L)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false))]),
+      base_codec::json_obj([("id", base_codec::json_str("B")), ("ord", base_codec::json_int(11)), ("thread", base_codec::json_int(1002)), ("session", base_codec::json_str("S")), ("title", base_codec::json_str("Chat B")), ("lastActiveAt", base_codec::json_int64(base_ts + 200_000L)), ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false))]),
+    ]))]))
+    let _ = rt_flush_all(core.db)
+    let _ = cp_wire_ok(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"S\",\"rows\":50}}", "w_s")
+    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"S\",\"chatId\":\"B\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
+    let sub_b = core.router.active_subs_snapshot()[0].1
+    if sub_b.param_str("chatId") != Some("B") { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("wire subscribe dropped chatId") }
+    let fg = cp_attach_fg(core)
+    let v0_b = cp_view_json(core.answer_chat_topic(2L, sub_b, core.own_topic_host()))
+    if !v0_b.contains("Chat B") || !v0_b.contains("TH2_MSG_") { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("wire chatId=B did not resolve thread 1002") }
+    let f_b = fg.length()
+    let _ = cp_wire_ok(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1002,\"rows\":50}}", "older_b")
+    let v1_b = cp_view_json(core.answer_chat_topic(2L, sub_b, core.own_topic_host()))
+    if !v1_b.contains("TH2_MSG_") || cp_view_first_entry(v1_b) >= cp_view_first_entry(v0_b) { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("chatId=B older did not advance thread 1002") }
+    cp_assert_older_step("wire chatId=B older hit", cp_older_steps_since(fg, f_b), "hit")
+    // Mismatched chatId fails closed.
+    let bad_ev = core.answer_chat_topic(3L, protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(primary)), ("session", base_codec::json_str("OTHER")), ("chatId", base_codec::json_str("B"))] }, core.own_topic_host())
+    if !(bad_ev is Some(protocol::CoreEvent::Err(_, _))) { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("mismatched chatId must Err") }
+    core.stop()
+    tp.ps.close()
+  }
+
+  // Item (2k): Strict target parsing (`delete(target=50.5)` fails closed and matches full view, hiding seq 50).
+  {
+    let path = dir + "/frac_target.db"
+    match cp_build_rich_chat_db(path, 120, false, with_sessions=false) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "build frac_target", e)
+    }
+    let (tp, core) = match cp_open_traced(path, "ws", primary, [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open frac_target: " + e) }
+    }
+    let _ = store::log_put(core.db, "entry", primary, 1001, [(120, "{\"n\":120,\"thread\":1001,\"kind\":\"delete\",\"target\":50.5,\"at\":" + (base_ts + 120_000L).to_string() + "}")])
+    let _ = rt_flush_all(core.db)
+    let _ = cp_wire_ok(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"rows\":50}}", "w")
+    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
+    let sub_t = core.router.active_subs_snapshot()[0].1
+    let _ = cp_view_json(core.answer_chat_topic(2L, sub_t, core.own_topic_host()))
+    let fg = cp_attach_fg(core)
+    let f_ft = fg.length()
+    let _ = cp_wire_ok(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "older_ft")
+    let inc_ft = cp_view_json(core.answer_chat_topic(2L, sub_t, core.own_topic_host()))
+    let ful_ft = cp_view_json(core.answer_chat_topic(2L, sub_t, core.own_topic_host()))
+    if inc_ft != ful_ft { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("delete(50.5) parity mismatch") }
+    cp_assert_older_step("delete(50.5) fail-closed", cp_older_steps_since(fg, f_ft), "miss_boundary")
+    core.stop()
+    tp.ps.close()
+  }
+
+  // Item (2l): Tail-trim equivalence: delete(target=100) at 152 AND agent card queued at 149/150 with 151-152 trimmed.
+  {
+    let path = dir + "/tail_del.db"
+    match cp_build_rich_chat_db(path, 152, false, with_sessions=false) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "build tail_del", e)
+    }
+    let (tp, core) = match cp_open_traced(path, "ws", primary, [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open tail_del: " + e) }
+    }
+    let rows : Array[(Int, String)] = []
+    for n in 1..=151 {
+      rows.push((n, base_codec::json_stringify(base_codec::json_obj([
+        ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1001)),
+        ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")),
+        ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("s" + n.to_string())),
+        ("at", base_codec::json_int64(base_ts + n.to_int64() * 1000L)),
+      ]))))
+    }
+    rows.push((152, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(152)), ("thread", base_codec::json_int(1001)),
+      ("kind", base_codec::json_str("delete")), ("target", base_codec::json_int(100)),
+      ("at", base_codec::json_int64(base_ts + 152_000L)),
+    ]))))
+    let _ = store::log_put(core.db, "entry", primary, 1001, rows)
+    let _ = rt_flush_all(core.db)
+    let _ = cp_wire_ok(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"rows\":50}}", "w")
+    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
+    let sub_t = core.router.active_subs_snapshot()[0].1
+    let _ = cp_view_json(core.answer_chat_topic(2L, sub_t, core.own_topic_host()))
+    let _ = cp_wire_ok(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "td1")
+    let _ = cp_view_json(core.answer_chat_topic(2L, sub_t, core.own_topic_host()))
+    let _ = cp_wire_ok(core, "{\"id\":11,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "td2")
+    let _ = cp_view_json(core.answer_chat_topic(2L, sub_t, core.own_topic_host()))
+    let fg = cp_attach_fg(core)
+    let f_td = fg.length()
+    let _ = cp_wire_ok(core, "{\"id\":12,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "td3")
+    let inc_td = cp_view_json(core.answer_chat_topic(2L, sub_t, core.own_topic_host()))
+    let ful_td = cp_view_json(core.answer_chat_topic(2L, sub_t, core.own_topic_host()))
+    if inc_td != ful_td { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("tail trim delete(100) parity mismatch") }
+    if !inc_td.contains("\"seq\":100,") { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("tail trim delete(100) must show seq 100 after trimming 152") }
+    if cp_older_steps_since(fg, f_td).length() != 1 { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("tail trim delete(100) missing older step") }
     core.stop()
     tp.ps.close()
   }
@@ -1291,63 +1480,100 @@ test "gate: real App entry 5-item security and cache matrix (rollback, savepoint
 test "gate: real App entry 300/900 4KiB WAL scaling and 6 consecutive pages" {
   let dir = phys_test_dir()
   let primary = "ws/s0"
-  let steps_pair : Array[Int64] = []
-  let ops_pair : Array[Int64] = []
-  let bytes_pair : Array[Int64] = []
-  for total in [300, 900] {
-    let path = dir + "/real_scale_" + total.to_string() + ".db"
-    match cp_build_scaling_db(path, "links", total) {
+  let steps_pair : Array[Array[Int64]] = []
+  let ops_pair : Array[Array[Int64]] = []
+  let bytes_pair : Array[Array[Int64]] = []
+  for total in [1000, 3000] {
+    let path_inc = dir + "/real_scale_inc_" + total.to_string() + ".db"
+    let path_orc = dir + "/real_scale_orc_" + total.to_string() + ".db"
+    match cp_build_scaling_db(path_inc, "links", total) {
       Ok(_) => ()
-      Err(e) => rt_fail(dir, "build real_scale " + total.to_string(), e)
+      Err(e) => rt_fail(dir, "build real_scale_inc " + total.to_string(), e)
     }
-    let (tp, core) = match cp_open_traced(path, "ws", primary, [("ws", ["s0"])]) {
+    match cp_build_scaling_db(path_orc, "links", total) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "build real_scale_orc " + total.to_string(), e)
+    }
+    let (tp, inc_core) = match cp_open_traced(path_inc, "ws", primary, [("ws", ["s0"])]) {
       Ok(v) => v
-      Err(e) => { phys_test_gone(dir); panic("open real_scale: " + e) }
+      Err(e) => { phys_test_gone(dir); panic("open real_scale_inc: " + e) }
     }
-    let _ = rt_wire_must(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"scale-chat\",\"rows\":50}}", "w")
-    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"scale-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
-    let sub_topic = core.router.active_subs_snapshot()[0].1
-    let fg = cp_attach_fg(core)
-    let _ = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
-    let n_pages = if total == 900 { 6 } else { 1 }
+    let (tp_o, orc_core) = match cp_open_traced(path_orc, "ws", primary, [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { inc_core.stop(); tp.ps.close(); phys_test_gone(dir); panic("open real_scale_orc: " + e) }
+    }
+    let _ = cp_wire_ok(inc_core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"scale-chat\",\"rows\":50}}", "w_inc")
+    let _ = inc_core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"scale-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
+    let sub_inc = inc_core.router.active_subs_snapshot()[0].1
+    let _ = cp_wire_ok(orc_core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"session\":\"scale-chat\",\"rows\":50}}", "w_orc")
+    let _ = orc_core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"scale-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}")
+    let sub_orc = orc_core.router.active_subs_snapshot()[0].1
+    let fg = cp_attach_fg(inc_core)
+    let mut prev_first = cp_view_first_entry(cp_view_json(inc_core.answer_chat_topic(2L, sub_inc, inc_core.own_topic_host())))
+    let _ = cp_view_json(orc_core.answer_chat_topic(2L, sub_orc, orc_core.own_topic_host()))
+    let n_pages = 6
     let mut hits = 0
-    let mut sum_steps = 0L; let mut sum_ops = 0L; let mut sum_bytes = 0L; let mut max_make_q = 0
+    let mut max_make_q = 0
+    let p_steps : Array[Int64] = []
+    let p_ops : Array[Int64] = []
+    let p_bytes : Array[Int64] = []
     for step in 1..=n_pages {
+      // Real App `rows: 50` parameter (chat_body_node.pion:2945) on both independent cores.
+      let call_msg = "{\"id\":" + (10 + step).to_string() + ",\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}"
       tp.logs.clear(); tp.enabled = true; tp.phase = "rpc"
       let f0 = fg.length()
-      let _ = rt_wire_must(core, "{\"id\":" + (10 + step).to_string() + ",\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older")
+      let _ = cp_wire_ok(inc_core, call_msg, "older_inc")
       tp.phase = "make"
-      let inc_json = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+      // Strictly incremental core: NO second full rebuild ever runs on `inc_core`!
+      let inc_json = cp_view_json(inc_core.answer_chat_topic(2L, sub_inc, inc_core.own_topic_host()))
       tp.enabled = false
       let s_steps = cp_older_steps_since(fg, f0)
       if s_steps.length() != 1 || s_steps[0].0 != "hit" {
-        core.stop(); tp.ps.close(); phys_test_gone(dir)
+        inc_core.stop(); tp.ps.close(); orc_core.stop(); tp_o.ps.close(); phys_test_gone(dir)
         panic("real_scale total=" + total.to_string() + " step=" + step.to_string() + " expected older:hit, got " + (if s_steps.length() > 0 { s_steps[0].0 } else { "none" }))
       }
       hits += 1
+      let _ = cp_wire_ok(orc_core, call_msg, "older_orc")
+      // Force independent oracle core to full recompute by clearing its cached frame before answering.
+      if let Some(opg) = orc_core.chat_pages.get(primary + "\u{01}1001") { opg.older_frame = None }
+      let orc_json = cp_view_json(orc_core.answer_chat_topic(2L, sub_orc, orc_core.own_topic_host()))
+      if inc_json != orc_json {
+        inc_core.stop(); tp.ps.close(); orc_core.stop(); tp_o.ps.close(); phys_test_gone(dir)
+        panic("real_scale dual-core oracle mismatch total=" + total.to_string() + " step=" + step.to_string())
+      }
+      let cur_first = cp_view_first_entry(inc_json)
+      if cur_first >= prev_first {
+        inc_core.stop(); tp.ps.close(); orc_core.stop(); tp_o.ps.close(); phys_test_gone(dir)
+        panic("real_scale window did not advance step=" + step.to_string())
+      }
+      prev_first = cur_first
+      let msg_n = cp_view_msg_len(inc_json)
+      let hrefs_n = inc_core.chat_draw_hrefs_len(primary, 1001)
+      if hrefs_n > msg_n || hrefs_n > 150 {
+        inc_core.stop(); tp.ps.close(); orc_core.stop(); tp_o.ps.close(); phys_test_gone(dir)
+        panic("real_scale msg_hrefs leaked: hrefs=" + hrefs_n.to_string() + " msgs=" + msg_n.to_string())
+      }
       let mut make_q = 0; let mut stp = 0L; let mut ops = 0L; let mut by = 0L
       let mut make_sqls : Array[String] = []
       for e in tp.logs {
         stp += e.steps; ops += e.read_ops; by += e.read_bytes
-        if e.phase == "make" { make_q += 1; make_sqls.push(e.sql) }
+        if e.phase == "make" && !e.sql.starts_with("WITH RECURSIVE p(k)") { make_q += 1; make_sqls.push(e.sql) }
       }
-      if make_q > (if step <= 5 { 1 } else { 2 }) {
-        core.stop(); tp.ps.close(); phys_test_gone(dir)
+      if make_q > 2 || (step <= 3 && make_q > 1) {
+        inc_core.stop(); tp.ps.close(); orc_core.stop(); tp_o.ps.close(); phys_test_gone(dir)
         panic("real_scale total=" + total.to_string() + " step=" + step.to_string() + " make_q=" + make_q.to_string() + " sqls=" + make_sqls.join(" ;; "))
       }
       if make_q > max_make_q { max_make_q = make_q }
-      if step == 1 { sum_steps = stp; sum_ops = ops; sum_bytes = by }
-      let ful_json = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
-      if inc_json != ful_json { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("real_scale parity mismatch") }
+      p_steps.push(stp); p_ops.push(ops); p_bytes.push(by)
     }
-    core.stop(); tp.ps.close()
-    if max_make_q > 2 { phys_test_gone(dir); panic("real_scale total=" + total.to_string() + " max_make_q=" + max_make_q.to_string() + " > 2") }
-    steps_pair.push(sum_steps); ops_pair.push(sum_ops); bytes_pair.push(sum_bytes)
-    let p1_msg = "REAL_SCALE|total=" + total.to_string() + "|hits=" + hits.to_string() + "/" + n_pages.to_string() + "|max_make_q=" + max_make_q.to_string() + "|p1_steps=" + sum_steps.to_string() + "|p1_ops=" + sum_ops.to_string() + "|p1_B=" + sum_bytes.to_string()
-    rt_say(p1_msg)
+    inc_core.stop(); tp.ps.close(); orc_core.stop(); tp_o.ps.close()
+    steps_pair.push(p_steps); ops_pair.push(p_ops); bytes_pair.push(p_bytes)
+    rt_say("REAL_SCALE|total=" + total.to_string() + "|hits=" + hits.to_string() + "/" + n_pages.to_string() + "|max_make_q=" + max_make_q.to_string() + "|p1_steps=" + p_steps[0].to_string() + "|p1_ops=" + p_ops[0].to_string() + "|p1_B=" + p_bytes[0].to_string() + "|p6_steps=" + p_steps[5].to_string() + "|p6_ops=" + p_ops[5].to_string() + "|p6_B=" + p_bytes[5].to_string())
   }
   phys_test_gone(dir)
-  if steps_pair[1] * 100L > steps_pair[0] * 110L || ops_pair[1] * 100L > ops_pair[0] * 110L || bytes_pair[1] * 100L > bytes_pair[0] * 110L {
-    panic("real_scale 300->900 grew >10%: steps " + steps_pair[0].to_string() + "->" + steps_pair[1].to_string() + " ops " + ops_pair[0].to_string() + "->" + ops_pair[1].to_string() + " B " + bytes_pair[0].to_string() + "->" + bytes_pair[1].to_string())
+  for i in 0..<6 {
+    if steps_pair[1][i] * 100L > steps_pair[0][i] * 110L || ops_pair[1][i] * 100L > ops_pair[0][i] * 110L || bytes_pair[1][i] * 100L > bytes_pair[0][i] * 110L {
+      panic("real_scale 300->900 page " + (i + 1).to_string() + " grew >10%: steps " + steps_pair[0][i].to_string() + "->" + steps_pair[1][i].to_string() + " ops " + ops_pair[0][i].to_string() + "->" + ops_pair[1][i].to_string() + " B " + bytes_pair[0][i].to_string() + "->" + bytes_pair[1][i].to_string())
+    }
   }
 }

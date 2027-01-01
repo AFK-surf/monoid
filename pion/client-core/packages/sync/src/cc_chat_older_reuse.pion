@@ -1,0 +1,1054 @@
+// Incremental `chat.older` prepend fast path (`ChatPage.older_frame`), strict binding/state
+// snapshots, and out-of-frame `older:*` denominator accounting (`ChatTargets.older_telemetry`).
+
+import "base_codec"
+import "core_bus"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+let OLDER_FRAME_TABLES : Array[String] = [
+  "chat", "chat_agent", "chat_tag", "thread", "outbox", "changing", "first", "moved",
+  "station", "station_part", "station_part_profiles", "station_profile", "file_kept",
+  "session", "session_detail", "session_detail_jobs", "session_job", "job",
+  "workspace", "workspace_pref", "meta", "chat_opened", "chat_opened_named",
+  "chat_linked_meta", "account_doc", "shared_mark", "shared_meta", "shared_sidecar",
+  "thread_member", "slack_app", "inbox_item", "slack_said", "slack_who", "transcript",
+]
+
+struct OlderPrependPending {
+  target_entries : Array[(Int, base_codec::Json)]
+  prepended : Array[(Int, base_codec::Json)]
+  prev_entries : Array[(Int, base_codec::Json)]
+  prev_first : Int
+  prev_last : Option[Int]
+  prev_has_gap : Bool
+  jump_gen : Int
+}
+
+struct OlderMemSnap {
+  raw_read_cursor : Option[Int64]
+  read_cursor : Int
+  confirmed_read : Option[Int64]
+  local_only_read : Option[Int64]
+  opt_read_target : Option[Int64]
+  marks_loaded : Bool
+  notices_open : Bool
+  prefs_override_on : Bool
+  prefs_tabs_json : Option[String]
+  link_state : String
+  link_cause : Option[String]
+  link_message : Option[String]
+  link_old : Option[String]
+  link_retrying : Bool
+  link_late : Int
+  focus_has_slot : Bool
+  focus_visit_started : Bool
+  focus_visit_visible : Bool
+  focus_visit_read : Int
+  focus_said_keys : Array[Int64]
+  focus_started_keys : Array[String]
+}
+
+struct OlderPrependFrame {
+  sub_id : Int64
+  topic_key : String
+  station : String
+  thread : Int
+  host_lang : String
+  host_offset : Int
+  host_viewer : String
+  host_online : Bool
+  compact : Bool
+  auth_gen : Int
+  account_epoch : Int64
+  now_minute : Int64
+  read_cursor : Int
+  bound_chat_id : String
+  bound_session : String
+  req_session : Option[String]
+  req_chat_id : Option[String]
+  volatile_snap : Array[(String, Option[String])]
+  mem_snap : OlderMemSnap
+  db : sql::Sql
+  guard_ : store::DbGuard
+  mut entries : Array[(Int, base_codec::Json)]
+  mut edits_past : Array[(Int, base_codec::Json)]
+  thread_read : store::ThreadRead
+  chat_doc : base_codec::Json
+  overview : base_codec::Json
+  mut view : core_bus::TypedChatView
+  mut pending : Option[OlderPrependPending]
+}
+
+struct ChatFrameMeta {
+  sub_id : Int64
+  station : String
+  thread : Int
+  online : Bool
+  compact : Bool
+  mut entries : Array[(Int, base_codec::Json)]
+  mut edits_past : Array[(Int, base_codec::Json)]
+  thread_read : Option[store::ThreadRead]
+  chat_doc : Option[base_codec::Json]
+  overview : base_codec::Json
+  raw_read_cursor : Option[Int64]
+  read_cursor : Int
+  had_elsewhere : Bool
+  had_first_items : Bool
+  req_session : Option[String]
+  req_chat_id : Option[String]
+  topic_key : String
+  tabs_key : String
+}
+
+enum OlderTry {
+  Hit(protocol::CoreEvent)
+  HitStatus(protocol::CoreEvent)
+  Miss(String)
+  Skip
+}
+
+enum OlderTarget {
+  Absent
+  Exact(Int64)
+  Ambiguous
+}
+
+/// Parse `entry.target` strictly using `core_bus::parse_exact_json_i64` (no Double rounding or silent ignore).
+fn older_entry_target(j : base_codec::Json) -> OlderTarget {
+  match base_codec::json_get(j, "target") {
+    None | Some(base_codec::Json::Null) => OlderTarget::Absent
+    Some(base_codec::Json::Num(n, repr)) => {
+      if repr.length() > 0 {
+        match core_bus::parse_exact_json_i64(repr) {
+          Some(v) => OlderTarget::Exact(v)
+          None => OlderTarget::Ambiguous
+        }
+      } else if n == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.floor() == n {
+        OlderTarget::Exact(n.to_int64())
+      } else {
+        OlderTarget::Ambiguous
+      }
+    }
+    Some(_) => OlderTarget::Ambiguous
+  }
+}
+
+fn older_has_thread_param(t : protocol::Topic) -> Bool {
+  match t.param("thread") {
+    Some(base_codec::Json::Null) | None => false
+    Some(_) => true
+  }
+}
+
+fn older_status_fields(p : ChatPage) -> (Option[String], Option[String]) {
+  match p.older {
+    ChatOlder::Reading => (Some("reading"), None)
+    ChatOlder::Failed(w) => (Some("failed"), Some(w))
+    ChatOlder::Ready(_) => (None, None)
+  }
+}
+
+fn older_notice_may_interact(m : core_bus::TypedChatMessage) -> Bool {
+  if m.install.is_some() { return true }
+  match m.notice {
+    Some(nn) => nn.failed || nn.then.is_some() || nn.last_seq.is_some()
+    None => false
+  }
+}
+
+fn ClientCore::note_older_pending(self : ClientCore, st : String, th64 : Int64, default_reason : String) -> Unit {
+  self.chat_sub_targets.older_telemetry.set(chat_page_key_i64(st, th64), default_reason)
+}
+
+fn ClientCore::clear_older_pending(self : ClientCore, st : String, th64 : Int64) -> Unit {
+  self.chat_sub_targets.older_telemetry.remove(chat_page_key_i64(st, th64))
+}
+
+fn ClientCore::clear_older_pending_prefix(self : ClientCore, prefix : String) -> Unit {
+  let ks = self.chat_sub_targets.older_telemetry.keys()
+  for k in ks {
+    if k.starts_with(prefix) {
+      self.chat_sub_targets.older_telemetry.remove(k)
+    }
+  }
+}
+
+fn ClientCore::note_older_miss(self : ClientCore, metric : String, reason : String) -> OlderTry {
+  self.spent_add(metric, 1L)
+  OlderTry::Miss(reason)
+}
+
+fn ClientCore::note_older_skip_reason(self : ClientCore, why : String) -> OlderTry {
+  let metric = match why {
+    "skip_page_read" => "chat.older.skip.page_read"
+    "skip_moved" => "chat.older.skip.moved"
+    "skip_bad_thread" => "chat.older.skip.bad_thread"
+    "skip_wide_thread" => "chat.older.skip.wide_thread"
+    "skip_compact_service" => "chat.older.skip.compact_service"
+    "skip_ambiguous" => "chat.older.skip.ambiguous"
+    "skip_elsewhere" => "chat.older.skip.elsewhere"
+    "skip_first_items" => "chat.older.skip.first_items"
+    "skip_outbox" => "chat.older.skip.outbox"
+    "skip_at" => "chat.older.skip.at"
+    "skip_holes" => "chat.older.skip.holes"
+    "skip_missing_meta" => "chat.older.skip.missing_meta"
+    "skip_guard_reset" => "chat.older.skip.guard_reset"
+    "skip_status_entries" => "chat.older.skip.status_entries"
+    "skip_status_guard" => "chat.older.skip.status_guard"
+    "skip_changing" => "chat.older.skip.changing"
+    "skip_topic" => "chat.older.skip.topic"
+    "skip_attend_override" => "chat.older.skip.attend_override"
+    _ => "chat.older.skip.other"
+  }
+  self.spent_add(metric, 1L)
+  OlderTry::Miss(why)
+}
+
+fn ClientCore::older_tabs_json(self : ClientCore, tabs_key : String) -> (Bool, Option[String]) {
+  match self.prefs_override {
+    None => (false, None)
+    Some(doc) => {
+      let tabs = match base_codec::json_get(doc, "chatTabs") {
+        Some(t) => t
+        None => return (true, None)
+      }
+      match base_codec::json_get(tabs, tabs_key) {
+        Some(v) => (true, Some(base_codec::json_stringify(v)))
+        None => (true, None)
+      }
+    }
+  }
+}
+
+fn ClientCore::older_mem_snap(self : ClientCore, st : String, th : Int, raw_read : Option[Int64], read_cursor : Int, tabs_key : String) -> OlderMemSnap {
+  let (prefs_override_on, prefs_tabs_json) = self.older_tabs_json(tabs_key)
+  let (link_state, link_cause, link_message, link_old, link_retrying, link_late) = match self.station_link_told(st) {
+    Some(s) => (s.state, s.cause, s.message, s.old, s.retrying, s.late)
+    None => match self.station_links.get(st) {
+      Some(s) => (s.state, s.cause, s.message, s.old, s.retrying, s.late)
+      None => ("", None, None, None, false, 0)
+    }
+  }
+  let (focus_has_slot, focus_visit_started, focus_visit_visible, focus_visit_read, focus_said_keys, focus_started_keys) = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(slot) => {
+      let sk = slot.said_seqs.keys()
+      sk.sort()
+      let ak = slot.started_agents.keys()
+      ak.sort()
+      (true, slot.visit_started, slot.visit_visible, slot.visit_read, sk, ak)
+    }
+    None => (false, false, false, 0, [], [])
+  }
+  let mk = rr_mark_key_i64(st, th.to_int64())
+  let rk = rr_thread_key_i64(st, th.to_int64())
+  OlderMemSnap::{
+    raw_read_cursor: raw_read,
+    read_cursor,
+    confirmed_read: self.read_recovery.confirmed_reads.get(mk),
+    local_only_read: self.read_recovery.local_only_reads.get(rk),
+    opt_read_target: self.optimistic_read_target(rk),
+    marks_loaded: self.read_recovery.marks_loaded.get(st) == Some(true),
+    notices_open: self.device_pages.notices_open.get(st).is_some(),
+    prefs_override_on,
+    prefs_tabs_json,
+    link_state,
+    link_cause,
+    link_message,
+    link_old,
+    link_retrying,
+    link_late,
+    focus_has_slot,
+    focus_visit_started,
+    focus_visit_visible,
+    focus_visit_read,
+    focus_said_keys,
+    focus_started_keys,
+  }
+}
+
+fn ClientCore::older_mem_current(self : ClientCore, st : String, th : Int, tabs_key : String, snap : OlderMemSnap) -> Bool {
+  let mk = rr_mark_key_i64(st, th.to_int64())
+  let rk = rr_thread_key_i64(st, th.to_int64())
+  if self.read_recovery.confirmed_reads.get(mk) != snap.confirmed_read { return false }
+  if self.read_recovery.local_only_reads.get(rk) != snap.local_only_read { return false }
+  if self.optimistic_read_target(rk) != snap.opt_read_target { return false }
+  if (self.read_recovery.marks_loaded.get(st) == Some(true)) != snap.marks_loaded { return false }
+  if self.device_pages.notices_open.get(st).is_some() != snap.notices_open { return false }
+  let (po_on, pt_json) = self.older_tabs_json(tabs_key)
+  if po_on != snap.prefs_override_on || pt_json != snap.prefs_tabs_json { return false }
+  let (ls, lc, lm, lo, lr, ll) = match self.station_link_told(st) {
+    Some(s) => (s.state, s.cause, s.message, s.old, s.retrying, s.late)
+    None => match self.station_links.get(st) {
+      Some(s) => (s.state, s.cause, s.message, s.old, s.retrying, s.late)
+      None => ("", None, None, None, false, 0)
+    }
+  }
+  if ls != snap.link_state || lc != snap.link_cause || lm != snap.link_message || lo != snap.link_old || lr != snap.link_retrying || ll != snap.link_late { return false }
+  match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(slot) => {
+      if !snap.focus_has_slot || slot.visit_started != snap.focus_visit_started || slot.visit_visible != snap.focus_visit_visible || slot.visit_read != snap.focus_visit_read { return false }
+      if slot.said_seqs.length() != snap.focus_said_keys.length() || slot.started_agents.length() != snap.focus_started_keys.length() { return false }
+      for k in snap.focus_said_keys { if !slot.said_seqs.contains(k) { return false } }
+      for k in snap.focus_started_keys { if !slot.started_agents.contains(k) { return false } }
+      true
+    }
+    None => !snap.focus_has_slot
+  }
+}
+
+fn ClientCore::older_volatile_snap(self : ClientCore, st : String, view : core_bus::TypedChatView, b_sess : String, b_cid : String) -> Array[(String, Option[String])] {
+  let out : Array[(String, Option[String])] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(k : String) -> Unit {
+    if k.length() > 0 && !seen.contains(k) {
+      seen.set(k, true)
+      out.push((k, store::session_volatile_get(self.db, st, k)))
+    }
+  }
+  for a in view.agents.items { add(a.session.key) }
+  add(b_sess)
+  add(b_cid)
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let canon = self.membership.canonicalize(st, fallback_ws=ws)
+  for o in view.opened.items {
+    if o.station == st || self.membership.canonicalize(o.station, fallback_ws=ws) == canon {
+      add(o.session)
+    }
+  }
+  out
+}
+
+fn ClientCore::older_volatile_current(self : ClientCore, st : String, snap : Array[(String, Option[String])]) -> Bool {
+  for p in snap {
+    if store::session_volatile_get(self.db, st, p.0) != p.1 { return false }
+  }
+  true
+}
+
+fn ClientCore::has_changing_message_overlay(self : ClientCore, st : String, th : Int) -> Bool {
+  match store::changing_for_chat_row(self.db, st) {
+    sql::SqlResult::Ok(rows) => {
+      let th64 = th.to_int64()
+      for r in rows {
+        match base_codec::json_parse(r.json) {
+          base_codec::JsonParseResult::Ok(cj) => {
+            let c_th = j_opt_int64(cj, "thread").unwrap_or(-1L)
+            let kind = j_str(cj, "kind")
+            if c_th == th64 && (kind == "message_edit" || kind == "message_delete") { return true }
+          }
+          _ => return true
+        }
+      }
+      false
+    }
+    sql::SqlResult::Err(_) => true
+  }
+}
+
+fn ClientCore::has_elsewhere_prepend_candidate(self : ClientCore, st : String, agents : ImmArray[core_bus::TypedChatAgent], prepended : Array[core_bus::TypedChatMessage], kept : Array[core_bus::TypedChatMessage]) -> Bool {
+  if agents.length() == 0 { return false }
+  let mut new_min = -1L
+  for m in prepended { if m.created_at >= 0L && (new_min < 0L || m.created_at < new_min) { new_min = m.created_at } }
+  let mut old_min = -1L
+  for m in kept { if m.created_at >= 0L && (old_min < 0L || m.created_at < old_min) { old_min = m.created_at } }
+  let has_table = store::has_slack_said(self.db)
+  for a in agents {
+    let ck = tk(st, a.session.key)
+    match self.transcripts.slack_said_cache.get(ck) {
+      Some(hit) => {
+        if hit.rows.length() > 0 {
+          if old_min < 0L || new_min < 0L { return true }
+          for s in hit.rows {
+            if s.at >= new_min.to_double() && s.at < old_min.to_double() { return true }
+          }
+        }
+        match hit.min_at {
+          Some(hlo) if has_table && (new_min < 0L || new_min.to_double() < hlo) => return true
+          _ => ()
+        }
+      }
+      None => {
+        if has_table && self.transcripts.detail_turns.contains(ck) { return true }
+      }
+    }
+  }
+  false
+}
+
+fn ChatPage::note_older_prepend(self : ChatPage, joined : Array[(Int, base_codec::Json)], prepended_len : Int, prev_raw : Array[(Int, base_codec::Json)], prev_first : Int, prev_last : Option[Int], prev_has_gap : Bool, jump_gen : Int) -> Unit {
+  let target = match self.entries {
+    Some(t) if t.length() > 0 && prepended_len > 0 && prepended_len <= joined.length() => t
+    _ => { self.older_frame = None; self.draw.older_miss_no_frame_jump = jump_gen; return }
+  }
+  let frame = match self.older_frame {
+    Some(f) if physical_equal(f.entries, prev_raw) && f.pending.is_none() => f
+    _ => { self.older_frame = None; self.draw.older_miss_no_frame_jump = jump_gen; return }
+  }
+  if target[0].0 != joined[0].0 || target[target.length() - 1].0 < prev_first {
+    self.older_frame = None
+    self.draw.older_miss_no_frame_jump = jump_gen
+    return
+  }
+  self.draw.older_miss_no_frame_jump = -1
+  let prepended : Array[(Int, base_codec::Json)] = []
+  for i in 0..<prepended_len { prepended.push(joined[i]) }
+  frame.pending = Some(OlderPrependPending::{ target_entries: target, prepended, prev_entries: prev_raw, prev_first, prev_last, prev_has_gap, jump_gen })
+}
+
+fn ClientCore::stage_older_frame_meta(
+  self : ClientCore, sub_id : Int64, page : ChatPage, orig_st : String, final_st : String, th : Int,
+  th_opt : Option[Int], sess_opt : Option[String], final_sess : Option[String], chat_id_opt : Option[String], explicit_id_verified : Bool,
+  attend_session : Option[String], topic : protocol::Topic, page_read : Bool, entries : Option[Array[(Int, base_codec::Json)]],
+  online : Bool, compact : Bool, compact_view : Bool, edits_past : Array[(Int, base_codec::Json)],
+  held : ChatOpenHeld, row : Option[base_codec::Json], part : base_codec::Json, raw_read_cursor : Option[Int64], known_read : Int,
+  had_elsewhere : Bool, had_first_items : Bool,
+) -> Unit {
+  let tk = protocol::topic_key(topic)
+  page.draw.older_topic_key = tk
+  let refuse = fn(why : String) -> Unit {
+    if let Some(existing) = page.older_frame {
+      if existing.pending.is_some() && existing.sub_id != sub_id { return }
+    }
+    page.pending_frame_meta = None
+    page.draw.older_skip_reason = why
+  }
+  if attend_session.is_some() { return refuse("skip_attend_override") }
+  if page_read || self.chat_page_reads.deps.reading.is_some() { return refuse("skip_page_read") }
+  let raw = match entries { Some(r) => r; None => return refuse("skip_missing_meta") }
+  if orig_st != final_st || final_sess != sess_opt { return refuse("skip_moved") }
+  if older_has_thread_param(topic) && th_opt != Some(th) { return refuse("skip_bad_thread") }
+  if let Some(sk) = sess_opt { if sk.starts_with("new:") { return refuse("skip_topic") } }
+  if compact != compact_view { return refuse("skip_compact_service") }
+  let is_legacy = th_opt == Some(th) && sess_opt.is_none() && chat_id_opt.is_none()
+  if !is_legacy {
+    if chat_id_opt.is_some() && !explicit_id_verified { return refuse("skip_ambiguous") }
+    let cdoc = match (held.last_chat(), row) { (Some(_), Some(d)) => d; _ => return refuse("skip_ambiguous") }
+    if j_bool(cdoc, "archived") || j_opt_int64(cdoc, "thread") != Some(th.to_int64()) { return refuse("skip_ambiguous") }
+    let (cid, sess) = (j_str(cdoc, "id"), j_str(cdoc, "session"))
+    if let Some(rc) = chat_id_opt { if cid != rc { return refuse("skip_ambiguous") } }
+    if let Some(rs) = sess_opt { if sess != rs && cid != rs { return refuse("skip_ambiguous") } }
+  }
+  let tabs_key = orig_st + ":" + match topic.param_num("thread") {
+    Some(n) => views::pk_num_text(n)
+    None => sess_opt.unwrap_or("")
+  }
+  page.draw.older_skip_reason = ""
+  if let Some(existing) = page.older_frame {
+    if existing.pending.is_some() && existing.sub_id != sub_id { return }
+  }
+  page.pending_frame_meta = Some(ChatFrameMeta::{
+    sub_id, station: final_st, thread: th, online, compact, entries: raw, edits_past,
+    thread_read: held.last_thread(), chat_doc: row, overview: part, raw_read_cursor, read_cursor: known_read,
+    had_elsewhere, had_first_items, req_session: sess_opt, req_chat_id: chat_id_opt, topic_key: tk, tabs_key,
+  })
+}
+
+fn ClientCore::save_older_prepend_frame(self : ClientCore, page : ChatPage, topic : protocol::Topic, host : TopicHost, view : core_bus::TypedChatView) -> Unit {
+  let _ = topic
+  let fm = match page.pending_frame_meta { Some(m) => m; None => return }
+  page.pending_frame_meta = None
+  // Never let an unrelated/unregistered subscription clobber another subscription's pending frame.
+  if let Some(existing) = page.older_frame {
+    if existing.pending.is_some() && existing.sub_id != fm.sub_id { return }
+  }
+  let drop = fn(why : String) -> Unit { page.older_frame = None; page.draw.older_skip_reason = why }
+  if fm.had_elsewhere { return drop("skip_elsewhere") }
+  if fm.had_first_items { return drop("skip_first_items") }
+  if view.outbox.items.length() > 0 { return drop("skip_outbox") }
+  if view.at.is_some() { return drop("skip_at") }
+  if page.skipped_holes.is_some() { return drop("skip_holes") }
+  if self.has_changing_message_overlay(fm.station, fm.thread) { return drop("skip_changing") }
+  let (tr, cdoc) = match (fm.thread_read, fm.chat_doc) { (Some(r), Some(d)) => (r, d); _ => return drop("skip_missing_meta") }
+  let (bound_cid, bound_sess) = (j_str(cdoc, "id"), j_str(cdoc, "session"))
+  if (fm.req_session.is_some() || fm.req_chat_id.is_some()) && (view.archived || j_bool(cdoc, "archived") || view.chat_id != (if bound_cid.length() > 0 { Some(bound_cid) } else { None })) {
+    return drop("skip_ambiguous")
+  }
+  let g = store::DbGuard::new(OLDER_FRAME_TABLES)
+  if !(g.settle(self.db) is store::DbSettle::Reset) { return drop("skip_guard_reset") }
+  let ws = self.membership.station_workspace(fm.station, fallback_ws=self.workspace)
+  let volatile_snap = self.older_volatile_snap(fm.station, view, bound_sess, bound_cid)
+  let mem_snap = self.older_mem_snap(fm.station, fm.thread, fm.raw_read_cursor, fm.read_cursor, fm.tabs_key)
+  page.draw.older_miss_no_frame_jump = -1
+  page.draw.older_topic_key = fm.topic_key
+  page.draw.older_skip_reason = ""
+  page.older_frame = Some(OlderPrependFrame::{
+    sub_id: fm.sub_id, topic_key: fm.topic_key, station: fm.station, thread: fm.thread,
+    host_lang: host.lang, host_offset: host.utc_offset_min, host_viewer: host.viewer_email, host_online: fm.online, compact: fm.compact,
+    auth_gen: self.auth.workspace_auth_gen(ws), account_epoch: self.account_epoch, now_minute: host.now_ms / 60000L, read_cursor: fm.read_cursor,
+    bound_chat_id: bound_cid, bound_session: bound_sess, req_session: fm.req_session, req_chat_id: fm.req_chat_id,
+    volatile_snap, mem_snap, db: self.db, guard_: g, entries: fm.entries, edits_past: fm.edits_past, thread_read: tr, chat_doc: cdoc, overview: fm.overview, view, pending: None,
+  })
+}
+
+fn ClientCore::draw_files_and_links_prepend(self : ClientCore, view : core_bus::TypedChatView, station : String, memo : DrawReads, lang : String) -> core_bus::TypedChatView {
+  let tmp = DrawReads::new()
+  for k in memo.stations.keys() { if let Some(v) = memo.stations.get(k) { tmp.stations.set(k, v) } }
+  for k in memo.held.keys() { if let Some(v) = memo.held.get(k) { tmp.held.set(k, v) } }
+  tmp.linked = memo.linked
+  tmp.linked_records = memo.linked_records
+  tmp.linked_chat_gen = memo.linked_chat_gen
+  tmp.linked_agents = memo.linked_agents
+  tmp.opened = memo.opened
+  tmp.opened_chat_gen = memo.opened_chat_gen
+  let drawn = self.draw_files_and_links(view, station, tmp, lang)
+  for k in tmp.msg_hrefs.keys() { if let Some(v) = tmp.msg_hrefs.get(k) { memo.msg_hrefs.set(k, v) } }
+  for k in tmp.msg_drawn.keys() { if let Some(v) = tmp.msg_drawn.get(k) { memo.msg_drawn.set(k, v) } }
+  for k in tmp.stations.keys() { if let Some(v) = tmp.stations.get(k) { memo.stations.set(k, v) } }
+  for k in tmp.held.keys() { if let Some(v) = tmp.held.get(k) { memo.held.set(k, v) } }
+  memo.linked_records = tmp.linked_records
+  if memo.linked_chat_gen != tmp.linked_chat_gen {
+    memo.linked = tmp.linked
+    memo.linked_chat_gen = tmp.linked_chat_gen
+  } else {
+    for k in tmp.linked.keys() {
+      if !memo.linked.holds(k) {
+        if let Some(v) = tmp.linked.get(k) { memo.linked.set(self.drawn_named_seq, k, v) }
+      }
+    }
+  }
+  for k in tmp.linked_agents.keys() { if let Some(v) = tmp.linked_agents.get(k) { memo.linked_agents.set(k, v) } }
+  drawn
+}
+
+fn evict_draw_caches_outside(memo : DrawReads, msgs : Array[core_bus::TypedChatMessage]) -> Unit {
+  let keep : Map[Int, Bool] = Map::new()
+  for m in msgs { keep.set(m.seq.to_int(), true) }
+  for k in memo.msg_hrefs.keys() { if !keep.contains(k) { memo.msg_hrefs.remove(k) } }
+  for k in memo.msg_drawn.keys() { if !keep.contains(k) { memo.msg_drawn.remove(k) } }
+  for k in memo.msg_cards.keys() { if !keep.contains(k) { memo.msg_cards.remove(k) } }
+  for k in memo.msg_placed.keys() { if !keep.contains(k) { memo.msg_placed.remove(k) } }
+}
+
+fn sort_entries_by_n(rows : Array[(Int, base_codec::Json)]) -> Unit {
+  if rows.length() <= 1 { return }
+  for i in 1..<rows.length() {
+    let cur = rows[i]
+    let mut j = i
+    while j > 0 && rows[j - 1].0 > cur.0 { rows[j] = rows[j - 1]; j -= 1 }
+    rows[j] = cur
+  }
+}
+
+fn recompute_mine_run(out : Array[core_bus::TypedChatMessage], lo : Int, hi : Int) -> Unit {
+  let len = hi - lo + 1
+  if len <= 0 { return }
+  let run_f : Array[Bool] = Array::with_capacity(len)
+  for _ in 0..<len { run_f.push(false) }
+  let mut shown_at : Option[Int64] = None
+  let mut i = hi
+  while i >= lo {
+    let m = out[i]
+    let t_opt = if m.created_at >= 0L && m.created_at <= 9007199254740991L { Some(m.created_at) } else { None }
+    match t_opt {
+      Some(t) => match shown_at {
+        Some(s) =>
+        if m.elsewhere.is_none() && s - t <= present::FOLLOWED_MS { run_f[i - lo] = true }
+        else { shown_at = Some(t) }
+        None => shown_at = Some(t)
+      }
+      None => shown_at = None
+    }
+    i -= 1
+  }
+  for k in 0..<len {
+    let idx = lo + k
+    let m = out[idx]
+    let new_f = if run_f[k] { Some(true) } else { None }
+    let new_j = if k > 0 && run_f[k - 1] { Some(true) } else { None }
+    if m.followed != new_f || m.joined != new_j {
+      out[idx] = core_bus::TypedChatMessage::{ ..m, followed: new_f, joined: new_j }
+    }
+  }
+}
+
+fn stitch_older_messages(prepended : Array[core_bus::TypedChatMessage], kept : Array[core_bus::TypedChatMessage], tail_trimmed : Bool) -> Array[core_bus::TypedChatMessage] {
+  let np = prepended.length()
+  let nk = kept.length()
+  let total = np + nk
+  let out : Array[core_bus::TypedChatMessage] = Array::with_capacity(total)
+  for m in prepended { out.push(m) }
+  for m in kept { out.push(m) }
+  let mut b_lo = -1
+  let mut b_hi = -1
+  if np > 0 && nk > 0 && out[np - 1].mine && out[np].mine {
+    b_lo = np - 1
+    while b_lo > 0 && out[b_lo - 1].mine { b_lo -= 1 }
+    b_hi = np
+    while b_hi + 1 < total && out[b_hi + 1].mine { b_hi += 1 }
+    recompute_mine_run(out, b_lo, b_hi)
+  }
+  if tail_trimmed && total > 0 && out[total - 1].mine {
+    let mut t_lo = total - 1
+    while t_lo > 0 && out[t_lo - 1].mine { t_lo -= 1 }
+    if !(b_lo >= 0 && t_lo == b_lo && total - 1 == b_hi) {
+      recompute_mine_run(out, t_lo, total - 1)
+    }
+  }
+  out
+}
+
+fn older_unread_line(read_cursor : Int, has_more : Bool, first_seq : Int64, now_ms : Int64, prev_first : Int, new_last : Int, prev_line : Option[Int64], prepended : Array[core_bus::TypedChatMessage], all_msgs : Array[core_bus::TypedChatMessage]) -> Option[Int64] {
+  if read_cursor <= 0 || (has_more && (all_msgs.length() == 0 || first_seq > (read_cursor + 1).to_int64())) { return None }
+  let rc = read_cursor.to_int64()
+  for m in prepended {
+    let end = match m.notice { Some(n) => n.last_seq.unwrap_or(m.seq); None => m.seq }
+    if end > rc && m.created_at <= now_ms && !m.mine && !views::is_non_unread_notice(m) { return Some(m.seq) }
+  }
+  match prev_line {
+    Some(x) if x <= new_last.to_int64() => Some(x)
+    Some(_) => None
+    None if prev_first > read_cursor + 1 => {
+      for m in all_msgs {
+        let end = match m.notice { Some(n) => n.last_seq.unwrap_or(m.seq); None => m.seq }
+        if end > rc && m.created_at <= now_ms && !m.mine && !views::is_non_unread_notice(m) { return Some(m.seq) }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+fn older_tail_trim_affects_agents(agents : ImmArray[core_bus::TypedChatAgent], stitched : Array[core_bus::TypedChatMessage]) -> Bool {
+  if agents.length() == 0 { return false }
+  for a in agents {
+    if a.status == "queued" { return true }
+  }
+  let mut has_card = false
+  let mut last_mine = false
+  for m in stitched {
+    if m.card.is_some() { has_card = true }
+    if !m.system { last_mine = m.mine }
+  }
+  has_card && last_mine
+}
+
+fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost, attend_session : Option[String] = None) -> OlderTry {
+  // Always gate on the already-registered subscription target (`cc_chat_subs.pion`):
+  // unregistered / first renders never steal another subscription's pending record and never scan `chat_pages`.
+  let (st, th64) = match self.chat_sub_resolved_target_i64(id) {
+    Some((s, Some(t))) => (s, t)
+    _ => return OlderTry::Skip
+  }
+  let tk = protocol::topic_key(topic)
+  let pend_key = chat_page_key_i64(st, th64)
+  let pend_reason_opt = self.chat_sub_targets.older_telemetry.get(pend_key)
+  let take_pending = fn() -> Option[String] {
+    match pend_reason_opt {
+      Some(r) => {
+        self.chat_sub_targets.older_telemetry.remove(pend_key)
+        Some(r)
+      }
+      None => None
+    }
+  }
+  if attend_session.is_some() {
+    match take_pending() {
+      Some(_) => return self.note_older_skip_reason("skip_attend_override")
+      None => return OlderTry::Skip
+    }
+  }
+  match topic.param_int64("thread") {
+    Some(t) if t < -2147483648L || t > 2147483647L => {
+      match take_pending() {
+        Some(_) => return self.note_older_skip_reason("skip_wide_thread")
+        None => return OlderTry::Skip
+      }
+    }
+    Some(t) if t != th64 => {
+      match take_pending() {
+        Some(_) => return self.note_older_miss("chat.older.miss.topic", "miss_topic")
+        None => return OlderTry::Skip
+      }
+    }
+    None if older_has_thread_param(topic) => {
+      match take_pending() {
+        Some(_) => return self.note_older_skip_reason("skip_bad_thread")
+        None => return OlderTry::Skip
+      }
+    }
+    _ => ()
+  }
+  if th64 < -2147483648L || th64 > 2147483647L {
+    match take_pending() {
+      Some(_) => return self.note_older_skip_reason("skip_wide_thread")
+      None => return OlderTry::Skip
+    }
+  }
+  let th = th64.to_int()
+  let p = match self.chat_pages.get(pend_key) {
+    Some(v) => v
+    None => match take_pending() {
+      Some(why) => {
+        if why.length() > 0 && why.starts_with("skip_") { return self.note_older_skip_reason(why) }
+        return self.note_older_miss("chat.older.miss.no_frame", if why.length() > 0 { why } else { "miss_no_frame" })
+      }
+      None => return OlderTry::Skip
+    }
+  }
+  let frame = match p.older_frame {
+    Some(f) => f
+    None => {
+      let missed = p.draw.older_miss_no_frame_jump
+      p.draw.older_miss_no_frame_jump = -1
+      match take_pending() {
+        Some(why) => {
+          let sr = p.draw.older_skip_reason
+          p.draw.older_skip_reason = ""
+          if sr.length() > 0 { return self.note_older_skip_reason(sr) }
+          if why.length() > 0 && why.starts_with("skip_") { return self.note_older_skip_reason(why) }
+          return self.note_older_miss("chat.older.miss.no_frame", if why.length() > 0 { why } else { "miss_no_frame" })
+        }
+        None => {
+          if missed >= 0 && missed == p.jump_gen {
+            let sr = p.draw.older_skip_reason
+            p.draw.older_skip_reason = ""
+            if sr.length() > 0 { return self.note_older_skip_reason(sr) }
+            return self.note_older_miss("chat.older.miss.no_frame", "miss_no_frame")
+          }
+          return OlderTry::Skip
+        }
+      }
+    }
+  }
+  let pend_opt = frame.pending
+  let (want_older, want_failed) = older_status_fields(p)
+  let status_only = pend_opt.is_none()
+  if status_only && frame.view.older == want_older && frame.view.older_failed == want_failed {
+    match take_pending() {
+      Some(why) => {
+        p.older_frame = None
+        if why.length() > 0 && why.starts_with("skip_") { return self.note_older_skip_reason(why) }
+        return self.note_older_miss("chat.older.miss.no_frame", if why.length() > 0 { why } else { "miss_no_frame" })
+      }
+      None => return OlderTry::Skip
+    }
+  }
+  // If another subscription (e.g., `compact` view) refreshes this thread first, consume the denominator
+  // without stealing the owning subscription's frame on an ordinary refresh.
+  if id != frame.sub_id || tk != frame.topic_key {
+    match take_pending() {
+      Some(_) => {
+        p.older_frame = None
+        return self.note_older_skip_reason("skip_topic")
+      }
+      None => return OlderTry::Skip
+    }
+  }
+  frame.pending = None
+  let _ = take_pending()
+  if status_only && !physical_equal(p.entries.unwrap_or([]), frame.entries) {
+    p.older_frame = None
+    return self.note_older_skip_reason("skip_status_entries")
+  }
+  let tabs_key = st + ":" + match topic.param_num("thread") {
+    Some(n) => views::pk_num_text(n)
+    None => frame.req_session.unwrap_or("")
+  }
+  let miss = fn(metric : String, reason : String) -> OlderTry {
+    p.older_frame = None
+    if status_only { self.note_older_skip_reason("skip_status_guard") } else { self.note_older_miss(metric, reason) }
+  }
+  if st != frame.station || th != frame.thread { return miss("chat.older.miss.topic", "miss_topic") }
+  if host.lang != frame.host_lang || host.utc_offset_min != frame.host_offset || host.viewer_email != frame.host_viewer || host.now_ms / 60000L != frame.now_minute { return miss("chat.older.miss.topic", "miss_topic") }
+  let online = self.chat_online(host, st)
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  if online != frame.host_online || self.account_epoch != frame.account_epoch || self.auth.workspace_auth_gen(ws) != frame.auth_gen { return miss("chat.older.miss.topic", "miss_topic") }
+  if !physical_equal(self.db, frame.db) || !frame.guard_.is_current(self.db) { return miss("chat.older.miss.db_guard", "miss_db_guard") }
+  if !self.older_volatile_current(st, frame.volatile_snap) { return miss("chat.older.miss.volatile", "miss_volatile") }
+  if !self.older_mem_current(st, th, tabs_key, frame.mem_snap) { return miss("chat.older.miss.volatile", "miss_volatile") }
+  if frame.req_chat_id.is_some() && frame.req_chat_id != Some(frame.bound_chat_id) { return miss("chat.older.miss.topic", "miss_topic") }
+  if let Some(rs) = frame.req_session { if frame.bound_session != rs && frame.bound_chat_id != rs { return miss("chat.older.miss.topic", "miss_topic") } }
+  if !self.can_read_station(st) || !self.page_station_open(st, Some(th)) || !self.page_chat_confirmed(st, Some(th)) || self.station_confirm_pending(st) { return miss("chat.older.miss.auth_or_page", "miss_auth_or_page") }
+  if p.skipped_holes.is_some() || p.tail_changed || frame.view.outbox.items.length() > 0 || frame.view.at.is_some() { return miss("chat.older.miss.auth_or_page", "miss_auth_or_page") }
+  if self.has_live_chat_sync(st) {
+    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+      Some(s) if s.opened && !s.capped_offline && s.range_in_flight.is_none() && !s.pending_after && s.pending_range.is_none() => ()
+      _ => return miss("chat.older.miss.auth_or_page", "miss_auth_or_page")
+    }
+  }
+  let pend = match pend_opt {
+    None => {
+      let updated = core_bus::TypedChatView::{ ..frame.view, older: want_older, older_failed: want_failed }
+      frame.view = updated
+      self.spent_add("chat.older.hit_status", 1L)
+      return OlderTry::HitStatus(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(updated)))
+    }
+    Some(x) => x
+  }
+  let target = match p.entries {
+    Some(t) if physical_equal(t, pend.target_entries) && t.length() > 0 => t
+    _ => return self.note_older_miss("chat.older.miss.pend_shape", "miss_pend_shape")
+  }
+  if !physical_equal(frame.entries, pend.prev_entries) || p.jump_gen != pend.jump_gen || pend.prepended.length() == 0 {
+    return self.note_older_miss("chat.older.miss.pend_shape", "miss_pend_shape")
+  }
+  let (new_first, new_last) = (target[0].0, target[target.length() - 1].0)
+  let prev_old_last = if pend.prev_entries.length() > 0 { pend.prev_entries[pend.prev_entries.length() - 1].0 } else { pend.prev_first }
+  let tail_trimmed = new_last < prev_old_last
+  let kept_msgs : Array[core_bus::TypedChatMessage] = []
+  for m in frame.view.messages.items {
+    let end = match m.notice { Some(nn) => nn.last_seq.unwrap_or(m.seq); None => m.seq }
+    if end > new_last.to_int64() && m.seq <= new_last.to_int64() { return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+    if m.seq >= pend.prev_first.to_int64() && m.seq <= new_last.to_int64() { kept_msgs.push(m) }
+  }
+  let kept_first_card = kept_msgs.length() > 0 && views::is_standalone_approval_card(kept_msgs[0])
+  let prepended_edits : Array[(Int, base_codec::Json)] = []
+  let new_edits_past : Array[(Int, base_codec::Json)] = []
+  let (nf64, pf64, nl64) = (new_first.to_int64(), pend.prev_first.to_int64(), new_last.to_int64())
+  for row in pend.prev_entries {
+    let kind = j_str(row.1, "kind")
+    if kind == "delete" {
+      if tail_trimmed && row.0 > new_last {
+        p.older_frame = None
+        return self.note_older_miss("chat.older.miss.boundary", "miss_boundary")
+      }
+      match older_entry_target(row.1) {
+        OlderTarget::Exact(t) => if t >= nf64 && t < pf64 { return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+        OlderTarget::Ambiguous | OlderTarget::Absent => { p.older_frame = None; return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+      }
+    } else if kind == "edit" {
+      match older_entry_target(row.1) {
+        OlderTarget::Exact(t) => {
+          if t >= nf64 && t < pf64 {
+            prepended_edits.push(row)
+            if row.0 > new_last { new_edits_past.push(row) }
+          } else if row.0 > new_last && t >= pf64 && t <= nl64 {
+            new_edits_past.push(row)
+          }
+        }
+        OlderTarget::Ambiguous | OlderTarget::Absent => { p.older_frame = None; return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+      }
+    }
+  }
+  for row in pend.prepended {
+    let kind = j_str(row.1, "kind")
+    if kind == "delete" || kind == "edit" {
+      match older_entry_target(row.1) {
+        OlderTarget::Exact(_) => ()
+        OlderTarget::Ambiguous | OlderTarget::Absent => { p.older_frame = None; return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+      }
+    }
+  }
+  for row in frame.edits_past {
+    match older_entry_target(row.1) {
+      OlderTarget::Exact(t) => {
+        if t >= nf64 && t < pf64 { prepended_edits.push(row); new_edits_past.push(row) }
+        else if t >= pf64 && t <= nl64 { new_edits_past.push(row) }
+      }
+      OlderTarget::Ambiguous | OlderTarget::Absent => { p.older_frame = None; return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+    }
+  }
+  if pend.prev_last.is_some() || pend.prev_has_gap {
+    match store::chat_edits_past_range(self.md_store_for(st), th, new_first, pend.prev_first - 1, prev_old_last) {
+      sql::SqlResult::Ok(Some(extra)) => {
+        for row in extra {
+          match older_entry_target(row.1) {
+            OlderTarget::Exact(_) => { prepended_edits.push(row); new_edits_past.push(row) }
+            OlderTarget::Ambiguous | OlderTarget::Absent => { p.older_frame = None; return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+          }
+        }
+      }
+      _ => return self.note_older_miss("chat.older.miss.project_err", "miss_project_err")
+    }
+  }
+  sort_entries_by_n(prepended_edits)
+  sort_entries_by_n(new_edits_past)
+  let profile = self.chat_profile_reader(st, frame.overview)
+  let notices = self.notice_context(st, frame.overview, profile)
+  let base_reads = self.chat_reads(st, host, frame.overview, profile)
+  let reads = views::ChatReads::{ ..base_reads, viewer_id: self.viewer_sub, failure_dismissed: Some(fn(key : String) -> Bool { self.inbox_failure_dismissed(ws, key) }) }
+  let p_view = match views::project_chat(self.db, self.md_store_for(st), st, th, host.viewer_email, host.now_ms, edits_past=prepended_edits, newer=p.last.is_some() || p.has_gap, utc_offset_min=host.utc_offset_min, lang=host.lang, online=online, station_name=if online { "" } else { self.chat_station_name(st) }, chat_meta=Some(frame.chat_doc), compact=frame.compact, notices=Some(notices), reads=reads, given=Some(pend.prepended), held_thread=Some(frame.thread_read), answered=self.answered_fn()) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => return self.note_older_miss("chat.older.miss.project_err", "miss_project_err")
+  }
+  let pending_row_seq = match p.row_card_info { Some((s, _)) => s; None => -1 }
+  for m in p_view.messages.items {
+    if m.waiting || older_notice_may_interact(m) || (pending_row_seq >= 0 && m.seq.to_int() == pending_row_seq) {
+      return self.note_older_miss("chat.older.miss.boundary", "miss_boundary")
+    }
+    if m.author_kind == "agent" && m.notice.is_none() {
+      let atts = m.attachments.items
+      if atts.length() > 0 {
+        for f in atts {
+          if preview_name(f.name) { return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+        }
+        if present::placed_names_with_card_typed(m.text, m.card, atts.to_array()).length() > 0 {
+          return self.note_older_miss("chat.older.miss.boundary", "miss_boundary")
+        }
+      }
+    }
+  }
+  let p_raw = p_view.messages.items
+  if p_raw.length() > 0 && kept_msgs.length() > 0 {
+    let p_last = p_raw[p_raw.length() - 1]
+    if p_last.notice.is_some() && kept_msgs[0].notice.is_some() { return self.note_older_miss("chat.older.miss.boundary", "miss_boundary") }
+    if kept_first_card && p_last.author_kind == "agent" && !p_last.system && p_last.notice.is_none() && p_last.author == kept_msgs[0].author {
+      return self.note_older_miss("chat.older.miss.boundary", "miss_boundary")
+    }
+  }
+  let p_cards = self.with_password_cards(self.with_vault_cards(present::chat_drawn(self.draw_files_and_links_prepend(p_view, st, p.draw, host.lang)), st), st)
+  let p_final_msgs = p_cards.messages.items.to_array()
+  if self.has_elsewhere_prepend_candidate(st, frame.view.agents.items, p_final_msgs, kept_msgs) {
+    p.older_frame = None
+    return self.note_older_miss("chat.older.miss.boundary", "miss_elsewhere")
+  }
+  let members = self.live_members_index(choose_scope_of(st))
+  let creator_j = match frame.view.thread { Some(tv) => match tv.creator { Some(cr) => present::typed_to_json(cr); None => base_codec::Json::Null }; None => base_codec::Json::Null }
+  let deciders = present::PagePeople::{ viewer: present::typed_to_json(frame.view.me), slack_users: [], members, bots: [], creator: creator_j }
+  for i in 0..<p_final_msgs.length() {
+    if let Some(card_in) = p_final_msgs[i].card {
+      let txt = present::label_assignee_text(card_in.assignee, deciders, host.lang)
+      if txt.length() > 0 {
+        p_final_msgs[i] = core_bus::TypedChatMessage::{ ..p_final_msgs[i], card: Some(core_bus::TypedMessageCard::{ ..card_in, assignee_text: Some(txt) }) }
+      }
+    }
+  }
+  let stitched = stitch_older_messages(p_final_msgs, kept_msgs, tail_trimmed)
+  if tail_trimmed && older_tail_trim_affects_agents(frame.view.agents.items, stitched) {
+    p.older_frame = None
+    return self.note_older_miss("chat.older.miss.boundary", "miss_boundary")
+  }
+  if tail_trimmed {
+    evict_draw_caches_outside(p.draw, stitched)
+  }
+  let mut first_seq = 0L
+  for m in stitched { if m.seq > 0L && (first_seq == 0L || m.seq < first_seq) { first_seq = m.seq } }
+  let has_more = new_first > 1
+  let next_newer = p.last.is_some() || p.has_gap
+  let joins_until = if next_newer { None } else { frame.view.joins_until }
+  let unread_line = older_unread_line(frame.read_cursor, has_more, first_seq, host.now_ms, pend.prev_first, new_last, frame.view.unread_line, p_final_msgs, stitched)
+  let base_view = core_bus::TypedChatView::{ ..frame.view, messages: core_bus::Rows::of(stitched), more: has_more, first_entry: Some(new_first.to_int64()), last_entry: Some(new_last.to_int64()), newer: next_newer, joins_until, unread_line, older: want_older, older_failed: want_failed, room: None }
+  let out = p.with_room(self.attend_chat_view(st, th, frame.req_session, base_view, frame.read_cursor, host.now_ms, preserve_agents=true))
+  self.set_chat_answer_flags(p, st, Some(frame.chat_doc), out, frame.thread_read.rec, frame.compact)
+  p.edits_past = Some((target, new_edits_past))
+  p.draw.older_skip_reason = ""
+  frame.entries = target
+  frame.edits_past = new_edits_past
+  frame.view = out
+  self.spent_add("chat.older.hit", 1L)
+  OlderTry::Hit(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(out)))
+}
+
+/// Number of entries cached in `msg_hrefs` for a subscribed chat page.
+pub fn ClientCore::chat_draw_hrefs_len(self : ClientCore, station : String, thread : Int) -> Int {
+  match self.chat_pages.get(chat_page_key(station, thread)) {
+    Some(page) => page.draw.msg_hrefs.length()
+    None => 0
+  }
+}
+
+/// Keep the first `CHAT_WINDOW` visible messages in the direction the person paged.
+fn cap_chat_window(p : ChatPage, raw : Array[(Int, base_codec::Json)], older : Bool) -> Unit {
+  let mut shown = 0
+  let mut start = 0
+  let mut stop = raw.length()
+  for i in 0..<raw.length() {
+    let pos = if older { i } else { raw.length() - i - 1 }
+    let (_, item) = raw[pos]
+    if store::entry_json_shown(item) {
+      shown += 1
+      if shown > CHAT_WINDOW {
+        if older { stop = pos; p.last = Some(raw[pos - 1].0) }
+        else { start = pos + 1 }
+        break
+      }
+    }
+  }
+  if stop > start { p.first = Some(raw[start].0) }
+  if start == 0 && stop == raw.length() { p.entries = Some(raw) }
+  else {
+    let kept : Array[(Int, base_codec::Json)] = []
+    for i in start..<stop { kept.push(raw[i]) }
+    p.entries = Some(kept)
+  }
+}
+
+fn page_more(id : Int64, more : Bool) -> protocol::CoreEvent {
+  protocol::CoreEvent::Ok(id, base_codec::json_obj([("more", base_codec::json_bool(more))]), None)
+}
+
+fn raw_has_shown(raw : Array[(Int, base_codec::Json)]) -> Bool {
+  for pair in raw {
+    if store::entry_json_shown(pair.1) { return true }
+  }
+  false
+}
+
+/// with_chat_tabs needs real job IDs for open tabs and for canReopen.
+fn ClientCore::chat_tabs_has_service(self : ClientCore, key : String) -> Bool {
+  let prefs = match self.current_prefs_doc() { sql::SqlResult::Ok(p) => p; _ => return true }
+  let tabs = match base_codec::json_get(prefs, "chatTabs") { Some(t) => t; None => return false }
+  let kept = match base_codec::json_get(tabs, key) { Some(k) => k; None => return false }
+  let service = fn(batch : base_codec::Json) -> Bool {
+    for tab in present::cj_arr(batch, "tabs") {
+      if tab is base_codec::Json::Str(k) && k.starts_with("service:") { return true }
+    }
+    false
+  }
+  if service(kept) { return true }
+  for batch in present::cj_arr(kept, "closed") { if service(batch) { return true } }
+  false
+}
+
+fn ClientCore::answer_chat_topic_made(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+  host : TopicHost,
+  for_sub : Bool,
+  attend_session : Option[String],
+  read_parent : Option[ChatOpenReadParent],
+  page_read : Bool,
+) -> Option[protocol::CoreEvent] {
+  self.chat_open_sync.last_wait_reason = ""
+  self.attention_asked = Map::new()
+  let make_from = self.spent_begin()
+  let mut older_fg_from = -1L
+  let mut older_miss = ""
+  if for_sub && !page_read && self.chat_page_reads.deps.reading.is_none() {
+    older_fg_from = self.fg_step_from()
+    match self.try_chat_older_incremental(id, topic, host, attend_session=attend_session) {
+      OlderTry::Hit(ev) => { self.fg_step_end("older", "hit", older_fg_from); self.spent_end("chat.make", make_from); return Some(ev) }
+      OlderTry::HitStatus(ev) => { self.fg_step_end("older", "hit_status", older_fg_from); self.spent_end("chat.make", make_from); return Some(ev) }
+      OlderTry::Miss(why) => older_miss = why
+      OlderTry::Skip => ()
+    }
+  }
+  let projection = ChatProjection::{ for_sub, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
+  let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent, page_read=page_read)
+  self.spent_end("chat.make", make_from)
+  let asked = self.attention_asked
+  self.attention_asked = Map::new()
+  match made {
+    Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v0))) => {
+      let tabs_from = self.spent_begin()
+      let tabbed = if page_read {
+        present::chat_known_runtime_agents_typed(v0)
+      } else {
+        self.with_chat_tabs(present::chat_known_runtime_agents_typed(self.chat_attention_again(topic, v0, asked, host)), topic)
+      }
+      self.spent_end("chat.tabs", tabs_from)
+      let compact = topic.param_bool("compact") == Some(true)
+      let station = topic.param_nonempty_str("station").unwrap_or(self.station)
+      let shape_from = self.spent_begin()
+      let shaped = self.chat_shown_out(
+        if compact { views::compact_chat_view(tabbed) } else { tabbed },
+        station,
+        host,
+        topic=Some(topic),
+        page=projection.page,
+        raw_jobs=if compact { Map::new() } else { projection.raw_jobs },
+        thread_times=projection.thread_times,
+      )
+      self.spent_end("chat.shape", shape_from)
+      if let Some((pg, _, _)) = projection.page { self.save_older_prepend_frame(pg, topic, host, shaped) }
+      if older_miss.length() > 0 { self.fg_step_end("older", older_miss, older_fg_from) }
+      Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(shaped)))
+    }
+    other => { if older_miss.length() > 0 { self.fg_step_end("older", older_miss, older_fg_from) }; other }
+  }
+}
