@@ -633,10 +633,11 @@ fn replace_chat_index_checked(
     _ => []
   }
   let mut old_name = ""
+  let mut old_ddl = ""
   let found_redundant : Map[String, String] = Map::new()
   let params = [base_codec::json_str(name)]
   for r in redundant { params.push(base_codec::json_str(r)) }
-  match db.all("SELECT name, tbl_name FROM main.sqlite_master WHERE type = 'index' AND name COLLATE NOCASE IN (" + sql_marks(params.length()) + ")", params~) {
+  match db.all("SELECT name, tbl_name, sql FROM main.sqlite_master WHERE type = 'index' AND name COLLATE NOCASE IN (" + sql_marks(params.length()) + ")", params~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for row in rows {
@@ -646,6 +647,7 @@ fn replace_chat_index_checked(
         if found_lower == name_lower {
           if tbl_lower == target_lower {
             old_name = found
+            old_ddl = sql::col_text(row, 2)
           } else {
             return sql::SqlResult::Ok(false)
           }
@@ -655,15 +657,18 @@ fn replace_chat_index_checked(
       }
     }
   }
-  if old_name != "" {
-    match exec_fn("DROP INDEX main." + quote_sql_ident(old_name)) {
+  let skip_rebuild = old_name != "" && found_redundant.length() > 0 && chat_index_current(name_lower, old_ddl) && ro_index_ddl_compatible(name_lower, old_ddl)
+  if !skip_rebuild {
+    if old_name != "" {
+      match exec_fn("DROP INDEX main." + quote_sql_ident(old_name)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    match exec_fn(qualify_main_create_index(stmt)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
-  }
-  match exec_fn(qualify_main_create_index(stmt)) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
   }
   for r in redundant {
     match found_redundant.get(ascii_lower_preserve(r)) {

@@ -204,3 +204,34 @@ test "account creation: the store also commits once without extra indexes and sk
   db.close()
   s.dispose()
 }
+
+test "account creation: a failing main.chat probe rolls back instead of committing incomplete indexes" {
+  let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
+  let events : Array[String] = []
+  let faulted = [false]
+  let sh = shell::Shell::stood_in(
+    s.sh.rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.close" { events.push("close") }
+      if op == "sql.all" && !faulted[0] {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(v)) => v; _ => "" }
+        if q.contains("FROM main.chat WHERE station >= '' LIMIT 1") {
+          faulted[0] = true
+          events.push("probe_fault")
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_ERROR: injected main.chat probe error" })
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  guard open_checked_account_db(sh, "account-probe-fail") is Err(e) else { panic("must fail on main.chat probe error") }
+  mg_must(e.contains("injected main.chat probe error"), "kept probe error: " + e)
+  mg_must(events.join(",") == "probe_fault,close", "rolled back and closed: " + events.join(","))
+  let db = creation_db(s, "account-probe-fail")
+  mg_must(mg_count(db, "SELECT count(*) FROM sqlite_master") == 0, "no partial schema left")
+  mg_must(mg_count(db, "PRAGMA user_version") == 0, "version stays 0")
+  db.close()
+  s.dispose()
+}

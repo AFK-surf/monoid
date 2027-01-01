@@ -309,14 +309,11 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
   if !objects.get("md_kept").is_some() && !acct.db.tasks_later.contains("md.swap") {
     if store::ensure_md_kept_counted(acct.db) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
-  if chat_marks_ok { acct.db.verified_tables.set("chat_marks", true) }
-  if chat_client_ok { acct.db.verified_tables.set("chat_client", true) }
-  if chat_recent_ok && chat_client_ok && chat_marks_ok && !chat_marked_on_chat {
-    return sql::SqlResult::Ok(())
-  }
   let need_recent = !chat_recent_ok && !acct.db.indexes_later.contains("chat_recent")
   let need_marks = !chat_marks_ok || chat_marked_on_chat
   let need_client = !chat_client_ok
+  if chat_marks_ok && !need_marks { acct.db.verified_tables.set("chat_marks", true) }
+  if chat_client_ok { acct.db.verified_tables.set("chat_client", true) }
   if !need_recent && !need_marks && !need_client {
     return sql::SqlResult::Ok(())
   }
@@ -347,7 +344,7 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
       }
       // Single atomic helper shared with `store`: empty `main.chat` tables swap under `BEGIN IMMEDIATE`
       // (retiring `chat_marked` in the same tx); populated tables perform zero write locks / zero DDL
-      // and queue upgrades for background maintenance.
+      // and verify ownership/DDL in the same snapshot before retaining `verified_tables`.
       if need_recent {
         let res = store::ensure_chat_index_on_open(acct.db, "chat_recent", store::chat_recent_index_ddl(), fail_hard=acct.created)
         if acct.created && res is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
@@ -361,7 +358,13 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
         if acct.created && res is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
     }
-    sql::SqlResult::Err(e) => if acct.created { return sql::SqlResult::Err(e) }
+    sql::SqlResult::Err(e) =>
+    if acct.created {
+      return sql::SqlResult::Err(e)
+    } else if need_marks {
+      acct.db.verified_tables.remove("chat_marks")
+      acct.db.indexes_later.set("chat_marks", true)
+    }
   }
   sql::SqlResult::Ok(())
 }

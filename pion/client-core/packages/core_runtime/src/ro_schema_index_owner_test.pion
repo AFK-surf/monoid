@@ -757,7 +757,7 @@ test "ensure_chat_index_on_open: dual-WAL race protects foreign UNIQUE index and
       let res = sh1.answer(op, args)
       if !swapped[0] && op == "sql.all" {
         match base_codec::json_get(args, "sql") {
-          Some(base_codec::Json::Str(q)) if q == "SELECT 1 FROM main.chat WHERE station >= '' LIMIT 1" => {
+          Some(base_codec::Json::Str(q)) if q.starts_with("SELECT EXISTS(SELECT 1 FROM main.chat WHERE station >= '' LIMIT 1), m.name, m.tbl_name, m.sql") => {
             swapped[0] = true
             let sdb = rsio_ok(sql::Sql::open(side1.sh, "side-owner"))
             let _ = rsio_ok(sdb.exec("DROP INDEX main.\"ChAt_ReCeNt\"; CREATE UNIQUE INDEX main.\"ChAt_ReCeNt\" ON other_tbl (a);"))
@@ -797,7 +797,7 @@ test "ensure_chat_index_on_open: dual-WAL race protects foreign UNIQUE index and
       let res = sh2.answer(op, args)
       if !inserted[0] && op == "sql.all" {
         match base_codec::json_get(args, "sql") {
-          Some(base_codec::Json::Str(q)) if q == "SELECT 1 FROM main.chat WHERE station >= '' LIMIT 1" => {
+          Some(base_codec::Json::Str(q)) if q.starts_with("SELECT EXISTS(SELECT 1 FROM main.chat WHERE station >= '' LIMIT 1), m.name, m.tbl_name, m.sql") => {
             inserted[0] = true
             let sdb = rsio_ok(sql::Sql::open(side2.sh, "side-ins"))
             let _ = rsio_ok(sdb.exec("INSERT INTO chat (station, id, archived, ord, json) VALUES ('ws/a', 'r1', 0, 1.0, '{}')"))
@@ -933,27 +933,135 @@ test "open_checked_account_db: populated legacy cold open emits 0 index DDL (inc
   sh_f.dispose()
   wc_remove_file(dir_f)
 
-  // Case 3: Non-empty user_version=0 DB skips creating legacy 3-col chat_recent and chat_marked on cold open.
-  let (_rt_v0, sh_v0, db_v0_init, dir_v0) = ior_mk_wal("rsio-uv0-pop")
-  let _ = rsio_ok(db_v0_init.exec(
-    "DROP INDEX main.chat_recent;" +
-    "DROP INDEX IF EXISTS main.chat_marks;" +
-    "DROP INDEX IF EXISTS main.chat_marked;" +
-    "INSERT INTO chat (station, id, archived, ord, json) VALUES ('ws/a', 'v0-1', 0, 1.0, '{}');" +
-    "PRAGMA user_version = 0;"
-  ))
-  db_v0_init.close()
-  let at_v0 = sh_v0.ran.length()
-  let db_v0 = rsio_ok(store::open_account_db(sh_v0.sh, "rsio-uv0-pop")).db
-  for i in at_v0..<sh_v0.ran.length() {
-    let q = sh_v0.ran[i]
-    rsio_must(!q.contains("CREATE INDEX IF NOT EXISTS chat_recent"), "uv0 populated open must not create legacy chat_recent: " + q)
-    rsio_must(!q.contains("CREATE INDEX IF NOT EXISTS chat_marked"), "uv0 populated open must not create legacy chat_marked: " + q)
+  // Case 3: Two separate fresh non-empty user_version=0 fixtures (store entry and core_runtime entry):
+  // zero DROP INDEX, zero retired chat_running/chat_desk, zero legacy chat_recent/chat_marked created synchronously.
+  for via_runtime in [false, true] {
+    let tag = if via_runtime { "rsio-uv0-pop-rt" } else { "rsio-uv0-pop-st" }
+    let (_rt_v0, sh_v0, db_v0_init, dir_v0) = ior_mk_wal(tag)
+    let _ = rsio_ok(db_v0_init.exec(
+      "DROP INDEX main.chat_recent;" +
+      "DROP INDEX IF EXISTS main.chat_marks;" +
+      "DROP INDEX IF EXISTS main.chat_marked;" +
+      "DROP INDEX IF EXISTS main.chat_running;" +
+      "DROP INDEX IF EXISTS main.chat_desk;" +
+      "INSERT INTO chat (station, id, archived, ord, json) VALUES ('ws/a', 'v0-1', 0, 1.0, '{}');" +
+      "PRAGMA user_version = 0;"
+    ))
+    db_v0_init.close()
+    let at_v0 = sh_v0.ran.length()
+    let db_v0 = if via_runtime {
+      ior_reopen(sh_v0, tag)
+    } else {
+      rsio_ok(store::open_account_db(sh_v0.sh, tag)).db
+    }
+    rsio_must(rsio_count_batch_prefix(sh_v0, at_v0, ["drop index"]) == 0, tag + ": uv0 populated open must emit 0 DROP INDEX")
+    for i in at_v0..<sh_v0.ran.length() {
+      let q = sh_v0.ran[i]
+      rsio_must(!q.contains("CREATE INDEX IF NOT EXISTS chat_recent"), tag + ": must not create legacy chat_recent: " + q)
+      rsio_must(!q.contains("CREATE INDEX IF NOT EXISTS chat_marked"), tag + ": must not create legacy chat_marked: " + q)
+      rsio_must(!q.contains("CREATE INDEX IF NOT EXISTS chat_running"), tag + ": must not create retired chat_running: " + q)
+      rsio_must(!q.contains("CREATE INDEX IF NOT EXISTS chat_desk"), tag + ": must not create retired chat_desk: " + q)
+    }
+    rsio_must(ior_index_tbl(db_v0, "main", "chat_recent").is_none(), tag + ": chat_recent absent")
+    rsio_must(ior_index_tbl(db_v0, "main", "chat_marked").is_none(), tag + ": chat_marked absent")
+    rsio_must(ior_index_tbl(db_v0, "main", "chat_running").is_none(), tag + ": chat_running absent")
+    rsio_must(ior_index_tbl(db_v0, "main", "chat_desk").is_none(), tag + ": chat_desk absent")
+    rsio_must(db_v0.indexes_later.contains("chat_recent"), tag + ": chat_recent deferred")
+    let w_before = rsio_ok(store::query_chat_window(db_v0, store::ChatWindowQuery::{ stations: ["ws/a"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 50 }))
+    rsio_must(w_before.length() == 1 && w_before[0].id == "v0-1", tag + ": window query ok before maint")
+    let _ = rsio_ok(store::query_personal_folder_rows(db_v0, ["ws/a"]))
+    let st_rec = store::maint_chat_index(db_v0, None, "chat_recent")
+    rsio_must(st_rec is store::MaintStepped::More(false), tag + ": maint chat_recent completes")
+    let w_after = rsio_ok(store::query_chat_window(db_v0, store::ChatWindowQuery::{ stations: ["ws/a"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 50 }))
+    rsio_must(w_after.length() == 1 && w_after[0].id == "v0-1", tag + ": window query ok after maint")
+    let _ = rsio_ok(store::query_personal_folder_rows(db_v0, ["ws/a"]))
+    db_v0.close()
+    sh_v0.dispose()
+    wc_remove_file(dir_v0)
   }
-  rsio_must(ior_index_tbl(db_v0, "main", "chat_recent").is_none(), "uv0 populated open leaves chat_recent absent")
-  rsio_must(ior_index_tbl(db_v0, "main", "chat_marked").is_none(), "uv0 populated open leaves chat_marked absent")
-  rsio_must(db_v0.indexes_later.contains("chat_recent"), "uv0 populated open defers chat_recent")
-  db_v0.close()
-  sh_v0.dispose()
-  wc_remove_file(dir_v0)
+}
+
+test "keep_if_populated dual-WAL race revokes verified_tables for chat_marks and maint_chat_index skips rebuilding canonical chat_marks" {
+  // P1-1: Between A's fast-path probe and BEGIN IMMEDIATE, B swaps main.chat_marks to a UNIQUE index on
+  // other_tbl(a) AND inserts a row into main.chat in one transaction. A must preserve other_tbl UNIQUE,
+  // revoke verified_tables["chat_marks"], queue indexes_later["chat_marks"], and query_personal_folder_rows succeeds.
+  let (_rt, sh, db0, dir) = ior_mk_wal("rsio-cm-race")
+  let _ = rsio_ok(db0.exec(
+    "CREATE TABLE other_tbl (a TEXT);" +
+    "INSERT INTO other_tbl VALUES ('keep');" +
+    "CREATE INDEX main.chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);"
+  ))
+  db0.close()
+  let side = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  side.keep_wal_file("side-cm", dir + "/account.db")
+  let swapped = [false]
+  let race_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sh.answer(op, args)
+      if !swapped[0] && op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if q.starts_with("SELECT EXISTS(SELECT 1 FROM main.chat WHERE station >= '' LIMIT 1), m.name, m.tbl_name, m.sql") => {
+            swapped[0] = true
+            let sdb = rsio_ok(sql::Sql::open(side.sh, "side-cm"))
+            let _ = rsio_ok(sdb.exec(
+              "BEGIN IMMEDIATE;" +
+              "DROP INDEX main.chat_marks;" +
+              "CREATE UNIQUE INDEX main.chat_marks ON other_tbl (a);" +
+              "INSERT INTO chat (station, id, archived, ord, pin_folder, json) VALUES ('ws/a', 'c-race', 0, 1.0, 'pf-a', '{\"pinFolder\":\"pf-a\"}');" +
+              "COMMIT;"
+            ))
+            sdb.close()
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match open_checked_account_db(race_sh, "rsio-cm-race") {
+    Ok((d, false)) => d
+    Ok((_, true)) => panic("expected writable reopen")
+    Err(e) => panic("reopen failed: " + e)
+  }
+  rsio_must(swapped[0], "chat_marks race hook ran")
+  rsio_must(ior_index_tbl(db, "main", "chat_marks") == Some("other_tbl"), "other_tbl UNIQUE chat_marks preserved")
+  rsio_must(db.exec("INSERT INTO other_tbl VALUES ('keep')") is sql::SqlResult::Err(_), "other_tbl UNIQUE enforced")
+  rsio_must(!db.verified_tables.contains("chat_marks"), "verified_tables revoked for chat_marks")
+  rsio_must(db.indexes_later.contains("chat_marks"), "chat_marks queued in indexes_later")
+  rsio_must(store::chat_index_waits(db, "chat_marks"), "chat_marks queued for maint")
+  let pf = rsio_ok(store::query_personal_folder_rows(db, ["ws/a"]))
+  rsio_must(pf.length() == 1 && pf[0].id == "c-race", "query_personal_folder_rows succeeds without INDEXED BY chat_marks")
+  db.close()
+  side.dispose()
+  sh.dispose()
+  wc_remove_file(dir)
+
+  // P2-1: Real SQLite maint_chat_index(db, None, "chat_marks") with canonical chat_marks + redundant chat_marked
+  // drops only chat_marked without dropping or recreating chat_marks.
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("rsio-cm-retire-only")
+  let _ = rsio_ok(db2_0.exec(
+    "INSERT INTO chat (station, id, archived, ord, json) VALUES ('ws/a', 'c1', 0, 1.0, '{}');" +
+    "CREATE INDEX main.chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);"
+  ))
+  db2_0.close()
+  let db2 = ior_reopen(sh2, "rsio-cm-retire-only")
+  let at_m = sh2.ran.length()
+  let step = store::maint_chat_index(db2, None, "chat_marks")
+  rsio_must(step is store::MaintStepped::More(false), "maint chat_marks completes")
+  let mut saw_drop_marked = false
+  for i in at_m..<sh2.ran.length() {
+    let q = sh2.ran[i]
+    rsio_must(!q.contains("DROP INDEX main.\"chat_marks\""), "must not drop canonical chat_marks: " + q)
+    rsio_must(!q.contains("CREATE INDEX IF NOT EXISTS main.chat_marks"), "must not recreate canonical chat_marks: " + q)
+    if q.contains("DROP INDEX main.\"chat_marked\"") { saw_drop_marked = true }
+  }
+  rsio_must(saw_drop_marked, "redundant chat_marked dropped")
+  rsio_must(ior_index_tbl(db2, "main", "chat_marked").is_none(), "chat_marked absent after maint")
+  rsio_must(store::ro_index_ddl_compatible("chat_marks", ior_index_sql(db2, "main", "chat_marks")), "chat_marks remains canonical")
+  db2.close()
+  sh2.dispose()
+  wc_remove_file(dir2)
 }
