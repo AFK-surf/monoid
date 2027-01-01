@@ -108,7 +108,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const running = await launch(station.data, station.app, {
     PATH: `${fakeBin}:${process.env.PATH!}`, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `http://${authority}/slack`,
   });
-  const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => `${f.kind}:${f.id}`)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
+  const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => f.kind === "RST" ? `${f.kind}:${f.id}(${f.code}:${f.reason})` : `${f.kind}:${f.id}`)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
   const hello = await given("Hub hello", () => controls.find((f) => f.type === "hello"), detail);
   const ws = await given("Hub socket", () => conn, detail);
   assert.deepEqual(hello.caps, ["streams-v1", "duplex-v1", "connectors", "records"]);
@@ -406,7 +406,12 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   assert.equal(enabled.status, 200, enabled.text);
   assert.equal(JSON.parse(enabled.text).connects.find((row: { id: string }) => row.id === aborting.connectId)?.enabled, true);
 
-  cloud.send(JSON.stringify({ type: "state", ...state, revocations: [{ kind: "sub", id: "user-lin", at: Math.floor(Date.now() / 1000) }] }));
+  const revAt = Math.floor(Date.now() / 1000);
+  cloud.send(JSON.stringify({ type: "state", ...state, revocations: [{ kind: "sub", id: "user-lin", at: revAt }] }));
+  await given("presence revocation persisted", () => {
+    const revocations = JSON.parse(readFileSync(join(station.data, "mesh", "cloud.json"), "utf8")).revocations ?? [];
+    return revocations.length === 1 && revocations[0]?.kind === "sub" && revocations[0]?.id === "user-lin" && revocations[0]?.at === revAt;
+  }, detail);
   for (const id of [1]) {
     const rst = await given("authorization reset", () => frames.find((f) => f.kind === "RST" && f.id === id), detail);
     assert.ok(rst.kind === "RST" && rst.code === HUB_RESET.AUTH_REVOKED && rst.flags === FLAG_SSE_PRIO);
