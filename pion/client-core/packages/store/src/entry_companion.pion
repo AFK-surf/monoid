@@ -56,7 +56,7 @@ fn entry_companion_drop_if_present(b : sql::Burst, defs : Map[String, String], t
   let stmt = match defs.get(name) {
     None => return sql::SqlResult::Ok(())
     Some("view") if name == table => "DROP VIEW IF EXISTS "
-    Some("index") if name == table => "DROP INDEX IF EXISTS "
+    Some("wrong_trigger") if name != table => "DROP TRIGGER IF EXISTS "
     Some(_) => if name == table { "DROP TABLE " } else { "DROP TRIGGER " }
   }
   if b.exec(stmt + name) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
@@ -66,6 +66,7 @@ fn entry_companion_drop_if_present(b : sql::Burst, defs : Map[String, String], t
 fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[String, String], pending : Bool, writable : Bool) -> sql::SqlResult[Unit] {
   db.verified_tables.remove(spec.ready_key)
   db.verified_tables.remove(spec.fill_key)
+  if defs.get(spec.table) == Some("foreign_index") { return sql::SqlResult::Ok(()) }
   let changed : Array[(String, String)] = []
   let mut needs_rebuild = false
   for pair in spec.defs {

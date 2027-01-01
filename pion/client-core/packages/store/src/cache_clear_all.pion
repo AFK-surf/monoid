@@ -85,7 +85,7 @@ pub fn clear_all_plan(db : sql::Sql) -> sql::SqlResult[ClearAllPlan] {
       for r in rows {
         let name = sql::col_text(r, 0)
         triggers.push((name, sql::col_text(r, 1)))
-        if sql::col_text(r, 2) == "entry" { entry_names.set(name, true) }
+        if ascii_lower_eq(sql::col_text(r, 2), "entry") { entry_names.set(ascii_lower_preserve(name), true) }
       }
     }
   }
@@ -217,22 +217,30 @@ pub fn clear_all_kept(db : sql::Sql) -> Result[ClearAllPlan, String] {
     db.verified_tables.remove(ENTRY_THINGS_SEEN)
     db.verified_tables.remove(ENTRY_THING_FILL_KEY)
     db.verified_tables.set(ENTRY_THING_READY, true)
+  } else {
+    db.verified_tables.remove(ENTRY_THING_READY)
   }
   // (none left for `entry.span` to count, its cursor gone with the tables: `entry_span` read of from now on, as
   // `maint_entry_span` done leaves it)
   if plan.spans {
     db.verified_tables.remove(ENTRY_SPAN_FILL_KEY)
     db.verified_tables.set(ENTRY_SPAN_READY, true)
+  } else {
+    db.verified_tables.remove(ENTRY_SPAN_READY)
   }
   // (none left for `entry.media` to fill: `entry_media` read of from now on, as `maint_entry_media` done leaves it)
   if plan.media {
     db.verified_tables.remove(ENTRY_MEDIA_FILL_KEY)
     db.verified_tables.set(ENTRY_MEDIA_READY, true)
+  } else {
+    db.verified_tables.remove(ENTRY_MEDIA_READY)
   }
   // (none left for `entry.person` to fill: `entry_person_row` read of from now on, as `maint_entry_person` done leaves it)
   if plan.persons {
     db.verified_tables.remove(ENTRY_PERSON_FILL_KEY)
     db.verified_tables.set(ENTRY_PERSON_READY, true)
+  } else {
+    db.verified_tables.remove(ENTRY_PERSON_READY)
   }
   Ok(plan)
 }

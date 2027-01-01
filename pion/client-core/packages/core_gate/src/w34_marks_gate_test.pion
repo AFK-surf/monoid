@@ -336,7 +336,12 @@ test "w34_marks_routine_unread_update_measures_option_b_cost" {
   let (ps_u, core_u) = match rt_open_core(p, "ws", "ws/s0", [("ws", st_ids)]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
   let _ = store::ensure_chat_indexes_later(core_u.db, fn(n : String) -> Bool { n == "chat_marks" })
   // Routine single-chat unread clear triggers chat_marks_row_drop_upd (Option B preserves <=64 step write budget).
-  let _ = core_u.db.run("UPDATE chat SET unread = 0 WHERE station = 'ws/s0' AND archived = 0 AND id = 'wait-0'")
+  match core_u.db.run("UPDATE chat SET unread = 0 WHERE station = 'ws/s0' AND archived = 0 AND id = 'wait-0'") {
+    sql::SqlResult::Ok(1) => ()
+    sql::SqlResult::Ok(n) => { core_u.stop(); ps_u.close(); phys_test_gone(dir); panic("w34_marks_gate: expected 1 updated row, got " + n.to_string()) }
+    sql::SqlResult::Err(e) => { core_u.stop(); ps_u.close(); phys_test_gone(dir); panic("w34_marks_gate: unread update failed: " + e.to_string()) }
+  }
+  w34g_must(w34g_int(core_u.db, "SELECT unread FROM chat WHERE station = 'ws/s0' AND archived = 0 AND id = 'wait-0'") == 0, "expected wait-0 unread=0 after update")
   let _ = core_u.db.flush_soon()
   let _ = ps_u.checkpoint_truncate()
   core_u.stop()

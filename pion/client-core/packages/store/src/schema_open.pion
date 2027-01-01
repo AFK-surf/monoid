@@ -94,10 +94,20 @@ fn is_schema_told_name(name : String) -> Bool {
   SCHEMA_TOLD_NAMES.contains(name)
 }
 
+fn is_entry_companion_table(lower : String) -> Bool {
+  lower == "entry_media" || lower == "entry_person_row" || lower == "entry_thing"
+}
+
+fn is_entry_companion_trigger(lower : String) -> Bool {
+  lower == "entry_media_put" || lower == "entry_media_set" || lower == "entry_media_drop" ||
+  lower == "entry_person_put" || lower == "entry_person_set" || lower == "entry_person_drop" ||
+  lower == "entry_thing_put" || lower == "entry_thing_set" || lower == "entry_thing_drop"
+}
+
 /// Classifies a row from `SCHEMA_OBJECTS_SQL` (`type`, `tbl_name`, `name`, `sql`):
 /// returns `None` for namespace-mismatched `sqlite_master` rows, or `Some(state)` matching
 /// the former SQLite `CASE` projection (`"match"`, `"drift"`, `"prior"`, `"present"`, `"made"`,
-/// `"query_only"`, raw DDL, meta value, or `""`).
+/// `"query_only"`, `"view"`, `"foreign_index"`, `"wrong_trigger"`, raw DDL, meta value, or `""`).
 pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_sql : String) -> Option[String] {
   if typ == "meta" || typ == "made" || typ == "query_only" {
     return Some(raw_sql)
@@ -111,14 +121,17 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
   if typ != "index" && SCHEMA_INDEX_NAME_SET.contains(name) { return None }
   if !(typ == "trigger" && tbl_name == "chat") && SCHEMA_CHAT_TRIGGER_SET.contains(name) { return None }
   if typ != "table" && name == "chat_counts" { return None }
-  if name == "entry_media" || name == "entry_person_row" || name == "entry_thing" {
+  let lower_name = ascii_lower_preserve(name)
+  if is_entry_companion_table(lower_name) {
     if typ == "view" { return Some("view") }
-    if typ == "index" { return Some("index") }
+    if typ == "index" { return Some("foreign_index") }
     if typ != "table" { return None }
+    return Some(if raw_sql != "" && SCHEMA_TOLD_SQL_SET.contains(raw_sql) { "match" } else { "drift" })
   }
-  if name == "entry_media_put" || name == "entry_media_set" || name == "entry_media_drop" || name == "entry_person_put" || name == "entry_person_set" || name == "entry_person_drop" || name == "entry_thing_put" || name == "entry_thing_set" || name == "entry_thing_drop" {
+  if is_entry_companion_trigger(lower_name) {
     if typ != "trigger" { return None }
-    if tbl_name != "entry" { return Some("drift") }
+    if !ascii_lower_eq(tbl_name, "entry") { return Some("wrong_trigger") }
+    return Some(if raw_sql != "" && SCHEMA_TOLD_SQL_SET.contains(raw_sql) { "match" } else { "drift" })
   }
   if is_schema_told_name(name) {
     if raw_sql != "" && SCHEMA_TOLD_SQL_SET.contains(raw_sql) { return Some("match") }
@@ -142,7 +155,6 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
   if name == "entry_edit" {
     return Some(if typ == "index" && tbl_name == "entry" && sql_entry_edit_current(raw_sql) { "match" } else { "drift" })
   }
-  let lower_name = ascii_lower_preserve(name)
   if lower_name == STATION_MADE_NAME {
     if typ != "index" { return None }
     return Some(if ascii_lower_eq(tbl_name, "station") && ro_index_ddl_compatible(STATION_MADE_NAME, raw_sql) { "match" } else { "drift" })
@@ -227,12 +239,16 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         match schema_object_state(typ, tbl_name, name, raw_sql) {
           None => ()
           Some(stmt) => {
-            let key = if typ == "index" {
-              let lower = ascii_lower_preserve(name)
-              if lower == STATION_MADE_NAME || lower == STATION_PART_BRIEF_NAME { lower } else { name }
+            let lower = ascii_lower_preserve(name)
+            let key = if typ == "index" && (lower == STATION_MADE_NAME || lower == STATION_PART_BRIEF_NAME) {
+              lower
+            } else if (typ == "table" || typ == "view" || typ == "index") && is_entry_companion_table(lower) {
+              lower
+            } else if typ == "trigger" && is_entry_companion_trigger(lower) {
+              lower
             } else { name }
             names.set(key, true)
-            let kept = if (key == "entry_media_put" || key == "entry_media_set") && tbl_name == "entry" && stmt != "match" && stmt != "" { raw_sql } else { stmt }
+            let kept = if (key == "entry_media_put" || key == "entry_media_set") && ascii_lower_eq(tbl_name, "entry") && stmt != "match" && stmt != "" { raw_sql } else { stmt }
             if kept != "" || key == CHAT_COUNTS_REMAKE {
               station_triggers.set(key, kept)
             } else if typ == "index" && ascii_lower_eq(tbl_name, "chat") {
