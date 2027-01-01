@@ -367,11 +367,12 @@ fn Catalog::evict_warm_opened_lru(
 /// rebuilding each pack's range reader over `self.sink` so `mark_pack` hits zero S3 GETs under lock.
 /// When `prioritize` is true, evicts only oldest entries absent from `other.opened` if `self` is full
 /// and refreshes ticks for shared entries present in both caches.
-fn Catalog::seed_packs(self : Catalog, other : Catalog, prioritize : Bool = false) -> Unit {
+fn Catalog::seed_packs(self : Catalog, other : Catalog, prioritize : Bool = false, extra_blocked : Option[Map[String, Bool]] = None) -> Unit {
   if other.opened.length() == 0 { return }
   let blocked : Map[String, Bool] = Map::new()
   for p in self.previous { blocked.set(p, true) }
   for p in self.retired.keys() { blocked.set(p, true) }
+  if let Some(eb) = extra_blocked { for p in eb.keys() { blocked.set(p, true) } }
   let incoming : Array[(Int64, String)] = []
   for locator in other.opened.keys() {
     if self.opened.contains(locator) { continue }

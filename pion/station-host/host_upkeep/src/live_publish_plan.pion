@@ -418,6 +418,7 @@ fn live_verify_contended_deps(
   stop : () -> Bool = fn() { false },
   is_stale_snapshot : () -> Bool = fn() { false },
   force_resolve_existing : Bool = false,
+  swept_conflict_out : Option[Array[Bool]] = None,
 ) -> Result[Option[(LiveInventory, Map[String, station_replica::FileMeta])], String] {
   let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
   let required : Map[String, Bool] = Map::new()
@@ -451,7 +452,10 @@ fn live_verify_contended_deps(
   for hash in all_check.keys() {
     match plan.verified_cas.get(hash) {
       Some(expected) => {
-        if prev_set.contains(expected) { return Ok(None) }
+        if prev_set.contains(expected) {
+          if let Some(sc) = swept_conflict_out { sc[0] = true }
+          return Ok(None)
+        }
         if live_same_page(cat, "c:" + hash, plan.verified_c_pages, hash) {
           inv.present.set(hash, true)
         } else {
@@ -463,6 +467,7 @@ fn live_verify_contended_deps(
           let bundle_path = live_bundle_path(cat, expected_loc)?
           if prev_set.contains(bundle_path) {
             if allow_unlocked_bundle_reverify { need_c_check.push(hash); continue }
+            if let Some(sc) = swept_conflict_out { sc[0] = true }
             return Ok(None)
           }
           let c_same = live_same_page(cat, "c:" + hash, plan.verified_c_pages, hash)
@@ -504,7 +509,10 @@ fn live_verify_contended_deps(
       Some(expected) => {
         if cur == Some(expected) && !prev_set.contains(expected) { inv.present.set(hash, true) }
         else if cur.is_none() && !required.contains(hash) { () }
-        else { return Ok(None) }
+        else {
+          if cur == Some(expected) { if let Some(sc) = swept_conflict_out { sc[0] = true } }
+          return Ok(None)
+        }
       }
       None => match plan.verified_small.get(hash) {
         Some(_) => {
@@ -520,12 +528,24 @@ fn live_verify_contended_deps(
           match cur {
             Some(v) if v == "b:s:" + hash => check_small_existing.push(hash)
             Some(v) if cat.valid_object(v) && !prev_set.contains(v) => inv.present.set(hash, true)
+            Some(v) if cat.valid_object(v) && prev_set.contains(v) => {
+              if required.contains(hash) {
+                if let Some(sc) = swept_conflict_out { sc[0] = true }
+                let _ = proven.remove(hash); return Ok(None)
+              }
+            }
             _ => if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
           }
         } else if plan.step_present.contains(hash) {
           match cur {
             Some(v) if v == "b:s:" + hash => check_small_existing.push(hash)
             Some(v) if cat.valid_object(v) && !prev_set.contains(v) => inv.present.set(hash, true)
+            Some(v) if cat.valid_object(v) && prev_set.contains(v) => {
+              if required.contains(hash) {
+                if let Some(sc) = swept_conflict_out { sc[0] = true }
+                return Ok(None)
+              }
+            }
             _ => if required.contains(hash) { return Ok(None) }
           }
         } else if required.contains(hash) { return Ok(None) }
@@ -546,7 +566,10 @@ fn live_verify_contended_deps(
       match cur_loc {
         Some(new_loc) if new_loc != "" => {
           let new_bp = live_bundle_path(cat, new_loc)?
-          if prev_set.contains(new_bp) || cat.retired.contains(new_bp) { return Ok(None) }
+          if prev_set.contains(new_bp) || cat.retired.contains(new_bp) {
+            if prev_set.contains(new_bp) { if let Some(sc) = swept_conflict_out { sc[0] = true } }
+            return Ok(None)
+          }
           match reverify_by_loc.get(new_loc) {
             Some(arr) => arr.push(hash)
             None => reverify_by_loc.set(new_loc, [hash])
@@ -567,23 +590,31 @@ fn live_verify_contended_deps(
       Some(loc) if loc != "" => {
         let bundle_path = live_bundle_path(cat, loc)?
         if prev_set.contains(bundle_path) || cat.retired.contains(bundle_path) {
-          if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
+          if required.contains(hash) {
+            if prev_set.contains(bundle_path) { if let Some(sc) = swept_conflict_out { sc[0] = true } }
+            let _ = proven.remove(hash); return Ok(None)
+          }
         } else if allow_unlocked_bundle_reverify {
           let bucket = cat.bucket("b:s:" + hash)
-          if !old_leaf_loaded || bucket != old_leaf_bucket {
-            old_leaf_loaded = true
-            old_leaf_bucket = bucket
-            old_leaf_rows = live_load_cached_old_leaf(cat, plan.init_pages, bucket)
-          }
-          let unmoved = match old_leaf_rows {
-            Some(rows) => rows.get("b:s:" + hash) == Some(loc)
-            None => false
+          let cur_pid = live_page_id(cat, "b:s:" + hash)
+          let unmoved = if cur_pid != "" && plan.init_pages.get(bucket) == Some(cur_pid) {
+            true
+          } else {
+            if !old_leaf_loaded || bucket != old_leaf_bucket {
+              old_leaf_loaded = true
+              old_leaf_bucket = bucket
+              old_leaf_rows = live_load_cached_old_leaf(cat, plan.init_pages, bucket)
+            }
+            match old_leaf_rows {
+              Some(rows) => rows.get("b:s:" + hash) == Some(loc)
+              None => false
+            }
           }
           if unmoved {
             inv.present.set(hash, true)
           } else {
             match reverify_by_loc.get(loc) {
-              Some(arr) => if !arr.contains(hash) { arr.push(hash) }
+              Some(arr) => arr.push(hash)
               None => reverify_by_loc.set(loc, [hash])
             }
           }

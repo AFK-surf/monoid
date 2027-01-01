@@ -669,12 +669,13 @@ fn live_publish(
           let pre_stale0 = pre_allow && plan.legacy.length() == 0 && !pre_ret0 && (catalog_mod_seq(level.client.target, ws, head.origin) != plan.mod_seq || catalog_sweep_seq(level.client.target, ws, head.origin) != plan.sweep_seq)
           let pre_checked_ret_seq = [plan.sweep_retire_seq]
           let mut prewrite = if pre_stale0 { live_empty_prewrite() } else { match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases,step_stats=step_stats,should_abort=fn() { if !pre_allow { return false }; if plan.legacy.length() > 0 && catalog_mod_seq(level.client.target, ws, head.origin) != plan.mod_seq { return true }; let now_seq = catalog_sweep_retire_seq(level.client.target, ws, head.origin); if now_seq == pre_checked_ret_seq[0] { return false }; if live_plan_retire_check(level.client.target, ws, head.origin, pre_checked_ret_seq[0], plan, stager, carry) { return true }; pre_checked_ret_seq[0] = now_seq; false }) { Ok(v) => v; Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) } } }
-          let pre_retire_swept = live_plan_retire_check(level.client.target, ws, head.origin, plan.sweep_retire_seq, plan, stager, carry)
+          let pre_retire_swept = live_plan_retire_check(level.client.target, ws, head.origin, plan.sweep_retire_seq, plan, stager, carry, prewrite=Some(prewrite))
           let mut pre_swept = catalog_sweep_seq(level.client.target, ws, head.origin) != plan.sweep_seq
           let mut pre_mod = catalog_mod_seq(level.client.target, ws, head.origin) != plan.mod_seq
           let mut rebase_abort : Option[(LiveCommitOutcome, String)] = None
+          let rebase_prev : Map[String, Bool] = Map::new()
           if pre_allow && !pre_retire_swept && plan.legacy.length() == 0 && prewrite.put_err.is_none() && (pre_mod || pre_swept) {
-            match live_rebase_prewrite_loop(level,head,originals,light,tf,retire,open_catalog,open_plan,plan,prewrite,stager,carry,proven,archive_releases,step_stats,verified_packs=verified_packs,now_mono_ms=now_mono_ms) {
+            match live_rebase_prewrite_loop(level,head,originals,light,tf,retire,open_catalog,open_plan,plan,prewrite,stager,carry,proven,archive_releases,step_stats,verified_packs=verified_packs,now_mono_ms=now_mono_ms,prev_out=Some(rebase_prev)) {
               Ok(LiveRebaseOutcome::Converged(rp, rpw, rchk)) => { cur_plan = rp; prewrite = rpw; cur_chk = rchk; pre_mod = false; pre_swept = false }
               Ok(LiveRebaseOutcome::AbortToRetry(ro, rpw, rr)) => { prewrite = rpw; rebase_abort = Some((ro, rr)) }
               Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
@@ -690,7 +691,7 @@ fn live_publish(
             None => s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
               fn() -> Result[LiveCommitOutcome,String] {
                 if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-                s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,cur_plan,stager,carry,proven,settled,archive_releases=cur_chk,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=pre_allow,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,on_released=on_released,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths),post_commit_out=Some(post_commit),cached_heads=Some(cached_heads)) })
+                s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,cur_plan,stager,carry,proven,settled,archive_releases=cur_chk,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=pre_allow,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,on_released=on_released,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths),post_commit_out=Some(post_commit),cached_heads=Some(cached_heads),extra_prev=if rebase_prev.length() > 0 { Some(rebase_prev) } else { None }) })
               },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           }
           if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_lock0; ss.lock_commit_ms += if dt > 0L { dt } else { 0L } }
