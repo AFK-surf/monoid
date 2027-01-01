@@ -480,7 +480,7 @@ fn Sql::rollback_tainted_bare[T](self : Sql, msg : String) -> SqlResult[T] {
   SqlResult::Err(shell::ShellError::{ message: msg })
 }
 
-fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> SqlResult[T] {
+fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true, bump_gen : Bool = true) -> SqlResult[T] {
   let is_full = e.message == "database or disk is full" || e.message == "SQLITE_FULL" || e.message.starts_with("SQLITE_FULL:")
   if is_full {
     if self.full_error.is_none() { self.full_changed = true }
@@ -504,8 +504,10 @@ fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> 
     if still_open { self.init_error = None } else { self.close() }
   }
   if rolled_back && !self.closed {
-    self.generation += 1L
-    self.any_table_gen += 1L
+    if bump_gen {
+      self.generation += 1L
+      self.any_table_gen += 1L
+    }
     self.occupied = None
     if !had_soon {
       self.tx_owner = TxOwner::Idle
@@ -675,9 +677,12 @@ fn Sql::exec_now(
   }
   let is_tx_ctrl = is_tx_control_kind(kind2)
   let is_ckpt = kind2 is StmtKind::WalCheckpoint
+  let pre_any = self.any_table_gen
+  let pre_gen = self.generation
   if seen && !is_ckpt { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)
   if !trimming && !is_ckpt { self.note_write(sql, true, index_ddl=index_ddl, new_table~) }
+  let pre_bumped = self.any_table_gen > pre_any && self.generation > pre_gen
   if !is_ckpt { self.occupied = None }
   if !is_ckpt && self.page_bytes > 0L && !sql_tx_control(sql) { self.page_bytes = 0L }
   if !is_tx_ctrl && !is_ckpt && !(kind2 is StmtKind::ReadOnly) && (self.tx_owner is TxOwner::Soon(_, _)) {
@@ -689,13 +694,13 @@ fn Sql::exec_now(
       if trimming { self.any_table_gen += 1L }
       let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, ro_before, e.message)
       if index_ddl && !e.message.starts_with(shell::ASK_PREEMPTED) { self.watches.clear() }
-      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release) || multi_ctrl)
+      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release) || multi_ctrl, bump_gen=!pre_bumped)
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
     shell::AskResult::Ok(_) => {
       if !allow_settle && !internal_sp {
-        self.note_tx_sql(sql, ro_before=ro_before, allow_multi=true, invalidate_rollback=false)
+        self.note_tx_sql(sql, ro_before=ro_before, invalidate_rollback=false, known_kind=Some(kind2))
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if !allow_settle && (kind2 is StmtKind::TxCommit) && sql_is_plain_tx_end(sql) && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
@@ -784,6 +789,8 @@ fn Sql::run_ask(
   }
   let is_tx_ctrl = is_tx_control_kind(kind2)
   let is_ckpt = kind2 is StmtKind::WalCheckpoint
+  let pre_any = self.any_table_gen
+  let pre_gen = self.generation
   if !is_ckpt {
     self.generation += 1L
     self.note_write(sql, false)
@@ -792,18 +799,19 @@ fn Sql::run_ask(
       self.soon_write_count += 1L
     }
   }
+  let pre_bumped = self.any_table_gen > pre_any && self.generation > pre_gen
   let asked = match typed {
     Some(p) => self.native_run(sql, p, None)
     None => self.shell.ask("sql.run", base_codec::json_obj([("id", base_codec::json_int(self.id)), ("sql", base_codec::json_str(sql)), ("params", base_codec::json_arr(params))]))
   }
   match asked {
     shell::AskResult::Err(e) => {
-      let res : SqlResult[Int] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release))
+      let res : SqlResult[Int] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release), bump_gen=!pre_bumped)
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
     shell::AskResult::Ok(ans) => {
-      self.note_tx_sql(sql, ro_before=ro_before, allow_multi=false, invalidate_rollback=false)
+      self.note_tx_sql(sql, ro_before=ro_before, invalidate_rollback=false, known_kind=Some(kind2))
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if self.closed {
         return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
@@ -905,8 +913,6 @@ fn Sql::all_checked(
       self.note_write(q, false)
       self.occupied = None
       if self.tx_owner is TxOwner::Soon(_, _) { self.soon_write_count += 1L }
-    } else if is_rollback_kind(kind2) {
-      self.note_rollback()
     }
   }
   let b = if is_pure_read { self.read_budget() } else { None }
@@ -934,7 +940,7 @@ fn Sql::all_checked(
     }
     SqlResult::Ok(rows) => {
       if !is_pure_read && !is_ckpt {
-        self.note_tx_sql(q, ro_before=ro_before, allow_multi=false, invalidate_rollback=false)
+        self.note_tx_sql(q, ro_before=ro_before, known_kind=Some(kind))
         if !is_tx_control_kind(kind) { self.note_wal_write(rows.length(), json_payload_bytes(params)) }
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }

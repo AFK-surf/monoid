@@ -277,25 +277,25 @@ test "Sql::failed advances any_table_gen only when tx actually rolled back and s
     db.note_tx_sql(benign)
     if owner_is_active(db.tx_owner) { panic("must not activate tx_owner for: " + benign) }
   }
-  db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=false)
-  if owner_is_active(db.tx_owner) { panic("single-stmt allow_multi=false must not activate tx_owner on embedded semicolon") }
-  db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=true)
+  db.note_tx_sql("INSERT INTO t VALUES ('a;b')")
+  if owner_is_active(db.tx_owner) { panic("single-stmt must not activate tx_owner on embedded semicolon") }
+  db.note_tx_sql("INSERT INTO t VALUES ('a;b')")
   if owner_is_active(db.tx_owner) { panic("lexical scanner must not split embedded quoted semicolon") }
   in_tx[0] = true
-  db.note_tx_sql("INSERT INTO t VALUES (1); BEGIN", allow_multi=true)
+  db.note_tx_sql("INSERT INTO t VALUES (1); BEGIN")
   if !(db.tx_owner is TxOwner::Bare(_)) { panic("multi-stmt BEGIN must activate Bare tx_owner") }
   db.tx_owner = TxOwner::Idle
   in_tx[0] = false
-  db.note_tx_sql("SELECT 1                                ", allow_multi=false)
-  if owner_is_active(db.tx_owner) { panic("trailing-space SELECT allow_multi=false must keep Idle") }
+  db.note_tx_sql("SELECT 1                                ")
+  if owner_is_active(db.tx_owner) { panic("trailing-space SELECT must keep Idle") }
   db.tx_owner = TxOwner::Bare(999L)
-  db.note_tx_sql("SELECT 1                                ", allow_multi=false)
-  if !owner_is_active(db.tx_owner) { panic("trailing-space SELECT allow_multi=false must keep Bare") }
-  db.note_tx_sql("COMMIT", allow_multi=false)
-  if owner_is_active(db.tx_owner) { panic("COMMIT allow_multi=false must clear tx_owner") }
+  db.note_tx_sql("SELECT 1                                ")
+  if !owner_is_active(db.tx_owner) { panic("trailing-space SELECT must keep Bare") }
+  db.note_tx_sql("COMMIT")
+  if owner_is_active(db.tx_owner) { panic("COMMIT must clear tx_owner") }
   db.tx_owner = TxOwner::Bare(1000L)
-  db.note_tx_sql("ROLLBACK", allow_multi=false)
-  if owner_is_active(db.tx_owner) { panic("ROLLBACK allow_multi=false must clear tx_owner") }
+  db.note_tx_sql("ROLLBACK")
+  if owner_is_active(db.tx_owner) { panic("ROLLBACK must clear tx_owner") }
   db.close()
 }
 
@@ -402,6 +402,23 @@ test "all_within auto-rollback settles pending soon batch via note_within_error"
 test "all rollback and savepoint rollback entry points bump any_table_gen and generation once and clear occupied" {
   let in_tx = [false]
   let fail_sp = [false]
+  let fail_sp_auto_rb = [false]
+  let refuse_budget_in_tx = [false]
+  let apply_stmt_tx = fn(sql : String, first_only : Bool) -> Unit {
+    let n = sql.length()
+    let mut pos = 0
+    while pos < n {
+      let (s, e, next) = sql_scan_stmt_at(sql, pos, n)
+      if s < 0 { break }
+      match classify_span(sql, s, e) {
+        StmtKind::TxBegin | StmtKind::Savepoint => in_tx[0] = true
+        StmtKind::TxCommit | StmtKind::TxRollback => in_tx[0] = false
+        _ => ()
+      }
+      if first_only { break }
+      pos = next
+    }
+  }
   let sh = shell::Shell::stood_in(
     effect::Runtime::new(),
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -416,13 +433,28 @@ test "all rollback and savepoint rollback entry points bump any_table_gen and ge
       if op == "sql.inTransaction" {
         return shell::AskResult::Ok(base_codec::json_bool(in_tx[0]))
       }
+      if refuse_budget_in_tx[0] && in_tx[0] && base_codec::json_get(args, "budget").is_some() && !(classify_stmt(sql) is StmtKind::ReadOnly) {
+        return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + "in_transaction" })
+      }
+      if (op == "sql.all" || op == "sql.exec" || op == "sql.run") && sql.contains("OR ROLLBACK") {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_CONSTRAINT: rollback" })
+      }
+      if op == "sql.exec" && sql.contains("SELECT * FROM missing") {
+        apply_stmt_tx(sql, false)
+        return shell::AskResult::Err(shell::ShellError::{ message: "no such table: missing" })
+      }
+      if fail_sp_auto_rb[0] && (op == "sql.all" || op == "sql.exec" || op == "sql.run") && sql.contains("missing_sp") {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: savepoint rollback aborted tx" })
+      }
       if fail_sp[0] && (op == "sql.all" || op == "sql.exec" || op == "sql.run") && sql.contains("missing_sp") {
         return shell::AskResult::Err(shell::ShellError::{ message: "no such savepoint: missing_sp" })
       }
-      if op == "sql.exec" || op == "sql.all" || op == "sql.run" {
-        let low = sql_ascii_lower(sql.trim())
-        if low.starts_with("begin") || (low.starts_with("savepoint ") && !low.contains("rollback")) { in_tx[0] = true }
-        if low == "rollback" || low == "rollback;" || low == "rollback transaction" || low == "commit" || low == "commit;" || low.starts_with("rollback;") { in_tx[0] = false }
+      if op == "sql.exec" {
+        apply_stmt_tx(sql, false)
+      } else if op == "sql.all" || op == "sql.run" {
+        apply_stmt_tx(sql, true)
       }
       if op == "sql.all" {
         return shell::AskResult::Ok(base_codec::json_arr([]))
@@ -556,28 +588,103 @@ test "all rollback and savepoint rollback entry points bump any_table_gen and ge
     SqlResult::Ok(())
   }))
 
-  // MultiStmt containing ROLLBACK TO / ROLLBACK invalidates across exec and all.
+  // Named ROLLBACK TRANSACTION named_tx closes Bare tx_owner via probe_tx_open and allows Burst borrow.
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("bare db.exec ROLLBACK TRANSACTION named_tx", fn() -> Unit { let _ = unwrap_sql(db.exec("ROLLBACK TRANSACTION named_tx")) }, false)
+  if owner_is_active(db.tx_owner) { panic("bare db.exec ROLLBACK TRANSACTION named_tx must clear tx_owner to Idle") }
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("bare db.all ROLLBACK TRANSACTION named_tx", fn() -> Unit { let _ = unwrap_sql(db.all("ROLLBACK TRANSACTION named_tx")) }, true)
+  if owner_is_active(db.tx_owner) { panic("bare db.all ROLLBACK TRANSACTION named_tx must clear tx_owner to Idle") }
+  let _ = unwrap_sql(Burst::new(db).in_tx(fn(pb : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(pb.all("SELECT 1"))
+    SqlResult::Ok(())
+  }))
+
+  // Budgeted all_within refused in transaction (real driver behavior): +0 generations, owner/occupied/losses preserved.
+  refuse_budget_in_tx[0] = true
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_no_bump("bare refused all_within ROLLBACK", fn() -> Unit {
+    match db.all_within(b, "ROLLBACK") {
+      Within::Refused(_) => ()
+      _ => panic("expected Within::Refused for bare all_within ROLLBACK")
+    }
+  }, true)
+  if !(db.tx_owner is TxOwner::Bare(_)) { panic("refused all_within ROLLBACK must preserve Bare tx_owner") }
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+  let _ = unwrap_sql(db.in_soon_tx(schedule, fn(mb : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(mb.exec("SAVEPOINT user_sp"))
+    let losses0 = db.soon_rollback_count()
+    expect_no_bump("managed refused all_within ROLLBACK TO user_sp", fn() -> Unit {
+      match db.all_within(b, "ROLLBACK TO user_sp") {
+        Within::Refused(_) => ()
+        _ => panic("expected Within::Refused for managed all_within ROLLBACK TO user_sp")
+      }
+    }, true)
+    if !owner_is_soon(db.tx_owner) || db.soon_rollback_count() != losses0 {
+      panic("refused all_within ROLLBACK TO user_sp must preserve Soon owner and soon_rollback_count")
+    }
+    SqlResult::Ok(())
+  }))
+  db.rollback_soon()
+  refuse_budget_in_tx[0] = false
+
+  // MultiStmt containing ROLLBACK TO / ROLLBACK invalidates across exec and all, and reconciles tx_owner.
   let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
   expect_rb_bump("multi db.exec SAVEPOINT sp; ROLLBACK TO sp", fn() -> Unit { let _ = unwrap_sql(db.exec("SAVEPOINT sp; ROLLBACK TO sp")) }, false)
   expect_rb_bump("multi db.exec ROLLBACK; SELECT 1", fn() -> Unit { let _ = unwrap_sql(db.exec("ROLLBACK; SELECT 1")) }, false)
+  if owner_is_active(db.tx_owner) { panic("multi db.exec ROLLBACK; SELECT 1 must clear tx_owner to Idle") }
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("multi db.all ROLLBACK; SELECT 1", fn() -> Unit { let _ = unwrap_sql(db.all("ROLLBACK; SELECT 1")) }, false)
+  if owner_is_active(db.tx_owner) || in_tx[0] { panic("multi db.all ROLLBACK; SELECT 1 must clear tx_owner to Idle") }
+  // P0 regression: single-statement all("SAVEPOINT sp; ROLLBACK TO sp") executes first stmt (sqlite3_prepare_v2),
+  // enters Bare tx_owner via probe_tx_open(), so a subsequent INSERT OR ROLLBACK invalidates cached reads of `t`.
   expect_rb_bump("multi db.all SAVEPOINT sp; ROLLBACK TO sp", fn() -> Unit { let _ = unwrap_sql(db.all("SAVEPOINT sp; ROLLBACK TO sp")) }, false)
-  let _ = unwrap_sql(db.exec("ROLLBACK"))
+  if !in_tx[0] || !(db.tx_owner is TxOwner::Bare(_)) {
+    panic("single-statement all(SAVEPOINT sp; ROLLBACK TO sp) must reconcile tx_owner to Bare")
+  }
+  let _ = unwrap_sql(db.run("UPDATE t SET x = 1"))
+  let t_gen = db.table_generation("t")
+  let _ = db.watch_table("t", "reader", false)
+  match db.run("INSERT OR ROLLBACK INTO other(k) VALUES(NULL)") {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => panic("expected INSERT OR ROLLBACK failure")
+  }
+  if owner_is_active(db.tx_owner) || db.table_generation("t") != t_gen + 1L || db.watched_since("t", "reader", t_gen).is_some() {
+    panic("INSERT OR ROLLBACK after all(SAVEPOINT sp; ROLLBACK TO sp) must invalidate table t and clear tx_owner")
+  }
 
-  // Failed ROLLBACK TO on bare fails open identically across all / exec / run.
+  // Failed ROLLBACK TO on bare: +0 when tx stays open, exact +1 when SQLite auto-rolled back (no double-bump).
   let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
   fail_sp[0] = true
-  expect_rb_bump("failed bare db.all ROLLBACK TO missing_sp", fn() -> Unit {
+  expect_no_bump("failed bare db.all ROLLBACK TO missing_sp (tx open)", fn() -> Unit {
     match db.all("ROLLBACK TO missing_sp") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
   }, true)
+  if !(db.tx_owner is TxOwner::Bare(_)) { panic("non-aborting ROLLBACK TO failure must keep Bare tx_owner") }
   fail_sp[0] = false
-  let _ = unwrap_sql(db.exec("ROLLBACK"))
+  fail_sp_auto_rb[0] = true
+  expect_rb_bump("failed bare db.all ROLLBACK TO missing_sp (auto-rollback)", fn() -> Unit {
+    match db.all("ROLLBACK TO missing_sp") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
+  }, true)
+  if owner_is_active(db.tx_owner) { panic("auto-rolling-back ROLLBACK TO failure must clear tx_owner to Idle") }
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("failed bare db.run ROLLBACK TO missing_sp (auto-rollback)", fn() -> Unit {
+    match db.run("ROLLBACK TO missing_sp") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
+  }, false)
+  if owner_is_active(db.tx_owner) { panic("auto-rolling-back run ROLLBACK TO failure must clear tx_owner to Idle") }
+  fail_sp_auto_rb[0] = false
+  // Failed multi-statement exec that executed ROLLBACK before failing: exact +1 (no double-bump).
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  expect_rb_bump("failed bare db.exec ROLLBACK; SELECT * FROM missing", fn() -> Unit {
+    match db.exec("ROLLBACK; SELECT * FROM missing") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
+  }, false)
+  if owner_is_active(db.tx_owner) { panic("failed exec(ROLLBACK; SELECT * FROM missing) must clear tx_owner to Idle") }
 
   // Direct note_tx_sql calls also invalidate on ROLLBACK / ROLLBACK TO (both Bare and Managed).
   db.tx_owner = TxOwner::Bare(42L)
-  expect_rb_bump("direct note_tx_sql ROLLBACK", fn() -> Unit { db.note_tx_sql("ROLLBACK", allow_multi=false) }, true)
+  expect_rb_bump("direct note_tx_sql ROLLBACK", fn() -> Unit { db.note_tx_sql("ROLLBACK") }, true)
   if owner_is_active(db.tx_owner) { panic("direct note_tx_sql ROLLBACK must clear Bare owner") }
   db.tx_owner = TxOwner::Soon(43L, 1L)
-  expect_rb_bump("direct note_tx_sql ROLLBACK TO managed", fn() -> Unit { db.note_tx_sql("ROLLBACK TO user_sp", allow_multi=false) }, true)
+  expect_rb_bump("direct note_tx_sql ROLLBACK TO managed", fn() -> Unit { db.note_tx_sql("ROLLBACK TO user_sp") }, true)
   if !owner_is_soon(db.tx_owner) { panic("direct note_tx_sql ROLLBACK TO must preserve Soon owner") }
   db.tx_owner = TxOwner::Idle
   db.close()

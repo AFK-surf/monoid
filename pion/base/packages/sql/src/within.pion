@@ -123,8 +123,6 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       self.note_write(q, false)
       self.occupied = None
       if self.tx_owner is TxOwner::Soon(_, _) { self.soon_write_count += 1L }
-    } else if is_rollback_kind(kind2) {
-      self.note_rollback()
     }
   }
   let res = if self.use_native {
@@ -143,14 +141,14 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
       let multi_ctrl = (kind is StmtKind::MultiStmt) && multi_stmt_has_kind(q, false)
       if (!settle_bare || multi_ctrl) && !(w is Within::Out(_)) && !(w is Within::Refused(_)) {
-        self.note_within_error(q, false)
+        self.note_within_error(q, true)
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       w
     }
     SqlResult::Ok(rows) => {
       if !is_pure_read && !is_ckpt {
-        self.note_tx_sql(q, ro_before=ro_before, allow_multi=false, invalidate_rollback=false)
+        self.note_tx_sql(q, ro_before=ro_before, known_kind=Some(kind))
         if !is_tx_control_kind(kind) { self.note_wal_write(rows.length(), json_payload_bytes(params)) }
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
@@ -271,7 +269,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
       w
     }
     shell::AskResult::Ok(ans) => {
-      self.note_tx_sql(sql, ro_before=ro_before, allow_multi=false, invalidate_rollback=false)
+      self.note_tx_sql(sql, ro_before=ro_before, invalidate_rollback=false, known_kind=Some(kind2))
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if self.closed { return Within::Failed(shell::ShellError::{ message: "sql handle closed" }) }
       match ans {

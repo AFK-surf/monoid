@@ -417,30 +417,47 @@ fn sql_is_plain_tx_end(sql : String) -> Bool {
   let tr = sql_match_kw(sql, tail, end, "transaction"); tr >= 0 && sql_skip_trivia(sql, tr, end) >= end
 }
 
+fn Sql::reconcile_bare_tx(self : Sql, ro_before : Int64) -> Unit {
+  if self.sp_depth() != 0 || self.closed { return }
+  match self.probe_tx_open() {
+    SqlResult::Ok(Some(false)) => { let _ = self.next_tx_gen(); self.tx_owner = TxOwner::Idle }
+    SqlResult::Ok(Some(true)) => ()
+    _ => {
+      let keep_taint = self.is_tx_tainted()
+      let keep_fatal = self.tx_fatal_gen == owner_gen(self.tx_owner)
+      self.enter_bare_tx(ro_before)
+      if keep_taint { self.taint_current_tx() }
+      if keep_fatal { self.tx_fatal_gen = owner_gen(self.tx_owner) }
+    }
+  }
+}
+
 /// Apply transaction ownership transition after a statement returned `Ok` from the driver.
 /// Pass `invalidate_rollback=false` from entry points that already invalidated pre-driver.
-fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_multi : Bool = true, invalidate_rollback : Bool = true) -> Unit {
-  let kind = classify_stmt(sql)
+/// Pass `known_kind` when the caller has already classified `sql` to skip rescanning.
+fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, invalidate_rollback : Bool = true, known_kind : Option[StmtKind] = None) -> Unit {
+  let managed = owner_is_managed(self.tx_owner)
+  if !invalidate_rollback && managed { return }
+  let kind = match known_kind { Some(k) => k; None => classify_stmt(sql) }
   if invalidate_rollback && is_rollback_kind(kind) { self.note_rollback() }
-  if owner_is_managed(self.tx_owner) { return }
+  if managed { return }
   match kind {
     StmtKind::ReadOnly | StmtKind::WalCheckpoint | StmtKind::RollbackTo | StmtKind::Write => ()
     StmtKind::TxBegin | StmtKind::Savepoint => if self.tx_owner is TxOwner::Idle { self.enter_bare_tx(ro_before) }
-    StmtKind::TxCommit | StmtKind::TxRollback => if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }
-    StmtKind::Release =>
-    if (self.tx_owner is TxOwner::Bare(_)) && self.sp_depth() == 0 && !self.closed {
-      match self.probe_tx_open() {
-        SqlResult::Ok(Some(false)) => { let _ = self.next_tx_gen(); self.tx_owner = TxOwner::Idle }
-        SqlResult::Ok(Some(true)) => ()
-        _ => {
-          let keep_taint = self.is_tx_tainted()
-          self.enter_bare_tx(ro_before)
-          if keep_taint { self.taint_current_tx() }
-        }
+    StmtKind::TxCommit | StmtKind::TxRollback =>
+    if self.tx_owner is TxOwner::Bare(_) {
+      if sql_is_plain_tx_end(sql) {
+        self.tx_owner = TxOwner::Idle
+      } else {
+        self.reconcile_bare_tx(ro_before)
       }
     }
+    StmtKind::Release =>
+    if self.tx_owner is TxOwner::Bare(_) {
+      self.reconcile_bare_tx(ro_before)
+    }
     StmtKind::MultiStmt => {
-      let f = if allow_multi { sql_multi_flags(sql) } else { 0 }
+      let f = sql_multi_flags(sql)
       if f < 0 || (f & (if self.tx_owner is TxOwner::Idle { 2 } else { 8 })) != 0 {
         if !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
           let _ = self.next_tx_gen()

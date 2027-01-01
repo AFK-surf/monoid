@@ -307,8 +307,6 @@ fn Sql::query_each_checked(self : Sql, sql : String, params : Array[SqlParam], o
       self.note_write(q, false)
       self.occupied = None
       if self.tx_owner is TxOwner::Soon(_, _) { self.soon_write_count += 1L }
-    } else if is_rollback_kind(kind2) {
-      self.note_rollback()
     }
   }
   let f = the_driver().query_each
@@ -327,7 +325,7 @@ fn Sql::query_each_checked(self : Sql, sql : String, params : Array[SqlParam], o
     Err(e) if is_pure_read && self.read_gave_way(b, e) => SqlResult::Err(e)
     Ok(_) => {
       if !is_pure_read && !is_ckpt {
-        self.note_tx_sql(q, ro_before=ro_before, allow_multi=false, invalidate_rollback=false)
+        self.note_tx_sql(q, ro_before=ro_before, known_kind=Some(kind))
         if !is_tx_control_kind(kind) { self.note_wal_write(0, typed_payload_bytes(params)) }
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
