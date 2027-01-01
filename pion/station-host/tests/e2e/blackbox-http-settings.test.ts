@@ -82,12 +82,12 @@ test("blackbox HTTP: context-settings (PUT /context/settings RBAC, validation, c
       assert.equal((await s.ask(s.admin, "PUT", "/context/settings", { afreshAbove: bad })).status, 400, `bad afreshAbove=${JSON.stringify(bad)}`);
     }
     assert.equal((await s.ask(s.admin, "PUT", "/context/settings", {})).status, 400, "empty body rejected");
-    assert.equal((await s.ask(s.admin, "PUT", "/context/settings", { afreshWhenCold: true })).status, 200);
-    assert.equal((await s.ask(s.admin, "PUT", "/context/settings", { afreshAbove: 2.5 })).status, 200);
-    assert.equal(s.config().afreshWhenCold, true);
-    assert.equal(s.config().afreshAbove, 2.5);
     assert.equal((await s.ask(s.admin, "PUT", "/context/settings", { afreshWhenCold: false })).status, 200);
-    assert.equal(s.config().afreshWhenCold, undefined);
+    assert.equal((await s.ask(s.admin, "PUT", "/context/settings", { afreshAbove: 2.5 })).status, 200);
+    assert.equal(s.config().afreshWhenCold, false);
+    assert.equal(s.config().afreshAbove, 2.5);
+    assert.equal((await s.ask(s.admin, "PUT", "/context/settings", { afreshWhenCold: true })).status, 200);
+    assert.equal(s.config().afreshWhenCold, undefined, "default afreshWhenCold true is omitted from config.json");
     assert.equal(s.config().afreshAbove, 2.5);
     assert.equal((await s.ask(s.admin, "PUT", "/context/settings", { afreshAbove: 0 })).status, 200);
     assert.equal(s.config().afreshAbove, 0);

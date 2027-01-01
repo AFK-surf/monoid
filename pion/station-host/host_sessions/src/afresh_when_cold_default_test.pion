@@ -1,0 +1,109 @@
+// Default-on `afreshWhenCold`: absent in config.json means on (threshold $1.0), explicit false persists and disables
+// it, setting true again drops the key; `agyColdAfterHour` stays off by default so Antigravity CLI 1h implicit caches
+// do not auto-afresh.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn awc_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn awc_seed_session(db : sql_db::Db, key : String, runtime : String, model : String, rs_id : String, thread_id : Int) -> Unit {
+  awc_check(
+    db.run(
+      "INSERT OR REPLACE INTO sessions(key,connect,scope,runtime,profile,runtime_session_id,model,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember',?1,?2,'p',?3,?4,'/w','tok',0,1000,1000,'ws1')",
+      [base_codec::json_str(key), base_codec::json_str(runtime), base_codec::json_str(rs_id), base_codec::json_str(model)],
+    ).is_ok(),
+    "seed session " + key,
+  )
+  awc_check(
+    db.run(
+      "INSERT OR REPLACE INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','CHAT',?2,?2,1000)",
+      [base_codec::json_int(thread_id), base_codec::json_str(key)],
+    ).is_ok(),
+    "seed thread " + key,
+  )
+  awc_check(
+    db.run(
+      "INSERT OR REPLACE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1000)",
+      [base_codec::json_int(thread_id), base_codec::json_str(key)],
+    ).is_ok(),
+    "seed thread_sessions " + key,
+  )
+}
+
+test "afreshWhenCold defaults on: CC >= $1 cold clears, CC < $1 or warm stays, AGY stays off by default, false and per-chat 0 override" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-when-cold-default")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  awc_check(counter_schema(db, 1L).is_ok(), "usage counter schema")
+
+  // Empty config.json: afreshWhenCold=true, afreshAbove=$1.0, agyColdAfterHour=false, afreshAfterCompactions=0.
+  cac_config(dir, "{}")
+  let view = context_view(config_now(w, dir))
+  awc_check(prop(view, "afreshWhenCold") is Bool(true), "default afreshWhenCold=true")
+  awc_check(prop(view, "agyColdAfterHour") is Bool(false), "default agyColdAfterHour=false")
+  awc_check(match prop(view, "afreshAbove") { Num(n, _) => n == 1.0; _ => false }, "default afreshAbove=1")
+  awc_check(match prop(view, "afreshAfterCompactions") { Num(n, _) => n == 0.0; _ => false }, "default afreshAfterCompactions=0")
+
+  // 1) AGY 1h implicit cache (> 1h idle): does NOT clear under default config because agyColdAfterHour=false.
+  awc_seed_session(db, "s-agy", "agy", "gemini-4-neon", "rs-agy", 10)
+  let _ = ucp_record(db, "s-agy", 1.0, "gemini-4-neon", [(ucp_call("agy:1", 1000.0, "gemini-4-neon", Some(300000.0)), ucp_for())], runtime="agy")
+  awc_check(maybe_clear_cold_context(db, owner, cac_row(db, "s-agy"), "s-agy", 4000000.0) is Ok(false), "AGY stays untouched when agyColdAfterHour=false")
+  awc_check(af_row(db, "s-agy").0 == "rs-agy", "AGY runtime_session_id preserved")
+
+  // 2) Claude cold cache (> 5m) with reread cost < $1.0 (100k tokens * $5/M = $0.50): does NOT clear.
+  awc_seed_session(db, "s-cc-small", "claude", "claude-opus-5-5", "rs-small", 11)
+  let _ = ucp_record(db, "s-cc-small", 1.0, "claude-opus-5-5", [(ucp_call("cc:small", 1000.0, "claude-opus-5-5", Some(100000.0), cache_write=100000.0), ucp_for())], runtime="claude")
+  awc_check(maybe_clear_cold_context(db, owner, cac_row(db, "s-cc-small"), "s-cc-small", 601000.0) is Ok(false), "CC cold < $1 does not clear")
+  awc_check(af_row(db, "s-cc-small").0 == "rs-small", "CC small runtime_session_id preserved")
+
+  // 3) Claude large context (>= $1.0: 300k * $5/M = $1.50): warm (< 5m) does NOT clear, cold (> 5m) DOES clear.
+  awc_seed_session(db, "s-cc-big", "claude", "claude-opus-5-5", "rs-big", 12)
+  let _ = ucp_record(db, "s-cc-big", 1.0, "claude-opus-5-5", [(ucp_call("cc:big", 1000.0, "claude-opus-5-5", Some(300000.0), cache_write=300000.0), ucp_for())], runtime="claude")
+  awc_check(maybe_clear_cold_context(db, owner, cac_row(db, "s-cc-big"), "s-cc-big", 60000.0) is Ok(false), "CC warm >= $1 does not clear")
+  awc_check(af_row(db, "s-cc-big").0 == "rs-big", "CC warm runtime_session_id preserved")
+  awc_check(maybe_clear_cold_context(db, owner, cac_row(db, "s-cc-big"), "s-cc-big", 601000.0) is Ok(true), "CC cold >= $1 clears under default config")
+  awc_check(af_row(db, "s-cc-big") == ("", 1L), "CC cold cleared with read_back")
+
+  // 4) Per-chat afresh=0 overrides default-on station afreshWhenCold=true.
+  awc_seed_session(db, "s-cc-chat-off", "claude", "claude-opus-5-5", "rs-chat-off", 13)
+  awc_check(db.run("UPDATE sessions SET afresh=0 WHERE key='s-cc-chat-off'", []).is_ok(), "set chat afresh=0")
+  let _ = ucp_record(db, "s-cc-chat-off", 1.0, "claude-opus-5-5", [(ucp_call("cc:off", 1000.0, "claude-opus-5-5", Some(300000.0), cache_write=300000.0), ucp_for())], runtime="claude")
+  awc_check(maybe_clear_cold_context(db, owner, cac_row(db, "s-cc-chat-off"), "s-cc-chat-off", 601000.0) is Ok(false), "per-chat afresh=0 prevents cold clear")
+  awc_check(af_row(db, "s-cc-chat-off").0 == "rs-chat-off", "chat-off runtime_session_id preserved")
+
+  // 5) Station config afreshWhenCold=false disables cold clear.
+  cac_config(dir, "{\"afreshWhenCold\":false}")
+  awc_seed_session(db, "s-cc-station-off", "claude", "claude-opus-5-5", "rs-st-off", 14)
+  let _ = ucp_record(db, "s-cc-station-off", 1.0, "claude-opus-5-5", [(ucp_call("cc:st-off", 1000.0, "claude-opus-5-5", Some(300000.0), cache_write=300000.0), ucp_for())], runtime="claude")
+  awc_check(maybe_clear_cold_context(db, owner, cac_row(db, "s-cc-station-off"), "s-cc-station-off", 601000.0) is Ok(false), "station afreshWhenCold=false prevents cold clear")
+  awc_check(af_row(db, "s-cc-station-off").0 == "rs-st-off", "station-off runtime_session_id preserved")
+
+  // 6) Corrupt config.json never falls back to default-on.
+  cac_config(dir, "{\"afreshWhenCold\":false,")
+  awc_check(maybe_clear_cold_context(db, owner, cac_row(db, "s-cc-station-off"), "s-cc-station-off", 601000.0) is Ok(false), "corrupt config never clears")
+  awc_check(af_row(db, "s-cc-station-off").0 == "rs-st-off", "corrupt config preserves runtime_session_id")
+
+  // 7) context_settings persists false and omits default true, symmetric with resumeAfterCrash.
+  cac_config(dir, "{}")
+  let r_off = context_settings(w, owner, settings_ask(ar_ask("PUT", "/context/settings", "{\"afreshWhenCold\":false}", "owner")))
+  awc_check(r_off.status == 200, "PUT false status")
+  let cfg_off = config_now(w, dir)
+  awc_check(base_codec::json_get(cfg_off, "afreshWhenCold") is Some(Bool(false)), "false persisted in config.json")
+  awc_check(prop(context_view(cfg_off), "afreshWhenCold") is Bool(false), "view reflects false")
+
+  let r_on = context_settings(w, owner, settings_ask(ar_ask("PUT", "/context/settings", "{\"afreshWhenCold\":true}", "owner")))
+  awc_check(r_on.status == 200, "PUT true status")
+  let cfg_on = config_now(w, dir)
+  awc_check(base_codec::json_get(cfg_on, "afreshWhenCold") is None, "default true omitted from config.json")
+  awc_check(prop(context_view(cfg_on), "afreshWhenCold") is Bool(true), "view reflects default true")
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
