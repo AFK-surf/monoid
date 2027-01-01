@@ -21,13 +21,6 @@ fn yes(v : json::JsonValue, k : String) -> Bool { json::as_bool(get(v, k)).unwra
 
 fn quote(s : String) -> String { json::stringify(json::JsonValue::JStr(s)) }
 
-fn read(w : World, path : String) -> String {
-  match fs_read(w, path) {
-    Ok(s) => s
-    Err(_) => ""
-  }
-}
-
 fn env(w : World, name : String, d : String) -> String {
   let s = env_get(w, "STILLFAIL_" + name).unwrap_or("")
   if s == "" { d } else { s }

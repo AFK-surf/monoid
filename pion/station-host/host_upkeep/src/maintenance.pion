@@ -175,6 +175,21 @@ fn patch_upkeep_state_with(
   }
 }
 
+fn rename_perm_err_label(code : Int) -> String {
+  if code > 0 { "EPERM(" + code.to_string() + ")" } else { "EPERM" }
+}
+
+fn upkeep_rename_checked(from : String, to : String) -> (Int, Int) {
+  let err_buf = unsafe { ptr_alloc(4L) }
+  unsafe { ptr_write_i32(err_buf, 0L, 0) }
+  let rc = unsafe { upkeep_rename_status_err(from.as_cstr(), to.as_cstr(), err_buf) }
+  let _ = from.length()
+  let _ = to.length()
+  let code = unsafe { ptr_read_i32(err_buf, 0L) }
+  unsafe { ptr_free(err_buf) }
+  (rc, code)
+}
+
 // `durable` false: the file is written without fsync (`station_sys::write_file_mode`) before write_private renames it
 // into place, as Node writes what the next write replaces anyway (ops/health.ts `writeHealth`): on a filesystem whose
 // fsync waits for a whole commit (btrfs `wait_for_commit`) a heartbeat's file must not wait on it.
@@ -200,13 +215,11 @@ fn upkeep_disk_fs(durable : Bool = true) -> station_ops::OpsFs {
       if station_sys::mkdir_p(p) { Ok(()) } else { Err(station_ops::FsErr::Other("mkdir failed")) }
     },
     rename: fn(from : String, to : String) -> Result[Unit, station_ops::FsErr] {
-      let rc = unsafe { upkeep_rename_status(from.as_cstr(), to.as_cstr()) }
-      let _ = from.length()
-      let _ = to.length()
+      let (rc, code) = upkeep_rename_checked(from, to)
       if rc == 0 {
         Ok(())
       } else if rc == 1 {
-        Err(station_ops::FsErr::PermissionDenied("EPERM"))
+        Err(station_ops::FsErr::PermissionDenied(rename_perm_err_label(code)))
       } else if station_sys::stat_raw(from).is_none() {
         Err(station_ops::FsErr::NotFound)
       } else {
