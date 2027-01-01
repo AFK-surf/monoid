@@ -577,11 +577,11 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
     }
     const logText = host.stderr();
     if (expectedMode === "builtin_plugin") {
-      assert.match(logText, /mode=builtin_plugin/, "expected default test to run in builtin_plugin mode");
-      assert.doesNotMatch(logText, /mode=native/, "default test must not fall back to native mode");
+      assert.match(logText, /weixin: starting connect [^\n]* \(mode=builtin_plugin\)/, "expected default test to run in builtin_plugin mode");
+      assert.doesNotMatch(logText, /weixin: starting connect [^\n]* \(mode=native\)/, "default test must not fall back to native mode");
     } else {
-      assert.match(logText, /mode=native/, "expected rollback test to run in native mode");
-      assert.doesNotMatch(logText, /mode=builtin_plugin/, "rollback test must not run builtin_plugin mode");
+      assert.match(logText, /weixin: starting connect [^\n]* \(mode=native\)/, "expected rollback test to run in native mode");
+      assert.doesNotMatch(logText, /weixin: starting connect [^\n]* \(mode=builtin_plugin\)/, "rollback test must not run builtin_plugin mode");
     }
   } catch (e) {
     if (host) console.error("--- host stderr tail ---\n" + host.stderr().slice(-4000));
