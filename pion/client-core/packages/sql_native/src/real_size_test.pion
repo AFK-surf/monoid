@@ -114,8 +114,8 @@ fn rs_fill(db : sql::Sql, size : RsSize) -> Unit {
   must(sizes.length() == 2, "the logs' sizes are kept as they are written")
 }
 
-fn rs_costs(size : RsSize) -> Array[RsCost] {
-  let r = rig(under="-real-" + size.chats.to_string() + "-" + size.stations.to_string() + "-" + size.long.to_string())
+fn rs_costs(world : World, size : RsSize) -> Array[RsCost] {
+  let r = rig(world=Some(world), under="-real-" + size.chats.to_string() + "-" + size.stations.to_string() + "-" + size.long.to_string())
   let first = rs_open_to_fill(r)
   rs_fill(first, size)
   first.close()
@@ -219,9 +219,9 @@ fn rs_costs(size : RsSize) -> Array[RsCost] {
 /// A quarter more and a few for what only deepens (a B-tree's level); a table read whole is ten times.
 fn rs_grew(small : Int64, large : Int64, few : Int64) -> Bool { large > small * 5L / 4L + few }
 
-test "real size: a hot statement costs the same whatever the account holds ten times of" {
+test "real size: a hot statement costs the same whatever the account holds ten times of" (world : World) {
   let base = RsSize::{ chats: 300, stations: 6, long: 400 }
-  let small = rs_costs(base)
+  let small = rs_costs(world, base)
   let over : Array[String] = []
   for grown in [
     ("chats", RsSize::{ ..base, chats: 3000 }),
@@ -229,7 +229,7 @@ test "real size: a hot statement costs the same whatever the account holds ten t
     ("items of the chat opened", RsSize::{ ..base, long: 4000 }),
   ] {
     let (what, size) = grown
-    let large = rs_costs(size)
+    let large = rs_costs(world, size)
     for i in 0..<small.length() {
       let a = small[i]
       let b = large[i]
@@ -244,8 +244,8 @@ test "real size: a hot statement costs the same whatever the account holds ten t
 
 /// What the summaries of 24 and of 200 chats a chat leads cost in an account of `chats`, each found by a session of its
 /// own that follows no order, as a station's do: each list's (chats, steps, pages missed) on a connection just opened.
-fn rs_led_lists(chats : Int) -> Array[(Int, Int64, Int64)] {
-  let r = rig(under="-led-" + chats.to_string())
+fn rs_led_lists(world : World, chats : Int) -> Array[(Int, Int64, Int64)] {
+  let r = rig(world=Some(world), under="-led-" + chats.to_string())
   let first = rs_open_to_fill(r)
   let _ = ok(first.exec(
     "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + chats.to_string()
@@ -275,9 +275,9 @@ fn rs_led_lists(chats : Int) -> Array[(Int, Int64, Int64)] {
 
 // 24 are read by key in both accounts; 200 by a scan in the small one, by key in the large one, where a scan would read
 // every listed chat. A small account's keys share pages, so the pages are held to the list, not to the small account.
-test "real size: the summary of the chats a chat leads costs what the list is long, not what the account holds" {
-  let small = rs_led_lists(3000)
-  let large = rs_led_lists(30000)
+test "real size: the summary of the chats a chat leads costs what the list is long, not what the account holds" (world : World) {
+  let small = rs_led_lists(world, 3000)
+  let large = rs_led_lists(world, 30000)
   for i in 0..<small.length() {
     let (n, steps, pages) = small[i]
     let (_, steps10, pages10) = large[i]
@@ -293,9 +293,9 @@ test "real size: the summary of the chats a chat leads costs what the list is lo
 /// Like `rs_led_lists`, with `led_pct` percent of rows marked `led = 1` so `chat_counts` holds only the few non-led
 /// rows while `chat_listed_id` indexes every active row. Returns `(use_counts, n, steps, pages_missed)` for `n = 64`
 /// and `200`, running both `chat_counts` present and absent against the same built database.
-fn rs_led_dense_lists(chats : Int, stations : Int, led_pct : Int, check_nocnt : Bool) -> Array[(Bool, Int, Int64, Int64)] {
+fn rs_led_dense_lists(world : World, chats : Int, stations : Int, led_pct : Int, check_nocnt : Bool) -> Array[(Bool, Int, Int64, Int64)] {
   let led_n = chats * led_pct / 100
-  let r = rig(under="-led-dense-" + chats.to_string() + "-" + stations.to_string() + "-" + led_pct.to_string())
+  let r = rig(world=Some(world), under="-led-dense-" + chats.to_string() + "-" + stations.to_string() + "-" + led_pct.to_string())
   let first = rs_open_to_fill(r)
   let st_sql = if stations == 1 { "'ws/s0'" } else { "'ws/s' || (i % " + stations.to_string() + ")" }
   let _ = ok(first.exec(
@@ -328,7 +328,7 @@ fn rs_led_dense_lists(chats : Int, stations : Int, led_pct : Int, check_nocnt : 
   out
 }
 
-test "real size: led-dense stations stay bounded as led chats grow tenfold" {
+test "real size: led-dense stations stay bounded as led chats grow tenfold" (world : World) {
   let cases = [
     ("1st 95%", 1, 95, true),
     ("6st 95%", 6, 95, false),
@@ -336,8 +336,8 @@ test "real size: led-dense stations stay bounded as led chats grow tenfold" {
   let errs : Array[String] = []
   for tc in cases {
     let (label, sts, pct, check_nocnt) = tc
-    let small = rs_led_dense_lists(3000, sts, pct, check_nocnt)
-    let large = rs_led_dense_lists(30000, sts, pct, check_nocnt)
+    let small = rs_led_dense_lists(world, 3000, sts, pct, check_nocnt)
+    let large = rs_led_dense_lists(world, 30000, sts, pct, check_nocnt)
     for i in 0..<small.length() {
       let (use_cnt, n, steps, pages) = small[i]
       let (_, _, steps10, pages10) = large[i]
@@ -370,8 +370,8 @@ fn rs_read_bytes() -> Option[Int64] {
 
 /// The KB read of files for 20 lists of opened chats (`chat_opened`, 8 KB each) by key on a connection just opened, in
 /// an account that keeps `lists` of them under ids that follow no order, as a station's do.
-fn rs_opened_kb(lists : Int) -> Option[Int64] {
-  let r = rig(under="-opened-" + lists.to_string())
+fn rs_opened_kb(world : World, lists : Int) -> Option[Int64] {
+  let r = rig(world=Some(world), under="-opened-" + lists.to_string())
   let first = rs_open_to_fill(r)
   let id = "printf('%08x', (i * 2654435761) % 4294967296)"
   let seq = "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + lists.to_string() + ")"
@@ -393,8 +393,8 @@ fn rs_opened_kb(lists : Int) -> Option[Int64] {
 
 // A list lies apart from its key, so a search reads no other chat's list: its own 3 pages, and its place in the key and
 // in the table, whose upper levels the 20 share. (`cache_misses` leaves out an overflow page, read past the cache.)
-test "real size: a chat's opened list costs its own pages, not those of the lists beside it" {
-  match (rs_opened_kb(300), rs_opened_kb(3000)) {
+test "real size: a chat's opened list costs its own pages, not those of the lists beside it" (world : World) {
+  match (rs_opened_kb(world, 300), rs_opened_kb(world, 3000)) {
     (Some(small), Some(large)) =>
     must(small >= 160L && small <= 400L && large <= 480L, "20 lists of 8 KB read, ten times the lists: " + small.to_string() + " -> " + large.to_string() + " KB")
     _ => ()
