@@ -278,7 +278,7 @@ fn forward_group_rpc_loop(
 }
 
 // Wake every parked `ConnectsPause` waiter with `false` as the sessions actor stops.
-fn drain_pausing_stopping(pausing : Map[String, Channel[Bool]]) -> Unit {
+fn drain_pausing_stopping(pausing : Map[String, host_runtime::WaitChan[Bool]]) -> Unit {
   for token in pausing.keys() {
     let _ = pausing[token].send(false)
   }

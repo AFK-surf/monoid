@@ -1,0 +1,295 @@
+// Deterministic zero-sleep regression tests for `move_front` queue shutdown, `connect_move` pre-send cancel,
+// `WaitChan` saturation unblock, `hand_plugin_connect` zero-progress cancel, and `start_next` wake order.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+test "move_front_queue_shutdown: connect_move cancelled after keep_moving before connect.take cleans connects-moving" (w : World) {
+  station_sys::set_world(w)
+  let cfg_connect = "{\"profiles\":[],\"connects\":[{\"id\":\"c1\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"name\":\"C1\",\"token\":\"xoxb-1\"}]}"
+  let dir = mfs_setup_dir("mfs-keep-moving-barrier", cfg_connect)
+  let fp = host_upkeep::connect_fingerprint(w, dir, "c1")
+  debug_assert(fp != "", "fingerprint present")
+  let lang = host_upkeep::config_lang(w, dir)
+  let stop = host_runtime::CancelToken::new()
+  let plane = host_mesh::PlaneInbox::new()
+  let reached_barrier : Channel[Bool] = Channel::new(1)
+  let release_cancel : Channel[Bool] = Channel::new(1)
+  let saw_take = AtomicInt::new(0)
+  let res_ch : Channel[Result[Unit, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = host_upkeep::connect_move(
+        w,
+        dir,
+        "st-a",
+        "ws1",
+        "c1",
+        "st-b",
+        Map::new(),
+        Some(fp),
+        fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+          // Barrier fires AFTER `keep_moving` persisted `connects-moving` and BEFORE `ask_peer` enqueues `connect.take`.
+          debug_assert(host_upkeep::connect_move_pending(dir, "c1"), "connects-moving must exist at barrier")
+          let _ = reached_barrier.send(true)
+          debug_assert(release_cancel.recv_timeout(2000L) is Ok(Some(true)), "barrier released")
+          ask_peer(lang, plane, "ws1", "st-b", req, stop=stop)
+        },
+        fn(_p : String, _j : base_codec::Json) -> Unit { () },
+        ["st-a", "st-b"],
+        stop=Some(stop),
+      )
+      let _ = res_ch.send(r)
+    })
+    debug_assert(reached_barrier.recv_timeout(2000L) is Ok(Some(true)), "reached keep_moving barrier")
+    host_runtime::cancel(stop)
+    let _ = release_cancel.send(true)
+    match res_ch.recv_timeout(2000L) {
+      Ok(Some(Err(e))) => debug_assert(e.contains("station is stopping") || e.contains(move_words(lang, "station.move.why.stopping", [])), "expected stopping error, got " + e)
+      Ok(Some(Ok(_))) => panic("connect_move unexpectedly succeeded after cancel")
+      _ => panic("connect_move did not finish in time")
+    }
+  })
+  while true {
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, _))) => {
+        if field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method") == "connect.take" {
+          let _ = saw_take.fetch_add(1)
+        }
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  plane.input.close()
+  debug_assert(saw_take.load() == 0, "must enqueue zero connect.take requests when cancelled before ask_once")
+  debug_assert(!host_upkeep::connect_move_pending(dir, "c1"), "connects-moving record must be cleaned up")
+  match station_sys::read_dir(dir + "/replica/connects-moving") {
+    Some(xs) => debug_assert(xs.length() == 0, "connects-moving dir must be empty, got " + xs.length().to_string())
+    None => ()
+  }
+  mfs_cleanup(dir)
+}
+
+test "move_front_queue_shutdown: full asks returns busy while running and stopping once closed" (w : World) {
+  station_sys::set_world(w)
+  let dir = mfs_setup_dir("mfs-asks-full", "{\"profiles\":[],\"connects\":[]}")
+  let h = MoveHandle::new_inert(dir)
+  // `new_inert` has 4-slot `asks`; fill via real `page_later` entrypoint.
+  let holders : Array[Channel[host_http::Reply]] = []
+  for _ in 0..<4 {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    holders.push(ch)
+    h.page_later("ws1", "to=st-b", host_http::Pending::waiting(ch))
+  }
+  let c_busy : Channel[host_http::Reply] = Channel::new(1)
+  h.page_later("ws1", "to=st-b", host_http::Pending::waiting(c_busy))
+  let r_busy = mfs_wait_reply(c_busy, "asks-busy")
+  debug_assert(r_busy.status == 503 && r_busy.body.contains("move queue is busy: try again"), "expected busy 503, got " + r_busy.status.to_string() + " " + r_busy.body)
+  h.asks.close()
+  let c_closed : Channel[host_http::Reply] = Channel::new(1)
+  h.page_later("ws1", "to=st-b", host_http::Pending::waiting(c_closed))
+  let r_closed = mfs_wait_reply(c_closed, "asks-closed")
+  debug_assert(r_closed.status == 503 && r_closed.body.contains("station is stopping"), "expected stopping 503, got " + r_closed.status.to_string() + " " + r_closed.body)
+  mfs_cleanup(dir)
+}
+
+test "move_front_queue_shutdown: 65th WaitChan send blocks until close unblocks sender" (w : World) {
+  station_sys::set_world(w)
+  let answers : host_runtime::WaitChan[Int] = host_runtime::WaitChan::new(64)
+  for i in 0..<64 { debug_assert(answers.send(i), "fill slot " + i.to_string()) }
+  let entered : Channel[Bool] = Channel::new(1)
+  let done : Channel[Bool] = Channel::new(1)
+  let t0_cell : Mutex[Array[Int64]] = Mutex::new([0L])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = entered.send(true)
+      let ok = answers.send(65)
+      let _ = done.send(ok)
+    })
+    debug_assert(entered.recv_timeout(2000L) is Ok(Some(true)), "sender started")
+    // Confirm the 65th send has NOT completed before close().
+    debug_assert(!(done.try_recv() is Ok(Some(_))), "65th send must block on full 64-slot WaitChan")
+    let t0 = clock_monotonic_us()
+    t0_cell.with_lock(fn(v) { v[0] = t0 })
+    answers.close()
+    match done.recv_timeout(2000L) {
+      Ok(Some(false)) => ()
+      other => panic("expected close() to unblock 65th send with false, got " + match other { Ok(Some(true)) => "true"; Ok(Some(false)) => "false"; Ok(None) => "closed"; Err(_) => "timeout" })
+    }
+  })
+  let elapsed_ms = (clock_monotonic_us() - t0_cell.with_lock(fn(v) { v[0] })) / 1000L
+  debug_assert(elapsed_ms < 2000L, "WaitChan close unblock took " + elapsed_ms.to_string() + "ms")
+}
+
+test "move_front_queue_shutdown: hand_plugin_connect cancelled during connect.holds marks zero progress" (w : World) {
+  station_sys::set_world(w)
+  let dir = mfs_setup_dir("mfs-plugin-holds-cancel", "{\"profiles\":[],\"connects\":[]}")
+  let stop = host_runtime::CancelToken::new()
+  let dispatched = AtomicInt::new(0)
+  let paused = AtomicInt::new(0)
+  let hand = PluginHand::{
+    ask: fn(rq : base_codec::Json) -> Option[base_codec::Json] {
+      if field(rq, "method") == "connect.holds" {
+        host_runtime::cancel(stop)
+        return None
+      }
+      panic("unexpected plugin ask: " + field(rq, "method"))
+    },
+    pause: fn() -> Unit { let _ = paused.fetch_add(1) },
+    resume: fn() -> Unit { () },
+    taken_in: fn() -> Bool { true },
+  }
+  match hand_plugin_connect(dir, "st-a", "ws1", "ws1", "p-test", "st-b", hand, stop=Some(stop), dispatched=Some(dispatched)) {
+    Err(e) => debug_assert(e.contains("station is stopping"), "expected stopping error, got " + e)
+    Ok(_) => panic("hand_plugin_connect unexpectedly succeeded after cancel")
+  }
+  debug_assert(paused.load() == 0, "must not pause plugin when cancelled during connect.holds")
+  debug_assert(dispatched.load() == 0, "dispatched must stay 0 when cancelled during connect.holds")
+  mfs_cleanup(dir)
+}
+
+test "move_front_queue_shutdown: start_next wakes wait_done before MoveShown tell" (w : World) {
+  station_sys::set_world(w)
+  let dir = mfs_setup_dir("mfs-start-next-order", "{\"profiles\":[],\"connects\":[]}")
+  let box = pas_box()
+  let base = MoveHandle::new_inert(dir)
+  let h = MoveHandle::{
+    asks: base.asks,
+    peers: base.peers,
+    turns: base.turns,
+    state: base.state,
+    share: base.share,
+    waiting: base.waiting,
+    pending: base.pending,
+    logins: base.logins,
+    rosters: base.rosters,
+    exchanging: base.exchanging,
+    exchanging_waiter: base.exchanging_waiter,
+    unanswered: base.unanswered,
+    sizes: base.sizes,
+    sizes_wake: base.sizes_wake,
+    size_wake: base.size_wake,
+    usage_wake: base.usage_wake,
+    usage_stop: base.usage_stop,
+    usage_pending: base.usage_pending,
+    held_plan: base.held_plan,
+    stop_token: base.stop_token,
+    leaving: base.leaving,
+    once: base.once,
+    move_off: base.move_off,
+    turn_wait_ch: base.turn_wait_ch,
+    shown: MovingOut::new(actor=Some(box)),
+  }
+  let wait_ch : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  h.shown.queued.with_lock(fn(xs) {
+    xs.push(QueuedMove::{ data: dir, ws: "ws1", item: "chat-q1", to: "st-b", to_name: "There", turn: MoveTurn::Pending, wait_done: Some(wait_ch), cut: "station is stopping" })
+  })
+  host_runtime::cancel(h.leaving)
+  h.start_next()
+  match wait_ch.try_recv() {
+    Ok(Some(body)) => debug_assert(body.contains("chat-q1") && body.contains("station is stopping"), "unexpected wait_done body: " + body)
+    _ => panic("start_next did not wake wait_done")
+  }
+  match box.try_recv() {
+    Ok(Some(Request::MoveShown)) => ()
+    _ => panic("expected Request::MoveShown after wait_done wakeup")
+  }
+  debug_assert(h.shown.queued.with_lock(fn(xs) { xs.length() }) == 0, "queue must be empty")
+  box.stop()
+  box.release(w)
+  mfs_cleanup(dir)
+}
+
+test "move_front_queue_shutdown: shared batch dispatched does not turn cancelled second connect into Unreached" (w : World) {
+  station_sys::set_world(w)
+  let cfg = "{\"profiles\":[],\"connects\":[{\"id\":\"c1\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"name\":\"C1\",\"token\":\"xoxb-1\"},{\"id\":\"c2\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"name\":\"C2\",\"token\":\"xoxb-2\"}]}"
+  let dir = mfs_setup_dir("mfs-batch-dispatched", cfg)
+  let fp1 = host_upkeep::connect_fingerprint(w, dir, "c1")
+  let fp2 = host_upkeep::connect_fingerprint(w, dir, "c2")
+  let lang = host_upkeep::config_lang(w, dir)
+  let stop = host_runtime::CancelToken::new()
+  let plane = host_mesh::PlaneInbox::new()
+  let batch_dispatched = AtomicInt::new(0)
+  let reached_b : Channel[Bool] = Channel::new(1)
+  let release_b : Channel[Bool] = Channel::new(1)
+  let res_b : Channel[Result[Unit, String]] = Channel::new(1)
+  let took_count = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+        Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
+      }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+            if field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method") == "connect.take" {
+              let _ = took_count.fetch_add(1)
+            }
+            to.tell(ok("{\"ok\":true,\"feishuThreadsTaken\":true}"))
+          }
+          _ => ()
+        }
+      }
+    })
+    // First connect A dispatches normally and sets shared batch_dispatched = 1.
+    let ra = host_upkeep::connect_move(
+      w,
+      dir,
+      "st-a",
+      "ws1",
+      "c1",
+      "st-b",
+      Map::new(),
+      Some(fp1),
+      fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        ask_peer(lang, plane, "ws1", "st-b", req, stop=stop, dispatched=Some(batch_dispatched))
+      },
+      fn(_p : String, _j : base_codec::Json) -> Unit { () },
+      ["st-a", "st-b"],
+      stop=Some(stop),
+    )
+    debug_assert(ra.is_ok(), "connect A should succeed")
+    debug_assert(batch_dispatched.load() == 1, "batch_dispatched must be 1 after connect A")
+    // Second connect B cancels after keep_moving wrote connects-moving, before ask_once enqueues.
+    spawn(s, fn() -> Unit {
+      let rb = host_upkeep::connect_move(
+        w,
+        dir,
+        "st-a",
+        "ws1",
+        "c2",
+        "st-b",
+        Map::new(),
+        Some(fp2),
+        fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+          debug_assert(host_upkeep::connect_move_pending(dir, "c2"), "c2 connects-moving must exist at barrier")
+          let _ = reached_b.send(true)
+          debug_assert(release_b.recv_timeout(2000L) is Ok(Some(true)), "c2 barrier released")
+          ask_peer(lang, plane, "ws1", "st-b", req, stop=stop, dispatched=Some(batch_dispatched))
+        },
+        fn(_p : String, _j : base_codec::Json) -> Unit { () },
+        ["st-a", "st-b"],
+        stop=Some(stop),
+      )
+      let _ = res_b.send(rb)
+    })
+    debug_assert(reached_b.recv_timeout(2000L) is Ok(Some(true)), "reached c2 barrier")
+    host_runtime::cancel(stop)
+    let _ = release_b.send(true)
+    match res_b.recv_timeout(2000L) {
+      Ok(Some(Err(e))) => debug_assert(e.contains("station is stopping") || e.contains(move_words(lang, "station.move.why.stopping", [])), "expected stopping error for B, got " + e)
+      Ok(Some(Ok(_))) => panic("connect B unexpectedly succeeded after cancel")
+      _ => panic("connect B did not finish in time")
+    }
+    plane.input.close()
+  })
+  debug_assert(took_count.load() == 1, "only connect A should enqueue connect.take, got " + took_count.load().to_string())
+  debug_assert(batch_dispatched.load() == 1, "batch_dispatched must preserve connect A progress")
+  debug_assert(!host_upkeep::connect_move_pending(dir, "c2"), "connect B connects-moving must be cleaned up via Refused")
+  mfs_cleanup(dir)
+}
