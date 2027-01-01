@@ -202,8 +202,25 @@ async function until(check, ms = 12000, stepMs = 50) {
   throw lastErr;
 }
 
-async function online(dir) {
-  await until(async () => assert.equal(JSON.parse(await readFile(join(dir, "run/presence.json"), "utf8")).online, true));
+async function assertRevFresh(rigDir) {
+  const grants = JSON.parse(await readFile(join(rigDir, "rig/grants.json"), "utf8"));
+  assert.ok(typeof grants?.revCheckedAt === "number" && grants.revCheckedAt > 0, `rig/grants.json missing revCheckedAt: ${JSON.stringify(grants?.revCheckedAt)}`);
+}
+
+// `run/presence.json` turns online when the presence socket opens, before the async
+// `rig_revoke.sync` -> `rig_revoke.batch` round-trip writes `revCheckedAt` to `rig/grants.json`.
+async function online(dir, { revFresh = false } = {}) {
+  await until(async () => {
+    assert.equal(JSON.parse(await readFile(join(dir, "run/presence.json"), "utf8")).online, true);
+    if (revFresh) await assertRevFresh(dir);
+  });
+}
+
+async function assertStreamOk(stream, opened, label) {
+  if (opened.head.status !== 200) {
+    const body = await readAll(stream, opened.carry);
+    assert.equal(opened.head.status, 200, `${label}: head=${JSON.stringify(opened.head)} body=${body}`);
+  }
 }
 
 async function readHead(stream) {
@@ -313,6 +330,7 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
     await until(async () => {
       assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true);
       assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+      await assertRevFresh(rigDir);
     });
 
     const httpPost = async (path, body, token) => {
@@ -722,6 +740,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
       assert.equal(doc.rigs.length, 1);
       assert.equal(doc.rigs[0].devices.length, 1);
       assert.equal(doc.rigs[0].devices[0].open, false);
+      await assertRevFresh(rigDir);
     });
     return mcpPort;
   };
@@ -776,12 +795,12 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     const streamA = await conn.openBi();
     await streamA.write(Buffer.from(JSON.stringify({ workspace: "ws-home", device: devHome, session: "s1", tcp: true }) + "\n"));
     const headA = await readHead(streamA);
-    assert.equal(headA.status ?? headA.head.status, 200);
+    await assertStreamOk(streamA, headA, "streamA must open 200");
 
     const streamB = await conn.openBi();
     await streamB.write(Buffer.from(JSON.stringify({ workspace: "ws-joined", device: devJoined, session: "s2", tcp: true }) + "\n"));
     const headB = await readHead(streamB);
-    assert.equal(headB.head.status, 200);
+    await assertStreamOk(streamB, headB, "streamB must open 200");
     await until(() => {
       assert.equal(homeAccepted, 1);
       assert.equal(joinedAccepted, 1);
@@ -874,7 +893,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     const streamR = await conn2.openBi();
     await streamR.write(Buffer.from(JSON.stringify({ workspace: "ws-home", device: devHome, session: "s1", tcp: true }) + "\n"));
     const headR = await readHead(streamR);
-    assert.equal(headR.head.status, 200);
+    await assertStreamOk(streamR, headR, "streamR must open 200 after restart");
     await streamR.write(Buffer.from("AFTER-RESTART"));
     await streamR.finish();
     assert.equal(await readAll(streamR, headR.carry), "AFTER-RESTART");
@@ -1134,6 +1153,7 @@ while True:
       assert.equal(serialDev?.baud, 9600, "R5 P2-2: GET /rigs must expose signed serial baud");
       assert.equal(tcpDev?.baud, undefined, "non-serial device omits baud");
       assert.deepEqual(tvAdbDev?.protocols, ["atv_remote", "adb"], "GET /rigs must expose signed android_tv protocols");
+      await assertRevFresh(rigDir);
     });
 
     // 1. `stillfail/http/1` device tunnel MUST succeed on a pure rig-only station.
@@ -1141,7 +1161,7 @@ while True:
     const devStream = await httpConn.openBi();
     await devStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-only", tcp: true }) + "\n"));
     const devHead = await readHead(devStream);
-    assert.equal(devHead.head.status, 200, "pure rig-only station must accept stillfail/http/1 device tunnel");
+    await assertStreamOk(devStream, devHead, "pure rig-only station must accept stillfail/http/1 device tunnel");
     await devStream.write(Buffer.from("PURE-RIG-OK"));
     const devGot = await devStream.read();
     assert.equal(devGot.toString("utf8"), "PURE-RIG-OK");
@@ -1159,7 +1179,7 @@ while True:
     const adbUsbStream = await httpConn.openBi();
     await adbUsbStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbDevId, session: "s-adb", tcp: true }) + "\n"));
     const adbUsbHead = await readHead(adbUsbStream);
-    assert.equal(adbUsbHead.head.status, 200);
+    await assertStreamOk(adbUsbStream, adbUsbHead, "USB ADB device stream must open 200");
     await adbUsbStream.write(Buffer.from("USB-ADB"));
     await adbUsbStream.finish();
     assert.equal(await readAll(adbUsbStream, adbUsbHead.carry), "ADB:USB-ADB");
@@ -1168,7 +1188,7 @@ while True:
     const adbNetStream = await httpConn.openBi();
     await adbNetStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbNetDevId, session: "s-adb", tcp: true }) + "\n"));
     const adbNetHead = await readHead(adbNetStream);
-    assert.equal(adbNetHead.head.status, 200);
+    await assertStreamOk(adbNetStream, adbNetHead, "network ADB device stream must open 200");
     await adbNetStream.write(Buffer.from("NET-ADB"));
     await adbNetStream.finish();
     assert.equal(await readAll(adbNetStream, adbNetHead.carry), "ADB:NET-ADB");
@@ -1179,7 +1199,7 @@ while True:
     const serialStream = await httpConn.openBi();
     await serialStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: serialDevId, session: "s-adb", tcp: true }) + "\n"));
     const serialHead = await readHead(serialStream);
-    assert.equal(serialHead.head.status, 200, "serial PTY device must open cleanly");
+    await assertStreamOk(serialStream, serialHead, "serial PTY device must open cleanly");
     await serialStream.write(Buffer.from("SERIAL-OK"));
     const serialGot = await serialStream.read();
     assert.equal(serialGot.toString("utf8"), "PTY:SERIAL-OK");
@@ -1413,7 +1433,7 @@ while True:
       const shortStream = await httpConn.openBi();
       await shortStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-short", tcp: true }) + "\n"));
       const shortHead = await readHead(shortStream);
-      assert.equal(shortHead.head.status, 200, "short-TTL fixed grant opens while valid");
+      await assertStreamOk(shortStream, shortHead, "short-TTL fixed grant opens while valid");
       await shortStream.write(Buffer.from("BEFORE-EXPIRY"));
       const shortGot = await shortStream.read();
       assert.equal(shortGot.toString("utf8"), "BEFORE-EXPIRY");
@@ -1860,6 +1880,7 @@ test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner
       const doc = await r.json();
       assert.equal(doc.rigs.length, 1);
       assert.equal(doc.rigs[0].grants.length, 1);
+      await assertRevFresh(stDir);
     });
 
     const rpcConn = await peerEp.connect({ id: stId, ips: [stAddr] }, Buffer.from("stillfail/station/2"), []);
@@ -2008,7 +2029,10 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   const child = spawnRig();
   const ended = once(child, "exit");
   try {
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+      await assertRevFresh(rigDir);
+    });
 
     const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
     const ask = async (req, body = null) => (await peerRpcOn(rpcConn, req, body)).head;
@@ -2290,7 +2314,7 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
 
   try {
     await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-    await online(rigDir);
+    await online(rigDir, { revFresh: true });
 
     // 1. P1 #2: Real Pion whole station accepts `task.changed` from a listed rig (in `m.rigs`, NOT `m.peers`),
     //    and rejects non-notify methods from that rig!
@@ -2631,7 +2655,10 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
   try {
     const wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
     await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+      await assertRevFresh(rigDir);
+    });
 
     // Open rig via owner-signed `rig.settings` (`open: true`)
     const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
@@ -2918,7 +2945,10 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     try {
       const wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
       await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-      await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+      await until(async () => {
+        assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+        await assertRevFresh(rigDir);
+      });
 
       // Confirm rig defaults to open: false via rig.describe
       const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
@@ -3140,7 +3170,10 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     rigEnded = once(rigChild, "exit");
       const wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
       await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-      await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+      await until(async () => {
+        assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+        await assertRevFresh(rigDir);
+      });
 
       const httpPost = async (path, body, token) => {
         const r = await fetch("http://127.0.0.1:" + wholePort + path, {
@@ -3263,7 +3296,10 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   try {
     const wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
     await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+      await assertRevFresh(rigDir);
+    });
 
     const httpPost = async (path, body, token) => {
       const r = await fetch("http://127.0.0.1:" + wholePort + path, {
@@ -3496,7 +3532,10 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
   try {
     const wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
     await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+      await assertRevFresh(rigDir);
+    });
 
     const httpPost = async (path, body, token) => {
       const r = await fetch("http://127.0.0.1:" + wholePort + path, {
