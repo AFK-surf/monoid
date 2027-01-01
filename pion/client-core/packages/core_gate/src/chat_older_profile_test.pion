@@ -845,12 +845,25 @@ test "gate: chat.older telemetry records hit/miss.db_guard with zero noise on no
     Err(e) => { phys_test_gone(dir); panic("open older_telemetry: " + e) }
   }
   let _ = rt_wire_must(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "w")
-  let _ = rt_wire_must(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"thread\":1001},\"keyed\":true}", "s")
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"thread\":1001},\"keyed\":true}")
   let sub_topic = core.router.active_subs_snapshot()[0].1
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
 
-  // Normal refresh (no pending `chat.older`) must emit zero `chat.older.*` telemetry.
+  let fg_steps : Array[(String, String, Int64, Int64)] = []
+  core.set_on_fg_step(Some(fn(kind : String, name : String, from : Int64, to : Int64) -> Unit {
+    fg_steps.push((kind, name, from, to))
+  }))
+  let older_steps_from = fn(start : Int) -> Array[(String, Int64)] {
+    let out : Array[(String, Int64)] = []
+    for i in start..<fg_steps.length() {
+      if fg_steps[i].0 == "older" { out.push((fg_steps[i].1, fg_steps[i].3 - fg_steps[i].2)) }
+    }
+    out
+  }
+
+  // Normal refresh (no pending `chat.older`) must emit zero `chat.older.*` telemetry and zero `kind == "older"` fg steps.
   let c0 = core.spent_counts()
+  let f0 = fg_steps.length()
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
   let c1 = core.spent_counts()
   for k in c1.keys() {
@@ -858,17 +871,23 @@ test "gate: chat.older telemetry records hit/miss.db_guard with zero noise on no
       core.stop(); tp.ps.close(); phys_test_gone(dir); panic("unexpected telemetry on normal refresh: " + k)
     }
   }
+  if older_steps_from(f0).length() != 0 {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("unexpected older fg step on normal refresh")
+  }
 
-  // Real `chat.older` hit records `chat.older.hit == 1`.
+  // Real `chat.older` hit records `chat.older.hit == 1` and emits `("older", "hit")`.
   let c2 = core.spent_counts()
+  let f1 = fg_steps.length()
   let _ = rt_wire_must(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_hit")
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
   let c3 = core.spent_counts()
-  if cp_count_delta(c2, c3, "chat.older.hit") != 1L {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.older.hit == 1")
+  let hit_steps = older_steps_from(f1)
+  if cp_count_delta(c2, c3, "chat.older.hit") != 1L || hit_steps.length() != 1 || hit_steps[0].0 != "hit" || hit_steps[0].1 < 0L {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.older.hit == 1 and ('older', 'hit') fg step")
   }
 
-  // Writing `chat` invalidates `OLDER_FRAME_TABLES` guard and records `chat.older.miss.db_guard == 1`.
+  // Writing `chat` invalidates `OLDER_FRAME_TABLES` guard, records `chat.older.miss.db_guard == 1`,
+  // and emits `("older", "miss_db_guard")` whose span covers the full fallback (`chat.tabs + chat.shape`).
   match core.db.run("UPDATE chat SET json = json_set(json, '$.title', 'Renamed') WHERE station='ws/s0' AND archived=0 AND id='rich-chat'") {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("update chat failed: " + e.message) }
@@ -878,11 +897,50 @@ test "gate: chat.older telemetry records hit/miss.db_guard with zero noise on no
     Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("flush failed: " + e) }
   }
   let c4 = core.spent_counts()
+  let sp4 = core.spent_now()
+  let f2 = fg_steps.length()
   let _ = rt_wire_must(core, "{\"id\":11,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_miss")
   let v_after = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
   let c5 = core.spent_counts()
+  let sp5 = core.spent_now()
+  let miss_steps = older_steps_from(f2)
+  let fallback_tail_us = (sp5.get("chat.tabs").unwrap_or(0L) - sp4.get("chat.tabs").unwrap_or(0L)) + (sp5.get("chat.shape").unwrap_or(0L) - sp4.get("chat.shape").unwrap_or(0L))
+  let make_us = sp5.get("chat.make").unwrap_or(0L) - sp4.get("chat.make").unwrap_or(0L)
   if cp_count_delta(c4, c5, "chat.older.miss.db_guard") != 1L || !v_after.contains("Renamed") {
     core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.older.miss.db_guard == 1 and fresh title")
+  }
+  if miss_steps.length() != 1 || miss_steps[0].0 != "miss_db_guard" || miss_steps[0].1 < fallback_tail_us || (make_us > 0L && miss_steps[0].1 < make_us) {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected ('older', 'miss_db_guard') covering full fallback, got span=" + (if miss_steps.length() > 0 { miss_steps[0].1.to_string() } else { "none" }) + " make=" + make_us.to_string() + " tail=" + fallback_tail_us.to_string())
+  }
+
+  // With `older_frame == None` (cleared by `chat_entry_changed`), `chat.older` emits `("older", "miss_no_frame")`
+  // and records `chat.older.miss.no_frame == 1`, then a subsequent normal refresh emits zero `kind == "older"` steps.
+  core.chat_entry_changed(primary, 1001, 280)
+  let c6 = core.spent_counts()
+  let f3 = fg_steps.length()
+  let _ = rt_wire_must(core, "{\"id\":12,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_miss_no_frame")
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let c7 = core.spent_counts()
+  let nf_steps = older_steps_from(f3)
+  if cp_count_delta(c6, c7, "chat.older.miss.no_frame") != 1L || nf_steps.length() != 1 || nf_steps[0].0 != "miss_no_frame" || nf_steps[0].1 < 0L {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.older.miss.no_frame == 1 and ('older', 'miss_no_frame') fg step")
+  }
+  let f4 = fg_steps.length()
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  if older_steps_from(f4).length() != 0 {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected zero older fg steps after miss_no_frame cleared")
+  }
+
+  // `chat.latest` jump invalidates a pending `miss_no_frame` mark without emitting a stale fg step.
+  core.chat_entry_changed(primary, 1001, 280)
+  let _ = rt_wire_must(core, "{\"id\":13,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_before_jump")
+  let _ = rt_wire_must(core, "{\"id\":14,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "jump_latest")
+  let c8 = core.spent_counts()
+  let f5 = fg_steps.length()
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let c9 = core.spent_counts()
+  if cp_count_delta(c8, c9, "chat.older.miss.no_frame") != 0L || older_steps_from(f5).length() != 0 {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.latest jump to clear pending miss_no_frame")
   }
 
   core.stop()

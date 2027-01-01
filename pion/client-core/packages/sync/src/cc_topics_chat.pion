@@ -276,10 +276,15 @@ fn ClientCore::answer_chat_topic_made(
   self.attention_asked = Map::new()
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
+  let mut older_fg_from = -1L
+  let mut older_miss = ""
   if for_sub && !page_read && self.chat_page_reads.deps.reading.is_none() {
-    if let Some(ev) = self.try_chat_older_incremental(id, topic, host) {
-      self.spent_end("chat.make", make_from)
-      return Some(ev)
+    older_fg_from = self.fg_step_from()
+    match self.try_chat_older_incremental(id, topic, host) {
+      OlderTry::Hit(ev) => { self.fg_step_end("older", "hit", older_fg_from); self.spent_end("chat.make", make_from); return Some(ev) }
+      OlderTry::HitStatus(ev) => { self.fg_step_end("older", "hit_status", older_fg_from); self.spent_end("chat.make", make_from); return Some(ev) }
+      OlderTry::Miss(why) => older_miss = why
+      OlderTry::Skip => ()
     }
   }
   let projection = ChatProjection::{ for_sub, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
@@ -310,9 +315,10 @@ fn ClientCore::answer_chat_topic_made(
       )
       self.spent_end("chat.shape", shape_from)
       if let Some((pg, _, _)) = projection.page { self.save_older_prepend_frame(pg, topic, host, shaped) }
+      if older_miss.length() > 0 { self.fg_step_end("older", older_miss, older_fg_from) }
       Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(shaped)))
     }
-    other => other
+    other => { if older_miss.length() > 0 { self.fg_step_end("older", older_miss, older_fg_from) }; other }
   }
 }
 

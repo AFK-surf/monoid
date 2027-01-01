@@ -453,5 +453,49 @@ test "moved lazy cache: LRU evicts only the oldest station at MOVED_SNAPSHOT_ROW
   let res6 = core6.moved_stations_cached([("ws/a64", "x"), ("ws/b64", "plain")], sql_stats=Some(stats6))
   mlz_must(res6.get("ws/a64\u{1}x") == Some("ws/b64"), "partial walk retried after ws/b64 loaded in same batch")
   mlz_must(stats6[0] == 1 && stats6[1] == 0, "1 snapshot SQL for ws/b64 and 0 by_key SQL, got " + stats6[0].to_string() + "/" + stats6[1].to_string())
+
+  // P2 #1: Preserving true last-access LRU order across duplicate origin hits before a read:
+  // A..E each have 1,800 rows; pre-warm A, B, C; query [A/p, B/p, C/p, A/q, D/p], then read E.
+  // True LRU is B (not A, which was only first-seen before B).
+  for nm in ["ws/p1a", "ws/p1b", "ws/p1c", "ws/p1d", "ws/p1e"] {
+    match core.db.run(
+      "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 1800) INSERT INTO moved (station, session, there_station, at, came) SELECT ?1, 'm-' || i, 'ws/dst', 1, 0 FROM n",
+      params=[base_codec::json_str(nm)],
+    ) { sql::SqlResult::Err(e) => panic("seed p1: " + e.message); _ => () }
+  }
+  let core7 = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core7.membership.set_unauthenticated(false)
+  let _ = core7.moved_stations_cached([("ws/p1a", "p")])
+  let _ = core7.moved_stations_cached([("ws/p1b", "p")])
+  let _ = core7.moved_stations_cached([("ws/p1c", "p")])
+  let _ = core7.moved_stations_cached([("ws/p1a", "p"), ("ws/p1b", "p"), ("ws/p1c", "p"), ("ws/p1a", "q"), ("ws/p1d", "p")])
+  let _ = core7.moved_stations_cached([("ws/p1e", "p")])
+  mlz_must(!core7.moved_cache.stations.contains("ws/p1b"), "P2 #1: B evicted as true LRU")
+  for kept in ["ws/p1a", "ws/p1c", "ws/p1d", "ws/p1e"] {
+    mlz_must(core7.moved_cache.stations.contains(kept), "P2 #1: kept " + kept)
+  }
+
+  // P2 #2: Intermediate hop station holding Some(None) sentinel (2,049 rows > MOVED_STATION_MOST)
+  // must be touched and protected during walk so loading another station at 64 slots full does not evict it.
+  match core.db.run(
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 2049) INSERT INTO moved (station, session, there_station, at, came) SELECT 'ws/p2b', 'ov-' || i, 'ws/dst', 1, 0 FROM n"
+  ) { sql::SqlResult::Err(e) => panic("seed p2b: " + e.message); _ => () }
+  match core.db.run("INSERT INTO moved (station, session, there_station, at, came) VALUES ('ws/p2a', 'x', 'ws/p2b', 1, 0)") {
+    sql::SqlResult::Err(e) => panic("seed p2a: " + e.message)
+    _ => ()
+  }
+  let core8 = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core8.membership.set_unauthenticated(false)
+  let _ = core8.moved_stations_cached([("ws/p2b", "plain")])
+  let _ = core8.moved_stations_cached([("ws/p2a", "plain")])
+  for i in 0..<62 {
+    let _ = core8.moved_stations_cached([("ws/p2i" + i.to_string(), "plain")])
+  }
+  mlz_must(core8.moved_cache.stations.length() == MOVED_STATIONS_HELD, "P2 #2: 64 slots full")
+  mlz_must(core8.moved_cache.station_order[0] == "ws/p2b", "P2 #2: ws/p2b is LRU sentinel before batch")
+  mlz_must(core8.moved_cache.stations.get("ws/p2b") is Some(None), "P2 #2: ws/p2b cached as Some(None)")
+  let _ = core8.moved_stations_cached([("ws/p2c", "plain"), ("ws/p2a", "x")])
+  mlz_must(core8.moved_cache.stations.contains("ws/p2b") && core8.moved_cache.stations.get("ws/p2b") is Some(None), "P2 #2: ws/p2b sentinel retained")
+  mlz_must(core8.moved_cache.stations.contains("ws/p2c"), "P2 #2: ws/p2c loaded")
   s.dispose()
 }

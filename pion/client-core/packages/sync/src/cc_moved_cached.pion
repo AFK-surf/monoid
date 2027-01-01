@@ -158,10 +158,10 @@ fn MovedStationsCache::settle(self : MovedStationsCache, db : sql::Sql) -> Unit 
 /// Where `session` of `station` is now, of the stations held whole: `Some(None)` where it never moved or its walk
 /// comes back to a station it passed (as `store::sql_moved_stations_for` leaves a cycle out), `Some(Some(at))` where
 /// it ends, `None` where its walk reaches a station not held whole.
-fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session : String, visited~ : Option[Array[String]] = None) -> Option[Option[String]] {
+fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session : String, protected~ : Option[Map[String, Bool]] = None) -> Option[Option[String]] {
   let first = match self.stations.get(station) { Some(Some(of)) => of; _ => return None }
   self.touch_station(station)
-  if visited is Some(v) { v.push(station) }
+  if protected is Some(p) { p.set(station, true) }
   let mut hop = match first.get(session) { Some(h) => h; None => return Some(None) }
   let seen : Map[String, Bool] = Map::new()
   seen.set(station, true)
@@ -174,13 +174,18 @@ fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session
     match self.stations.get(at) {
       Some(Some(of)) => {
         self.touch_station(at)
-        if visited is Some(v) { v.push(at) }
+        if protected is Some(p) { p.set(at, true) }
         match of.get(session) {
           Some(next) => hop = next
           None => return Some(Some(at))
         }
       }
-      _ => return None
+      Some(None) => {
+        self.touch_station(at)
+        if protected is Some(p) { p.set(at, true) }
+        return None
+      }
+      None => return None
     }
   }
   None
@@ -267,30 +272,17 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
     // and protect all visited cached stations before reading missing origin snapshots (avoids evicting
     // batch-referenced warm stations like `l0..l4` or a hop target like `B` in `[(A,x), (C,plain)]`).
     let to_read : Array[(String, String)] = []
-    let walked_protected : Array[String] = []
-    let prot_seen : Map[String, Bool] = Map::new()
-    let protect_st = fn(st : String) -> Unit {
-      if !prot_seen.contains(st) {
-        prot_seen.set(st, true)
-        walked_protected.push(st)
-      }
-    }
+    let walked_protected : Map[String, Bool] = Map::new()
     for pair in missing {
       if cache.stations.contains(pair.0) {
-        protect_st(pair.0)
-        let hops : Array[String] = []
-        match cache.walk(pair.0, pair.1, visited=Some(hops)) {
+        walked_protected.set(pair.0, true)
+        match cache.walk(pair.0, pair.1, protected=Some(walked_protected)) {
           Some(Some(st)) => {
-            for h in hops { protect_st(h) }
             out.set(pair.0 + "\u{1}" + pair.1, st)
             continue
           }
-          Some(None) => {
-            for h in hops { protect_st(h) }
-            continue
-          }
+          Some(None) => continue
           None => {
-            for h in hops { protect_st(h) }
             to_read.push(pair)
             continue
           }
@@ -299,7 +291,7 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
       to_read.push(pair)
     }
     if to_read.length() > 0 {
-      if !self.moved_snapshots_read(to_read, extra_stations~, extra_protected=walked_protected, sql_stats=sql_stats) {
+      if !self.moved_snapshots_read(to_read, extra_stations~, extra_protected=Some(walked_protected), sql_stats=sql_stats) {
         moved_failed(failed)
         return Map::new()
       }
@@ -346,7 +338,7 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
 
 /// The stations of `pairs` not held yet read whole where they hold few moves (adding `extra_stations` only while
 /// remaining capacity fits `MOVED_STATIONS_HELD`); falls back to `pairs`' stations alone if a widened read fails.
-fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, String)], extra_stations~ : Array[String] = [], extra_protected~ : Array[String] = [], sql_stats : Option[Array[Int]] = None) -> Bool {
+fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, String)], extra_stations~ : Array[String] = [], extra_protected~ : Option[Map[String, Bool]] = None, sql_stats : Option[Array[Int]] = None) -> Bool {
   let req : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for pair in pairs {
@@ -359,15 +351,11 @@ fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, St
 
 /// The stations of `stations` not held yet read whole where they hold at most `store::MOVED_STATION_MOST`, bounded
 /// overall by `MOVED_STATIONS_HELD` stations and `MOVED_SNAPSHOT_ROWS_MAX` rows.
-fn ClientCore::moved_snapshots_read_stations(self : ClientCore, stations : Array[String], extra_stations~ : Array[String] = [], extra_protected~ : Array[String] = [], sql_stats : Option[Array[Int]] = None) -> Bool {
+fn ClientCore::moved_snapshots_read_stations(self : ClientCore, stations : Array[String], extra_stations~ : Array[String] = [], extra_protected~ : Option[Map[String, Bool]] = None, sql_stats : Option[Array[Int]] = None) -> Bool {
   let cache = self.moved_cache
   let req : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
-  let protected : Map[String, Bool] = Map::new()
-  for st in extra_protected {
-    protected.set(st, true)
-    if cache.stations.contains(st) { cache.touch_station(st) }
-  }
+  let protected = match extra_protected { Some(m) => m; None => Map::new() }
   for st in stations {
     protected.set(st, true)
     if cache.stations.contains(st) {
@@ -453,7 +441,7 @@ fn ClientCore::moved_rows_if_held(self : ClientCore, db : sql::Sql, stations : A
   }
   if missing.length() > 0 {
     if !store::row_cache_trusted(db) || uniq.length() > MOVED_STATIONS_HELD { return None }
-    if !self.moved_snapshots_read_stations(missing, extra_protected=uniq) { return None }
+    if !self.moved_snapshots_read_stations(missing, extra_protected=Some(seen)) { return None }
     if !cache.guard_.same_epoch(db) || !cache.guard_.is_current(db) { return None }
   }
   uniq.sort()
