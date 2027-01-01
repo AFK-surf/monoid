@@ -347,19 +347,25 @@ test "T-CompactBoundedLeaves: 46+ B pages bound warm caches, reuse PreparedSweep
   let mut contend_leaf_gets = 0
   let contend_root = refresh_root()
   let base_send2 = rig.bucket.send("kept")
-  let contend_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+  let contend_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if !injected[0] && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      injected[0] = true
-      catalog_note_mod(t, "ws", CA_ORIGIN)
-    }
     if catalog_write_locks_held() > 0 && method == "GET" && key.contains("/idx/") && !url.contains("list-type=2") && dcu_idx_id(key) != contend_root {
       contend_leaf_gets += 1
     }
     base_send2(method, url, headers, body)
   }, fn() {})
+  let contend_cloud = ca_archive(CloudArchiveConfig::{
+    ..contend_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !injected[0] && catalog_write_locks_held() > 0 {
+        injected[0] = true
+        catalog_note_mod(t, "ws", CA_ORIGIN)
+      }
+      (contend_base.cfg.backup)()
+    },
+  })
   live_ok(contend_cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
-  debug_assert(injected[0], "contended_bounded test must inject mod_seq change before locked fence GET")
+  debug_assert(injected[0], "contended_bounded test must inject mod_seq change inside write lock")
   debug_assert(contend_leaf_gets == 0, "contended_bounded retry must keep locked leaf_gets=0, got " + contend_leaf_gets.to_string())
   debug_assert(catalog_write_locks_held() == 0, "no write lock leaked")
   rig.db.close()

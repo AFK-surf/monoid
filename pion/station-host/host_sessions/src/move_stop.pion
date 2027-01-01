@@ -46,7 +46,7 @@ fn MoveHandle::release_turn(self : MoveHandle) -> Unit {
 }
 
 pub fn MoveHandle::stop_later(self : MoveHandle, ws : String, by : String, item : String, done : host_http::Pending) -> Unit {
-  if !self.asks.send(MoveAsk::Stop(ws,by,item,done)) { let _ = done.send(move_error(503,"station is stopping")) }
+  if let Err(e) = self.try_ask(MoveAsk::Stop(ws,by,item,done)) { let _ = done.send(move_error(503,e)) }
 }
 
 // The chat POST /move/stop names ("": none, as cores from before ask).

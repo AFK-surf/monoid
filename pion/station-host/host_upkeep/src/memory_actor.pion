@@ -173,7 +173,9 @@ fn MemoryHandle::page_answer(self : MemoryHandle, stop : host_runtime::CancelTok
 // What a program killed as it kept a blob left of it (`.<pid>-<n>.memory-tmp`): no blob, read by nobody. One whose
 // program still runs is that program's, another process's of this station say, and stays.
 fn Memory::sweep_blobs(self : Memory, w : World) -> Unit {
+  if self.program.stop.said() { return }
   for name in station_sys::read_dir(self.blobs()).unwrap_or([]) {
+    if self.program.stop.said() { return }
     if !name.starts_with(".") || !name.ends_with(".memory-tmp") { continue }
     match base_codec::parse_int64_str(name.slice(1, name.length()).split("-")[0]) {
       Some(pid) if pid > 0L && !proc::pid_alive(w, pid.to_int()) => { let _ = station_sys::unlink(self.blobs() + "/" + name) }
@@ -235,6 +237,7 @@ fn Memory::run(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : h
         self.page_answered(w, l, h, plane, reply, status, body)
       }
     }
+    if h.ends.said() { break }
     // (a settled edit looked at; a station due again tried)
     let now2 = clock_now_ms(w)
     let due : Array[String] = []
@@ -325,10 +328,12 @@ fn Memory::answer(self : Memory, ws : String, method : String, request : base_co
 }
 
 fn Memory::put(self : Memory, ws : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
+  if self.program.stop.said() { return Err(MEMORY_STOPPED) }
   let _ = self.look(ws)?
   let theirs : Map[String, Rec] = Map::new()
   match base_codec::json_get(request, "files") {
     Some(Obj(fs)) => { for kv in fs {
+      if self.program.stop.said() { return Err(MEMORY_STOPPED) }
       let (path, raw) = kv
       let rec = match rec_of(raw) { Some(r) => r; None => return Err("a malformed record of the memory") }
       // (unknown future extension paths skipped, so newer peers do not stall sync)
@@ -338,9 +343,13 @@ fn Memory::put(self : Memory, ws : String, request : base_codec::Json) -> Result
   }
   let given : Map[String, Bytes] = Map::new()
   match base_codec::json_get(request, "blobs") {
-    Some(Obj(fs)) => { for kv in fs { match kv.1 { Str(s) => match base_codec::base64_decode(s) { Some(b) if sha_hex(b) == kv.0 => given.set(kv.0, b); _ => () }; _ => () } } }
+    Some(Obj(fs)) => { for kv in fs {
+      if self.program.stop.said() { return Err(MEMORY_STOPPED) }
+      match kv.1 { Str(s) => match base_codec::base64_decode(s) { Some(b) if sha_hex(b) == kv.0 => given.set(kv.0, b); _ => () }; _ => () }
+    } }
     _ => ()
   }
+  if self.program.stop.said() { return Err(MEMORY_STOPPED) }
   if self.take(ws, theirs, given)? { if self.mend(ws)? { self.save(ws) } }
   Ok(base_codec::json_obj([("taken", base_codec::json_bool(true))]))
 }
@@ -370,6 +379,7 @@ fn Memory::look_all_on(
   send_req : (String, String, Int64, base_codec::Json) -> Unit,
   on_err : (String) -> Unit = fn(_ : String) -> Unit { () },
 ) -> Unit {
+  if self.program.stop.said() { return }
   let store = self.store()
   let st = match store.state { Some(s) => s; None => return }
   if st.rig.is_some() { return }
@@ -393,7 +403,12 @@ fn Memory::look_all_on(
       match self.look(ws) { Err(_) if self.program.stop.said() => return; Err(e) => { on_err("the memory's files not read: " + e); continue }; Ok(_) => () }
     }
     // (none asked before the mesh listens unless the hub carries this workspace)
-    if via_hub || plane.on_mesh() { for p in peers { self.bring_on(l, p, ws, send_req) } }
+    if via_hub || plane.on_mesh() {
+      for p in peers {
+        if self.program.stop.said() { return }
+        self.bring_on(l, p, ws, send_req)
+      }
+    }
   }
 }
 
@@ -414,6 +429,7 @@ fn Memory::bring_on(
   ws : String,
   send_req : (String, String, Int64, base_codec::Json) -> Unit,
 ) -> Unit {
+  if self.program.stop.said() { return }
   let key = ws + "|" + peer
   if l.going.contains(key) { return }
   match l.retries.get(key) { Some(r) if r.due > 0L => return; _ => () }

@@ -3123,3 +3123,592 @@ test "contract: 32-row keyed reuse across Stations, Rigs, and Devices (0 unchang
     rv_must(same == pair.1, "rigs view_as_json_from reuse count")
   }
 }
+
+fn rv_mk_lock_device(id : String, name : String, used_text : String) -> core_bus::TypedLockDevice {
+  core_bus::TypedLockDevice::{
+    id, kind: "app", label: name, signs: true, older: false, mine: false,
+    days_left: Some(25L), renew_soon: false, recent: true, last_seen: Some(1700000000L),
+    used_text: Some(used_text), removable: true, name_text: name, full_text: name + " full",
+    meta_text: "meta", machine: Some("mac"), app_text: Some("Desktop"), note_text: None, left_text: None,
+  }
+}
+
+fn rv_mk_lock_view(
+  station_count : Int,
+  member_count : Int,
+  devs_per_member : Int,
+  bump_station : Int,
+  bump_member : Int,
+  bump_dev : Int,
+  prepend_station : Bool,
+  dup_dev_id : Bool,
+  pending_len : Int,
+) -> core_bus::TypedLockView {
+  let stations : Array[core_bus::TypedLockStation] = []
+  if prepend_station {
+    stations.push(core_bus::TypedLockStation::{
+      id: "st-new", name: "New Station", version: Some("1.2.3"),
+      online: true, protected: true, too_old: None, emoji: None, icon: None,
+    })
+  }
+  for i in 0..<station_count {
+    stations.push(core_bus::TypedLockStation::{
+      id: "st-" + i.to_string(),
+      name: "Station " + i.to_string(),
+      version: Some("1.2.0"),
+      online: i != bump_station,
+      protected: true,
+      too_old: None,
+      emoji: None,
+      icon: None,
+    })
+  }
+  let members : Array[core_bus::TypedLockPerson] = []
+  for m in 0..<member_count {
+    let devs : Array[core_bus::TypedLockDevice] = []
+    for d in 0..<devs_per_member {
+      let id = if dup_dev_id && m == 0 && d < 2 { "dup-id" } else { "d-" + m.to_string() + "-" + d.to_string() }
+      let used = if m == bump_member && d == bump_dev { "just now" } else { "2h ago" }
+      devs.push(rv_mk_lock_device(id, "Device " + d.to_string(), used))
+    }
+    members.push(core_bus::TypedLockPerson::{
+      sub: "u-" + m.to_string(),
+      email: "user" + m.to_string() + "@example.com",
+      name: "User " + m.to_string(),
+      role: if m == 0 { "owner" } else { "member" },
+      you: m == 0,
+      name_text: "User " + m.to_string(),
+      role_text: if m == 0 { "Owner" } else { "Member" },
+      groups: core_bus::Rows::of([core_bus::TypedLockGroup::{ app_text: "Desktop", devices: core_bus::Rows::of(devs) }]),
+      picture: None,
+      devices_text: None,
+    })
+  }
+  let pending : Array[core_bus::TypedLockPending] = []
+  for p in 0..<pending_len {
+    pending.push(core_bus::TypedLockPending::{
+      id: "p-" + p.to_string(), text: "Pending op " + p.to_string(), state: "pending",
+      stations: core_bus::Rows::of(["st-0"]), why: None, dismiss_text: None,
+    })
+  }
+  core_bus::TypedLockView::{
+    own: Some(core_bus::TypedLockOwn::{
+      checking: None, standing: "ok",
+      devices: core_bus::Rows::of([core_bus::TypedLockOwnDevice::{
+        id: "own-0", key: "k0", kind: "app", label: "Own 0", signs: true, mine: true,
+        machine: "mac", name_text: "Own 0", full_text: "Own 0 full", note_text: "",
+        app_text: Some("Desktop"), last_seen: Some(1700000000L), used_text: Some("1h ago"), removable: false,
+      }]),
+    }),
+    available: true, locked: true, notice: false, role: "owner", manages: true, owner: true,
+    can_sign: true, signs: true, me: None, signers: 3L,
+    members: core_bus::Rows::of(members),
+    stations: core_bus::Rows::of(stations),
+    protected: station_count.to_int64(),
+    renew: core_bus::Rows::of([]),
+    waiting_people: None,
+    attention: pending_len.to_int64(),
+    pending: core_bus::Rows::of(pending),
+    pending_text: None, upgrade: None, root_text: None, on_again_text: None,
+    legacy_origin: None, monoid_hint: None, replaced_genesis: None,
+  }
+}
+
+fn rv_mk_history_view(n : Int, edit_idx : Int, live_text : String, phase_text : String) -> core_bus::TypedHistoryView {
+  let items : Array[core_bus::TypedHistoryItem] = []
+  let md_raw = "[[\"p\",[\"Analysis step with structured markdown content to mirror a real history entry.\"]],[\"code\",\"const x = 1 + 2; return x * 3;\"]]"
+  for i in 0..<n {
+    let body_txt = if i == edit_idx { "updated step " + i.to_string() } else { "step " + i.to_string() + " summary text" }
+    items.push(core_bus::TypedHistoryItem::{
+      key: "e" + (i * 2).to_string(),
+      entries: core_bus::Rows::of([(i * 2).to_int64(), (i * 2 + 1).to_int64()]),
+      body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+        text: body_txt,
+        md: core_bus::TypedMd::{ raw: md_raw },
+        line: body_txt,
+        subagent: false,
+      }),
+      turn: None,
+      work: None,
+    })
+  }
+  core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of(items),
+    live: core_bus::Rows::of(if live_text == "" { [] } else { [core_bus::TypedHistoryLive::{ text: live_text }] }),
+    phase: if phase_text == "" { None } else { Some(core_bus::TypedHistoryPhase::{ phase: "running", text: phase_text, since: 1L }) },
+    usage: None, usage_line: None, edge: "", empty: false, loaded: true, more: Some(true), failed: None, older: None,
+  }
+}
+
+test "w38d lock: keyed delta avoids lock/v fallback on list changes, keeps sensitive & authGen reset, handles dup device ids" {
+  let spec = spec_for_topic("lock")
+  rv_must(spec.is_some(), "spec_for_topic(lock) must be registered")
+  let topic = Topic::{ name: "lock", params: [("workspace", base_codec::json_str("ws-1"))] }
+  rv_must(!topic_allows_keep(topic), "lock must remain sensitive (no keep/have)")
+  let v0 = rv_mk_lock_view(12, 16, 4, -1, -1, -1, false, false, 1)
+  let j0 = view_as_json(core_bus::TypedView::Lock(v0))
+  let full_bytes = base_codec::json_stringify(j0).to_bytes().length()
+  // Case 1: prepend 1 station (length changes -> unkeyed diff falls back to {set: stations} -> heavier -> lock/v!).
+  let v1 = rv_mk_lock_view(12, 16, 4, -1, -1, -1, true, false, 1)
+  let j1 = view_as_json(core_bus::TypedView::Lock(v1))
+  let ops1 = diff_keyed(j0, j1, spec)
+  let d1_bytes = base_codec::json_stringify(base_codec::json_arr(ops1)).to_bytes().length()
+  rv_must(ops1.length() > 0 && !change_is_heavier(ops1, j1, spec), "lock prepend station must emit delta, not lock/v (full=" + full_bytes.to_string() + " delta=" + d1_bytes.to_string() + ")")
+  rv_must(d1_bytes * 4 < full_bytes, "lock station prepend delta must be much smaller than full view")
+  rv_must(json_equal(apply_keyed(j0, ops1), j1), "lock station prepend delta round-trips")
+  // Case 2: update 1 device's used_text inside member 10, device 2.
+  let v2 = rv_mk_lock_view(12, 16, 4, -1, 10, 2, false, false, 1)
+  let j2 = view_as_json(core_bus::TypedView::Lock(v2))
+  let ops2 = diff_keyed(j0, j2, spec)
+  let d2_bytes = base_codec::json_stringify(base_codec::json_arr(ops2)).to_bytes().length()
+  rv_must(ops2.length() == 1 && !change_is_heavier(ops2, j2, spec), "lock single device update must emit 1 patch op")
+  rv_must(d2_bytes < 512, "lock single device delta < 512B, got " + d2_bytes.to_string())
+  rv_must(json_equal(apply_keyed(j0, ops2), j2), "lock single device delta round-trips")
+  // Case 3: duplicate device id inside member 0 group falls back safely to positional diff & round-trips.
+  let vd0 = rv_mk_lock_view(4, 2, 3, -1, -1, -1, false, true, 0)
+  let vd1 = rv_mk_lock_view(4, 2, 3, -1, 0, 1, false, true, 0)
+  let jd0 = view_as_json(core_bus::TypedView::Lock(vd0))
+  let jd1 = view_as_json(core_bus::TypedView::Lock(vd1))
+  let opsd = diff_keyed(jd0, jd1, spec)
+  rv_must(json_equal(apply_keyed(jd0, opsd), jd1), "duplicate device id fallback round-trips")
+  // Case 4: router enforces sensitive (no keep token, no Same on resubscribe) and full Value on auth_gen / vault_gen bump.
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws-1")
+  let auth_gen = [1L]
+  let vault_gen = [0L]
+  r.gen_of = Some(fn(_t) { (auth_gen[0], vault_gen[0]) })
+  let cur_lock = [v0]
+  r.set_topic_evaluator(fn(rid, t) {
+    if t.name == "lock" { Some(CoreEvent::View(rid, core_bus::TypedView::Lock(cur_lock[0]))) } else { None }
+  })
+  let sub_ev = r.handle(CoreRequest::Subscribe(1L, topic, true, None, None, SubGen::none()))
+  rv_must(sub_ev is Some(CoreEvent::Value(1L, _, _)), "initial lock subscribe emits Value")
+  cur_lock[0] = v1
+  let ref_ev = r.refresh_sub(1L)
+  rv_must(ref_ev is Some(CoreEvent::Delta(1L, _, None, false)), "lock refresh emits keyed Delta")
+  // Unsubscribe with keep=true must NOT return a kept token, and resubscribe with a forged `have` must send Value (never Same).
+  let unsub_ev = r.handle(CoreRequest::Unsubscribe(1L, true, true))
+  rv_must(unsub_ev is Some(CoreEvent::Unsubscribed(1L, None)), "lock unsubscribe with keep returns None token")
+  let re_ev = r.handle(CoreRequest::Subscribe(2L, topic, true, None, Some("forged-have"), SubGen::none()))
+  rv_must(re_ev is Some(CoreEvent::Value(2L, _, _)), "lock resubscribe with have emits full Value, never Same")
+  // authGen bump emits whole Value, never Delta.
+  auth_gen[0] = 2L
+  cur_lock[0] = v2
+  let bump_ev = r.refresh_sub(2L)
+  rv_must(bump_ev is Some(CoreEvent::Value(2L, _, _)), "lock authGen bump emits full Value")
+  // vaultGen bump emits whole Value, never Delta.
+  vault_gen[0] = 1L
+  cur_lock[0] = v0
+  let vbump_ev = r.refresh_sub(2L)
+  rv_must(vbump_ev is Some(CoreEvent::Value(2L, _, _)), "lock vaultGen bump emits full Value")
+}
+
+test "w38d view_as_json_from reuses unchanged History and Lock Json pointers with exact parity" {
+  // History: 64 items with md ASTs, update live/phase, 1 item, md-only change, and append + live.
+  let hv0 = core_bus::TypedView::History(rv_mk_history_view(64, -1, "", "p0"))
+  let hj0 = view_as_json(hv0)
+  let hv1 = core_bus::TypedView::History(rv_mk_history_view(64, -1, "streaming...", "p1"))
+  let hj1 = view_as_json_from(Some((hv0, hj0)), hv1)
+  rv_must(json_equal(hj1, view_as_json(hv1)), "history head-only update semantic parity")
+  rv_must(base_codec::json_stringify(hj1) == base_codec::json_stringify(view_as_json(hv1)), "history head-only update byte parity")
+  guard base_codec::json_get(hj0, "items") is Some(base_codec::Json::Arr(hi0)) && base_codec::json_get(hj1, "items") is Some(base_codec::Json::Arr(hi1)) else { panic("history items") }
+  let mut h_reused = 0
+  for i in 0..<64 { if physical_equal(hi0[i], hi1[i]) { h_reused += 1 } }
+  rv_must(h_reused == 64, "history head-only update must reuse 64/64 item pointers, got " + h_reused.to_string())
+  let hv2 = core_bus::TypedView::History(rv_mk_history_view(64, 63, "streaming...", "p1"))
+  let hj2 = view_as_json_from(Some((hv1, hj1)), hv2)
+  rv_must(base_codec::json_stringify(hj2) == base_codec::json_stringify(view_as_json(hv2)), "history 1-item update byte parity")
+  guard base_codec::json_get(hj2, "items") is Some(base_codec::Json::Arr(hi2)) else { panic("history items 2") }
+  let mut h_reused2 = 0
+  for i in 0..<64 { if physical_equal(hi1[i], hi2[i]) { h_reused2 += 1 } }
+  rv_must(h_reused2 == 63 && !physical_equal(hi1[63], hi2[63]), "history 1-item update must reuse 63/64 pointers, got " + h_reused2.to_string())
+  // md-only change with identical text must NOT reuse the stale cached Json pointer.
+  let hv2_raw = rv_mk_history_view(64, 63, "streaming...", "p1")
+  let md_items = hv2_raw.items.items.to_array()
+  guard md_items[10].body is core_bus::TypedHistoryBody::Text(tb10) else { panic("expected text body") }
+  md_items[10] = core_bus::TypedHistoryItem::{
+    ..md_items[10],
+    body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ ..tb10, md: core_bus::TypedMd::{ raw: "[[\"p\",[\"Changed md only.\"]]]" } }),
+  }
+  let hv_md = core_bus::TypedView::History(core_bus::TypedHistoryView::{ ..hv2_raw, items: core_bus::Rows::of(md_items) })
+  let hj_md = view_as_json_from(Some((hv2, hj2)), hv_md)
+  rv_must(base_codec::json_stringify(hj_md) == base_codec::json_stringify(view_as_json(hv_md)), "history md-only change byte parity")
+  guard base_codec::json_get(hj_md, "items") is Some(base_codec::Json::Arr(hi_md)) else { panic("history md items") }
+  rv_must(!physical_equal(hi2[10], hi_md[10]) && physical_equal(hi2[0], hi_md[0]), "history md-only change replaces item 10 only")
+  let hv3 = core_bus::TypedView::History(rv_mk_history_view(65, -1, "done", "p2"))
+  let hj3 = view_as_json_from(Some((hv0, hj0)), hv3)
+  rv_must(base_codec::json_stringify(hj3) == base_codec::json_stringify(view_as_json(hv3)), "history append+live byte parity")
+  guard base_codec::json_get(hj3, "items") is Some(base_codec::Json::Arr(hi3)) else { panic("history items 3") }
+  let mut h_reused3 = 0
+  for i in 0..<64 { if physical_equal(hi0[i], hi3[i]) { h_reused3 += 1 } }
+  rv_must(h_reused3 == 64 && hi3.length() == 65, "history append+live must reuse 64/64 existing pointers")
+  // Deep nested md boundary (exact depths 126..130 + 60-layer quote): history_item_to_json and
+  // view_as_json_from must match whole-page view_text / view_as_json byte-for-byte.
+  for layers in [121, 122, 123, 124, 125] {
+    let mut exact_md = "0"
+    for _ in 0..<layers { exact_md = "[" + exact_md + "]" }
+    let exact_it = core_bus::TypedHistoryItem::{
+      key: "e" + layers.to_string(),
+      entries: core_bus::Rows::of([1L]),
+      body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+        text: "exact",
+        md: core_bus::TypedMd::{ raw: exact_md },
+        line: "exact",
+        subagent: false,
+      }),
+      turn: None,
+      work: None,
+    }
+    let exact_view = core_bus::TypedView::History(core_bus::TypedHistoryView::{
+      items: core_bus::Rows::of([exact_it]),
+      live: core_bus::Rows::of([]),
+      phase: None,
+      usage: None, usage_line: None, edge: "", empty: false, loaded: true, more: None, failed: None, older: None,
+    })
+    let whole_e = view_as_json(exact_view)
+    let from_e = view_as_json_from(Some((hv0, hj0)), exact_view)
+    rv_must(base_codec::json_stringify(from_e) == base_codec::json_stringify(whole_e), "history exact depth=" + (layers + 5).to_string() + " byte parity")
+    // Reverse direction: uncompacted deep view -> shallow view also matches fresh byte-for-byte.
+    let back_e = view_as_json_from(Some((exact_view, whole_e)), hv0)
+    rv_must(base_codec::json_stringify(back_e) == base_codec::json_stringify(hj0), "history exact depth=" + (layers + 5).to_string() + " reverse byte parity")
+    // Direct standalone item encoder matches items[0] inside whole-page view_as_json.
+    guard base_codec::json_get(whole_e, "items") is Some(base_codec::Json::Arr(ei)) && ei.length() == 1 else { panic("exact items") }
+    rv_must(core_bus::history_item_to_json(exact_it) == base_codec::json_stringify(ei[0]), "history_item_to_json exact depth=" + (layers + 5).to_string() + " parity")
+  }
+  // Quote nesting at 2 array levels per layer: layers=60..63 cross depth 126..132 (cap 128).
+  for layers in [60, 61, 62, 63] {
+    let mut deep_md = "[\"leaf\"]"
+    for _ in 0..<layers { deep_md = "[\"quote\",[" + deep_md + "]]" }
+    let deep_it = core_bus::TypedHistoryItem::{
+      key: "d" + layers.to_string(),
+      entries: core_bus::Rows::of([1L]),
+      body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+        text: "deep",
+        md: core_bus::TypedMd::{ raw: deep_md },
+        line: "deep",
+        subagent: false,
+      }),
+      turn: None,
+      work: None,
+    }
+    let deep_view = core_bus::TypedView::History(core_bus::TypedHistoryView::{
+      items: core_bus::Rows::of([deep_it]),
+      live: core_bus::Rows::of([]),
+      phase: None,
+      usage: None, usage_line: None, edge: "", empty: false, loaded: true, more: None, failed: None, older: None,
+    })
+    let whole_j = view_as_json(deep_view)
+    let from_j = view_as_json_from(Some((hv0, hj0)), deep_view)
+    rv_must(base_codec::json_stringify(from_j) == base_codec::json_stringify(whole_j), "history deep md layers=" + layers.to_string() + " byte parity")
+    let back_j = view_as_json_from(Some((deep_view, whole_j)), hv0)
+    rv_must(base_codec::json_stringify(back_j) == base_codec::json_stringify(hj0), "history deep md layers=" + layers.to_string() + " reverse byte parity")
+  }
+  // All 6 optional header fields Some (no root Null) + deep row deleted leaving a previously uncompacted shallow row.
+  let mut deep62_md = "[\"leaf\"]"
+  for _ in 0..<62 { deep62_md = "[\"quote\",[" + deep62_md + "]]" }
+  let deep62_it = core_bus::TypedHistoryItem::{
+    key: "deep62",
+    entries: core_bus::Rows::of([1L]),
+    body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+      text: "deep", md: core_bus::TypedMd::{ raw: deep62_md }, line: "deep", subagent: false,
+    }),
+    turn: None, work: None,
+  }
+  let shallow_it = core_bus::TypedHistoryItem::{
+    key: "sh1",
+    entries: core_bus::Rows::of([2L]),
+    body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+      text: "shallow", md: core_bus::TypedMd::{ raw: "[[\"p\",[\"hi\"]]]" }, line: "shallow", subagent: false,
+    }),
+    turn: None, work: None,
+  }
+  let all_some_phase = Some(core_bus::TypedHistoryPhase::{ phase: "idle", text: "ok", since: 1L })
+  let all_some_usage : Option[core_bus::Rows[core_bus::TypedUsageLine]] = Some(core_bus::Rows::of([]))
+  let both_view = core_bus::TypedView::History(core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([deep62_it, shallow_it]),
+    live: core_bus::Rows::of([]),
+    phase: all_some_phase, usage: all_some_usage, usage_line: Some("1"),
+    edge: "", empty: false, loaded: true, more: Some(false), failed: Some(""), older: Some("0"),
+  })
+  let after_del = core_bus::TypedView::History(core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([shallow_it]),
+    live: core_bus::Rows::of([]),
+    phase: all_some_phase, usage: all_some_usage, usage_line: Some("1"),
+    edge: "", empty: false, loaded: true, more: Some(false), failed: Some(""), older: Some("0"),
+  })
+  let both_j = view_as_json(both_view)
+  let del_from_j = view_as_json_from(Some((both_view, both_j)), after_del)
+  rv_must(base_codec::json_stringify(del_from_j) == base_codec::json_stringify(view_as_json(after_del)), "history all-some-head delete deep row byte parity")
+  // Lock: 12 stations, 16 members, 4 devices/member; update 1 station, 1 nested device, reorder, and optional transitions.
+  let lv0_raw = rv_mk_lock_view(12, 16, 4, -1, -1, -1, false, false, 1)
+  let lv0 = core_bus::TypedView::Lock(lv0_raw)
+  let lj0 = view_as_json(lv0)
+  let lv1 = core_bus::TypedView::Lock(rv_mk_lock_view(12, 16, 4, 3, -1, -1, false, false, 1))
+  let lj1 = view_as_json_from(Some((lv0, lj0)), lv1)
+  rv_must(json_equal(lj1, view_as_json(lv1)), "lock 1-station update semantic parity")
+  rv_must(base_codec::json_stringify(lj1) == base_codec::json_stringify(view_as_json(lv1)), "lock 1-station update byte parity")
+  guard base_codec::json_get(lj0, "stations") is Some(base_codec::Json::Arr(ls0)) && base_codec::json_get(lj1, "stations") is Some(base_codec::Json::Arr(ls1)) else { panic("lock stations") }
+  guard base_codec::json_get(lj0, "members") is Some(base_codec::Json::Arr(lm0)) && base_codec::json_get(lj1, "members") is Some(base_codec::Json::Arr(lm1)) else { panic("lock members") }
+  let mut st_reused = 0
+  for i in 0..<12 { if physical_equal(ls0[i], ls1[i]) { st_reused += 1 } }
+  let mut mem_reused = 0
+  for i in 0..<16 { if physical_equal(lm0[i], lm1[i]) { mem_reused += 1 } }
+  rv_must(st_reused == 11 && !physical_equal(ls0[3], ls1[3]), "lock station update must reuse 11/12 stations, got " + st_reused.to_string())
+  rv_must(mem_reused == 16, "lock station update must reuse 16/16 members, got " + mem_reused.to_string())
+  let lv2 = core_bus::TypedView::Lock(rv_mk_lock_view(12, 16, 4, -1, 10, 2, false, false, 1))
+  let lj2 = view_as_json_from(Some((lv0, lj0)), lv2)
+  rv_must(base_codec::json_stringify(lj2) == base_codec::json_stringify(view_as_json(lv2)), "lock 1-device update byte parity")
+  guard base_codec::json_get(lj2, "members") is Some(base_codec::Json::Arr(lm2)) else { panic("lock members 2") }
+  let mut mem_reused2 = 0
+  for i in 0..<16 { if physical_equal(lm0[i], lm2[i]) { mem_reused2 += 1 } }
+  rv_must(mem_reused2 == 15 && !physical_equal(lm0[10], lm2[10]), "lock 1-device update must reuse 15/16 members, got " + mem_reused2.to_string())
+  // Nested device reuse inside member 10's group 0: 3/4 devices keep exact Json pointer.
+  guard base_codec::json_get(lm0[10], "groups") is Some(base_codec::Json::Arr(lg0)) &&
+  base_codec::json_get(lm2[10], "groups") is Some(base_codec::Json::Arr(lg2)) &&
+  base_codec::json_get(lg0[0], "devices") is Some(base_codec::Json::Arr(ld0)) &&
+  base_codec::json_get(lg2[0], "devices") is Some(base_codec::Json::Arr(ld2)) else { panic("lock nested devices") }
+  let mut dev_reused = 0
+  for i in 0..<4 { if physical_equal(ld0[i], ld2[i]) { dev_reused += 1 } }
+  rv_must(dev_reused == 3 && !physical_equal(ld0[2], ld2[2]), "lock nested device update must reuse 3/4 devices, got " + dev_reused.to_string())
+  // Reordered stations/members preserve exact output and reuse unchanged member pointers by key.
+  let rev_st = lv0_raw.stations.items.to_array()
+  let rev_mem = lv0_raw.members.items.to_array()
+  let tmp_s = rev_st[0]; rev_st[0] = rev_st[1]; rev_st[1] = tmp_s
+  let tmp_m = rev_mem[0]; rev_mem[0] = rev_mem[1]; rev_mem[1] = tmp_m
+  let lv_rev = core_bus::TypedView::Lock(core_bus::TypedLockView::{ ..lv0_raw, stations: core_bus::Rows::of(rev_st), members: core_bus::Rows::of(rev_mem) })
+  let lj_rev = view_as_json_from(Some((lv0, lj0)), lv_rev)
+  rv_must(base_codec::json_stringify(lj_rev) == base_codec::json_stringify(view_as_json(lv_rev)), "lock reorder byte parity")
+  // Optional field transitions: waiting_people None->Some->None and own Some->None->Some preserve byte parity.
+  let wp = core_bus::TypedLockWaitingPerson::{ base: "b1", sub: "u9", name_text: "Pat", email: "pat@example.com", meta_text: "waiting" }
+  let lv_wp = core_bus::TypedView::Lock(core_bus::TypedLockView::{ ..lv0_raw, waiting_people: Some(core_bus::Rows::of([wp])), own: None })
+  let lj_wp = view_as_json_from(Some((lv0, lj0)), lv_wp)
+  rv_must(base_codec::json_stringify(lj_wp) == base_codec::json_stringify(view_as_json(lv_wp)), "lock waiting_people None->Some & own Some->None byte parity")
+  let lj_back = view_as_json_from(Some((lv_wp, lj_wp)), lv0)
+  rv_must(base_codec::json_stringify(lj_back) == base_codec::json_stringify(view_as_json(lv0)), "lock waiting_people Some->None & own None->Some byte parity")
+}
+
+test "untyped topic keyed specs shrink list prepend/drop/reorder deltas and share_keys_in_order handles duplicates" {
+  // 1) resources: 8 groups x 3 processes, prepend 1 group & update 1 process.
+  let mk_res = fn(prepend : Bool, tweak_proc : Bool) -> base_codec::Json {
+    let gs : Array[base_codec::Json] = []
+    if prepend {
+      gs.push(base_codec::json_obj([
+        ("key", base_codec::json_str("ws1/st0\nnew")),
+        ("title", base_codec::json_str("New")),
+        ("processes", base_codec::json_arr([])),
+      ]))
+    }
+    for g in 0..<8 {
+      let ps : Array[base_codec::Json] = []
+      for p in 0..<3 {
+        let cpu = if tweak_proc && g == 3 && p == 1 { 99.5 } else { 12.5 }
+        ps.push(base_codec::json_obj([
+          ("key", base_codec::json_str("ws1/st0\n" + (1000 + g * 10 + p).to_string())),
+          ("pid", base_codec::json_int(1000 + g * 10 + p)),
+          ("name", base_codec::json_str("worker-" + p.to_string())),
+          ("cpu", base_codec::json_num(cpu)),
+          ("memory", base_codec::json_int64(536870912L)),
+        ]))
+      }
+      gs.push(base_codec::json_obj([
+        ("key", base_codec::json_str("ws1/st0\ng-" + g.to_string())),
+        ("title", base_codec::json_str("Chat group " + g.to_string())),
+        ("processes", base_codec::json_arr(ps)),
+      ]))
+    }
+    base_codec::json_obj([
+      ("tiles", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("cpu")), ("value", base_codec::json_str("50%"))])])),
+      ("kinds", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("chats")), ("label", base_codec::json_str("Chats"))])])),
+      ("groups", base_codec::json_arr(gs)),
+      ("stations", base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str("ws1/st0")), ("net", base_codec::json_bool(true))])])),
+    ])
+  }
+  let r0 = mk_res(false, false)
+  let r1 = mk_res(true, false)
+  let r2 = mk_res(false, true)
+  let rspec = spec_for_topic("resources")
+  rv_must(rspec.is_some(), "resources spec registered")
+  let r_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(r0, r1, None))).to_bytes().length()
+  let r_keyed_ops = diff_keyed(r0, r1, rspec)
+  let r_keyed = base_codec::json_stringify(base_codec::json_arr(r_keyed_ops)).to_bytes().length()
+  rv_must(r_keyed * 4 < r_unkeyed, "resources prepend delta much smaller: keyed=" + r_keyed.to_string() + " unkeyed=" + r_unkeyed.to_string())
+  rv_must(json_equal(apply_keyed(r0, r_keyed_ops), r1), "resources prepend round-trip")
+  let r_proc_ops = diff_keyed(r0, r2, rspec)
+  rv_must(json_equal(apply_keyed(r0, r_proc_ops), r2), "resources proc patch round-trip")
+
+  // 2) stationResources: groups[].key -> processes[].pid
+  let srs_spec = spec_for_topic("stationResources")
+  rv_must(srs_spec.is_some(), "stationResources spec registered")
+  let mk_srs = fn(add_pid : Bool) -> base_codec::Json {
+    let ps : Array[base_codec::Json] = []
+    if add_pid { ps.push(base_codec::json_obj([("pid", base_codec::json_int(999)), ("name", base_codec::json_str("new"))])) }
+    for p in 0..<12 { ps.push(base_codec::json_obj([("pid", base_codec::json_int(100 + p)), ("name", base_codec::json_str("proc-" + p.to_string()))])) }
+    base_codec::json_obj([("groups", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("g0")), ("processes", base_codec::json_arr(ps))])]))])
+  }
+  let sr0 = mk_srs(false)
+  let sr1 = mk_srs(true)
+  let sr_ops = diff_keyed(sr0, sr1, srs_spec)
+  let sr_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(sr0, sr1, None))).to_bytes().length()
+  let sr_keyed = base_codec::json_stringify(base_codec::json_arr(sr_ops)).to_bytes().length()
+  rv_must(sr_keyed < sr_unkeyed && json_equal(apply_keyed(sr0, sr_ops), sr1), "stationResources prepend smaller & round-trips")
+
+  // 3) pick: options[].model (26 items), accounts[].id, contexts[].id, combos[model,runtime,effort,fast,tui,agyFileInput,speed,context], makers[].id
+  let pspec = spec_for_topic("pick")
+  rv_must(pspec.is_some(), "pick spec registered")
+  let mk_pick = fn(prepend_opt : Bool, edit_idx : Int) -> base_codec::Json {
+    let opts : Array[base_codec::Json] = []
+    if prepend_opt { opts.push(base_codec::json_obj([("model", base_codec::json_str("m-new")), ("name", base_codec::json_str("New Model"))])) }
+    for i in 0..<26 {
+      opts.push(base_codec::json_obj([
+        ("model", base_codec::json_str("model-" + i.to_string())),
+        ("name", base_codec::json_str(if i == edit_idx { "Edited " + i.to_string() } else { "Model " + i.to_string() })),
+      ]))
+    }
+    base_codec::json_obj([
+      ("options", base_codec::json_arr(opts)),
+      ("accounts", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("a1")), ("quota", base_codec::json_int(50))])])),
+      ("contexts", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c1")), ("text", base_codec::json_str("200K"))])])),
+      ("combos", base_codec::json_arr([base_codec::json_obj([("model", base_codec::json_str("m1")), ("runtime", base_codec::json_str("r1")), ("effort", base_codec::json_str("high"))])])),
+      ("makers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("mk1")), ("title", base_codec::json_str("Maker"))])])),
+    ])
+  }
+  let pk0 = mk_pick(false, -1)
+  let pk1 = mk_pick(true, -1)
+  let pk_ops = diff_keyed(pk0, pk1, pspec)
+  let pk_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(pk0, pk1, None))).to_bytes().length()
+  let pk_keyed = base_codec::json_stringify(base_codec::json_arr(pk_ops)).to_bytes().length()
+  rv_must(pk_keyed * 4 < pk_unkeyed && json_equal(apply_keyed(pk0, pk_ops), pk1), "pick prepend smaller & round-trips")
+
+  // 3b) pick.combos distinguishing keys: same model+runtime+effort with different speed/context must not collide
+  // and must emit a compact keyed delta rather than falling back to replacing the whole combos array.
+  let mk_combo = fn(speed : String, context : Int, selected : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("model", base_codec::json_str("m-shared")),
+      ("runtime", base_codec::json_str("codex")),
+      ("effort", base_codec::json_str("high")),
+      ("fast", base_codec::json_bool(false)),
+      ("tui", base_codec::json_bool(false)),
+      ("agyFileInput", base_codec::json_bool(false)),
+      ("speed", base_codec::json_str(speed)),
+      ("context", base_codec::json_int(context)),
+      ("name", base_codec::json_str("Model Shared")),
+      ("text", base_codec::json_str(speed + " " + context.to_string())),
+      ("selected", base_codec::json_bool(selected)),
+    ])
+  }
+  let cb0 = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo("standard", 200000, true),
+      mk_combo("fast", 1000000, false),
+    ])),
+  ])
+  let cb1 = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo("standard", 200000, false),
+      mk_combo("fast", 1000000, true),
+    ])),
+  ])
+  let cb_ops = diff_keyed(cb0, cb1, pspec)
+  rv_must(cb_ops.length() == 2, "combos diff must emit 2 keyed patches (no collision): " + base_codec::json_stringify(base_codec::json_arr(cb_ops)))
+  for op in cb_ops {
+    rv_must(base_codec::json_get(op, "key").is_some() && base_codec::json_get(op, "patch").is_some(), "combos op must be keyed patch: " + base_codec::json_stringify(op))
+  }
+  rv_must(json_equal(apply_keyed(cb0, cb_ops), cb1), "combos keyed patch round-trips")
+  // Prepending a third combo with the same model+runtime+effort emits a smaller keyed put (no full-list unkeyed rewrite).
+  let cb_pre = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo("ultrafast", 500000, false),
+      mk_combo("standard", 200000, true),
+      mk_combo("fast", 1000000, false),
+    ])),
+  ])
+  let cb_pre_ops = diff_keyed(cb0, cb_pre, pspec)
+  let cb_pre_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(cb0, cb_pre, None))).to_bytes().length()
+  let cb_pre_keyed = base_codec::json_stringify(base_codec::json_arr(cb_pre_ops)).to_bytes().length()
+  rv_must(cb_pre_ops.length() == 1 && base_codec::json_get(cb_pre_ops[0], "key").is_some() && base_codec::json_get(cb_pre_ops[0], "put").is_some(), "combos prepend must stay keyed put: " + base_codec::json_stringify(base_codec::json_arr(cb_pre_ops)))
+  rv_must(cb_pre_keyed < cb_pre_unkeyed && json_equal(apply_keyed(cb0, cb_pre_ops), cb_pre), "combos prepend smaller & round-trips: keyed=" + cb_pre_keyed.to_string() + " unkeyed=" + cb_pre_unkeyed.to_string())
+  // Toggle fast/tui/agyFileInput while keeping model+runtime+effort+speed+context identical: must also stay keyed.
+  let mk_combo_flags = fn(fast : Bool, tui : Bool, agy_file : Bool, selected : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("model", base_codec::json_str("m-shared")),
+      ("runtime", base_codec::json_str("codex")),
+      ("effort", base_codec::json_str("high")),
+      ("fast", base_codec::json_bool(fast)),
+      ("tui", base_codec::json_bool(tui)),
+      ("agyFileInput", base_codec::json_bool(agy_file)),
+      ("speed", base_codec::json_str("standard")),
+      ("context", base_codec::json_int(200000)),
+      ("selected", base_codec::json_bool(selected)),
+    ])
+  }
+  let cf0 = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo_flags(false, false, false, false),
+      mk_combo_flags(true, false, false, false),
+      mk_combo_flags(false, true, false, false),
+      mk_combo_flags(false, false, true, false),
+    ])),
+  ])
+  let cf1 = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo_flags(false, false, false, false),
+      mk_combo_flags(true, false, false, false),
+      mk_combo_flags(false, true, false, false),
+      mk_combo_flags(false, false, true, true),
+    ])),
+  ])
+  let cf_ops = diff_keyed(cf0, cf1, pspec)
+  rv_must(cf_ops.length() == 1 && base_codec::json_get(cf_ops[0], "key").is_some(), "combos flag variants must stay keyed (no collision): " + base_codec::json_stringify(base_codec::json_arr(cf_ops)))
+  rv_must(json_equal(apply_keyed(cf0, cf_ops), cf1), "combos flag variants round-trip")
+
+  // 4) screens: screens[].id -> views[].id
+  let scspec = spec_for_topic("screens")
+  rv_must(scspec.is_some(), "screens spec registered")
+  let mk_sc = fn(prepend : Bool) -> base_codec::Json {
+    let scs : Array[base_codec::Json] = []
+    if prepend { scs.push(base_codec::json_obj([("id", base_codec::json_str("s-new")), ("title", base_codec::json_str("New")), ("views", base_codec::json_arr([]))])) }
+    for i in 0..<6 {
+      scs.push(base_codec::json_obj([
+        ("id", base_codec::json_str("s-" + i.to_string())),
+        ("title", base_codec::json_str("Screen " + i.to_string())),
+        ("views", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("v-" + i.to_string())), ("name", base_codec::json_str("Tab"))])])),
+      ]))
+    }
+    base_codec::json_obj([("screens", base_codec::json_arr(scs))])
+  }
+  let sc0 = mk_sc(false)
+  let sc1 = mk_sc(true)
+  let sc_ops = diff_keyed(sc0, sc1, scspec)
+  let sc_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(sc0, sc1, None))).to_bytes().length()
+  let sc_keyed = base_codec::json_stringify(base_codec::json_arr(sc_ops)).to_bytes().length()
+  rv_must(sc_keyed * 2 < sc_unkeyed && json_equal(apply_keyed(sc0, sc_ops), sc1), "screens prepend smaller & round-trips")
+
+  // 5) newChat.presets & profiles.machineLogins are registered.
+  rv_must(spec_for_topic("newChat").is_some() && spec_for_topic("profiles").is_some(), "newChat/profiles specs registered")
+
+  // 6) share_keys_in_order: >8 unique same-order reuses unchanged pointers; duplicate key in >8 falls back preserving last duplicate.
+  let pk_edit = mk_pick(false, 1)
+  let shared = SharedValue::{ source: pk0, value: pk0 }.next(pk_edit, pspec, ShareWork::new()).value
+  guard base_codec::json_get(pk0, "options") is Some(base_codec::Json::Arr(o0)) &&
+  base_codec::json_get(shared, "options") is Some(base_codec::Json::Arr(o1)) else { panic("pick options") }
+  for i in 0..<26 {
+    if i == 1 { rv_must(!physical_equal(o0[i], o1[i]), "edited pick option replaced") }
+    else { rv_must(physical_equal(o0[i], o1[i]), "unchanged pick option reused at " + i.to_string()) }
+  }
+  // Duplicate keys with span=12 (>8): must fall back to Map and preserve last occurrence.
+  let dup_old : Array[base_codec::Json] = []
+  let first_dup = base_codec::json_obj([("id", base_codec::json_str("dup")), ("n", base_codec::json_int(1))])
+  let last_dup = base_codec::json_obj([("id", base_codec::json_str("dup")), ("n", base_codec::json_int(1))])
+  dup_old.push(first_dup)
+  for i in 1..<11 { dup_old.push(base_codec::json_obj([("id", base_codec::json_str("k" + i.to_string())), ("n", base_codec::json_int(i))])) }
+  dup_old.push(last_dup)
+  let dup_next : Array[base_codec::Json] = []
+  dup_next.push(base_codec::json_obj([("id", base_codec::json_str("dup")), ("n", base_codec::json_int(1))]))
+  for i in 1..<11 { dup_next.push(base_codec::json_obj([("id", base_codec::json_str("k" + i.to_string())), ("n", base_codec::json_int(i))])) }
+  dup_next.push(base_codec::json_obj([("id", base_codec::json_str("dup")), ("n", base_codec::json_int(1))]))
+  let dup_spec = Some(spec_items("id"))
+  let dup_shared = share_node(base_codec::json_arr(dup_old), base_codec::json_arr(dup_old), base_codec::json_arr(dup_next), dup_spec, ShareWork::new())
+  guard dup_shared is base_codec::Json::Arr(ds) else { panic("dup array") }
+  rv_must(physical_equal(ds[0], last_dup) && !physical_equal(ds[0], first_dup), "duplicate key >8 must preserve last duplicate pointer")
+}

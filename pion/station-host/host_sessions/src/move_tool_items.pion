@@ -639,24 +639,27 @@ fn has_owned_sessions_in_ws(db : sql_db::Db, home : String, ws : String) -> Bool
 // peer-hosted key/own/share accounts as `there` (Node `accounts.ts:170`). On peer timeout/failure
 // returns `(None, err)` so `account_items` marks them `cannot = unanswered` + `again = true` instead
 // of guessing from `borrowed_profile`.
-fn fetch_peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, to : String) -> (Option[base_codec::Json], String) {
+fn fetch_peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, to : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (Option[base_codec::Json], String) {
   if to == "" { return (None, "") }
+  if host_runtime::cancelled(stop) { return (None, "station is stopping") }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let lang = host_upkeep::config_lang(w, data)
-  let (_, home) = here_of(plane)
+  let (_, home) = here_of(plane, stop=stop)
+  if host_runtime::cancelled(stop) { return (None, "station is stopping") }
   let has_owned = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(db) => { let ok = has_owned_sessions_in_ws(db, home, ws); db.close(); ok }
     Err(_) => false
   }
   let given = host_upkeep::given_of(w, data, ws, to).unwrap_or(Map::new())
-  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None) }, probe_empty=has_owned || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws), given=given)
+  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None, stop=stop) }, probe_empty=has_owned || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws), given=given)
 }
 
 // Fetches peer `to`'s values for all local MOVED_SETTINGS so `plan`/`status` marks conflicts as `cannot` (Node `settings.ts:63`).
 // On peer timeout/failure returns `(empty, err)` so `setting_items` marks them `cannot` instead of silently showing `here`.
-fn fetch_peer_settings(w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, to : String) -> (Map[String, base_codec::Json], String) {
+fn fetch_peer_settings(w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, to : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (Map[String, base_codec::Json], String) {
   let out : Map[String, base_codec::Json] = Map::new()
   if to == "" { return (out, "") }
+  if host_runtime::cancelled(stop) { return (out, "station is stopping") }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let keys : Array[base_codec::Json] = []
   for k in host_upkeep::moved_settings_list() {
@@ -670,7 +673,7 @@ fn fetch_peer_settings(w : World, data : String, plane : host_mesh::PlaneInbox, 
     ("key", base_codec::json_str("agentEnv")),
     ("keys", base_codec::json_arr(keys)),
   ])
-  match ask_station(lang, plane, ws, to, req, None) {
+  match ask_station(lang, plane, ws, to, req, None, stop=stop) {
     Ok(ans) => {
       match prop(ans, "values") {
         Obj(fs) => { for kv in fs { out.set(kv.0, kv.1) } }

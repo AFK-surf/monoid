@@ -104,11 +104,11 @@ fn MoveHandle::pause_turn(self : MoveHandle, ws : String, by : String) -> String
 fn MoveHandle::resume_turn(self : MoveHandle, ws : String) -> String { self.file_control(ws,"",false) }
 
 fn MoveHandle::pause_later(self : MoveHandle, ws : String, by : String, done : host_http::Pending) -> Unit {
-  if !self.asks.send(MoveAsk::Pause(true,ws,by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
+  if let Err(e) = self.try_ask(MoveAsk::Pause(true,ws,by,done)) { let _ = done.send(move_error(503,e)) }
 }
 
 fn MoveHandle::resume_later(self : MoveHandle, ws : String, by : String, done : host_http::Pending) -> Unit {
-  if !self.asks.send(MoveAsk::Pause(false,ws,by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
+  if let Err(e) = self.try_ask(MoveAsk::Pause(false,ws,by,done)) { let _ = done.send(move_error(503,e)) }
 }
 
 fn paused_result(paused : Bool) -> base_codec::Json {

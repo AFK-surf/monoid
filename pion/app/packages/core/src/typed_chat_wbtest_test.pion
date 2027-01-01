@@ -69,12 +69,12 @@ fn tcw_typed(id : Int, j : base_codec::Json, prev? : Option[core_bus::TypedChatV
     Some(p) => tcw_reuse_msgs(p, raw_snap)
     Option::None => raw_snap
   }
-  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chat(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chat(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
 }
 
 ///|
 fn tcw_json(id : Int, j : base_codec::Json) -> String {
-  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Value(id.to_int64(), core_bus::from_base(j)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Value(id.to_int64(), core_bus::from_base(j)), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
 }
 
 ///|
@@ -500,7 +500,7 @@ test "typed chat preserves keyed list across shifted edits, equal refreshes, and
   let p3 = snap0.messages.items[2]
   let send_items = fn(items : Array[core_bus::TypedChatMessage], tag : String) {
     let next = core_bus::TypedChatView::{ ..snap0, messages: core_bus::Rows::of(items) }
-    let wire = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub.id.to_int64(), core_bus::TypedView::Chat(next)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    let wire = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub.id.to_int64(), core_bus::TypedView::Chat(next)), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
     if !receive_said(wire, None) { panic(tag) }
   }
   let assert_matches_fresh = fn(tag : String) {

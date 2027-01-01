@@ -28,7 +28,7 @@ test "process watch: launch-socket protects the agent and leaves its commands un
     mp_proc(734, 1, 734, 10L, "cage"),
   ]
   let lr = watch_runner(["launch-socket", "/run/test.sock", "key", "claude"])
-  let seen = seen_of(w, data, table, [lr], fn() { Map::new() }, self_pid=10, fd_link=fn(pid, fd) {
+  let seen = seen_of(w, data, table, [lr], fn() { Map::new() }, fn(_) { None }, self_pid=10, fd_link=fn(pid, fd) {
     if fd == 0 && (pid == 101 || pid == 200 || pid == 201) { Some("pipe:[9001]") } else { None }
   })
   st.db.close()
@@ -38,9 +38,9 @@ test "process watch: launch-socket protects the agent and leaves its commands un
   debug_assert(seen.own.contains(200) && !seen.own.contains(201), "only the agent is a runtime")
   for pid in [100, 101, 200, 201, 202] { debug_assert(pwd_key(seen.whose, pid) == "chat:video", "session for " + pid.to_string()) }
 
-  let watch = MemoryPressureWatch::new()
-  watch.remembered.set(200, (Some("video"), "claude", "old"))
-  let units = pressure_units_of(table, [], seen.runners, 10, watch.remembered)
+  let watch = MemoryPressureWatch::new(mp_start)
+  watch.remembered.set(200, (Some("video"), mp_process(200, "claude")))
+  let units = pressure_units_of(table, [], seen.runners, 10, watch.remembered, mp_start)
   debug_assert(units.length() == 1 && units[0].pids == [201, 202], "only the command tree can be stopped")
   let u = units[0]
   debug_assert(u.key == "pid:201" && u.session == Some("video") && !u.orphan, "the shell owns a live command")
@@ -123,10 +123,10 @@ test "memory pressure: detached and remembered orphan labels follow the largest 
   cwds.set(800, "/sessions/video")
   cwds.set(801, "/sessions/video")
   let detached = detached_orphan_units(table, Map::new(), cwds, ["/sessions"], fn(_) { Some("video") })
-  let remembered : Map[Int, (Option[String], String, String)] = Map::new()
-  remembered.set(800, (None, "sh", "old"))
-  remembered.set(801, (Some("video"), "python3", "old"))
-  for units in [detached, pressure_units_of(table, [], [], 10, remembered)] {
+  let remembered : Map[Int, (Option[String], PressureProcess)] = Map::new()
+  remembered.set(800, (None, mp_process(800, "sh")))
+  remembered.set(801, (Some("video"), mp_process(801, "python3")))
+  for units in [detached, pressure_units_of(table, [], [], 10, remembered, mp_start)] {
     debug_assert(units.length() == 1, "one orphan tree")
     let u = units[0]
     debug_assert(u.key == "orphan:800" && u.orphan && u.pids == [800, 801], "the shell remains the root")

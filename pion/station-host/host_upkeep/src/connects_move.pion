@@ -282,7 +282,7 @@ fn text_of(r : Map[String,base_codec::Json], k : String) -> String { match sql_d
 // `profiles`: the logins moved there, by their ids here and there (`mapped_of`): the one it is bound to (`bind.profile`)
 // named as that station names it; one neither here nor known there stops it. `drained`: the secret it had as this
 // station stopped it taking messages (`connect_fingerprint`), the one it must still have to be taken as drained.
-pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String], awaiting~ : Array[String] = [], persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None) -> Result[Unit,String] {
+pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String], awaiting~ : Array[String] = [], persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None, stop~ : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
   let ws = connect_ws(entry,home)
   let transfer = match random_token() { Ok(t) => t; Err(e) => return Err(e) }
@@ -305,6 +305,7 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   }
   // (stopped as it is now, or not taken as drained: one added or changed since the pause would hand on what it took)
   if drained != Some(entry_print(entry)) { return Err("this connect changed since it was stopped taking messages: move the station again") }
+  if match stop { Some(t) => host_runtime::cancelled(t); None => false } { return Err("station is stopping") }
   let threads = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let t = threads_of(db,id,here,to); db.close(); t? }
     Err(e) => return Err(e.message)
@@ -330,6 +331,7 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   // conversation anew nor reads again what was heard here; a file that cannot be read stops the move, never lost)
   let threads_part = if jstr(entry,"kind") == "feishu" { feishu_threads_snapshot(data,id)? } else { None }
   // (kept before it is asked: a stop from here on is settled by asking it)
+  if match stop { Some(t) => host_runtime::cancelled(t); None => false } { return Err("station is stopping") }
   keep_moving(w,data,m)?
   // (`drained`: this station stopped taking what its platform says before it asks, what it took in its store: the one
   // way this host takes a connect, as it hands nothing on between stations)

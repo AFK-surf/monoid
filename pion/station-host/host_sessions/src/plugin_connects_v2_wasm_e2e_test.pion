@@ -412,8 +412,32 @@ test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.clo
       d.run(inbox, stop, drained)
     })
 
+    let poll_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(8)
+    spawn(sc, fn() -> Unit {
+      while let Some(job) = async_ch.recv() {
+        if job.rpc_id == 0L {
+          let _ = poll_ch.send(job)
+          continue
+        }
+        let replies : Array[proto::AsyncResult] = []
+        for req in job.requests {
+          let body_s = match req.body { Some(b) => b.to_bytes().to_string(); None => "" }
+          http_reqs.with_lock(fn(xs) { xs.push((req.url, body_s)) })
+          if req.url.ends_with("/sendMessage") {
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], "{\"ok\":true,\"result\":{\"message_id\":770}}"))
+          } else if req.url.ends_with("/answerCallbackQuery") || req.url.ends_with("/editMessageReplyMarkup") || req.url.ends_with("/editMessageText") {
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], "{\"ok\":true,\"result\":true}"))
+          } else {
+            replies.push(proto::AsyncResult::HttpResponse(req.id, 404, [], "{\"ok\":false}"))
+          }
+        }
+        host_plugins::finish_async_http_job(job, replies, [].to_imm())
+      }
+      poll_ch.close()
+    })
+
     // 1. First long-poll delivers: message+photo (9001), unbound /start K7Q2M9XA (999), and callback_query (9001)
-    let job0 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing initial getUpdates poll") }
+    let job0 = match poll_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing initial getUpdates poll") }
     let updates0 = "{\"ok\":true,\"result\":[" +
     "{\"update_id\":100,\"message\":{\"message_id\":10,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"check @monoid_tg_bot\",\"entities\":[{\"type\":\"mention\",\"offset\":6,\"length\":14}],\"photo\":[{\"file_id\":\"F1\",\"file_unique_id\":\"U1\",\"width\":10,\"height\":10,\"file_size\":21}]}}," +
     "{\"update_id\":101,\"message\":{\"message_id\":11,\"date\":1,\"chat\":{\"id\":999,\"type\":\"private\"},\"from\":{\"id\":999,\"is_bot\":false,\"first_name\":\"Eve\"},\"text\":\"/start K7Q2M9XA\"}}" +
@@ -421,7 +445,7 @@ test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.clo
     host_plugins::finish_async_http_job(job0, [proto::AsyncResult::HttpResponse(job0.requests[0].id, 200, [], updates0)], [].to_imm())
 
     // Wait for next poll so batch 0 is completely processed (including /start guidance sendMessage).
-    let job1 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing second getUpdates poll") }
+    let job1 = match poll_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing second getUpdates poll") }
 
     // Drain batch 0 events: must contain exactly 1 message event (from 9001), ZERO from Eve (999).
     let msg_ev = pcv2w_recv_event(ev_ch, "message")
@@ -445,7 +469,7 @@ test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.clo
     "{\"update_id\":102,\"callback_query\":{\"id\":\"cb-770\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"data\":\"sf:0\",\"message\":{\"message_id\":770,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"text\":\"Confirm deploy?\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Approve\",\"callback_data\":\"sf:0\"}],[{\"text\":\"Cancel\",\"callback_data\":\"sf:1\"}]]}}}}" +
     "]}"
     host_plugins::finish_async_http_job(job1, [proto::AsyncResult::HttpResponse(job1.requests[0].id, 200, [], updates1)], [].to_imm())
-    let job2 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing third getUpdates poll") }
+    let job2 = match poll_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing third getUpdates poll") }
     let cb_ev = pcv2w_recv_event(ev_ch, "card.answered")
     let cb_in = match plugin_event_to_inbound(cb_ev, media_dir=media_dir, now_ms=now + 20L) { Some(e) => e; None => panic("tg callback inbound") }
     pcv2w_ck(plugin_card_pressed(db, now + 20L, cb_in, home_ws=ws), "tg card.answered settled card")
@@ -503,6 +527,7 @@ test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.clo
 
     host_runtime::cancel(stop)
     inbox.nudge()
+    async_ch.close()
     pcv2w_ck(drained.recv() == Some(PCV2W_TG_ID), "telegram driver drained")
   })
 

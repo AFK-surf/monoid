@@ -109,6 +109,7 @@ fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEv
       let workspace = if v.home { base_codec::json_null() } else { base_codec::json_str(v.workspace) }
       let to = base_codec::json_obj([("lang",base_codec::json_str(row.audience.lang)),("sees",base_codec::json_obj([("ws",workspace)]))])
       if let Ok(doc) = base_codec::json_parse(row.payload) {
+        events.overviews.resume_cache.invalidate()
         events.tell("screens",doc,to,Some(key))
         self.sent.set(key,row.payload)
       }

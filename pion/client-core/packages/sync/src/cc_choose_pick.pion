@@ -1235,13 +1235,10 @@ fn wider_usual(a : Option[String], b : Option[String]) -> Option[String] {
     (None, _) => b
     (_, None) => a
     (Some(x), Some(y)) => {
+      if x == y { return a }
       let wa = present::usual_text_span(x)
       let wb = present::usual_text_span(y)
-      if wb > wa || (wb == wa && present::js_length(y) > present::js_length(x)) {
-        b
-      } else {
-        a
-      }
+      if wb > wa || (wb == wa && present::js_length(y) > present::js_length(x)) { b } else { a }
     }
   }
 }
@@ -1298,10 +1295,45 @@ fn liked_models(p : base_codec::Json) -> base_codec::Json {
   }
 }
 
+fn pick_append_choice_val(sb : StringBuilder, v : base_codec::Json) -> Unit {
+  match v {
+    base_codec::Json::Null => sb.write_string("n")
+    base_codec::Json::Str(s) => { sb.write_string("s"); sb.write_string(s.length().to_string()); sb.write_string(":"); sb.write_string(s) }
+    base_codec::Json::Num(n, raw) => {
+      sb.write_string("#")
+      if raw.length() > 0 { sb.write_string(raw) } else { sb.write_string(present::ch_num_text(n)) }
+      sb.write_string(";")
+    }
+    base_codec::Json::Arr(xs) => {
+      sb.write_string("[")
+      for i in 0..<xs.length() {
+        if i > 0 { sb.write_string(",") }
+        pick_append_choice_val(sb, xs[i])
+      }
+      sb.write_string("]")
+    }
+    base_codec::Json::Obj(fs) => {
+      sb.write_string("{")
+      for i in 0..<fs.length() {
+        if i > 0 { sb.write_string(",") }
+        let (k, fv) = fs[i]
+        sb.write_string(k.length().to_string()); sb.write_string(":"); sb.write_string(k); sb.write_string("=")
+        pick_append_choice_val(sb, fv)
+      }
+      sb.write_string("}")
+    }
+    _ => sb.write_string(base_codec::json_stringify(v))
+  }
+}
+
 fn pick_choices_key(opt : base_codec::Json) -> String {
-  base_codec::json_stringify(base_codec::json_arr([
-    present::cj_at(opt, "runtimes"), present::cj_at(opt, "efforts"), present::cj_at(opt, "contexts"),
-  ]))
+  let sb = StringBuilder::new()
+  pick_append_choice_val(sb, present::cj_at(opt, "runtimes"))
+  sb.write_string("\u{0}")
+  pick_append_choice_val(sb, present::cj_at(opt, "efforts"))
+  sb.write_string("\u{0}")
+  pick_append_choice_val(sb, present::cj_at(opt, "contexts"))
+  sb.to_string()
 }
 
 struct ChooseBorrowMade {

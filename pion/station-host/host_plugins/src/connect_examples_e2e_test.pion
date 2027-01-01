@@ -364,24 +364,53 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
     })
     ck(emitted_ref == "tg-file:F1", "inbound attachment emitted tg-file:F1 ref: " + emitted_ref)
 
-    // While job1 is held open, OP_CONNECT_POST with `bodyFile` multipart upload completes immediately!
+    // While job1 is held open, OP_CONNECT_POST with `bodyFile` multipart upload dispatches non-blockingly on `async_ch`!
     let att_json = "{\"fileId\":\"out-photo\",\"name\":\"photo.png\",\"contentType\":\"image/png\",\"size\":21}"
     inbox.post_v2(
       ConnectPostReq::{ channel: "-1001", thread_id: "", reply_to: "", text: "look!", card: "", attachments: [att_json].to_imm() },
       post_res_ch,
     )
+    let post_job = match async_ch.recv() { Some(j) => j; None => panic("missing async sendPhoto job") }
+    ck(post_job.rpc_id > 0L && post_job.requests.length() == 1, "sendPhoto dispatched as outbound async job")
+    let pr = post_job.requests[0]
+    ck(pr.url.ends_with("/sendPhoto"), "expected sendPhoto URL, got " + pr.url)
+    got_urls.with_lock(fn(xs) { xs.push(pr.url) })
+    let pr_body = match pr.body { Some(b) => b.to_bytes().to_string(); None => "" }
+    got_bodies.with_lock(fn(xs) { xs.push(pr_body) })
+    let mut pr_ct = ""
+    for h in pr.headers {
+      if proto::ascii_lower(h.0) == "content-type" { pr_ct = h.1 }
+    }
+    got_cts.with_lock(fn(xs) { xs.push(pr_ct) })
+    finish_async_http_job(post_job, [proto::AsyncResult::HttpResponse(pr.id, 200, [], "{\"ok\":true,\"result\":{\"message_id\":77}}")], [].to_imm())
     match post_res_ch.recv() {
       Some(Ok(r)) => ck(r.message_id == "77", "telegram multipart POST returned messageId 77: " + r.message_id)
       Some(Err(e)) => panic("telegram multipart POST failed: " + e)
       None => panic("missing POST response")
     }
 
-    // While job1 is held open, OP_CONNECT_MEDIA_DOWNLOAD consumes the exact emitted `tg-file:F1` ref!
+    // While job1 is held open, OP_CONNECT_MEDIA_DOWNLOAD consumes the exact emitted `tg-file:F1` ref;
+    // both `getFile` (timeoutMs=0) and the `stage_media` download now dispatch on `async_ch` with `rpc_id > 0L`!
     inbox.media_download("{\"ref\":\"" + emitted_ref + "\"}", "1048576", media_res_ch)
+    let gf_job = match async_ch.recv() { Some(j) => j; None => panic("missing async getFile job") }
+    ck(gf_job.rpc_id > 0L && gf_job.requests.length() == 1 && gf_job.requests[0].url.ends_with("/getFile"), "getFile dispatched as outbound async job")
+    let gfr = gf_job.requests[0]
+    got_urls.with_lock(fn(xs) { xs.push(gfr.url) })
+    finish_async_http_job(gf_job, [proto::AsyncResult::HttpResponse(gfr.id, 200, [], "{\"ok\":true,\"result\":{\"file_id\":\"F1\",\"file_path\":\"photos/file_7.png\"}}")], [].to_imm())
+    let dl_job = match async_ch.recv() { Some(j) => j; None => panic("missing async file download job") }
+    ck(dl_job.rpc_id == gf_job.rpc_id && dl_job.requests.length() == 1 && dl_job.requests[0].stage_media, "download dispatched as outbound async job with stage_media")
+    let dlr = dl_job.requests[0]
+    ck(dlr.url.contains("/file/bot" + E2E_TG_TOK + "/photos/file_7.png"), "download URL contains secret path")
+    got_urls.with_lock(fn(xs) { xs.push(dlr.url) })
+    let dl_want = "DOWNLOADED-IMAGE-DATA".to_bytes()
+    let dl_hooks = disk_media_hooks(data_s)
+    let dl_writer = match (dl_hooks.begin_stage)("image/png") { Ok(wr) => wr; Err(pe) => panic("begin_stage failed: " + pe.message) }
+    ck((dl_writer.write)(dl_want) is Ok(_), "stage write ok")
+    let (dl_handle, dl_size, dl_sha) = match (dl_writer.finish)() { Ok(t) => t; Err(pe) => panic("stage finish failed: " + pe.message) }
+    finish_async_http_job(dl_job, [proto::AsyncResult::MediaStaged(dlr.id, 200, [], dl_handle, dl_size, dl_sha, "image/png")], [].to_imm())
     match media_res_ch.recv() {
       Some(Ok(mr)) => {
-        let want = "DOWNLOADED-IMAGE-DATA".to_bytes()
-        ck(mr.size == want.length().to_int64() && mr.sha256 == crypto::sha256_hex(want) && mr.content_type == "image/png", "media_download staged exact metadata")
+        ck(mr.size == dl_want.length().to_int64() && mr.sha256 == crypto::sha256_hex(dl_want) && mr.content_type == "image/png", "media_download staged exact metadata")
         match station_sys::read_file_strict_capped(data_s + "/" + mr.media_handle, 1024L) {
           Ok(b) => ck(b.to_string() == "DOWNLOADED-IMAGE-DATA", "staged bytes on disk match")
           Err(_) => panic("staged file missing on disk")

@@ -1,0 +1,618 @@
+// Deterministic zero-sleep tests for PR-1:
+// - `WaitPool::has_room_below` / `arm_wake_below` threshold waking without hard-cap spinning
+// - `deliver_pending` backpressure truncation without writing 30s `handoff_failed_at`
+// - reserved pool slots remaining open for `Activate` / `AbortChat` / `Recover`
+// - `connect.describe` short timeout (`CONNECT_DESCRIBE_TIMEOUT_MS`) and single-attempt dedup (no cross-attempt negative cache)
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn hpb_wake_below_armed(pool : WaitPool) -> Bool {
+  pool.wake_below.with_lock(fn(b) { b.armed })
+}
+
+fn hpb_dummy_activate_job(owner : TurnOwner, plane : host_mesh::PlaneInbox) -> HandoffActivateJob {
+  HandoffActivateJob::{
+    data: owner.data,
+    record: "{}",
+    stop: owner.stop,
+    plane,
+    box: owner.box,
+    pending_reply: None,
+  }
+}
+
+fn hpb_dummy_activate_chat_job(owner : TurnOwner, plane : host_mesh::PlaneInbox) -> NativeChatActivateJob {
+  NativeChatActivateJob::{
+    token: 1L,
+    data: owner.data,
+    ws: "ws1",
+    home_ws: "ws1",
+    to: "st-b",
+    handoff_id: "h-1",
+    session: "s-1",
+    thread_a: 1L,
+    thread_b: 2L,
+    target_link: "",
+    out_file: "",
+    deltas_json: "{}",
+    stop: owner.stop,
+    plane,
+    box: owner.box,
+    pending_reply: None,
+  }
+}
+
+fn hpb_dummy_abort_job(owner : TurnOwner, plane : host_mesh::PlaneInbox) -> HandoffAbortJob {
+  HandoffAbortJob::{
+    ws: "ws1",
+    to: "st-b",
+    handoff_id: "h-1",
+    session: "s-1",
+    stop: owner.stop,
+    plane,
+  }
+}
+
+fn hpb_dummy_recover_job(owner : TurnOwner, plane : host_mesh::PlaneInbox) -> HandoffRecoverJob {
+  HandoffRecoverJob::{
+    data: owner.data,
+    here: "st1",
+    moves: ImmArray::from_array([]),
+    stop: owner.stop,
+    plane,
+    box: owner.box,
+  }
+}
+
+test "handoff_pool_backpressure: WaitPool arm_wake_below avoids hard-cap spin and closes race windows" {
+  let pool = WaitPool::new(8, 32, name="connect_pool_test")
+  let limit = handoff_start_limit(pool)
+  debug_assert(limit == 24, "32-slot pool reserves 8 slots, leaving soft limit 24")
+  debug_assert(handoff_start_limit(WaitPool::new(1, 16)) == 8, "16-slot pool reserves 8 slots")
+  debug_assert(handoff_start_limit(WaitPool::new(1, 8)) == 8, "8-slot test pool stays usable without returning 0")
+  debug_assert(handoff_start_limit(WaitPool::new(1, 0)) == 0, "0-slot pool stays 0")
+
+  // Occupied in [limit, hard_cap): must NOT wake immediately on arm_wake_below,
+  // must stay armed when dropping 25 -> 24, and must fire exactly once on 24 -> 23.
+  pool.held.store(25)
+  debug_assert(pool.has_room(), "hard cap still has room at 25/32")
+  debug_assert(!pool.has_room_below(limit), "soft limit is full at 25/24")
+  debug_assert(!pool.arm_wake_below(limit), "arm_wake_below must not spin-wake at 25/24")
+  debug_assert(hpb_wake_below_armed(pool), "wake_below stays armed at 25/24")
+
+  debug_assert(!take_wake_below(pool.wake_below, pool.held), "dropping 25 -> 24 must NOT trigger wake_below(24)")
+  debug_assert(hpb_wake_below_armed(pool), "wake_below stays armed at 24/24")
+
+  pool.held.store(24)
+  debug_assert(!pool.arm_wake_below(limit), "re-arming at 24/24 must not spin-wake")
+  pool.held.store(23)
+  debug_assert(take_wake_below(pool.wake_below, pool.held), "crossing 24 -> 23 fires wake_below once")
+  debug_assert(!hpb_wake_below_armed(pool), "wake_below disarms after firing")
+  debug_assert(pool.take_wake_below_fired(), "fired flag recorded once")
+  debug_assert(!pool.take_wake_below_fired(), "fired flag clears after consume")
+  pool.held.store(22)
+  debug_assert(!take_wake_below(pool.wake_below, pool.held), "subsequent release 23 -> 22 must not re-fire")
+
+  // Race window 1: worker frees slot between failed try_reserve_below and arm_wake_below.
+  pool.held.store(24)
+  debug_assert(!pool.try_reserve_below(limit), "try_reserve_below refuses at soft limit")
+  debug_assert(pool.held.load() == 24, "failed reserve leaves held unchanged")
+  // Worker drops 24 -> 23 before arm_wake_below runs: take_wake_below sees unarmed.
+  pool.held.store(23)
+  debug_assert(!take_wake_below(pool.wake_below, pool.held), "release before arm sees unarmed flag")
+  // Actor now calls arm_wake_below -> re-check detects 23 < 24 -> wakes immediately!
+  debug_assert(pool.arm_wake_below(limit), "arm_wake_below closes submit/arm race window")
+  debug_assert(!hpb_wake_below_armed(pool), "immediate wake clears armed flag")
+  debug_assert(pool.take_wake_below_fired(), "immediate wake records fired")
+
+  // Race window 2: worker releases concurrently during try_reserve_below's transient bump.
+  // Before rollback: held=24 (24 real jobs), actor bumps 24->25, worker decrements 25->24 (misses <24),
+  // actor rollback calls release_held() which sees after=23 < 24 and fires the armed wakeup.
+  pool.held.store(24)
+  debug_assert(!pool.arm_wake_below(limit), "arm at 24")
+  pool.held.store(23)
+  // Simulate rollback calling release_held from held=24 -> 23:
+  pool.held.store(24)
+  pool.release_held()
+  debug_assert(pool.held.load() == 23, "release_held decrements to 23")
+  debug_assert(!hpb_wake_below_armed(pool), "release_held fired armed wake_below")
+  debug_assert(pool.take_wake_below_fired(), "release_held recorded wake_below fired")
+
+  // Stopped pool reports no room below limit and refuses to arm.
+  pool.stop()
+  debug_assert(!pool.has_room_below(limit), "stopped pool has no room below limit")
+  debug_assert(!pool.arm_wake_below(limit), "stopped pool must not arm wake_below")
+}
+
+test "handoff_pool_backpressure: deliver_pending truncates at soft limit without handoff_failed_at and reserves control slots" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("bp-deliver")
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  let owner = hs_owner(dir)
+  let pool = WaitPool::new(8, 32, name="connect_pool_bp")
+  let plane = host_mesh::PlaneInbox::new()
+  owner.failover.handoff_pool = Some(pool)
+  owner.failover.handoff_plane = Some(plane)
+  let engine = hs_engine(dir)
+  let now = owner.wall_ms(w)
+  hs_spend(store.db, owner, dir, "a", now)
+
+  // Three unpinned subscription sessions, all locally exhausted with no billed API key.
+  for i in 1..<4 {
+    let key = "s-bp-" + i.to_string()
+    hs_seed_connect(store.db, key, "a", "100." + i.to_string())
+    hs_message(store.db, key)
+  }
+
+  // Fill connect_pool right to its soft limit (24/32, leaving 8 slots reserved).
+  pool.held.store(24)
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(deliver_pending(w, s, engine, store.db, owner).is_ok(), "deliver_pending pass 1")
+  })
+  debug_assert(owner.failover.handoff_pool_backpressured, "soft limit sets backpressure gate")
+  debug_assert(!owner.failover.handoff_pool_pass_blocked, "pass-local flag resets on exit")
+  debug_assert(hpb_wake_below_armed(pool), "arm_wake_below(24) armed after hitting soft limit")
+  debug_assert(owner.failover.handoff_failed_at.length() == 0, "pool-full must NEVER write 30s handoff_failed_at")
+  debug_assert(owner.failover.handoff_in_flight.length() == 0, "no stale in_flight after pool-full")
+  debug_assert(hs_take_job(owner).is_none(), "no Start job queued while at soft limit")
+
+  // Second deliver_pending while still at 24/32 must remain gated without writing handoff_failed_at.
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(deliver_pending(w, s, engine, store.db, owner).is_ok(), "deliver_pending pass 2")
+  })
+  debug_assert(owner.failover.handoff_pool_backpressured, "backpressure stays active while held >= 24")
+  debug_assert(owner.failover.handoff_failed_at.length() == 0, "second pass must not write handoff_failed_at")
+  debug_assert(hs_take_job(owner).is_none(), "second pass must not enqueue Start jobs")
+
+  // Reserved slots [24..31] remain open for Activate, ActivateChat, AbortChat, and Recover.
+  debug_assert(pool.submit(Job::HandoffWork(HandoffPoolJob::Activate(hpb_dummy_activate_job(owner, plane)))), "Activate uses reserved slot 24")
+  debug_assert(pool.submit(Job::HandoffWork(HandoffPoolJob::ActivateChat(hpb_dummy_activate_chat_job(owner, plane)))), "ActivateChat uses reserved slot 25")
+  debug_assert(pool.submit(Job::HandoffWork(HandoffPoolJob::AbortChat(hpb_dummy_abort_job(owner, plane)))), "AbortChat uses reserved slot 26")
+  debug_assert(pool.submit(Job::HandoffWork(HandoffPoolJob::Recover(hpb_dummy_recover_job(owner, plane)))), "Recover uses reserved slot 27")
+  debug_assert(pool.held.load() == 28, "held advanced to 28 in reserved headroom")
+
+  // Direct Start submission while held=28 is refused without touching handoff_failed_at.
+  match try_submit_cross_station_handoff(Some(w), store.db, owner, "s-bp-1", "pre_turn_exhausted", "", now, "", "", TurnFailKind::Other, None, subscription_only=true) {
+    Err(e) => debug_assert(e == HANDOFF_POOL_FULL_ERR, "expected pool full err, got: " + e)
+    Ok(_) => panic("Start must be refused above soft limit")
+  }
+  debug_assert(owner.failover.handoff_failed_at.length() == 0, "direct refusal must not write handoff_failed_at")
+
+  // Releasing 5 slots (28 -> 23) crosses below 24, fires wake_below once, and lets deliver_pending submit again.
+  for _ in 0..<4 {
+    let _ = pool.queue.try_recv()
+    pool.release_held()
+  }
+  debug_assert(pool.held.load() == 24, "down to 24")
+  debug_assert(hpb_wake_below_armed(pool), "still armed at 24")
+  pool.release_held()
+  debug_assert(pool.held.load() == 23, "down to 23")
+  debug_assert(!hpb_wake_below_armed(pool), "crossing <24 disarms wake_below")
+  debug_assert(handoff_poll_pool_wake(owner), "poll wake clears backpressure and marks inbox_changed")
+  debug_assert(!owner.failover.handoff_pool_backpressured, "backpressure cleared")
+  debug_assert(owner.inbox_changed, "inbox_changed set for retry")
+
+  // A pending session that enters deliver_pending after wake now submits 1 Start job into slot 23.
+  hs_seed_connect(store.db, "s-bp-after", "a", "100.4")
+  hs_message(store.db, "s-bp-after")
+  let mut retry_ok = false
+  scope(w, fn(s : Scope) -> Unit {
+    retry_ok = deliver_pending(w, s, engine, store.db, owner).is_ok()
+  })
+  debug_assert(retry_ok, "deliver_pending retry after wake")
+  match hs_take_job(owner) {
+    Some(("pre_turn_exhausted", true, false)) => ()
+    other => panic("expected Start job after wake, got=" + (match other { Some((r, sub, nat)) => r + " sub=" + sub.to_string() + " nat=" + nat.to_string(); None => "None" }) + " held=" + pool.held.load().to_string())
+  }
+  debug_assert(pool.held.load() == 24, "Start re-entered slot 23 and stopped further starts at soft limit 24")
+  debug_assert(owner.failover.handoff_failed_at.length() == 0, "still zero handoff_failed_at")
+
+  pool.stop()
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_pool_backpressure: R2 P1-1 keeps local cross-runtime subscription ahead of billed API while pool is backpressured" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("r2-p1-1")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"or\",\"name\":\"OpenRouter\",\"runtime\":\"claude\",\"home\":\"homes/or\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-or\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"r2sub\",\"name\":\"R2 Sub\",\"runtime\":\"agy\",\"home\":\"homes/r2sub\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}" +
+  "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 384, false), "write config")
+  test_install_fake_runtime(dir, "claude")
+  test_install_fake_runtime(dir, "agy")
+  let store = hs_store(dir)
+  let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
+  let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
+  fo_set_status(store.db, "r2sub", ok_chk, q0)
+  let owner = hs_owner(dir)
+  let pool = WaitPool::new(8, 32, name="connect_pool_r2_p1_1")
+  let plane = host_mesh::PlaneInbox::new()
+  owner.failover.handoff_pool = Some(pool)
+  owner.failover.handoff_plane = Some(plane)
+  let now = owner.wall_ms(w)
+  hs_spend(store.db, owner, dir, "a", now)
+  hs_seed_connect(store.db, "s-r2-sub", "a", "200.1")
+  hs_message(store.db, "s-r2-sub")
+
+  // Pool is at soft limit and already backpressured: R2 local subscription MUST still beat R1 billed API key.
+  pool.held.store(24)
+  owner.failover.handoff_pool_backpressured = true
+  debug_assert(!pool.arm_wake_below(24), "armed at soft limit")
+  let ready = hs_preturn(Some(w), store.db, owner, "s-r2-sub", now)
+  debug_assert(ready, "turn proceeds on local R2 subscription")
+  debug_assert(fo_session_profile(store.db, "s-r2-sub") == "r2sub", "must pick R2 subscription instead of OpenRouter, got " + fo_session_profile(store.db, "s-r2-sub"))
+  debug_assert(owner.failover.handoff_failed_at.length() == 0, "must not write handoff_failed_at")
+  debug_assert(hs_take_job(owner).is_none(), "must not submit remote handoff while backpressured")
+
+  pool.stop()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_pool_backpressure: R2 P1-2 and P2-1 hard-full rollback does not consume wake_on_free and wake_below checks live held" {
+  let pool = WaitPool::new(8, 32, name="connect_pool_r2_p1_2")
+  pool.held.store(32)
+  debug_assert(!pool.arm_wake_on_free(), "hard-full arm stays armed")
+  debug_assert(pool.is_wake_on_free_armed(), "wake_on_free armed at 32/32")
+
+  // Failed try_reserve() bumps 32 -> 33 -> 32; rollback must NOT consume wake_on_free.
+  debug_assert(!pool.try_reserve(), "try_reserve fails at 32/32")
+  debug_assert(pool.held.load() == 32, "held restored to 32")
+  debug_assert(pool.is_wake_on_free_armed(), "wake_on_free MUST stay armed after 32->33->32 rollback")
+
+  // Also verify take_wake_below checks live `held` under lock instead of a stale pre-lock value.
+  pool.held.store(24)
+  debug_assert(!pool.arm_wake_below(24), "wake_below armed at 24")
+  debug_assert(!take_wake_below(pool.wake_below, pool.held), "live held=24 must not fire wake_below(24)")
+  debug_assert(hpb_wake_below_armed(pool), "wake_below stays armed while live held=24")
+  pool.held.store(23)
+  debug_assert(take_wake_below(pool.wake_below, pool.held), "live held=23 fires wake_below(24) once")
+  debug_assert(!hpb_wake_below_armed(pool), "wake_below disarmed after live crossing")
+
+  // Real release 32 -> 31 consumes wake_on_free exactly once.
+  pool.held.store(32)
+  debug_assert(!pool.arm_wake_on_free(), "re-arm wake_on_free at 32/32")
+  pool.release_held()
+  debug_assert(pool.held.load() == 31, "real release brings held to 31")
+  debug_assert(!pool.is_wake_on_free_armed(), "real 32->31 consumes wake_on_free once")
+}
+
+test "handoff_pool_backpressure: R2 P1-3 targeted deliver_pending clearing backpressure sets inbox_changed and P2-3 recover shares per-move cache" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("r2-p1-3")
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  let owner = hs_owner(dir)
+  let pool = WaitPool::new(8, 32, name="connect_pool_r2_p1_3")
+  owner.failover.handoff_pool = Some(pool)
+  owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
+  let engine = hs_engine(dir)
+  let now = owner.wall_ms(w)
+  hs_spend(store.db, owner, dir, "a", now)
+  hs_seed_connect(store.db, "s-a", "a", "300.1")
+  hs_message(store.db, "s-a")
+  hs_seed_connect(store.db, "s-b", "a", "300.2")
+  hs_message(store.db, "s-b")
+
+  // Directly cover handoff_pool_start_blocked clearing backpressure (without handoff_poll_pool_wake running first).
+  pool.held.store(24)
+  owner.failover.handoff_pool_backpressured = true
+  owner.inbox_changed = false
+  owner.failover.catch_up.on = true
+  owner.failover.catch_up.again = false
+  pool.held.store(23)
+  debug_assert(!handoff_pool_start_blocked(owner), "handoff_pool_start_blocked unblocks when held < 24")
+  debug_assert(!owner.failover.handoff_pool_backpressured, "handoff_pool_start_blocked clears backpressure")
+  debug_assert(owner.inbox_changed, "handoff_pool_start_blocked sets inbox_changed=true")
+  debug_assert(owner.failover.catch_up.again, "handoff_pool_start_blocked arms catch_up.again during catch_up")
+
+  // Also verify targeted deliver_pending(only_keys=["s-b"]) clearing backpressure keeps inbox_changed=true.
+  owner.failover.catch_up.on = false
+  owner.failover.catch_up.again = false
+  pool.held.store(24)
+  owner.failover.handoff_pool_backpressured = true
+  owner.inbox_changed = false
+  pool.held.store(23)
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(deliver_pending(w, s, engine, store.db, owner, only_keys=Some(["s-b"])).is_ok(), "targeted deliver_pending")
+  })
+  debug_assert(!owner.failover.handoff_pool_backpressured, "backpressure cleared on 24->23")
+  debug_assert(owner.inbox_changed, "clearing backpressure MUST set inbox_changed=true so s-a gets full rescan")
+
+  // P2-3: per-move describe cache in handoff_recover_outgoing_core shares between tell and routes_of_cached within 1 move,
+  // never across moves. Force first tell to return a non-`nobody` error so routes.read really executes.
+  let mk_move = fn(sid : String, hid : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("session", base_codec::json_str(sid)),
+      ("handoffId", base_codec::json_str(hid)),
+      ("workspace", base_codec::json_str("ws1")),
+      ("connect", base_codec::json_str("feishu-1")),
+      ("to", base_codec::json_str("st-b")),
+      ("targetSession", base_codec::json_str("t-" + sid)),
+      ("state", base_codec::json_str("activating")),
+      ("preserveSession", base_codec::json_bool(true)),
+      ("threads", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("C1")), ("threadTs", base_codec::json_str("1.1"))])])),
+      ("triggeringMessages", base_codec::json_arr([])),
+    ]))
+  }
+  let mut desc_calls = 0
+  let mut tell_attempts = 0
+  let mut route_reads = 0
+  let _ = handoff_recover_outgoing_core(
+    "st1",
+    ImmArray::from_array([mk_move("s-1", "h-1"), mk_move("s-2", "h-2")]),
+    fn(_r) { Ok(HandoffRoutes::{ read: fn(_c, _t) { Ok("st-b") }, switch: fn(_c, _t, _s, _e) { Ok(()) } }) },
+    fn(_ws, _to, req) {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD {
+        desc_calls = desc_calls + 1
+        return Ok(base_codec::json_obj([
+          ("connectRouteCas", base_codec::json_bool(true)),
+          (HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true)),
+        ]))
+      }
+      tell_attempts = tell_attempts + 1
+      Err("transient network hiccup")
+    },
+    routes_of_cached=Some(fn(_r, cache) {
+      let cached_ask = handoff_attempt_ask_with_describe_dedup(
+        fn(_dest, req) {
+          if field(req, "method") == CONNECT_DESCRIBE_METHOD { desc_calls = desc_calls + 1 }
+          Ok(base_codec::json_obj([
+            ("connectRouteCas", base_codec::json_bool(true)),
+            (HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true)),
+          ]))
+        },
+        cache=Some(cache),
+      )
+      Ok(HandoffRoutes::{
+        read: fn(_c, _t) {
+          route_reads = route_reads + 1
+          let _ = cached_ask("st-b", build_connect_describe_request("ws1"))
+          Ok("st-b")
+        },
+        switch: fn(_c, _t, _s, _e) { Ok(()) },
+      })
+    }),
+  )
+  debug_assert(tell_attempts == 2, "both moves attempted tell once, got " + tell_attempts.to_string())
+  debug_assert(route_reads == 2, "both moves executed routes.read after non-nobody tell failure, got " + route_reads.to_string())
+  debug_assert(desc_calls == 2, "per-move cache shares between tell and routes.read (1 per move, 2 moves => 2), got " + desc_calls.to_string())
+
+  pool.stop()
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_pool_backpressure: R3 P1 catch_up.again reschedules full rescan so original session retries" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("r3-catchup")
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  let owner = hs_owner(dir)
+  let pool = WaitPool::new(8, 32, name="connect_pool_r3_catchup")
+  owner.failover.handoff_pool = Some(pool)
+  owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
+  let engine = hs_engine(dir)
+  let now = owner.wall_ms(w)
+  hs_spend(store.db, owner, dir, "a", now)
+  hs_seed_connect(store.db, "s-orig-a", "a", "400.1")
+  hs_message(store.db, "s-orig-a")
+
+  // Step 1 under catch_up while pool is at soft limit 24/32: s-orig-a is seen in catch_up.looked and hits backpressure.
+  owner.failover.catch_up.begin(owner.mono_ms())
+  pool.held.store(24)
+  scope(w, fn(s : Scope) -> Unit {
+    let r = owner.failover.catch_up.go_on_scope(s, fn(s : Scope) -> Result[Unit, String] {
+      owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, fn(s : Scope, step : Option[CatchUpStep]) -> Result[Unit, String] {
+        deliver_pending_with(
+          s, store.db, owner, None,
+          fn(_s, _p, _st, _bx) {}, fn(_k) { true }, fn(_s, _r) { None },
+          fn(_r, _k, _rt, _p, _pin) { false }, fn(_s, _tids) {},
+          fn(_s, _b, _r, _k, _ka, _th, _p, _pd, _nw) { Ok(false) },
+          now,
+          on_idle_ready_trigger=Some(fn(row, key, rt_in, prof_in, pinned, _m, _tt, _nw) {
+            preturn_prepare_turn(Some(w), store.db, owner, row, key, rt_in, prof_in, pinned, now)
+          }),
+          step~,
+        )
+      })
+    })
+    debug_assert(r.is_ok(), "step 1 ok")
+  })
+  debug_assert(owner.failover.handoff_pool_backpressured, "step 1 backpressured s-orig-a at 24/32")
+  debug_assert(hs_take_job(owner).is_none(), "no Start job queued at 24/32")
+
+  // Simulate pool releasing 24 -> 23 while a fresh catch_up step runs deliver_pending (which clears inbox_changed).
+  // Re-arm catch_up.on so step 2 runs while catch_up is active and sees s-orig-a already in `looked`.
+  owner.failover.catch_up.begin(owner.mono_ms())
+  owner.failover.catch_up.looked.set("s-orig-a", "[[[false,1,1]],0]0")
+  pool.release_held()
+  debug_assert(pool.held.load() == 23, "pool dropped to 23")
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(owner.failover.catch_up.go_on_scope(s, fn(s : Scope) -> Result[Unit, String] {
+      deliver_pending(w, s, engine, store.db, owner)
+    }).is_ok(), "step 2 deliver_pending ok")
+  })
+  debug_assert(!owner.failover.handoff_pool_backpressured, "step 2 cleared backpressure")
+  debug_assert(owner.failover.catch_up.again, "step 2 MUST set catch_up.again=true so s-orig-a gets full rescan")
+  debug_assert(owner.failover.catch_up.delay(owner.mono_ms()) == 0L, "catch_up.delay returns 0 for immediate full rescan")
+
+  // Final full pass via catch_up.go_on_scope retries the ORIGINAL s-orig-a session itself.
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(owner.failover.catch_up.go_on_scope(s, fn(s : Scope) -> Result[Unit, String] {
+      deliver_pending(w, s, engine, store.db, owner)
+    }).is_ok(), "final full pass ok")
+  })
+  debug_assert(!owner.failover.catch_up.again, "full pass consumes catch_up.again")
+  match pool.queue.try_recv() {
+    Ok(Some(Job::HandoffWork(HandoffPoolJob::Start(j)))) => {
+      debug_assert(j.key == "s-orig-a", "original session s-orig-a retried, got " + j.key)
+      debug_assert(j.reason == "pre_turn_exhausted" && j.subscription_only, "subscription-only pre_turn_exhausted")
+    }
+    _ => panic("expected original s-orig-a Start job on full rescan after catch_up.again")
+  }
+  debug_assert(owner.failover.handoff_failed_at.length() == 0, "still zero handoff_failed_at")
+
+  pool.stop()
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_pool_backpressure: describe short timeout, stop cancel, and single-attempt dedup without negative cache" (w : World) {
+  station_sys::set_world(w)
+  // Short timeout for `describe`, normal 75s budget for other RPC methods.
+  debug_assert(CONNECT_DESCRIBE_TIMEOUT_MS == 1500L, "describe timeout is 1500ms")
+  debug_assert(handoff_peer_ask_timeout_ms(build_connect_describe_request("ws1")) == CONNECT_DESCRIBE_TIMEOUT_MS, "describe uses short timeout")
+  debug_assert(handoff_peer_ask_timeout_ms(base_codec::json_obj([("method", base_codec::json_str(HANDOFF_PREPARE))])) == 75000L, "prepare keeps 75s timeout")
+
+  // Cancelled stop token unblocks ask_cancel_reply immediately without sleeping.
+  let cancelled = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled)
+  let plane = host_mesh::PlaneInbox::new()
+  let rep = plane.ask_cancel_reply(cancelled, Some("ws1"), "st-slow", build_connect_describe_request("ws1"), None, timeout_ms=CONNECT_DESCRIBE_TIMEOUT_MS)
+  match rep.result {
+    Err(e) => debug_assert(e == "station stopping", "cancelled stop returns station stopping: " + e)
+    Ok(_) => panic("expected cancellation error")
+  }
+
+  // Phase 1: connect_host also listed in candidates -> only 1 describe RPC per attempt;
+  // a second attempt must re-query (no cross-attempt / cross-session negative cache).
+  let dir = csh_test_dir("desc-dedup")
+  let db = csh_test_db(dir)
+  let base = csh_make_job(dir, "dedup", "rate_limit", [("st-b", "B")], 1700000000000L)
+  let job = CrossStationHandoffJob::{
+    ..base,
+    connect_host: "st-b",
+    threads: ImmArray::from_array([HandoffThreadSpec::{ ..base.threads[0], thread_id: 0L }]),
+  }
+  let mut calls_attempt_1 = 0
+  let out1 = execute_cross_station_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if dest == "st-b" && field(req, "method") == CONNECT_DESCRIBE_METHOD {
+      calls_attempt_1 = calls_attempt_1 + 1
+    }
+    Err("peer request timed out")
+  }, fn(_, _, _, _, _) { Ok(()) })
+  debug_assert(!out1.ok && out1.failure_reason == "target_unreachable", "slow peer fails unreachable")
+  debug_assert(calls_attempt_1 == 1, "attempt 1 must issue only 1 describe to st-b, got " + calls_attempt_1.to_string())
+
+  let mut calls_attempt_2 = 0
+  let out2 = execute_cross_station_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if dest == "st-b" && field(req, "method") == CONNECT_DESCRIBE_METHOD {
+      calls_attempt_2 = calls_attempt_2 + 1
+    }
+    Err("peer request timed out")
+  }, fn(_, _, _, _, _) { Ok(()) })
+  debug_assert(!out2.ok && calls_attempt_2 == 1, "attempt 2 must re-query st-b (no negative cache), got " + calls_attempt_2.to_string())
+
+  // Phase 2: duplicate candidate entries for the same peer -> only 1 describe RPC per attempt.
+  let chat_job = NativeChatHandoffJob::{
+    token: 1L,
+    data: dir,
+    here: "st1",
+    here_name: "Station 1",
+    key: "chat:dedup",
+    ws: "ws1",
+    home_ws: "ws1",
+    reason: "manual",
+    explicit_to: "",
+    active_turn: false,
+    defer_transfer: false,
+    infer_runtime: false,
+    local: HandoffLocal::{ input: "", account: "" },
+    policy_json: "",
+    plugins: None,
+    home_thread_id: 1L,
+    thread_json: "{}",
+    session_json: "{\"runtime\":\"claude\"}",
+    runtime: "claude",
+    model: "",
+    workspace_path: "/w",
+    origin_link: "",
+    origin_message_count: 0L,
+    agent_led: false,
+    station_scope_json: "{\"auto\":true,\"stations\":[]}",
+    candidates: ImmArray::from_array([("st-b", "B"), ("st-b", "B")]),
+    now_ms: 1700000000000L,
+    stop: host_runtime::CancelToken::new(),
+    plane: None,
+    box: match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) },
+    turn: "",
+    error_msg: "",
+    fail_kind: TurnFailKind::Other,
+    pending_reply: None,
+    subscription_only: false,
+    refused: "",
+    resume_unanswered: false,
+    exact_model: false,
+    jobs_block: "",
+    allow_active_jobs_leave: false,
+    left_jobs_json: "",
+    left_job_sources_json: "",
+  }
+  let mut chat_calls_1 = 0
+  let chat_out_1 = execute_native_chat_handoff_with(chat_job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if dest == "st-b" && field(req, "method") == CONNECT_DESCRIBE_METHOD {
+      chat_calls_1 = chat_calls_1 + 1
+    }
+    Err("peer request timed out")
+  })
+  debug_assert(chat_calls_1 == 1, "native chat attempt 1 dedups st-b describe to 1, got " + chat_calls_1.to_string() + " err=" + chat_out_1.error)
+
+  let mut chat_calls_2 = 0
+  let _ = execute_native_chat_handoff_with(chat_job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if dest == "st-b" && field(req, "method") == CONNECT_DESCRIBE_METHOD {
+      chat_calls_2 = chat_calls_2 + 1
+    }
+    Err("peer request timed out")
+  })
+  debug_assert(chat_calls_2 == 1, "native chat attempt 2 re-queries st-b (no negative cache), got " + chat_calls_2.to_string())
+
+  db.close()
+
+  // Wrapper isolation: caches per (peer, workspace) inside one attempt only.
+  let mut raw_calls = 0
+  let wrapped = handoff_attempt_ask_with_describe_dedup(fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    raw_calls = raw_calls + 1
+    Ok(base_codec::json_obj([("peer", base_codec::json_str(dest)), ("ws", prop(req, "workspace"))]))
+  })
+  let _ = wrapped("st-x", build_connect_describe_request("ws1"))
+  let _ = wrapped("st-x", build_connect_describe_request("ws1"))
+  debug_assert(raw_calls == 1, "same peer+ws deduped to 1")
+  let _ = wrapped("st-x", build_connect_describe_request("ws2"))
+  debug_assert(raw_calls == 2, "different ws queries separately")
+  let _ = wrapped("st-y", build_connect_describe_request("ws1"))
+  debug_assert(raw_calls == 3, "different peer queries separately")
+
+  // `handoff_threads_tell` also deduplicates `describe` inside a single call.
+  let mut tell_desc_calls = 0
+  let tell_rec = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-tell-1")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("to", base_codec::json_str("st-b")),
+    ("targetSession", base_codec::json_str("s-b")),
+    ("preserveSession", base_codec::json_bool(true)),
+    ("threads", base_codec::json_arr([])),
+    ("triggeringMessages", base_codec::json_arr([])),
+  ])
+  let _ = handoff_threads_tell(tell_rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if field(req, "method") == CONNECT_DESCRIBE_METHOD {
+      tell_desc_calls = tell_desc_calls + 1
+      return Ok(base_codec::json_obj([(HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true))]))
+    }
+    Ok(base_codec::json_obj([("preserved", base_codec::json_bool(true))]))
+  }, to_station="st-b")
+  debug_assert(tell_desc_calls == 1, "handoff_threads_tell issues 1 describe RPC, got " + tell_desc_calls.to_string())
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

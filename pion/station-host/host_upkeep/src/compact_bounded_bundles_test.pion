@@ -593,9 +593,21 @@ test "compact_bounded: 8th/9th key swap before lock triggers unwarmed_dirty retr
   let sorted_keys = station_replica::sort_strings(d_keys)
   let side_cloud = rig.cloud()
   let base_send = rig.bucket.send("kept")
+  let probe_puts = AtomicInt::new(0)
+  let probe_cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) { let _ = probe_puts.fetch_add(1) }
+    base_send(method, url, h, body)
+  }, fn() {})
+  let probe_warm = live_ok(dcu_warm_compact(probe_cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN)))
+  let target_put = probe_puts.load()
+  if let Some(wc) = probe_warm.cat { wc.release_caches() }
+  if let Some(sp) = probe_warm.snap { sp.release_caches() }
+  dcu_delete_paths_best_effort(probe_cloud, rig.db, t, "ws", CA_ORIGIN, probe_warm.cat, probe_warm.all_uploaded)
   let mut in_side = false
   let mut injected = false
   let mut staged_puts = 0
+  let mut idx_puts = 0
   let mut locked_bundle_io = 0
   let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
@@ -603,26 +615,29 @@ test "compact_bounded: 8th/9th key swap before lock triggers unwarmed_dirty retr
     if !in_side && locked && key.contains("/objects/bundle/") {
       locked_bundle_io += 1
     }
-    // Right after warm-up packed the first 8 sorted bundles, remove sorted_keys[0] via side write so
-    // the 9th sorted bundle enters the locked due_dirty_batch and triggers unwarmed_dirty retry.
-    if !injected && !in_side && staged_puts == 8 && locked && method == "GET" && key.ends_with("/fence.enc") {
-      injected = true
-      in_side = true
-      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
-      let c = live_ok(Catalog::open(side_cloud.client_of(t), "ws", CA_ORIGIN, Some(acc)))
-      live_ok(c.set(sorted_keys[0], None))
-      live_ok(c.commit([], rig.now_ref[0] + 1000L))
-      c.release_caches()
-      in_side = false
-    }
     let resp = base_send(method, url, h, body)
     if !in_side && !locked && method == "PUT" && key.contains("/objects/bundle/") {
       staged_puts += 1
     }
+    // Right after warm-up finished (final prewritten C1 root PUT returned, prewrite_aborted=false),
+    // remove sorted_keys[0] via side write so locked fallback opens updated fence and sees the 9th bundle.
+    if !injected && !in_side && !locked && method == "PUT" && w8b_is_idx_enc(key) {
+      idx_puts += 1
+      if staged_puts == 8 && idx_puts == target_put {
+        injected = true
+        in_side = true
+        let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+        let c = live_ok(Catalog::open(side_cloud.client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        live_ok(c.set(sorted_keys[0], None))
+        live_ok(c.commit([], rig.now_ref[0] + 1000L))
+        c.release_caches()
+        in_side = false
+      }
+    }
     resp
   }, fn() {})
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
-  debug_assert(injected, "expected 8/9 swap side write to fire before locked fence GET")
+  debug_assert(injected, "expected 8/9 swap side write to fire right after warm-up")
   debug_assert(locked_bundle_io == 0, "expected 0 locked bundle I/O, got " + locked_bundle_io.to_string())
   let v = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
   debug_assert(live_ok(v.entries("d:")).length() == 0, "all remaining 8 bundles compacted on retry")

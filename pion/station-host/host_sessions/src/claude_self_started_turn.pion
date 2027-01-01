@@ -217,12 +217,12 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
-  // Real-time org `no_claude_artifacts` check closes any watcher delay window before registering a self-started turn.
-  if text_column(row, "runtime") == "claude" && slot.claude_artifacts && owner.data != "" {
+  // Real-time org `no_claude_artifacts` / `no_claude_subagents` check closes any watcher delay window before registering a self-started turn.
+  if text_column(row, "runtime") == "claude" && (slot.claude_artifacts || (!slot.no_local_tools && !slot.claude_disable_subagents)) && owner.data != "" {
     let cloud = cloud_of(owner.data)
     let row_ws = text_column(row, "ws")
     let eff_ws = if row_ws != "" { row_ws } else { home_workspace(w, owner.data).unwrap_or("") }
-    if ws_no_claude_artifacts(cloud, eff_ws) {
+    if (slot.claude_artifacts && ws_no_claude_artifacts(cloud, eff_ws)) || (!slot.no_local_tools && !slot.claude_disable_subagents && ws_no_claude_subagents(cloud, eff_ws)) {
       slot.signature = ""
       slot.recycle_on_end = true
       if slot.id != "" { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), slot.id) }

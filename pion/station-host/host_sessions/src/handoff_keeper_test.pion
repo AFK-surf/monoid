@@ -704,3 +704,90 @@ test "handoff_keeper: a chat that began by its routes alone moves on once its la
   engine.close()
   m.end()
 }
+
+test "handoff_keeper: read distinguishes found false from found true with empty station" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("keeper-found")
+  csh_write_config(dir, true)
+  csh_test_db(dir).close()
+  let owner = hs_owner(dir)
+  let (box, stop, plane) = (owner.box, owner.stop, match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") })
+  let reply_box : Channel[String] = Channel::new(8)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          Some(host_mesh::PlaneMessage::Ask(Some("ws-1"), "station-k", raw, _, _, reply)) => {
+            if hk_can_switch(raw, true, reply) { continue }
+            match reply_box.recv() { Some(v) => reply.tell(Ok(host_mesh::PeerAnswer::of(sched_j(v), None))); None => break }
+          }
+          Some(host_mesh::PlaneMessage::ConnectorAsk("ws-1", "connect.route", _, reply)) => {
+            match reply_box.recv() { Some(v) => reply.tell(Ok(host_mesh::PeerAnswer::of(sched_j(v), None))); None => break }
+          }
+          _ => break
+        }
+      }
+    })
+    for row in [
+      ("station-k", "{\"found\":false,\"station\":\"\"}", "ok:"),
+      ("station-k", "{\"found\":false,\"station\":\"station-stale\"}", "ok:"),
+      ("station-k", "{\"found\":true,\"station\":\"\"}", "ok:station-k"),
+      ("station-k", "{\"found\":true}", "err:connect route response missing station"),
+      ("station-k", "{\"found\":true,\"station\":null}", "err:connect route response missing station"),
+      (station_mesh::HUB_PEER, "{\"found\":false,\"station\":\"\"}", "ok:"),
+      (station_mesh::HUB_PEER, "{\"found\":false,\"station\":\"station-stale\"}", "ok:"),
+      (station_mesh::HUB_PEER, "{\"found\":true,\"station\":\"\"}", "err:Hub connector route has empty station"),
+    ] {
+      let _ = reply_box.send(row.1)
+      let routes = handoff_routes(dir, "station-a", "ws-1", "feishu-1@station-k", HandoffKeeper::{ station: row.0, hub_connect_id: "hub-7", known_id: "feishu-1", known_origin: "station-k" }, stop, plane, box)
+      let got = match (routes.read)("oc_1", "om_1") { Ok(v) => "ok:" + v; Err(e) => "err:" + e }
+      debug_assert(got == row.2, row.0 + " " + row.1 + ": got " + got + ", want " + row.2)
+    }
+    plane.input.close()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_keeper: Hub switch splits not_found, target-owned, and third-station conflict fail-closed" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("keeper-hub-err")
+  csh_write_config(dir, true)
+  csh_test_db(dir).close()
+  let owner = hs_owner(dir)
+  let (box, stop, plane) = (owner.box, owner.stop, match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") })
+  let reply_box : Channel[String] = Channel::new(8)
+  let writes : Channel[String] = Channel::new(8)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          Some(host_mesh::PlaneMessage::ConnectorAsk("ws-1", "connect.route", raw, reply)) => {
+            if !(prop(sched_j(raw), "read") is Bool(true)) { let _ = writes.send(raw); reply.tell(Err("unexpected write")); continue }
+            match reply_box.recv() { Some(v) => reply.tell(Ok(host_mesh::PeerAnswer::of(sched_j(v), None))); None => break }
+          }
+          _ => break
+        }
+      }
+    })
+    let routes = handoff_routes(dir, "station-a", "ws-1", "feishu-1@hub", HandoffKeeper::{ station: station_mesh::HUB_PEER, hub_connect_id: "hub-7", known_id: "feishu-1", known_origin: "hub" }, stop, plane, box)
+    for row in [
+      (false, "station-a", "not_found"),
+      (true, "station-b", "already owned by target station-b"),
+      (true, "station-c", "owned by station-c, expected station-a"),
+      (true, "", "owned by unknown, expected station-a"),
+    ] {
+      let _ = reply_box.send(base_codec::json_stringify(base_codec::json_obj([("found", base_codec::json_bool(row.0)), ("station", base_codec::json_str(row.1)), ("revision", base_codec::json_int(2))])))
+      match (routes.switch)("oc_1", "om_1", "station-b", "station-a") {
+        Ok(_) => panic("expected conflict error for " + row.2)
+        Err(e) => {
+          debug_assert(e.starts_with("This station no longer owns the Hub connector thread"), "prefix missing: " + e)
+          debug_assert(e.contains(row.2), "expected " + row.2 + " in: " + e)
+          debug_assert(is_route_conflict_error(e), "must classify as route conflict: " + e)
+        }
+      }
+    }
+    plane.input.close()
+  })
+  debug_assert(!(writes.try_recv() is Ok(Some(_))), "fail-closed: Hub switch must not write on conflict")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

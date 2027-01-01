@@ -273,28 +273,63 @@ pub fn builtin_fs_run_async_http_job(
       Some(orig) => host_plugins::AsyncHttpAsk::{ ..req, url: builtin_fs_rewrite_url(req.url, orig), ips: ["127.0.0.1"].to_imm(), proxy: "" }
       None => req
     }
-    let res = host_plugins::run_async_http_ask_shell(eff_req, given, job.stop, wake, eff_ca, media_dir)
+    let start_tok_seq = cache.current_seq()
+    let has_override = override_origin.is_some()
+    let res = host_plugins::run_async_http_ask_shell(
+      eff_req,
+      given,
+      job.stop,
+      wake,
+      eff_ca,
+      media_dir,
+      job_deadline_ms=job.deadline_mono_ms,
+      check_active=Some(fn(cid, dl) { job.inbox.async_preflight(cid, "", deadline_ms=dl, stop=Some(job.stop)).0 }),
+      via=Some(fn(u, dl) {
+        let (ok, px) = job.inbox.async_preflight(0L, if has_override { "" } else { u }, deadline_ms=dl, stop=Some(job.stop))
+        if ok { Some(if has_override { "" } else { px }) } else { None }
+      }),
+    )
     let out_res = if path == "/open-apis/bot/v3/info" && req.method == "GET" {
       builtin_fs_bot_info_after(req.id, bot_oid, res)
     } else {
-      match res {
-        proto::AsyncResult::HttpResponse(id, status, headers, body) => {
-          if path == "/open-apis/auth/v3/tenant_access_token/internal" {
-            builtin_fs_tok_from_auth_body(cache, status, body, clock_monotonic_us() / 1000L)
-          }
-          if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
-            proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))
-          } else {
-            proto::AsyncResult::HttpResponse(id, status, headers, body)
-          }
-        }
-        other => other
-      }
+      builtin_fs_postprocess_http_res(cache, path, start_tok_seq, override_origin, ws_override, res)
     }
     replies.push(out_res)
   }
   host_runtime::detach_and_close(job.stop, wake)
   host_plugins::finish_async_http_job(job, replies, [].to_imm())
+}
+
+/// Post-processes a Feishu HTTP async result: updates `cache`, downgrades superseded fatal 401/403
+/// responses to retryable `network` errors so Wasm never triggers `stopped_auth`, and rewrites
+/// loopback `/callback/ws/endpoint` responses when `override_origin` is set.
+pub fn builtin_fs_postprocess_http_res(
+  cache : BuiltinFsTokenCache,
+  path : String,
+  start_tok_seq : Int64,
+  override_origin : Option[String],
+  ws_override : Mutex[Option[(String, Int)]],
+  res : proto::AsyncResult,
+  now_ms~ : Int64 = -1L,
+) -> proto::AsyncResult {
+  match res {
+    proto::AsyncResult::HttpResponse(id, status, headers, body) => {
+      let eff_now = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
+      let superseded_fatal = if path == "/open-apis/auth/v3/tenant_access_token/internal" {
+        builtin_fs_tok_from_auth_body(cache, status, body, eff_now, min_seq=start_tok_seq)
+      } else {
+        false
+      }
+      if superseded_fatal {
+        proto::AsyncResult::Failed(id, "network", "superseded stale auth response")
+      } else if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
+        proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))
+      } else {
+        proto::AsyncResult::HttpResponse(id, status, headers, body)
+      }
+    }
+    other => other
+  }
 }
 
 /// WebSocket wire adapter for built-in Feishu: `station_wire` in production (TLS + `env_ca()`),
@@ -385,6 +420,7 @@ fn builtin_fs_tok_slack_ms(ttl_ms : Int64) -> Int64 {
 }
 
 struct BuiltinFsTokState {
+  mut seq : Int64
   mut token : String
   mut expire_ms : Int64
   mut slack_ms : Int64
@@ -397,7 +433,7 @@ struct BuiltinFsTokState {
 
 /// Non-blocking host `tenant_access_token` cache with real TTL, dynamic refresh slack
 /// `min(5min, ttl/4)`, exact `invalidate_if(old_tok)`, fatal-auth stop, single-flight refresh,
-/// and exponential failure backoff (1s -> 30s).
+/// monotonic sequence guard against stale overwrites, and exponential failure backoff (1s -> 30s).
 pub struct BuiltinFsTokenCache {
   inner : Mutex[BuiltinFsTokState]
 }
@@ -405,6 +441,7 @@ pub struct BuiltinFsTokenCache {
 pub fn BuiltinFsTokenCache::new() -> BuiltinFsTokenCache {
   BuiltinFsTokenCache::{
     inner: Mutex::new(BuiltinFsTokState::{
+      seq: 0L,
       token: "",
       expire_ms: 0L,
       slack_ms: 0L,
@@ -415,6 +452,10 @@ pub fn BuiltinFsTokenCache::new() -> BuiltinFsTokenCache {
       auth_err: "",
     }),
   }
+}
+
+pub fn BuiltinFsTokenCache::current_seq(self : BuiltinFsTokenCache) -> Int64 {
+  self.inner.with_lock(fn(s) { s.seq })
 }
 
 /// Returns `(cached_token_if_unexpired, should_kick_background_refresh)` without blocking.
@@ -447,30 +488,39 @@ pub fn BuiltinFsTokenCache::retry_left_ms(self : BuiltinFsTokenCache, now_ms : I
   })
 }
 
-pub fn BuiltinFsTokenCache::try_begin_refresh(self : BuiltinFsTokenCache, now_ms : Int64) -> Bool {
+pub fn BuiltinFsTokenCache::try_begin_refresh_seq(self : BuiltinFsTokenCache, now_ms : Int64) -> Option[Int64] {
   self.inner.with_lock(fn(s) {
-    if s.auth_stopped { return false }
+    if s.auth_stopped { return None }
     let stale = s.token == "" || now_ms + s.slack_ms >= s.expire_ms
     if !stale || s.refreshing || now_ms < s.retry_after_ms {
-      false
+      None
     } else {
       s.refreshing = true
-      true
+      Some(s.seq)
     }
   })
 }
 
-pub fn BuiltinFsTokenCache::record_ok(self : BuiltinFsTokenCache, tok : String, now_ms : Int64, ttl_ms~ : Int64 = BUILTIN_FS_TOK_TTL_MS) -> Unit {
+pub fn BuiltinFsTokenCache::try_begin_refresh(self : BuiltinFsTokenCache, now_ms : Int64) -> Bool {
+  self.try_begin_refresh_seq(now_ms).is_some()
+}
+
+pub fn BuiltinFsTokenCache::record_ok(self : BuiltinFsTokenCache, tok : String, now_ms : Int64, ttl_ms~ : Int64 = BUILTIN_FS_TOK_TTL_MS, min_seq~ : Int64 = -1L) -> Bool {
   let eff_ttl = if ttl_ms > 0L { ttl_ms } else { BUILTIN_FS_TOK_TTL_MS }
   self.inner.with_lock(fn(s) {
+    // Never let an out-of-order token response clear terminal `auth_stopped`, overwrite a newer state,
+    // or clear a newer in-flight refresh flag.
+    if s.auth_stopped { return false }
+    if min_seq >= 0L && min_seq < s.seq { return false }
+    s.seq = s.seq + 1L
     s.token = tok
     s.expire_ms = now_ms + eff_ttl
     s.slack_ms = builtin_fs_tok_slack_ms(eff_ttl)
     s.retry_after_ms = 0L
     s.backoff_ms = BUILTIN_FS_TOK_BACKOFF_MIN_MS
     s.refreshing = false
-    s.auth_stopped = false
     s.auth_err = ""
+    true
   })
 }
 
@@ -478,11 +528,15 @@ pub fn BuiltinFsTokenCache::invalidate_if(self : BuiltinFsTokenCache, old_tok : 
   if old_tok == "" { return false }
   self.inner.with_lock(fn(s) {
     if s.token == old_tok {
+      s.seq = s.seq + 1L
       s.token = ""
       s.expire_ms = 0L
       s.slack_ms = 0L
       s.retry_after_ms = 0L
       s.backoff_ms = BUILTIN_FS_TOK_BACKOFF_MIN_MS
+      // Clear `refreshing` so an in-flight pre-invalidation refresh (whose stale `record_ok` will be rejected)
+      // cannot leave callers spinning in `is_refreshing() == true`.
+      s.refreshing = false
       true
     } else {
       false
@@ -490,19 +544,24 @@ pub fn BuiltinFsTokenCache::invalidate_if(self : BuiltinFsTokenCache, old_tok : 
   })
 }
 
-pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : String) -> Unit {
+pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : String, min_seq~ : Int64 = -1L) -> Bool {
   self.inner.with_lock(fn(s) {
+    if min_seq >= 0L && min_seq < s.seq { return false }
+    s.seq = s.seq + 1L
     s.token = ""
     s.expire_ms = 0L
     s.slack_ms = 0L
     s.refreshing = false
     s.auth_stopped = true
     s.auth_err = err
+    true
   })
 }
 
-pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int64) -> Int64 {
+pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int64, min_seq~ : Int64 = -1L) -> Int64 {
   self.inner.with_lock(fn(s) {
+    if s.auth_stopped { return 0L }
+    if min_seq >= 0L && min_seq < s.seq { return 0L }
     let d = s.backoff_ms
     s.retry_after_ms = now_ms + d
     s.backoff_ms = if d * 2L > BUILTIN_FS_TOK_BACKOFF_MAX_MS { BUILTIN_FS_TOK_BACKOFF_MAX_MS } else { d * 2L }
@@ -513,11 +572,18 @@ pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int6
 
 /// Seeds `cache` from an observed `/tenant_access_token/internal` response (real `expire`
 /// or fatal auth stop) so the host never performs a duplicate auth HTTP call.
-pub fn builtin_fs_tok_from_auth_body(cache : BuiltinFsTokenCache, status : Int, body : String, now_ms : Int64) -> Unit {
+/// Returns `true` when a fatal auth error was superseded by a newer token sequence (caller must
+/// downgrade the response to a retryable error instead of forwarding raw 401/403 to Wasm).
+pub fn builtin_fs_tok_from_auth_body(cache : BuiltinFsTokenCache, status : Int, body : String, now_ms : Int64, min_seq~ : Int64 = -1L) -> Bool {
   match host_connects::parse_feishu_tenant_token_detail(Ok((status, body, ""))) {
-    Ok(info) => cache.record_ok(info.token, now_ms, ttl_ms=info.expire_secs * 1000L)
+    Ok(info) => {
+      let _ = cache.record_ok(info.token, now_ms, ttl_ms=info.expire_secs * 1000L, min_seq~)
+      false
+    }
     Err(err) => if host_connects::feishu_token_is_fatal(err) {
-      cache.record_fatal_auth(err.message)
+      !cache.record_fatal_auth(err.message, min_seq~)
+    } else {
+      false
     }
   }
 }
@@ -542,20 +608,27 @@ pub fn builtin_fs_fetch_host_token(
 ) -> String {
   if app_id == "" || app_secret == "" || cache.is_auth_stopped() { return "" }
   let now = clock_monotonic_us() / 1000L
-  let (valid, _) = cache.peek(now)
-  if !cache.try_begin_refresh(now) { return valid }
+  let start_seq = match cache.try_begin_refresh_seq(now) {
+    Some(seq) => seq
+    None => return cache.peek(now).0
+  }
   match host_connects::feishu_tenant_token_detail_cancel(w, stop, base, app_id, app_secret) {
     Ok(info) => {
-      cache.record_ok(info.token, clock_monotonic_us() / 1000L, ttl_ms=info.expire_secs * 1000L)
-      info.token
+      let done_now = clock_monotonic_us() / 1000L
+      if cache.record_ok(info.token, done_now, ttl_ms=info.expire_secs * 1000L, min_seq=start_seq) {
+        info.token
+      } else {
+        cache.peek(done_now).0
+      }
     }
     Err(err) => {
+      let done_now = clock_monotonic_us() / 1000L
       if host_connects::feishu_token_is_fatal(err) {
-        cache.record_fatal_auth(err.message)
-        return ""
+        let _ = cache.record_fatal_auth(err.message, min_seq=start_seq)
+        return if cache.is_auth_stopped() { "" } else { cache.peek(done_now).0 }
       }
-      let _ = cache.record_err(clock_monotonic_us() / 1000L)
-      valid
+      let _ = cache.record_err(done_now, min_seq=start_seq)
+      cache.peek(done_now).0
     }
   }
 }

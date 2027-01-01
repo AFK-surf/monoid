@@ -25,6 +25,7 @@ pub struct Sub {
   mut value : Option[codec::Json]
   mut error : Option[codec::Json]
   mut version : Int
+  mut page_seq : Int64
   mut waiting : Bool
   priv key : String
   priv look : String
@@ -55,6 +56,8 @@ pub struct Sub {
   priv mut ahead : Bool
   // (asked with the version of a value kept: one of those kept already, Client::end_subscription_of)
   priv mut asked_kept : Bool
+  // (whether keyed delta arrays may enter global `keyed_ats`: false for sensitive topics)
+  priv mut cache_keyed : Bool
 }
 
 ///|
@@ -241,7 +244,7 @@ struct Later {
 /// surrogate or truncated frame), fail closed (`None`) so a stale `base` is never kept under a newer keep token `v`.
 /// `topic` is the name of the topic it is of (a chat's read as one: preview_frame): what its frames read are counted
 /// as where the subscription they came for is let go of (bus_counted's `topic`).
-fn Later::now(self : Later, topic : String = "") -> Option[codec::Json] {
+fn Later::now(self : Later, topic : String = "", cache_keyed : Bool = true) -> Option[codec::Json] {
   let chat = topic == "chat"
   let mut v = self.base
   for i, item in self.items {
@@ -260,7 +263,7 @@ fn Later::now(self : Later, topic : String = "") -> Option[codec::Json] {
     let m = if chat { preview_frame(m, None) } else { m }
     match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(m, "delta"), v) {
       (Some(whole), _, _) if i == 0 && self.whole => v = Some(whole)
-      (_, Some(Array(ops)), Some(had)) => v = Some(apply_delta(had, ops))
+      (_, Some(Array(ops)), Some(had)) => v = Some(apply_delta(had, ops, cache_keyed=cache_keyed))
       _ => {
         self.base = Option::None
         later_items_clear(self.items, from=i + 1)
@@ -544,9 +547,12 @@ fn Client::sub_set_value(self : Client, s : Sub, v : Option[codec::Json]) -> Uni
 }
 
 fn Client::sub_set_delta(self : Client, s : Sub, base : codec::Json, ops : Array[codec::Json]) -> Unit {
-  let next = apply_delta(base, ops)
+  let name = topic_name(s.topic)
+  let cache_keyed = !(self.sensitive_policy)(name, s.topic)
+  s.cache_keyed = cache_keyed
+  let next = apply_delta(base, ops, cache_keyed=cache_keyed)
   self.sub_set_value(s, Some(next))
-  if !json_reads.is_empty() && topic_name(s.topic) == "stations" { json_reads_stations_delta(base, next) }
+  if !json_reads.is_empty() && name == "stations" { json_reads_stations_delta(base, next) }
 }
 
 ///|
@@ -785,9 +791,9 @@ fn Client::sub_set_drag_later(self : Client, s : Sub, d : Option[Later]) -> Unit
 }
 
 ///|
-fn Client::resolve_later(self : Client, l : Later, topic : String = "") -> Option[codec::Json] {
+fn Client::resolve_later(self : Client, l : Later, topic : String = "", cache_keyed : Bool = true) -> Option[codec::Json] {
   let old_base = l.base
-  let res = l.now(topic=topic)
+  let res = l.now(topic=topic, cache_keyed=cache_keyed)
   self.held_replace(old_base, l.base)
   res
 }
@@ -886,7 +892,8 @@ fn Client::catch_up(self : Client, s : Sub) -> Unit {
   match s.later {
     Some(l) => {
       let old_base = l.base
-      let res = l.now(topic=topic_name(s.topic))
+      let name = topic_name(s.topic)
+      let res = l.now(topic=name, cache_keyed=!(self.sensitive_policy)(name, s.topic))
       s.later = Option::None
       self.sub_set_value(s, res)
       self.held_replace(old_base, Option::None)
@@ -914,7 +921,7 @@ fn Sub::changed(self : Sub, ended? : Bool) -> Unit {
     signals::start_batch()
     { let it = collections::ordered_map_iter_lazy(self.lists); while true { match (it.next)() { Some((_, l)) => {
       match self.told {
-        Some(ops) => l.take_ops(ops, self.value)
+        Some(ops) => l.take_ops(ops, self.value, cache_keyed=self.cache_keyed)
         Option::None => l.take_whole(self.value)
       }
     }, None => break } } }
@@ -1011,6 +1018,7 @@ pub struct Client {
   priv mut epoch : Int
   priv retire_due : Array[(Int, Int)]
   priv mut generation : Int
+  priv mut incoming_page_seq : Int64
   priv mut asking_ahead : Bool
   priv mut beside : Option[Bytes]
   mut version : Int
@@ -1108,6 +1116,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     epoch: 0,
     retire_due: [],
     generation: 0,
+    incoming_page_seq: 0L,
     asking_ahead: false,
     beside: Option::None,
     version: 0,
@@ -1724,6 +1733,7 @@ fn Client::invalidate_scope_of(self : Client, scope_ : AuthScope, mask : Bool) -
       self.sub_set_from(s, Option::None)
       s.waiting = false
       s.version = 0
+      s.page_seq = 0L
       s.sub_conn = self.conn_id
       s.sub_auth_gen = self.current_auth_gen(s.topic)
       s.sub_vault_gen = self.current_vault_gen(s.topic)
@@ -2321,6 +2331,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         value: Option::None,
         error: Option::None,
         version: 0,
+        page_seq: 0L,
         waiting: false,
         key: key,
         look: look,
@@ -2348,6 +2359,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         after_keep: Option::None,
         ahead: self.asking_ahead,
         asked_kept: false,
+        cache_keyed: !(self.sensitive_policy)(topic, t),
       }
       self.add_sub(s)
       self.by_key.set(look, s)
@@ -2749,6 +2761,9 @@ fn Client::end_subscription_of(self : Client, s : Sub) -> Unit {
       m.set("keep", codec::Json::True)
       (self.send)(codec::Json::Object(m).stringify())
       return
+    }
+    if (self.sensitive_policy)(name, s.topic) {
+      keyed_ats_clear()
     }
     self.drop_sub(s.id)
     (self.send)(codec::Json::Object(m).stringify())
@@ -4061,6 +4076,7 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
         self.sub_set_later(s, Option::None)
         self.discard_drag_later(s)
         s.version = 0
+        s.page_seq = 0L
         s.changed()
         self.ask(s)
       }
@@ -4307,6 +4323,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
           self.discard_drag_later(s)
           self.sub_set_from(s, Option::None)
           s.version = 0
+          s.page_seq = 0L
           s.value_generation = self.generation
           s.changed()
         }
@@ -4332,7 +4349,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       let kept = fn() -> Option[codec::Json] {
         match held {
           Some(h) => Some(h)
-          Option::None => collections::opt_bind(entry, fn(e) { e.0.now(topic=e.2) })
+          Option::None => collections::opt_bind(entry, fn(e) { e.0.now(topic=e.2, cache_keyed=!(self.sensitive_policy)(e.2, e.3)) })
         }
       }
       self.sub_set_held(s, Option::None)
@@ -4422,6 +4439,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         }
       }
       self.came_from(s)
+      if self.incoming_page_seq > s.page_seq && s.error is Option::None { s.page_seq = self.incoming_page_seq }
       s.waiting = false
       s.value_generation = self.generation
       match self.timing {
@@ -4775,6 +4793,7 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
     self.sub_set_later(s, Option::None)
     s.told = Option::None
     s.waiting = false
+    s.page_seq = 0L
     if (self.awaiting_auth_sync && !self.restart_retained && !(self.device_global_policy)(name)) ||
     (self.sensitive_policy)(name, s.topic) ||
     topic_matches_scope_with(s.topic, .VaultAll, self.device_global_policy) {
@@ -4852,6 +4871,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.retire_due.clear()
   self.clear_drag_deferred()
   self.clear_subs()
+  keyed_ats_clear()
   self.by_key.clear()
   self.calls.clear()
   self.call_auth_ctx.clear()

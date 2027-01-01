@@ -290,8 +290,9 @@ fn ListReads::try_apart_delta_and_shrink(
     }
   }
   for st in by_station.keys() {
-    match (self.group_sums.get(st), by_station.get(st)) {
-      (Some(sums), Some(rows)) => {
+    match (self.personal_collapsed, self.group_sums.get(st), by_station.get(st)) {
+      (true, _, _) => self.drop_groups(st)
+      (false, Some(sums), Some(rows)) => {
         let groups = self.group_positions(st, sums)
         let mut ok = true
         for row in rows {

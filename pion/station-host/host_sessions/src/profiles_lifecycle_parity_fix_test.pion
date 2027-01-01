@@ -41,7 +41,7 @@ fn b5_make_warm(rt : station_drivers::RuntimeKind, skey : String, idle_at : Int6
     no_local_tools: false,
     lease: None,
     claude_artifacts: true,
-    recycle_on_end: false,
+    claude_disable_subagents: false,recycle_on_end: false,
     is_takeover: false,
   }
   (r, wstop)

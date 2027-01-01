@@ -21,7 +21,7 @@ struct SuspendedAuthTurn {
 let AUTH_RECHECK_WAIT_MAX_MS : Int64 = 60000L
 
 enum AuthFailOutcome {
-  AuthSwitched(String, Map[String, base_codec::Json], Option[String])
+  AuthSwitched(String, Map[String, base_codec::Json])
   AuthAwaitCheck
   AuthHandoffSubFirst(Array[String])
   AuthHandoffAny
@@ -407,7 +407,7 @@ fn auth_failure_outcome(
   let sub_first = can_handoff && !auth_profile_is_billed_api(w, owner.data, failed_profile, runtime)
   match select_profile_at(w, db, owner, runtime, model, ws, listed, select_tried, true, now_ms, only_paid=sub_first, speed=kept_speed(row), effort=text_column(row, "effort"), refused=refused_for(owner, key, now_ms)) {
     Ok(next) => return match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
-      Some((updated, afresh_note)) => AuthSwitched(next.id, updated, afresh_note)
+      Some(updated) => AuthSwitched(next.id, updated)
       None => AuthStop
     }
     Err(_) => ()
@@ -476,7 +476,7 @@ fn handle_auth_failure_ended(
   let turn_kind = match db.first("SELECT kind FROM turns WHERE id=?", [base_codec::json_str(run.turn)]) { Ok(Some(r)) => text_column(r, "kind"); _ => "input" }
   let had_read_back = owner.read_back.get(key).unwrap_or(false)
   match auth_failure_outcome(w_opt, db, owner, key, run.profile, turn_kind, error_msg, now_ms, tried=run.tried) {
-    AuthSwitched(next_id, row, _) => {
+    AuthSwitched(next_id, row) => {
       let next_tried : Array[String] = []
       for t in run.tried { next_tried.push(t) }
       if !has_name(next_tried, run.profile) { next_tried.push(run.profile) }
@@ -824,8 +824,8 @@ fn settle_auth_recheck_failed_switch(
   match select_profile_at(w_opt, db, owner, rt, model, ws, listed, select_tried, true, now_ms, only_paid=sub_first, speed=kept_speed(row), effort=text_column(row, "effort"), refused=refused_for(owner, wt.key, now_ms)) {
     Ok(next) => {
       let had_read_back = owner.read_back.get(wt.key).unwrap_or(false)
-      let (updated, _) = match commit_account_switch_tx(db, owner, wt.key, wt.run.profile, next.id, now_ms) {
-        Some(pair) => pair
+      let updated = match commit_account_switch_tx(db, owner, wt.key, wt.run.profile, next.id, now_ms) {
+        Some(row) => row
         None => return false
       }
       let launch = failover_launch(updated, wt.run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH)

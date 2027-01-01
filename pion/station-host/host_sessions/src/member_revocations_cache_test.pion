@@ -1,0 +1,223 @@
+// Zero-sleep deterministic unit tests for bounded fail-closed `member_revocations` cache,
+// including TOCTOU prevention, joined lock/bodies/pending invalidation, mesh_generation bump,
+// probe errors, and real-disk + symlink fail-closed behavior via `host_native::stable_fingerprint`.
+import "host_native"
+import "station_cloud"
+import "station_jobs"
+import "station_sys"
+
+fn mrc_make_fs(
+  files : Map[String, String],
+  reads : Array[Int],
+  on_read~ : (String) -> Unit = fn(_ : String) -> Unit { () },
+) -> station_cloud::CloudFs {
+  station_cloud::CloudFs::{
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      reads[0] = reads[0] + 1
+      on_read(path)
+      Ok(files.get(path))
+    },
+    write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
+      files.set(path, text)
+      Ok(())
+    },
+    remove_file: fn(path : String) -> Result[Unit, String] {
+      let _ = files.remove(path)
+      Ok(())
+    },
+    mkdir_p: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(path : String) -> Bool { files.contains(path) },
+    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
+      match files.get(from) {
+        Some(v) => {
+          files.set(to, v)
+          let _ = files.remove(from)
+          Ok(())
+        }
+        None => Err("missing")
+      }
+    },
+    with_lock: None,
+  }
+}
+
+fn mrc_cloud_json(ws : String, sub : String, rev_at : Int64, joined_ws~ : String = "") -> String {
+  let revs = if rev_at >= 0L {
+    "[{\"kind\":\"sub\",\"id\":\"" + sub + "\",\"at\":" + rev_at.to_string() + "}]"
+  } else {
+    "[]"
+  }
+  let joined = if joined_ws != "" {
+    "[{\"workspace\":\"" + joined_ws + "\",\"peers\":[],\"revocations\":[]}]"
+  } else {
+    "[]"
+  }
+  "{\"origin\":\"https://app.example.com\",\"station\":\"st-1\",\"workspace\":\"" + ws + "\",\"token\":\"tok\",\"peers\":[],\"joined\":" + joined + ",\"revocations\":" + revs + "}"
+}
+
+fn mrc_probe_from(fps : Map[String, Result[Option[String], String]]) -> (String) -> Result[Option[String], String] {
+  fn(p : String) -> Result[Option[String], String] {
+    match fps.get(p) {
+      Some(v) => v
+      None => Ok(None)
+    }
+  }
+}
+
+test "member_rev_cache: hits within same second and stamp, invalidates on file/joined/gen/second/error" {
+  let cache : Mutex[MemberRevCache] = Mutex::new(MemberRevCache::{ entries: [] })
+  let files : Map[String, String] = Map::new()
+  let reads : Array[Int] = [0]
+  let fs = mrc_make_fs(files, reads)
+  let data = "/fake/mrc"
+  let sp = station_cloud::state_path(data)
+  let jp = station_cloud::joined_lock_path(data, "ws-j")
+  let j_bodies = station_cloud::bodies_path(data, "ws-j")
+  let j_pend = station_cloud::joined_pending_path(data, "ws-j")
+  files.set(sp, mrc_cloud_json("ws-1", "u-1", 100L, joined_ws="ws-j"))
+  let fps : Map[String, Result[Option[String], String]] = Map::new()
+  fps.set(sp, Ok(Some("fp-cloud-1")))
+  fps.set(jp, Ok(Some("fp-jlock-1")))
+  fps.set(j_bodies, Ok(Some("fp-jbod-1")))
+  fps.set(j_pend, Ok(Some("fp-jpend-1")))
+  let probe = mrc_probe_from(fps)
+  let gen = [7]
+  let gen_fn = fn() -> Int { gen[0] }
+
+  // 1. Cold miss reads disk, then 27 same-second calls hit cache with zero extra reads.
+  let first = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 500000L, fs, probe, gen_fn)
+  debug_assert(first == 100L, "initial revoked_at=100, got " + first.to_string())
+  let reads_after_first = reads[0]
+  debug_assert(reads_after_first > 0, "first call must read store")
+  for _i in 0..<27 {
+    let hit = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 500999L, fs, probe, gen_fn)
+    debug_assert(hit == 100L, "cached hit returns 100")
+  }
+  debug_assert(reads[0] == reads_after_first, "28 calls in same second/stamp hit cache")
+
+  // 2. Modifying cloud.json within the same second invalidates immediately.
+  files.set(sp, mrc_cloud_json("ws-1", "u-1", 250L, joined_ws="ws-j"))
+  fps.set(sp, Ok(Some("fp-cloud-2")))
+  let updated = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 500999L, fs, probe, gen_fn)
+  debug_assert(updated == 250L, "same-second cloud change returns 250")
+  let r_mod = reads[0]
+  debug_assert(r_mod > reads_after_first, "same-second cloud change re-reads")
+
+  // 3. Joined lock, .bodies.json, and .pending.json changes invalidate immediately.
+  fps.set(jp, Ok(Some("fp-jlock-2")))
+  let _ = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 500999L, fs, probe, gen_fn)
+  let r_jl = reads[0]
+  debug_assert(r_jl > r_mod, "joined lock change invalidates")
+
+  fps.set(j_bodies, Ok(Some("fp-jbod-2")))
+  let _ = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 500999L, fs, probe, gen_fn)
+  let r_jb = reads[0]
+  debug_assert(r_jb > r_jl, "joined .bodies.json change invalidates")
+
+  fps.set(j_pend, Ok(Some("fp-jpend-2")))
+  let _ = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 500999L, fs, probe, gen_fn)
+  let r_jp = reads[0]
+  debug_assert(r_jp > r_jb, "joined .pending.json change invalidates")
+
+  // 4. mesh_generation bump invalidates immediately.
+  gen[0] = 8
+  let _ = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 500999L, fs, probe, gen_fn)
+  let r_gen = reads[0]
+  debug_assert(r_gen > r_jp, "mesh_generation bump invalidates")
+
+  // 5. Crossing second boundary invalidates immediately.
+  let _ = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 501000L, fs, probe, gen_fn)
+  let mut r_sec = reads[0]
+  debug_assert(r_sec > r_gen, "cross-second invalidates")
+
+  // 6. Probe errors ("invalid_file" / "unreadable") fail closed without reading or writing cache.
+  for err_msg in ["invalid_file", "unreadable"] {
+    fps.set(sp, Err(err_msg))
+    files.set(sp, mrc_cloud_json("ws-1", "u-1", 300L, joined_ws="ws-j"))
+    let e1 = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 501100L, fs, probe, gen_fn)
+    let c1 = reads[0]
+    let e2 = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 501200L, fs, probe, gen_fn)
+    let c2 = reads[0]
+    debug_assert(e1 == 300L && e2 == 300L, err_msg + " still returns live data")
+    debug_assert(c1 > r_sec && c2 > c1, err_msg + " never hits or populates cache")
+    r_sec = c2
+  }
+
+  // 7. Cache stays bounded to MEMBER_REV_CACHE_CAP (16 entries).
+  fps.set(sp, Ok(Some("fp-cloud-3")))
+  for i in 0..<24 {
+    let _ = member_revoked_at_cached_with(cache, data, "ws-" + i.to_string(), "u-1", 502000L, fs, probe, gen_fn)
+  }
+  let len = cache.with_lock(fn(c) { c.entries.length() })
+  debug_assert(len == MEMBER_REV_CACHE_CAP, "cache bounded at 16, got " + len.to_string())
+}
+
+test "member_rev_cache: TOCTOU mutation to joined .bodies.json or .pending.json during open never poisons cache" {
+  let cache : Mutex[MemberRevCache] = Mutex::new(MemberRevCache::{ entries: [] })
+  let files : Map[String, String] = Map::new()
+  let reads : Array[Int] = [0]
+  let data = "/fake/mrc-toctou"
+  let sp = station_cloud::state_path(data)
+  let j_bodies = station_cloud::bodies_path(data, "ws-j")
+  let j_pend = station_cloud::joined_pending_path(data, "ws-j")
+  files.set(sp, mrc_cloud_json("ws-1", "u-1", 10L, joined_ws="ws-j"))
+  let fps : Map[String, Result[Option[String], String]] = Map::new()
+  fps.set(sp, Ok(Some("fp-c-1")))
+  fps.set(j_bodies, Ok(Some("fp-b-1")))
+  fps.set(j_pend, Ok(Some("fp-p-1")))
+  let mutated = [false]
+  let fs = mrc_make_fs(files, reads, on_read=fn(path : String) -> Unit {
+    if !mutated[0] && path == sp && reads[0] >= 2 {
+      mutated[0] = true
+      fps.set(j_bodies, Ok(Some("fp-b-2")))
+      fps.set(j_pend, Ok(Some("fp-p-2")))
+      files.set(sp, mrc_cloud_json("ws-1", "u-1", 99L, joined_ws="ws-j"))
+    }
+  })
+  let probe = mrc_probe_from(fps)
+  let gen_fn = fn() -> Int { 1 }
+
+  let _ = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 600000L, fs, probe, gen_fn)
+  debug_assert(mutated[0], "TOCTOU hook fired during CloudStore::open")
+  let cached_len = cache.with_lock(fn(c) { c.entries.length() })
+  debug_assert(cached_len == 0, "TOCTOU race must not populate cache")
+  let r_after_race = reads[0]
+  let next = member_revoked_at_cached_with(cache, data, "ws-1", "u-1", 600100L, fs, probe, gen_fn)
+  debug_assert(next == 99L, "next call re-reads fresh value 99, got " + next.to_string())
+  debug_assert(reads[0] > r_after_race, "next call must re-read disk")
+}
+
+test "member_rev_cache: real disk with stable_fingerprint stays fail-closed on writes and symlinks" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-mrc-real-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh/locks"), "mkdir mesh/locks")
+  let cache : Mutex[MemberRevCache] = Mutex::new(MemberRevCache::{ entries: [] })
+  let sp = station_cloud::state_path(dir)
+  let target = dir + "/real-cloud.json"
+  let j_lock = station_cloud::joined_lock_path(dir, "ws-j")
+  let j_bodies = station_cloud::bodies_path(dir, "ws-j")
+  let j_pend = station_cloud::joined_pending_path(dir, "ws-j")
+  debug_assert(station_sys::write_file_atomic(sp, mrc_cloud_json("ws-1", "u-1", 11L, joined_ws="ws-j").to_bytes(), mode=384), "write cloud.json")
+  debug_assert(station_sys::write_file_atomic(j_lock, "{\"entries\":[]}".to_bytes(), mode=384), "write joined lock")
+  debug_assert(station_sys::write_file_atomic(j_bodies, "{}".to_bytes(), mode=384), "write bodies")
+  debug_assert(station_sys::write_file_atomic(j_pend, "{}".to_bytes(), mode=384), "write pending")
+
+  let fs = host_native::cloud_files(w)
+  let v1 = member_revoked_at_cached_with(cache, dir, "ws-1", "u-1", 700000L, fs, host_native::stable_fingerprint, host_native::mesh_generation)
+  debug_assert(v1 == 11L, "initial real-disk read 11")
+
+  // Rewrite cloud.json and confirm immediate visibility without sleep.
+  debug_assert(station_sys::write_file_atomic(sp, mrc_cloud_json("ws-1", "u-1", 42L, joined_ws="ws-j").to_bytes(), mode=384), "rewrite cloud.json")
+  let v2 = member_revoked_at_cached_with(cache, dir, "ws-1", "u-1", 700100L, fs, host_native::stable_fingerprint, host_native::mesh_generation)
+  debug_assert(v2 == 42L, "rewrite immediately visible: " + v2.to_string())
+
+  // Replace cloud.json with a symlink: stable_fingerprint rejects it and cache fails closed.
+  debug_assert(station_sys::write_file_atomic(target, mrc_cloud_json("ws-1", "u-1", 77L, joined_ws="ws-j").to_bytes(), mode=384), "write symlink target")
+  let _ = station_sys::unlink(sp)
+  debug_assert(station_sys::symlink(target, sp, is_dir=false), "symlink cloud.json")
+  debug_assert(host_native::stable_fingerprint(sp) is Err("invalid_file"), "stable_fingerprint rejects symlink")
+  let v3 = member_revoked_at_cached_with(cache, dir, "ws-1", "u-1", 700200L, fs, host_native::stable_fingerprint, host_native::mesh_generation)
+  debug_assert(v3 == 77L, "symlink fails closed and reads live target: " + v3.to_string())
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

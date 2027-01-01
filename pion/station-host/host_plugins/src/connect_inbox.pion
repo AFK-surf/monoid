@@ -28,8 +28,10 @@ pub enum InboxItem {
   CardV2(ConnectCardReq, Channel[Result[Unit, String]])
   MediaDownload(String, String, Channel[Result[ConnectMediaResult, String]])
   MediaDownloadOwned(String, String, MediaDownloadSlot)
-  // (`generation`, `state`, serialized `Array[AsyncResult]` JSON text, `added_given`, `count` of requests returned)
-  AsyncDone(Int64, String, String, ImmArray[String], Int)
+  // (`generation`, `state`, serialized `Array[AsyncResult]` JSON text, `added_given`, `count`, `rpc_id`, `media_dir`, `staged_handles`, `job_given`, `check_ids`)
+  AsyncDone(Int64, String, String, ImmArray[String], Int, Int64, String, ImmArray[String], ImmArray[String], ImmArray[Int64])
+  // (background HTTP preflight on driver thread: `secret_check_id`, `via_url`, reply `(secret_active, proxy)`)
+  AsyncPreflight(Int64, String, Channel[(Bool, String)])
 }
 
 struct MediaDownloadSlotInner {
@@ -253,14 +255,90 @@ pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String, co
   self.wake.notify()
 }
 
-/// Delivers a background async completion without dropping it on a full inbox so `inflight_async` never leaks.
-pub fn ConnectInbox::async_done(self : ConnectInbox, generation : Int64, state : String, results_json : String, added_given : ImmArray[String], count~ : Int = 0) -> Unit {
-  self.items.with_lock(fn(q) {
+/// Delivers a background async completion without dropping it on a full inbox so inflight counters never leak.
+/// If the inbox is already closed, any staged media handles attached to the completion are released immediately.
+/// Asks the driver thread to check a secret lease (`check_id > 0`) and/or resolve `net.via(via_url)`
+/// without sharing non-`Send` closures. Enqueued unconditionally so background workers never drop;
+/// returns `(false, "")` immediately once the inbox is closed, `stop` is cancelled, or `deadline_ms` elapses.
+pub fn ConnectInbox::async_preflight(
+  self : ConnectInbox,
+  check_id : Int64,
+  via_url : String,
+  deadline_ms~ : Int64 = 0L,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> (Bool, String) {
+  let stopped = match stop {
+    Some(tok) => host_runtime::cancelled(tok)
+    None => false
+  }
+  if stopped || (deadline_ms > 0L && clock_monotonic_us() / 1000L >= deadline_ms) {
+    return (false, "")
+  }
+  let reply : Channel[(Bool, String)] = Channel::new(1)
+  let accepted = self.items.with_lock(fn(q) {
     if self.closed.load() == 0 {
-      q.push(InboxItem::AsyncDone(generation, state, results_json, added_given, count))
+      q.push(InboxItem::AsyncPreflight(check_id, via_url, reply))
+      true
+    } else {
+      false
     }
   })
+  if !accepted {
+    return (false, "")
+  }
   self.wake.notify()
+  while true {
+    let is_stopped = match stop {
+      Some(tok) => host_runtime::cancelled(tok)
+      None => false
+    }
+    if is_stopped {
+      return (false, "")
+    }
+    let step_ms = if deadline_ms > 0L {
+      let rem = deadline_ms - clock_monotonic_us() / 1000L
+      if rem <= 0L {
+        return (false, "")
+      }
+      if rem < 50L { rem } else { 50L }
+    } else {
+      50L
+    }
+    match reply.recv_timeout(step_ms) {
+      Ok(Some(res)) => return res
+      Ok(None) => return (false, "")
+      Err(_) => ()
+    }
+  }
+  (false, "")
+}
+
+pub fn ConnectInbox::async_done(
+  self : ConnectInbox,
+  generation : Int64,
+  state : String,
+  results_json : String,
+  added_given : ImmArray[String],
+  count~ : Int = 0,
+  rpc_id~ : Int64 = 0L,
+  media_dir~ : String = "",
+  staged_handles~ : ImmArray[String] = [].to_imm(),
+  job_given~ : ImmArray[String] = [].to_imm(),
+  check_ids~ : ImmArray[Int64] = [].to_imm(),
+) -> Unit {
+  let accepted = self.items.with_lock(fn(q) {
+    if self.closed.load() == 0 {
+      q.push(InboxItem::AsyncDone(generation, state, results_json, added_given, count, rpc_id, media_dir, staged_handles, job_given, check_ids))
+      true
+    } else {
+      false
+    }
+  })
+  if accepted {
+    self.wake.notify()
+  } else {
+    release_staged_media(media_dir, staged_handles)
+  }
 }
 
 /// A member's message to send out on `channel`; the answer comes on `reply` (an error at once where none is taken).
@@ -486,6 +564,12 @@ fn reply_inbox_stopped(it : InboxItem) -> Unit {
     }
     InboxItem::Tool(c) => {
       let _ = c.reply.send(ChatSaid::Done(chat_not_running()))
+    }
+    InboxItem::AsyncDone(_, _, _, _, _, _, media_dir, staged_handles, _, _) => {
+      release_staged_media(media_dir, staged_handles)
+    }
+    InboxItem::AsyncPreflight(_, _, reply) => {
+      let _ = reply.send((false, ""))
     }
     InboxItem::Ask(q) => chat_ask_refused(q)
     _ => ()

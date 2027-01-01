@@ -84,20 +84,21 @@ struct ChatPage {
   mut thread_times : (Option[Int64], Option[Int64])
   /// Whether its entries were read only ahead of a page: the chat taken as opened by the first read for one.
   mut only_ahead : Bool
-  /// The edits held past its end of what it shows, and the very entries they were read for (`page_edits_past`).
-  mut edits_past : Option[(Array[(Int, base_codec::Json)], Array[(Int, base_codec::Json)])]
+  /// The edits held past its end of what it shows, the entries they were read for, and their `entry` guard (`page_edits_past`).
+  mut edits_past : Option[(Array[(Int, base_codec::Json)], Array[(Int, base_codec::Json)], sql::Sql, store::DbGuard)]
   /// Skipped hole span `(lo, hi)` currently bridged in this window while background refill completes.
   mut skipped_holes : Option[(Int, Int)]
-  /// Last rendered `chat` view snapshot for incremental `chat.older` prepend (`cc_chat_draw.pion`).
-  mut older_frame : Option[OlderPrependFrame]
-  mut pending_frame_meta : Option[ChatFrameMeta]
+  /// `DbGuard`-protected pure SQLite raw read inputs reused across `answer_chat_view` refreshes (`cc_chat_draw.pion`).
+  mut older_raw : Option[OlderRawCache]
+  /// Pending `older:*` telemetry outcomes queued 1:1 per local `chat.older` prepend (`""` = awaiting refresh resolution).
+  mut older_pending : Array[String]
 }
 
 fn chat_page_key_i64(station : String, thread : Int64) -> String { station + "\u{01}" + thread.to_string() }
 fn chat_page_key(station : String, thread : Int) -> String { chat_page_key_i64(station, thread.to_int64()) }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, has_wide_tail: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_frame: None, pending_frame_meta: None }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, has_wide_tail: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_raw: None, older_pending: [] }
 }
 
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None, window_rows : Int = CHAT_PAGE) -> ChatPage {
@@ -131,7 +132,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.note_chat_entry_opened(station, thread)
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, has_wide_tail: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_frame: None, pending_frame_meta: None }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, has_wide_tail: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_raw: None, older_pending: [] }
         }
       }
     }
@@ -159,7 +160,8 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
           p.entries = Some(joined)
           p.has_gap = gap
           p.tail_changed = false
-          p.older_frame = None
+          p.older_raw = None
+          p.mark_older_pending_miss("miss_db_guard")
           return sql::SqlResult::Ok(joined)
         }
       }
@@ -194,7 +196,8 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
       if raw.length() > 0 { p.first = Some(raw[0].0) }
       p.tail_changed = false
       p.entries = Some(raw)
-      p.older_frame = None
+      p.older_raw = None
+      p.mark_older_pending_miss("miss_db_guard")
     }
     _ => ()
   }
@@ -212,13 +215,18 @@ fn ClientCore::page_edits_past(self : ClientCore, p : ChatPage, st : String, thr
   }
   guard thread is Some(th) else { return [] }
   guard entries is Some(raw) else { return [] }
-  if p.edits_past is Some((of, edits)) && physical_equal(of, raw) { return edits }
+  if p.edits_past is Some((of, edits, db, g)) && physical_equal(of, raw) && physical_equal(db, self.db) && g.is_current(self.db) { return edits }
+  let g = store::DbGuard::new(["entry"])
+  let g_ok = g.settle(self.db) is store::DbSettle::Reset
   match store::chat_edits_past(self.md_store_for(st), th, raw) {
     sql::SqlResult::Ok(Some(edits)) => {
-      p.edits_past = Some((raw, edits))
+      if g_ok && g.is_current(self.db) { p.edits_past = Some((raw, edits, self.db, g)) } else { p.edits_past = None }
       edits
     }
-    _ => []
+    _ => {
+      p.edits_past = None
+      []
+    }
   }
 }
 
@@ -241,21 +249,30 @@ fn ChatPage::with_room(self : ChatPage, view : core_bus::TypedChatView) -> core_
 }
 
 /// Entry `n` written, an edit of entry `edits` (0: no edit; `None`: not known).
-fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread : Int, n : Int, edits : Option[Int]) -> Unit {
+fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread : Int, n : Int, edits : Option[Int], db : Option[sql::Sql] = None) -> Unit {
   match pages.get(chat_page_key(station, thread)) {
     Some(page) => if n > page.last.unwrap_or(2147483647) {
       // (only an edit of what the page shows, or what may be one, has those past it looked for again: never what goes on
       // at the chat's end meanwhile)
       match (page.edits_past, edits) {
-        (Some((raw, _)), Some(t)) if raw.length() == 0 || t < raw[0].0 || t > raw[raw.length() - 1].0 => ()
-        _ => { page.edits_past = None; page.older_frame = None }
+        (Some((raw, prev_edits, edb, g)), Some(t)) if raw.length() == 0 || t < raw[0].0 || t > raw[raw.length() - 1].0 => {
+          if let Some(cur_db) = db {
+            if physical_equal(cur_db, edb) && g.is_valid() && g.same_db(cur_db) && g.same_epoch(cur_db) {
+              let mut ng = g
+              let _ = ng.settle(cur_db)
+              page.edits_past = Some((raw, prev_edits, edb, ng))
+            }
+          }
+        }
+        _ => { page.edits_past = None; page.older_raw = None; page.mark_older_pending_miss("miss_db_guard") }
       }
     } else if n >= page.first.unwrap_or(0) {
       match page.skipped_holes {
         Some((hlo, hhi)) if n >= hlo && n <= hhi => return
         _ => ()
       }
-      page.older_frame = None
+      page.older_raw = None
+      page.mark_older_pending_miss("miss_db_guard")
       if n > page.shown_last() { page.tail_changed = true } else { page.entries = None }
     }
     None => ()
@@ -285,12 +302,12 @@ fn chat_page_hides_entry(pages : Map[String, ChatPage], station : String, thread
 }
 
 pub fn ClientCore::chat_entry_changed(self : ClientCore, station : String, thread : Int, n : Int, edits : Option[Int] = None) -> Unit {
-  invalidate_chat_entry(self.chat_pages, station, thread, n, edits)
+  invalidate_chat_entry(self.chat_pages, station, thread, n, edits, db=Some(self.db))
 }
 
 pub fn ClientCore::imported_chat_entries(self : ClientCore, owners : Map[String, Bool]) -> Unit {
   for owner in owners.keys() {
-    match self.chat_pages.get(owner) { Some(page) => { page.entries = None; page.older_frame = None }; None => () }
+    match self.chat_pages.get(owner) { Some(page) => { page.entries = None; page.older_raw = None; page.mark_older_pending_miss("miss_db_guard") }; None => () }
   }
 }
 
@@ -352,7 +369,7 @@ fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
   let ks = self.chat_pages.keys()
   for i in 0..<ks.length() {
     if ks[i].starts_with(prefix) {
-      match self.chat_pages.get(ks[i]) { Some(p) => self.cancel_older_prefetch(p); None => () }
+      match self.chat_pages.get(ks[i]) { Some(p) => { self.cancel_older_prefetch(p); self.flush_older_pending(p, "miss_unsub") }; None => () }
       self.chat_pages.remove(ks[i])
     }
   }
@@ -370,7 +387,7 @@ fn ClientCore::forget_chat_pages_for_stations(
     let k = ks[i]
     if (ws_prefix.length() > 0 && k.starts_with(ws_prefix)) ||
     key_matches_station_soh(k, station_set, soh_prefixes) {
-      match self.chat_pages.get(k) { Some(p) => self.cancel_older_prefetch(p); None => () }
+      match self.chat_pages.get(k) { Some(p) => { self.cancel_older_prefetch(p); self.flush_older_pending(p, "miss_unsub") }; None => () }
       self.chat_pages.remove(k)
     }
   }
@@ -603,7 +620,8 @@ fn ClientCore::chat_page_jumped(self : ClientCore, st : String, th : Int, p : Ch
 /// A jump asked of `(st, th)`'s window (`chat.latest`, `chat.around`), counted as it is asked; its count.
 fn ClientCore::chat_page_jump(self : ClientCore, p : ChatPage) -> Int {
   p.jump_gen = p.jump_gen + 1
-  p.older_frame = None
+  p.older_raw = None
+  p.mark_older_pending_miss("miss_db_guard")
   p.jump_gen
 }
 
@@ -615,6 +633,7 @@ fn ClientCore::chat_page_let_go(self : ClientCore, st : String, th : Int) -> Uni
   match self.chat_pages.get(key) {
     Some(p) => {
       self.cancel_older_prefetch(p)
+      self.flush_older_pending(p, "miss_unsub")
       self.chat_pages.remove(key)
       let calls : Array[OpenCall] = []
       for c in p.calls { calls.push(c) }
@@ -650,7 +669,8 @@ fn ClientCore::chat_page_moved(self : ClientCore, station : String, thread : Int
   page.first = Some(first)
   page.last = last
   page.entries = None
-  page.older_frame = None
+  page.older_raw = None
+  page.mark_older_pending_miss("miss_db_guard")
   page.tail_changed = false
   page.has_gap = false
   page.skipped_holes = None
@@ -854,15 +874,12 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
   let jump = p.jump_gen
   let finish = fn(prior : Array[(Int, base_codec::Json)]) -> protocol::CoreEvent {
     if prior.length() == 0 || p.first != Some(before) || p.jump_gen != jump { return page_more(id, false) }
-    let prev_last = p.last
-    let prev_gap = p.has_gap
-    let prepended_len = prior.length()
-    let prev_raw = match self.page_entries(p, st, th, size, self.rt.now()) {
+    match self.page_entries(p, st, th, size, self.rt.now()) {
       sql::SqlResult::Err(e) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
-      sql::SqlResult::Ok(current) => { for row in current { prior.push(row) }; current }
+      sql::SqlResult::Ok(current) => { for row in current { prior.push(row) } }
     }
     cap_chat_window(p, prior, true)
-    p.note_older_prepend(prior, prepended_len, prev_raw, before, prev_last, prev_gap, jump)
+    p.note_older_prepend()
     self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
     page_more(id, p.first.unwrap_or(1) > 1)
   }
@@ -1057,7 +1074,8 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
         p.last = if end < self.chat_latest(st, th) { Some(end) } else { None }
         p.has_gap = false
         cap_chat_window(p, joined, false)
-        p.older_frame = None
+        p.older_raw = None
+        p.mark_older_pending_miss("miss_db_guard")
         self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
         page_more(id, p.last.is_some())
       }

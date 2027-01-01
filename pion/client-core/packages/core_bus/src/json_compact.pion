@@ -154,21 +154,31 @@ fn jc_emit(s : String, i : Int, n : Int, sb : StringBuilder, depth : Int, keep_a
 /// Remove object fields whose value is literal `null`, preserving `keep_null_keys` at top level and
 /// direct entries of objects named in `keep_null_objects` (plus array `null` elements). When
 /// `keep_md_in_content` is true, `"md"` values are copied verbatim (and kept even when `null`
-/// inside `content` of `thought`/`text`/`post`).
+/// inside `content` of `thought`/`text`/`post`). `depth` sets the starting nesting depth so nested
+/// item encoding matches whole-page depth limits.
 pub fn strip_null_fields_keeping(
   raw : String,
   keep_null_objects : Array[String],
   keep_null_keys : Array[String],
   keep_md_in_content : Bool = false,
+  depth : Int = 0,
 ) -> String {
   let (n, sb) = (raw.length(), StringBuilder::new())
-  let end = jc_emit(raw, 0, n, sb, 0, false, keep_null_objects, keep_null_keys, keep_md_in_content, false)
+  let end = jc_emit(raw, 0, n, sb, depth, false, keep_null_objects, keep_null_keys, keep_md_in_content, false)
   if end < 0 || jc_ws(raw, end, n) != n { raw } else { sb.to_string() }
 }
 
+/// Same as `strip_null_fields`, returning `None` when input is malformed or exceeds nesting limit so
+/// incremental encoders can fall back to whole-view encoding with identical fallback behavior.
+pub fn strip_null_fields_opt(raw : String, keep_md_in_content : Bool = false, depth : Int = 0) -> Option[String] {
+  let (n, sb) = (raw.length(), StringBuilder::new())
+  let end = jc_emit(raw, 0, n, sb, depth, false, ["makers"], [], keep_md_in_content, false)
+  if end < 0 || jc_ws(raw, end, n) != n { None } else { Some(sb.to_string()) }
+}
+
 /// Default `strip_null_fields_keeping` preserving `"makers"` map values (`TypedMakerEntry`).
-pub fn strip_null_fields(raw : String, keep_md_in_content : Bool = false) -> String {
-  strip_null_fields_keeping(raw, ["makers"], [], keep_md_in_content=keep_md_in_content)
+pub fn strip_null_fields(raw : String, keep_md_in_content : Bool = false, depth : Int = 0) -> String {
+  strip_null_fields_keeping(raw, ["makers"], [], keep_md_in_content=keep_md_in_content, depth=depth)
 }
 
 fn jc_needs_int_norm(s : String, p : Int, end : Int) -> Bool {

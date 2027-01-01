@@ -793,6 +793,9 @@ test "P1-4 + P2-1: actor PutConnect routes slack->plugin dedup and local admin e
   let saved = read_config_obj(w, data)
   let saved_ws2 = hub_move_entry(connects_of(base_codec::json_obj(saved)), "p-ws2").unwrap_or(base_codec::json_null())
   debug_assert(field(prop(saved_ws2, "plugin"), "botName") == "Renamed", "w2 plugin botName persisted")
+  debug_assert(!host_runtime::cancelled(PLUGIN_CONNECTS_STOP), "actor without plugins must not cancel PLUGIN_CONNECTS_STOP")
+  let claim_due_open = match PLUGIN_CLAIM_DUE_STOP.recv_timeout(0L) { Ok(None) => false; _ => true }
+  debug_assert(claim_due_open, "actor without plugins must not close PLUGIN_CLAIM_DUE_STOP")
   a_admin.release(w)
   a_events.release(w)
   a_box.release(w)

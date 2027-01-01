@@ -37,7 +37,7 @@ test "agent scope oom: parsers, overflow-safe formatting, and honest neutral wor
   ]
   let run_case = fn(cap : Option[Int64]) -> Array[(Option[String], String)] {
     let told : Array[(Option[String], String)] = []
-    let w = MemoryPressureWatch::new()
+    let w = MemoryPressureWatch::new(mp_start)
     w.step(
       1000L, Some("normal"), table, 32L * TEST_GIB,
       [("job_1", "s-job", 30, "Job \"build\" (job_1)")],

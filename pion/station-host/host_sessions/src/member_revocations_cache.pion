@@ -1,0 +1,236 @@
+// Bounded, fail-closed 1-second fingerprint cache for `member_revocations` so reconnect storms
+// share one `CloudStore::open` + signature verification across members while invalidating
+// immediately on any file change, symlink/dir/stat error, unstable write, mesh generation bump,
+// or second rollover.
+
+import "host_native"
+import "station_cloud"
+
+let MEMBER_REV_CACHE_CAP : Int = 16
+
+struct MemberRevCacheEntry {
+  data : String
+  ws : String
+  now_secs : Int64
+  gen : Int
+  paths : ImmArray[String]
+  stamp : String
+  revocations : Option[ImmArray[(String, Int64)]]
+}
+
+struct MemberRevCache {
+  entries : Array[MemberRevCacheEntry]
+}
+
+let MEMBER_REV_CACHE : Mutex[MemberRevCache] = Mutex::new(MemberRevCache::{ entries: [] })
+
+fn push_unique_path(out : Array[String], path : String) -> Unit {
+  if path != "" && !out.contains(path) {
+    out.push(path)
+  }
+}
+
+fn push_ws_lock_paths(out : Array[String], data : String, ws : String) -> Unit {
+  if ws == "" { return }
+  let jp = station_cloud::joined_lock_path(data, ws)
+  push_unique_path(out, jp)
+  push_unique_path(out, station_cloud::turned_off_path(jp))
+  push_unique_path(out, station_cloud::reset_receipt_path(jp))
+  push_unique_path(out, station_cloud::joined_pending_path(data, ws))
+  push_unique_path(out, station_cloud::bodies_path(data, ws))
+}
+
+// Enumerates every regular file that `CloudStore::open` and `CloudStore::membership(ws)` can read.
+// Never probes directories (such as `<data>/mesh/locks`) because `stable_fingerprint` rejects them.
+fn member_rev_paths_for_state(
+  data : String,
+  ws : String,
+  state : Option[station_cloud::CloudState],
+) -> Array[String] {
+  let out : Array[String] = []
+  let lp = station_cloud::lock_path(data)
+  push_unique_path(out, station_cloud::state_path(data))
+  push_unique_path(out, lp)
+  push_unique_path(out, station_cloud::turned_off_path(lp))
+  push_unique_path(out, station_cloud::reset_receipt_path(lp))
+  push_unique_path(out, station_cloud::pending_lock_path(data))
+  push_unique_path(out, station_cloud::person_chains_path(data))
+  push_unique_path(out, station_cloud::person_resets_path(data))
+  push_ws_lock_paths(out, data, ws)
+  match state {
+    Some(s) => {
+      push_ws_lock_paths(out, data, s.workspace)
+      for j in s.joined {
+        push_ws_lock_paths(out, data, j.workspace)
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+fn member_rev_same_paths(a : ImmArray[String], b : ImmArray[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+fn member_rev_paths_stamp(
+  paths : ImmArray[String],
+  probe : (String) -> Result[Option[String], String],
+) -> Option[String] {
+  let sb = StringBuilder()
+  for p in paths {
+    match probe(p) {
+      Ok(Some(fp)) => {
+        sb.write_string(fp)
+        sb.write_string("\n")
+      }
+      Ok(None) => sb.write_string("-\n")
+      Err(_) => return None
+    }
+  }
+  Some(sb.to_string())
+}
+
+fn member_rev_freeze(revs : Option[Map[String, Int64]]) -> Option[ImmArray[(String, Int64)]] {
+  match revs {
+    Some(m) => {
+      let pairs : Array[(String, Int64)] = []
+      for k in m.keys() {
+        pairs.push((k, m.get(k).unwrap_or(-1L)))
+      }
+      Some(pairs.to_imm())
+    }
+    None => None
+  }
+}
+
+fn member_rev_lookup_frozen(revs : Option[ImmArray[(String, Int64)]], sub : String) -> Int64 {
+  match revs {
+    Some(pairs) => {
+      for pair in pairs {
+        if pair.0 == sub { return pair.1 }
+      }
+      -1L
+    }
+    None => -1L
+  }
+}
+
+fn member_rev_lookup_sub(revs : Option[Map[String, Int64]], sub : String) -> Int64 {
+  match revs {
+    Some(m) => m.get(sub).unwrap_or(-1L)
+    None => -1L
+  }
+}
+
+fn member_revoked_at_direct(
+  data : String,
+  ws : String,
+  sub : String,
+  now_secs : Int64,
+  files : station_cloud::CloudFs,
+) -> Int64 {
+  let store = station_cloud::CloudStore::open(data, files)
+  member_rev_lookup_sub(member_revocations(store, ws, now_secs.to_double()), sub)
+}
+
+fn member_revoked_at_cached_with(
+  cache : Mutex[MemberRevCache],
+  data : String,
+  ws : String,
+  sub : String,
+  now_ms : Int64,
+  files : station_cloud::CloudFs,
+  probe : (String) -> Result[Option[String], String],
+  gen_fn : () -> Int,
+) -> Int64 {
+  let now_secs = now_ms / 1000L
+  let gen_before = gen_fn()
+  let candidate = cache.with_lock(fn(c : MemberRevCache) -> Option[(ImmArray[String], String, Option[ImmArray[(String, Int64)]])] {
+    for e in c.entries {
+      if e.data == data && e.ws == ws && e.now_secs == now_secs && e.gen == gen_before {
+        return Some((e.paths, e.stamp, e.revocations))
+      }
+    }
+    None
+  })
+  if let Some((paths, stamp, revs)) = candidate {
+    match member_rev_paths_stamp(paths, probe) {
+      Some(cur) if cur == stamp && gen_fn() == gen_before => {
+        return member_rev_lookup_frozen(revs, sub)
+      }
+      _ => ()
+    }
+  }
+
+  let gen_0 = gen_fn()
+  let sp = station_cloud::state_path(data)
+  let pre_state = match (files.read_text)(sp) {
+    Ok(Some(text)) => match station_cloud::parse_cloud_state(text) {
+      Ok(s) => Some(s)
+      Err(_) => None
+    }
+    Ok(None) => None
+    Err(_) => return member_revoked_at_direct(data, ws, sub, now_secs, files)
+  }
+  let pre_paths = member_rev_paths_for_state(data, ws, pre_state).to_imm()
+  let pre_stamp = match member_rev_paths_stamp(pre_paths, probe) {
+    Some(s) => s
+    None => return member_revoked_at_direct(data, ws, sub, now_secs, files)
+  }
+
+  let store = station_cloud::CloudStore::open(data, files)
+  let revs = member_revocations(store, ws, now_secs.to_double())
+  let at = member_rev_lookup_sub(revs, sub)
+  let post_paths = member_rev_paths_for_state(data, ws, store.state).to_imm()
+  let post_stamp = member_rev_paths_stamp(post_paths, probe)
+  if gen_fn() == gen_0 && member_rev_same_paths(pre_paths, post_paths) && post_stamp == Some(pre_stamp) {
+    let frozen_revs = member_rev_freeze(revs)
+    cache.with_lock(fn(c : MemberRevCache) -> Unit {
+      let mut i = 0
+      while i < c.entries.length() {
+        if c.entries[i].data == data && c.entries[i].ws == ws {
+          let _ = c.entries.remove(i)
+        } else {
+          i = i + 1
+        }
+      }
+      if c.entries.length() >= MEMBER_REV_CACHE_CAP {
+        let _ = c.entries.remove(0)
+      }
+      c.entries.push(MemberRevCacheEntry::{
+        data,
+        ws,
+        now_secs,
+        gen: gen_0,
+        paths: post_paths,
+        stamp: pre_stamp,
+        revocations: frozen_revs,
+      })
+    })
+  }
+  at
+}
+
+fn member_revoked_at_cached(
+  data : String,
+  ws : String,
+  sub : String,
+  now_ms : Int64,
+  files : station_cloud::CloudFs,
+) -> Int64 {
+  member_revoked_at_cached_with(
+    MEMBER_REV_CACHE,
+    data,
+    ws,
+    sub,
+    now_ms,
+    files,
+    host_native::stable_fingerprint,
+    host_native::mesh_generation,
+  )
+}

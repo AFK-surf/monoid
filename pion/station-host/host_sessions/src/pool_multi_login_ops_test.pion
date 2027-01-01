@@ -356,3 +356,89 @@ test "disabled account re-login: checked_follow_up_quota_at submits QuotaAny and
   let _ = db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "pool profile_ops updates max_concurrent_sessions and disable_subagents in config and memory immediately" (w : World) {
+  station_sys::set_world(w)
+  let root = plt_root("prof-ops-cap-sub")
+  let profiles = "[{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\",\"newAccountProtection\":true,\"maxConcurrentSessions\":8},"
+  + "{\"id\":\"p2\",\"name\":\"Two\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p2\"},"
+  + "{\"id\":\"p-borrowed\",\"name\":\"Borrowed\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/pb\",\"share\":{\"borrowed\":true,\"host\":\"h\"}},"
+  + "{\"id\":\"p-machine\",\"name\":\"Machine\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/pm\",\"machine\":true}]"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":" + profiles + "}").to_bytes()), "config")
+  let door = plt_door(root)
+  let owner = wt_test_owner(root)
+  owner.failover.cap_queue.enqueue("queued-chat", CapPausedInfo::{
+    queued_auto: None, profile_id: "p1", profile_name: "One", active: 2, cap: 2,
+    protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None,
+  })
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let apply_ops = fn(ops : String) -> Unit {
+    let op = host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: ops, state: "{\"role\":\"pool\",\"accounts\":[]}", answer: None }
+    door.pool_configured(words, q, [op], w_opt=Some(w), owner_opt=Some(owner))
+  }
+  let parsed = fn(pid : String) -> station_drivers::Profile {
+    let entry = config_profile_local(root, pid).unwrap_or(base_codec::json_null())
+    match parse_profile_entry(entry, root, pid, "claude") { Ok(p) => p; Err(e) => panic(e) }
+  }
+  let pick_between = fn(p1_load : Int, p2_load : Int) -> String {
+    let p1 = parsed("p1")
+    let p2 = parsed("p2")
+    let ok_h = station_drivers::ProfileHealth::ok([])
+    let signals = station_drivers::PoolSignals::{
+      now_ms: 1000L,
+      health_fn: fn(_ : String) -> station_drivers::ProfileHealth { ok_h },
+      load_fn: fn(id : String) -> Int { if id == "p1" { p1_load } else { p2_load } },
+      local_active_fn: fn(id : String) -> Int { if id == "p1" { p1_load } else { p2_load } },
+      remote_active_fn: fn(_ : String) -> Int { 0 },
+      last_picked_fn: fn(_ : String) -> Int64 { 0L },
+      max_sessions_fn: fn(_ : String) -> Option[Int] { None },
+    }
+    match station_drivers::pick_profile([p1, p2], Some("claude-sonnet-4"), signals, false) {
+      Ok(p) => p.id
+      Err(e) => panic(e)
+    }
+  }
+
+  // 1) Set max_concurrent_sessions=2 and disable_subagents=true via profile_ops; skip borrowed and machine.
+  ACCOUNT_SUMMARY_DUE.store(0)
+  door.logins.dirty = false
+  owner.failover.cap_redeliver_pending = false
+  apply_ops("[{\"id\":\"op-cap-1\",\"profile_id\":\"p1\",\"max_concurrent_sessions\":2,\"disable_subagents\":true},{\"id\":\"op-cap-b\",\"profile_id\":\"p-borrowed\",\"max_concurrent_sessions\":1,\"disable_subagents\":true},{\"id\":\"op-cap-m\",\"profile_id\":\"p-machine\",\"max_concurrent_sessions\":1,\"disable_subagents\":true}]")
+  debug_assert(ACCOUNT_SUMMARY_DUE.load() == 1, "account summary marked due")
+  debug_assert(door.logins.dirty, "logins marked dirty")
+  debug_assert(owner.failover.cap_redeliver_pending, "cap_queue redeliver triggered")
+  let p1_disk = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+  debug_assert(prop(p1_disk, "maxConcurrentSessions") is Num(n, _) && n == 2.0, "disk cap=2")
+  debug_assert(base_codec::json_get(p1_disk, "newAccountProtection").is_none(), "newAccountProtection cleared")
+  debug_assert(prop(p1_disk, "claudeDisableSubagents") is Bool(true), "disk claudeDisableSubagents=true")
+  for skipped in ["p-borrowed", "p-machine"] {
+    let sp = config_profile_local(root, skipped).unwrap_or(base_codec::json_null())
+    debug_assert(base_codec::json_get(sp, "maxConcurrentSessions").is_none() && base_codec::json_get(sp, "claudeDisableSubagents").is_none(), "skipped " + skipped)
+  }
+  let p1_mem = parsed("p1")
+  debug_assert(p1_mem.max_concurrent_sessions == Some(2) && p1_mem.claude_disable_subagents, "parsed profile reflects both fields")
+  debug_assert(station_drivers::is_session_capped(p1_mem, p1_mem.max_concurrent_sessions, 2), "is_session_capped immediately enforces cap=2")
+  debug_assert(!station_drivers::is_session_capped(p1_mem, p1_mem.max_concurrent_sessions, 1), "under cap=2 allowed")
+  debug_assert(pick_between(2, 3) == "p2", "pick_profile skips capped p1 even when p2 has higher load")
+
+  // 2) Raise cap to 4 and clear disable_subagents with false.
+  apply_ops("[{\"id\":\"op-cap-2\",\"profile_id\":\"p1\",\"max_concurrent_sessions\":4,\"disable_subagents\":false}]")
+  let p1_mem2 = parsed("p1")
+  debug_assert(p1_mem2.max_concurrent_sessions == Some(4) && !p1_mem2.claude_disable_subagents, "cap=4 and disable_subagents cleared")
+  debug_assert(!station_drivers::is_session_capped(p1_mem2, p1_mem2.max_concurrent_sessions, 2), "load=2 no longer capped at cap=4")
+  debug_assert(pick_between(2, 3) == "p1", "pick_profile picks p1 again once cap widened")
+
+  // 3) Re-enable disable_subagents then clear both via null.
+  apply_ops("[{\"id\":\"op-cap-3\",\"profile_id\":\"p1\",\"disable_subagents\":true}]")
+  debug_assert(parsed("p1").claude_disable_subagents, "disable_subagents re-enabled")
+  apply_ops("[{\"id\":\"op-cap-4\",\"profile_id\":\"p1\",\"max_concurrent_sessions\":null,\"disable_subagents\":null}]")
+  let p1_final = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_get(p1_final, "maxConcurrentSessions").is_none(), "null removed maxConcurrentSessions")
+  debug_assert(base_codec::json_get(p1_final, "claudeDisableSubagents").is_none(), "null removed claudeDisableSubagents")
+  let p1_mem3 = parsed("p1")
+  debug_assert(p1_mem3.max_concurrent_sessions is None && !p1_mem3.claude_disable_subagents, "cleared in parsed profile")
+  debug_assert(!station_drivers::is_session_capped(p1_mem3, p1_mem3.max_concurrent_sessions, 10), "uncapped after null")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

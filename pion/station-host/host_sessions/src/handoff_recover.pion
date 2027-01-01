@@ -186,6 +186,7 @@ fn handoff_recover_threads(
   routes : HandoffRoutes,
   ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
   data~ : String = "",
+  describe_cache~ : Option[Map[String, Result[base_codec::Json, String]]] = None,
 ) -> HandoffFound {
   let to = field(rec, "to")
   let threads = values(prop(rec, "threads"))
@@ -204,7 +205,7 @@ fn handoff_recover_threads(
     }
   }
   let tell = fn(station : String) -> Result[Unit, String] {
-    handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }, data~, to_station=station)
+    handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }, data~, to_station=station, describe_cache~)
   }
   let nobody = "unknown handoff session"
   // (the target is asked first: it may have taken it, though its answer did not come)
@@ -238,6 +239,7 @@ fn handoff_recover_outgoing_core(
   routes_of : (base_codec::Json) -> Result[HandoffRoutes, String],
   ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
   data~ : String = "",
+  routes_of_cached~ : Option[(base_codec::Json, Map[String, Result[base_codec::Json, String]]) -> Result[HandoffRoutes, String]] = None,
 ) -> HandoffsRecovered {
   let found = HandoffsRecovered::{ completed: [], aborted: [], went: [], back: [], remaining: 0 }
   for one in moves {
@@ -254,7 +256,16 @@ fn handoff_recover_outgoing_core(
       // (only what says that it has the chat ends this: what it may have lost stays here till then)
       if ask_fn(ws, to, handoff_chat_activate_request(ws, name.1, name.0, rec)).is_ok() { HandoffFound::Completed } else { HandoffFound::Left }
     } else {
-      match routes_of(rec) { Ok(routes) => handoff_recover_threads(here, rec, routes, ask_fn, data~); Err(_) => HandoffFound::Left }
+      let move_cache : Map[String, Result[base_codec::Json, String]] = Map::new()
+      let move_ask = fn(mws : String, mto : String, mreq : base_codec::Json) -> Result[base_codec::Json, String] {
+        let dedup = handoff_attempt_ask_with_describe_dedup(
+          fn(dest : String, r : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(mws, dest, r) },
+          cache=Some(move_cache),
+        )
+        dedup(mto, mreq)
+      }
+      let move_routes = match routes_of_cached { Some(f) => f(rec, move_cache); None => routes_of(rec) }
+      match move_routes { Ok(routes) => handoff_recover_threads(here, rec, routes, move_ask, data~, describe_cache=Some(move_cache)); Err(_) => HandoffFound::Left }
     }
     match stands {
       Completed => found.completed.push(name)
@@ -279,10 +290,15 @@ fn run_handoff_recover_job(job : HandoffRecoverJob) -> Unit {
       Ok(handoff_routes(job.data, job.here, ws, cid, keeper, job.stop, job.plane, job.box))
     },
     fn(ws : String, to_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), to_id, req, None)
+      let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), to_id, req, None, timeout_ms=handoff_peer_ask_timeout_ms(req))
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
     data=job.data,
+    routes_of_cached=Some(fn(rec : base_codec::Json, cache : Map[String, Result[base_codec::Json, String]]) -> Result[HandoffRoutes, String] {
+      let (ws, cid) = (field(rec, "workspace"), field(rec, "connect"))
+      let keeper = handoff_keeper_of(job.data, job.here, ws, cid)?.unwrap_or(HandoffKeeper::{ station: job.here, hub_connect_id: "", known_id: "", known_origin: "" })
+      Ok(handoff_routes(job.data, job.here, ws, cid, keeper, job.stop, job.plane, job.box, describe_cache=Some(cache)))
+    }),
   )
   if job.box.send(Request::CrossStationHandoffRecovered(ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), ImmArray::from_array(found.went), ImmArray::from_array(found.back), found.remaining)) { wake() }
 }

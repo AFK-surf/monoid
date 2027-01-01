@@ -1,0 +1,384 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "station_cloud"
+import "station_common"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn oncs_mk_warm(
+  id : String,
+  claude_artifacts~ : Bool = true,
+  claude_disable_subagents~ : Bool = false,
+  holding_background~ : Bool = false,
+  no_local_tools~ : Bool = false,
+  is_takeover~ : Bool = false,
+) -> (WarmRunner, host_runtime::CancelToken) {
+  let stop = host_runtime::CancelToken::new()
+  let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
+  let wbox = match wbox_r { Ok(b) => b; Err(e) => panic(e) }
+  (WarmRunner::{
+    id: id,
+    stamp: "st-" + id,
+    signature: "sig-" + id,
+    box: wbox,
+    stop: stop,
+    leave: host_runtime::CancelToken::new(),
+    joined: Channel::new(1),
+    told: Channel::new(1),
+    idle_at: 100L,
+    holding_background: holding_background,
+    no_local_tools: no_local_tools,
+    lease: None,
+    claude_artifacts: claude_artifacts,
+    claude_disable_subagents: claude_disable_subagents,
+    recycle_on_end: false,
+    is_takeover: is_takeover,
+  }, stop)
+}
+
+fn oncs_disallowed_arg(spec : station_drivers::DriverLaunchSpec) -> Option[String] {
+  let args = spec.args
+  let mut i = 0
+  while i + 1 < args.length() {
+    if args[i] == "--disallowedTools" { return Some(args[i + 1]) }
+    i += 1
+  }
+  None
+}
+
+test "org agent_limits no_claude_subagents: launch, profile precedence, non-claude isolation & warm_signature" (w : World) {
+  station_sys::set_world(w)
+  let root = oal_dir("no-subagents-launch")
+  let cfg_str = "{\"profiles\":[" +
+  "{\"id\":\"cc-own\",\"name\":\"Acme Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc-own\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-4\"]}," +
+  "{\"id\":\"cc-pool-dis\",\"name\":\"Acme Pool Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc-pool\",\"access\":{\"kind\":\"subscription\"},\"claudeDisableSubagents\":true,\"models\":[\"claude-sonnet-4\"]}," +
+  "{\"id\":\"cx-own\",\"name\":\"Acme Codex\",\"runtime\":\"codex\",\"home\":\"homes/cx-own\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-5\"]}" +
+  "]}"
+  oal_write(root + "/config.json", cfg_str)
+  let cloud_str = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"no_claude_subagents\":true,\"rev\":4}," +
+  "\"joined\":[{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st_a\",\"peers\":[],\"revocations\":[]}]}"
+  oal_write(root + "/mesh/cloud.json", cloud_str)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+
+  // Station capability list advertises org-no-claude-subagents.
+  debug_assert(
+    station_cloud::station_current_caps().contains(station_cloud::STATION_CAP_ORG_NO_CLAUDE_SUBAGENTS),
+    "station_current_caps must contain org-no-claude-subagents",
+  )
+
+  let cloud = cloud_of(root)
+  debug_assert(ws_no_claude_subagents(cloud, "ws_org"), "ws_org has no_claude_subagents=true")
+  debug_assert(!ws_no_claude_subagents(cloud, "ws_normal"), "ws_normal has no_claude_subagents=false")
+  debug_assert(ws_no_claude_subagents_for(cloud, None, Some("ws_org")), "empty ws falls back to home ws_org")
+  debug_assert(!ws_no_claude_subagents_for(cloud, Some("ws_normal"), Some("ws_org")), "joined ws_normal stays false")
+
+  let base_prof = match profile_config(w, root, "cc-own", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let pool_dis_prof = match profile_config(w, root, "cc-pool-dis", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(!base_prof.claude_disable_subagents, "default profile has claude_disable_subagents=false")
+  debug_assert(pool_dis_prof.claude_disable_subagents, "pool profile has claude_disable_subagents=true")
+
+  let make_opts = fn(p : station_drivers::Profile, instructions : String, tui : Bool, text_only : Bool, no_local_tools : Bool, force_disable : Bool) -> station_drivers::OpenOptions {
+    station_drivers::OpenOptions::{
+      ..station_drivers::OpenOptions::new("s-sub", p, root, "http://127.0.0.1:9999/mcp", "tok", root, fn(_) { false }, fn() { "11111111-1111-4111-8111-111111111111" }),
+      instructions: instructions,
+      tui: tui,
+      text_only: text_only,
+      no_local_tools: no_local_tools,
+      force_disable_claude_subagents: force_disable,
+      os_name: "linux",
+      data_dir: root,
+    }
+  }
+  let base_list = station_common::join_strings(station_drivers::claude_disallowed_tools(), ",")
+  let with_subagents = base_list + ",Agent,Task"
+
+  let org_force = ws_no_claude_subagents_for(cloud, Some("ws_org"), Some("ws_org"))
+  let normal_force = ws_no_claude_subagents_for(cloud, Some("ws_normal"), Some("ws_org"))
+  let spec_org_p = match station_drivers::build_claude_launch(make_opts(base_prof, "system instructions", false, false, false, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_tui = match station_drivers::build_claude_launch(make_opts(base_prof, "system instructions", true, false, false, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_takeover = match station_drivers::build_claude_launch(make_opts(base_prof, "", false, false, false, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_bare = match station_drivers::build_claude_launch(make_opts(base_prof, "system instructions", false, false, true, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_helper = match station_drivers::build_driver_launch(station_drivers::RuntimeKind::Claude, make_opts(base_prof, "title helper", false, true, false, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_normal_p = match station_drivers::build_claude_launch(make_opts(base_prof, "system instructions", false, false, false, normal_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_normal_pool_dis = match station_drivers::build_claude_launch(make_opts(pool_dis_prof, "system instructions", false, false, false, normal_force)) { Ok(s) => s; Err(e) => panic(e) }
+
+  debug_assert(oncs_disallowed_arg(spec_org_p) == Some(with_subagents), "ws_org -p includes Agent,Task")
+  debug_assert(station_drivers::claude_spec_disables_subagents(spec_org_p), "ws_org -p spec reports subagents disabled")
+  debug_assert(oncs_disallowed_arg(spec_org_tui) == Some(with_subagents), "ws_org TUI includes Agent,Task")
+  debug_assert(oncs_disallowed_arg(spec_org_takeover) == Some("Agent,Task"), "ws_org terminal takeover passes Agent,Task")
+  debug_assert(oncs_disallowed_arg(spec_org_bare) == Some(base_list), "ws_org bare no_local_tools keeps base disallowedTools")
+  debug_assert(!station_drivers::claude_spec_disables_subagents(spec_org_bare), "ws_org bare no_local_tools omits Agent,Task")
+  debug_assert(oncs_disallowed_arg(spec_org_helper) == Some(base_list), "ws_org text_only helper keeps base disallowedTools without Agent,Task")
+  debug_assert(!station_drivers::claude_spec_disables_subagents(spec_org_helper), "ws_org text_only helper omits Agent,Task")
+  debug_assert(oncs_disallowed_arg(spec_normal_p) == Some(base_list), "ws_normal with default profile does not disable Agent,Task")
+  debug_assert(!station_drivers::claude_spec_disables_subagents(spec_normal_p), "ws_normal default spec does not disable subagents")
+  debug_assert(oncs_disallowed_arg(spec_normal_pool_dis) == Some(with_subagents), "ws_normal preserves profile.claude_disable_subagents=true")
+
+  // Non-Claude runtimes (e.g. codex) are unaffected even in ws_org.
+  let cx_prof = match profile_config(w, root, "cx-own", "codex") { Ok(p) => p; Err(e) => panic(e) }
+  let cx_spec = match station_drivers::build_driver_launch(
+    station_drivers::RuntimeKind::Codex,
+    make_opts(cx_prof, "system instructions", false, false, false, false),
+  ) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(!station_drivers::claude_spec_disables_subagents(cx_spec), "codex spec is unaffected")
+  let row_cx : Map[String, base_codec::Json] = Map::new()
+  row_cx.set("profile", base_codec::json_str("cx-own"))
+  row_cx.set("runtime", base_codec::json_str("codex"))
+  debug_assert(
+    warm_signature(station_drivers::RuntimeKind::Codex, row_cx, claude_disable_subagents=true) ==
+    warm_signature(station_drivers::RuntimeKind::Codex, row_cx, claude_disable_subagents=false),
+    "non-Claude warm_signature ignores claude_disable_subagents",
+  )
+
+  // Claude warm_signature stays byte-identical on fast-path (false) and changes on true.
+  let row_cc : Map[String, base_codec::Json] = Map::new()
+  row_cc.set("profile", base_codec::json_str("cc-own"))
+  row_cc.set("runtime", base_codec::json_str("claude"))
+  let sig_base = warm_signature(station_drivers::RuntimeKind::Claude, row_cc)
+  let sig_normal = warm_signature(station_drivers::RuntimeKind::Claude, row_cc, claude_disable_subagents=station_drivers::claude_spec_disables_subagents(spec_normal_p))
+  let sig_org = warm_signature(station_drivers::RuntimeKind::Claude, row_cc, claude_disable_subagents=station_drivers::claude_spec_disables_subagents(spec_org_p))
+  debug_assert(sig_base == sig_normal, "fast-path false keeps warm_signature byte-identical")
+  debug_assert(sig_org != sig_normal, "ws_org no_claude_subagents=true changes warm_signature")
+  // Verify claude_retuned never hot-reuses across a no_claude_subagents flip.
+  debug_assert(claude_retuned(spec_org_p, false, sig_normal, sig_org) is None, "claude_retuned refuses reuse across false->true flip")
+  debug_assert(claude_retuned(spec_normal_p, false, sig_org, sig_normal) is None, "claude_retuned refuses reuse across true->false flip")
+
+  // End-to-end launch.pion `plan()` verification across ws_org / ws_normal / profile override / cloud flip.
+  let store = match station_store::Store::open(root + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  oal_seed_chat(db, "s_plan_org", "tok-po", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "9.1", "Plan Org")
+  oal_seed_chat(db, "s_plan_norm", "tok-pn", "ws_normal", "kai@example.com", "u2", "kai@example.com", "C2", "9.2", "Plan Norm")
+  oal_seed_chat(db, "s_plan_pool", "tok-pp", "ws_normal", "kai@example.com", "u2", "kai@example.com", "C2", "9.3", "Plan Pool")
+  let plan_ws_org = root + "/sessions/s_plan_org"
+  let plan_ws_norm = root + "/sessions/s_plan_norm"
+  let plan_ws_pool = root + "/sessions/s_plan_pool"
+  debug_assert(station_sys::mkdir_p(plan_ws_org) && station_sys::mkdir_p(plan_ws_norm) && station_sys::mkdir_p(plan_ws_pool), "mkdir plan session dirs")
+  debug_assert(db.run("UPDATE sessions SET profile='cc-own', workspace=?1 WHERE key='s_plan_org'", [base_codec::json_str(plan_ws_org)]).is_ok(), "seed plan org")
+  debug_assert(db.run("UPDATE sessions SET profile='cc-own', workspace=?1 WHERE key='s_plan_norm'", [base_codec::json_str(plan_ws_norm)]).is_ok(), "seed plan norm")
+  debug_assert(db.run("UPDATE sessions SET profile='cc-pool-dis', workspace=?1 WHERE key='s_plan_pool'", [base_codec::json_str(plan_ws_pool)]).is_ok(), "seed plan pool")
+  let load_row = fn(k : String) -> Map[String, base_codec::Json] {
+    match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(k)]) {
+      Ok(Some(r)) => r
+      _ => panic("missing session " + k)
+    }
+  }
+  let (plan_org_spec, _, _) = match plan(w, db, root, "", 39999, "", load_row("s_plan_org"), Some("tok"), true) { Ok(v) => v; Err(e) => panic(e) }
+  let (plan_norm_spec, _, _) = match plan(w, db, root, "", 39999, "", load_row("s_plan_norm"), Some("tok"), true) { Ok(v) => v; Err(e) => panic(e) }
+  let (plan_pool_spec, _, _) = match plan(w, db, root, "", 39999, "", load_row("s_plan_pool"), Some("tok"), true) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(oncs_disallowed_arg(plan_org_spec) == Some(with_subagents), "plan() in ws_org appends Agent,Task")
+  debug_assert(oncs_disallowed_arg(plan_norm_spec) == Some(base_list), "plan() in ws_normal omits Agent,Task")
+  debug_assert(oncs_disallowed_arg(plan_pool_spec) == Some(with_subagents), "plan() in ws_normal keeps profile claudeDisableSubagents=true")
+  // Flip ws_org no_claude_subagents true -> false and re-plan.
+  let cloud_lifted_str = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"no_claude_subagents\":false,\"rev\":5}," +
+  "\"joined\":[{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st_a\",\"peers\":[],\"revocations\":[]}]}"
+  oal_write(root + "/mesh/cloud.json", cloud_lifted_str)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  let (plan_org_lifted, _, _) = match plan(w, db, root, "", 39999, "", load_row("s_plan_org"), Some("tok"), true) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(oncs_disallowed_arg(plan_org_lifted) == Some(base_list), "plan() in ws_org after true->false lift omits Agent,Task")
+  store.close()
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "org agent_limits no_claude_subagents: real-time cloud flip recycles warm/left runners, guards active & self_started, and respects lift" (w : World) {
+  station_sys::set_world(w)
+  let root = oal_dir("no-subagents-flip")
+  let cfg_str = "{\"profiles\":[" +
+  "{\"id\":\"cc-own\",\"name\":\"Acme Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc-own\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-4\"]}," +
+  "{\"id\":\"cc-pool-dis\",\"name\":\"Acme Pool Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc-pool\",\"access\":{\"kind\":\"subscription\"},\"claudeDisableSubagents\":true,\"models\":[\"claude-sonnet-4\"]}" +
+  "]}"
+  oal_write(root + "/config.json", cfg_str)
+  let cloud_off = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"no_claude_subagents\":false,\"rev\":1}," +
+  "\"joined\":[{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st_a\",\"peers\":[],\"revocations\":[]}]}"
+  let cloud_on = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"no_claude_subagents\":true,\"rev\":2}," +
+  "\"joined\":[{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st_a\",\"peers\":[],\"revocations\":[]}]}"
+  oal_write(root + "/mesh/cloud.json", cloud_off)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+
+  let store = match station_store::Store::open(root + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  oal_seed_chat(db, "s_org_idle", "tok1", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.1", "Org Idle")
+  oal_seed_chat(db, "s_org_active", "tok2", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.2", "Org Active")
+  oal_seed_chat(db, "s_org_pool_dis", "tok3", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.3", "Org Pool Dis")
+  oal_seed_chat(db, "s_org_bare", "tok4", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.4", "Org Bare")
+  oal_seed_chat(db, "s_org_left", "tok5", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.5", "Org Left")
+  oal_seed_chat(db, "s_normal", "tok6", "ws_normal", "kai@example.com", "u2", "kai@example.com", "C2", "2.1", "Normal")
+  oal_seed_chat(db, "s_org_codex", "tok7", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.6", "Org Codex")
+  debug_assert(db.run("UPDATE sessions SET profile='cc-own' WHERE key IN ('s_org_idle','s_org_active','s_org_bare','s_org_left','s_normal')", []).is_ok(), "seed cc-own")
+  debug_assert(db.run("UPDATE sessions SET profile='cc-pool-dis' WHERE key='s_org_pool_dis'", []).is_ok(), "seed cc-pool-dis")
+  debug_assert(db.run("UPDATE sessions SET runtime='codex', profile='cx-own' WHERE key='s_org_codex'", []).is_ok(), "seed codex")
+
+  let owner = wt_test_owner(root)
+  let engine = r2_test_engine(root, owner.events)
+  let (w_idle, stop_idle) = oncs_mk_warm("claude-idle", claude_disable_subagents=false)
+  let (w_active, stop_active) = oncs_mk_warm("claude-active", claude_disable_subagents=false)
+  let (w_pool_dis, stop_pool_dis) = oncs_mk_warm("claude-pool-dis", claude_disable_subagents=true, holding_background=true)
+  let (w_bare, stop_bare) = oncs_mk_warm("claude-bare", claude_disable_subagents=false, no_local_tools=true)
+  let (w_normal, stop_normal) = oncs_mk_warm("claude-normal", claude_disable_subagents=false)
+  let (w_codex, stop_codex) = oncs_mk_warm("codex-org", claude_disable_subagents=false)
+  owner.warm.set("s_org_idle", w_idle)
+  owner.warm.set("s_org_active", w_active)
+  owner.warm.set("s_org_pool_dis", w_pool_dis)
+  owner.warm.set("s_org_bare", w_bare)
+  owner.warm.set("s_normal", w_normal)
+  owner.warm.set("s_org_codex", w_codex)
+  owner.left.set("claude-left-org", LeftRunner::{ due: 999999L, key: "s_org_left", agent: "" })
+
+  let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
+  owner.active_put("s_org_active", Running::{
+    queue: steer_queue("claude"), progress_post: false, progress_seq: 0L, pending: None,
+    tried: ["cc-own"], profile: "cc-own", prompt: "hi", steerable: true,
+    stop: host_runtime::CancelToken::new(), turn: "t-act", input: steer,
+    unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
+    thread_id: 1L, trigger_ts: "", opening: false, direct_ack: 0, compact: false,
+  })
+
+  // 1. OrgArtifactsTell detects no_claude_subagents false -> true and emits OrgArtifactsChanged("ws_org").
+  let tell = OrgArtifactsTell::new(parse_cloud_state_opt(cloud_off))
+  oal_write(root + "/mesh/cloud.json", cloud_on)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  tell.moved(parse_cloud_state_opt(cloud_on))
+  let req_box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let req_box = match req_box_r { Ok(b) => b; Err(e) => panic(e) }
+  tell.flush(Some(req_box))
+  match req_box.try_recv() {
+    Ok(Some(Request::OrgArtifactsChanged(ws_lines))) => debug_assert(ws_lines == "ws_org", "expected ws_org flip, got " + ws_lines)
+    _ => panic("OrgArtifactsTell must emit OrgArtifactsChanged on no_claude_subagents false->true")
+  }
+
+  let recycled = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
+  debug_assert(recycled == 3, "expected 3 recycled (s_org_idle + s_org_active + s_org_left), got " + recycled.to_string())
+  debug_assert(host_runtime::cancelled(stop_idle), "idle non-compliant Claude runner must be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_active), "active turn must NOT be killed mid-turn")
+  debug_assert(w_active.signature == "" && w_active.recycle_on_end, "active runner marked stale + recycle_on_end")
+  debug_assert(!host_runtime::cancelled(stop_pool_dis), "already-disabled pool runner must NOT be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_bare), "bare no_local_tools runner must NOT be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_normal), "ws_normal runner must NOT be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_codex), "non-Claude codex runner must NOT be cancelled")
+  debug_assert(!owner.left.contains("claude-left-org"), "leftover Claude runner in ws_org must be ended")
+
+  // Active turn refuses self_started and cancels immediately upon actor_handle_ended_with.
+  debug_assert(self_started(w, engine, db, owner, "s_org_active", w_active.stamp) is None, "self_started refuses recycle_on_end")
+  let _ = actor_handle_ended_with(Some(w), None, engine, db, owner, "s_org_active", "t-act", None, root, 2000L, 2000L)
+  debug_assert(host_runtime::cancelled(stop_active), "actor_handle_ended_with cancels recycle_on_end runner")
+
+  // 2. Real-time self_started check catches flip even before watcher runs.
+  oal_seed_chat(db, "s_self_sub", "tok8", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.7", "Self Sub")
+  let (w_self, stop_self) = oncs_mk_warm("claude-self-sub", claude_disable_subagents=false)
+  owner.warm.set("s_self_sub", w_self)
+  debug_assert(self_started(w, engine, db, owner, "s_self_sub", w_self.stamp) is None, "self_started refuses when live cloud has no_claude_subagents=true")
+  debug_assert(w_self.signature == "" && w_self.recycle_on_end && host_runtime::cancelled(stop_self), "self_started invalidates and cancels idle runner")
+
+  // 3. Flip true -> false: OrgArtifactsTell emits flip; recycles idle org-forced runner, preserves pool-disabled & holding_background.
+  oal_write(root + "/mesh/cloud.json", cloud_off)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  tell.moved(parse_cloud_state_opt(cloud_off))
+  tell.flush(Some(req_box))
+  match req_box.try_recv() {
+    Ok(Some(Request::OrgArtifactsChanged(ws_lines))) => debug_assert(ws_lines == "ws_org", "expected ws_org lift, got " + ws_lines)
+    _ => panic("OrgArtifactsTell must emit OrgArtifactsChanged on no_claude_subagents true->false")
+  }
+  let (w_idle_dis, stop_idle_dis) = oncs_mk_warm("claude-idle-dis", claude_disable_subagents=true, holding_background=false)
+  let (w_bg_dis, stop_bg_dis) = oncs_mk_warm("claude-bg-dis", claude_disable_subagents=true, holding_background=true)
+  let (w_pool_idle_dis, stop_pool_idle_dis) = oncs_mk_warm("claude-pool-idle-dis", claude_disable_subagents=true, holding_background=false)
+  owner.warm.set("s_org_idle", w_idle_dis)
+  owner.warm.set("s_org_active", w_bg_dis)
+  owner.warm.set("s_org_pool_dis", w_pool_idle_dis)
+  let lifted = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
+  debug_assert(lifted == 1, "expected 1 recycled on true->false lift (idle org-forced only), got " + lifted.to_string())
+  debug_assert(host_runtime::cancelled(stop_idle_dis), "idle org-forced runner recycled on policy lift")
+  debug_assert(!host_runtime::cancelled(stop_bg_dis), "holding_background runner not interrupted on policy lift")
+  debug_assert(!host_runtime::cancelled(stop_pool_idle_dis), "pool claudeDisableSubagents=true runner not recycled on org lift")
+
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "org agent_limits no_claude_subagents: deferred Windows re-verification, .who persistence, left_only alignment & runs_as" (w : World) {
+  station_sys::set_world(w)
+  let root = oal_dir("no-subagents-deferred")
+  let cfg_str = "{\"profiles\":[" +
+  "{\"id\":\"cc-own\",\"name\":\"Acme Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc-own\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-4\"]}," +
+  "{\"id\":\"cc-pool-dis\",\"name\":\"Acme Pool\",\"runtime\":\"claude\",\"home\":\"homes/cc-pool\",\"access\":{\"kind\":\"subscription\"},\"claudeDisableSubagents\":true,\"models\":[\"claude-sonnet-4\"]}" +
+  "]}"
+  oal_write(root + "/config.json", cfg_str)
+  let cloud_off_str = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"no_claude_subagents\":false,\"rev\":1},\"joined\":[]}"
+  let cloud_on_str = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"no_claude_subagents\":true,\"rev\":2},\"joined\":[]}"
+  oal_write(root + "/mesh/cloud.json", cloud_off_str)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+
+  let base_prof = match profile_config(w, root, "cc-own", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let pool_prof = match profile_config(w, root, "cc-pool-dis", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let opts = station_drivers::OpenOptions::{
+    ..station_drivers::OpenOptions::new("s-def-sub", base_prof, root, "http://127.0.0.1:9999/mcp", "tok", root, fn(_) { false }, fn() { "11111111-1111-4111-8111-111111111111" }),
+    instructions: "system instructions",
+    os_name: "win32",
+    data_dir: root,
+  }
+  let base_list = station_common::join_strings(station_drivers::claude_disallowed_tools(), ",")
+  let with_subagents = base_list + ",Agent,Task"
+
+  let init_spec = match station_drivers::build_claude_launch(opts) { Ok(s) => s; Err(e) => panic(e) }
+  let init_tk = match station_drivers::build_claude_launch(station_drivers::OpenOptions::{ ..opts, instructions: "" }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(oncs_disallowed_arg(init_spec) == Some(base_list), "initial spec omits Agent,Task")
+  debug_assert(oncs_disallowed_arg(init_tk) is None, "initial takeover omits --disallowedTools")
+
+  // Policy flips false -> true while RunnerPending.
+  oal_write(root + "/mesh/cloud.json", cloud_on_str)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("ws", base_codec::json_str("ws_org"))
+  let enforced = enforce_deferred_claude_subagents(w, root, row, false, init_spec)
+  let enforced_tk = enforce_deferred_claude_subagents(w, root, row, false, init_tk)
+  debug_assert(oncs_disallowed_arg(enforced) == Some(with_subagents), "deferred false->true appends Agent,Task")
+  debug_assert(oncs_disallowed_arg(enforced_tk) == Some("Agent,Task"), "deferred takeover false->true adds --disallowedTools Agent,Task")
+  debug_assert(launch_org_subagents_override(w, root, row, "cc-own", enforced), "cc-own records org_subagents_overridden=true")
+  debug_assert(!launch_org_subagents_override(w, root, row, "cc-pool-dis", enforced), "cc-pool-dis records org_subagents_overridden=false")
+
+  // Policy flips true -> false while RunnerPending.
+  oal_write(root + "/mesh/cloud.json", cloud_off_str)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  let lifted = enforce_deferred_claude_subagents(w, root, row, true, enforced)
+  let lifted_tk = enforce_deferred_claude_subagents(w, root, row, true, enforced_tk)
+  let kept_pool = enforce_deferred_claude_subagents(w, root, row, false, enforced)
+  debug_assert(oncs_disallowed_arg(lifted) == Some(base_list), "deferred true->false strips Agent,Task when org-overridden")
+  debug_assert(oncs_disallowed_arg(lifted_tk) is None, "deferred takeover true->false removes --disallowedTools entirely")
+  debug_assert(oncs_disallowed_arg(kept_pool) == Some(with_subagents), "deferred true->false preserves pool claudeDisableSubagents=true")
+
+  // .who persists claudeDisableSubagents; left_only adoption aligns on lift; runs_as rejects mismatch.
+  let runners = station_drivers::runners_dir(root, "/")
+  debug_assert(station_sys::mkdir_p(runners), "mkdir runners")
+  let spec_on = match station_drivers::build_claude_launch(station_drivers::OpenOptions::{ ..opts, force_disable_claude_subagents: true }) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_pool = match station_drivers::build_claude_launch(station_drivers::OpenOptions::{ ..opts, profile: pool_prof }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(station_drivers::claude_spec_disables_subagents(spec_pool), "pool spec disables subagents")
+  let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-bg-sub")
+  oal_write(runners + "/" + rid + ".json", "{\"runner\":515151}")
+  let sig_dis = warm_signature(station_drivers::RuntimeKind::Claude, row, claude_disable_subagents=true)
+  let sig_en = warm_signature(station_drivers::RuntimeKind::Claude, row, claude_disable_subagents=false)
+  debug_assert(write_who(runners, rid, 515151, spec_on, sig_dis, profile_id="cc-own").is_ok(), "write_who succeeds")
+  debug_assert(who_bool(runners, rid, "claudeDisableSubagents") == Some(true), ".who persists claudeDisableSubagents=true")
+  debug_assert(left_claude_disables_subagents(runners, rid), "left_claude_disables_subagents reads .who true")
+  debug_assert(runs_as(runners, rid, spec_on, sig_dis, profile_id="cc-own"), "runs_as accepts matching signature")
+  debug_assert(!runs_as(runners, rid, init_spec, sig_en, profile_id="cc-own"), "runs_as rejects runner after no_claude_subagents flips")
+
+  let cloud_off = match base_codec::json_parse(cloud_off_str) { Ok(j) => j; Err(_) => panic("bad json") }
+  let cloud_on = match base_codec::json_parse(cloud_on_str) { Ok(j) => j; Err(_) => panic("bad json") }
+  let aligned_lift = align_left_only_claude_subagents_with(runners, rid, cloud_off, Some("ws_org"), Some("ws_org"), init_spec)
+  debug_assert(oncs_disallowed_arg(aligned_lift) == Some(with_subagents), "left_only aligns disabled subagents on policy lift")
+  let aligned_restricted = align_left_only_claude_subagents_with(runners, rid, cloud_on, Some("ws_org"), Some("ws_org"), spec_on)
+  debug_assert(oncs_disallowed_arg(aligned_restricted) == Some(with_subagents), "left_only never relaxes when restricted")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

@@ -809,8 +809,18 @@ test "a chat keeps a saved level its accounts no longer take beside those they d
   let form = "session:s-1"
   let settings = "/sessions/s-1/settings"
   let levels = "[\"low\",\"high\"]"
-  for rt in ["mar", "pi"] {
-    let (core, st) = flow_effort_chat(rt, flow_effort_overview(rt, [levels, levels]), "max")
+  for rt in ["mar", "pi", "claude"] {
+    let ov = flow_effort_overview(rt, [levels, levels])
+    let with_ctx = ov.replace("{\"accountSubsets\"", "{\"contextCaps\":{\"runtimes\":[\"mar\",\"claude\"],\"least\":100000,\"windows\":{\"m\":1000000}},\"accountSubsets\"")
+    if rt == "mar" || rt == "claude" {
+      let (core_ctx, st_ctx) = flow_effort_chat(rt, with_ctx, "max")
+      let _ = ch_ok(core_ctx, 10, "pick.set", flow_pick_params(form, ",\"context\":400000"))
+      let _ = ch_call(core_ctx, 11, "pick.save", flow_pick_params(form))
+      let _ = core_ctx.rt.run_ready()
+      let ctx_body = cp_last_body(st_ctx, "POST", settings)
+      ch_must(ctx_body != "" && ch_text(pk_json(ctx_body), ["effort"]) == "max", rt + " context change cleared saved effort: " + ctx_body)
+    }
+    let (core, st) = flow_effort_chat(rt, ov, "max")
     let (_, full) = pks_check_parity(core, ch_st("st1"), form, rt + " saved max")
     ch_must(ch_s(full, "efforts") == levels, rt + " offers " + ch_s(full, "efforts"))
     ch_must(ch_text(full, ["draft", "effort"]) == "max" && ch_s(full, "changed") == "false", rt + ": the saved level stays: " + ch_s(full, "draft"))
@@ -841,7 +851,7 @@ test "a chat that names no model takes the levels its accounts share for their o
   }
   let overview = fn(rows : Array[String]) -> String { "{\"accountSubsets\":true,\"sessionRuntimeChange\":true,\"profiles\":[" + rows.join(",") + "]}" }
   let pinned = fn(id : String) -> String { ",\"profile\":\"" + id + "\",\"profilePinned\":true" }
-  for rt in ["mar", "pi"] {
+  for rt in ["mar", "pi", "claude"] {
     let usual = if rt == "mar" { "[\"low\",\"medium\",\"high\"]" } else { "[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]" }
     let out = fn(row : String, state : String) -> String { row.replace("\"state\":\"ok\"", "\"state\":\"" + state + "\"") }
     let none = accounts(rt, ["[]"])

@@ -134,15 +134,15 @@ test "pr20a: 35-client reconnect storm shares one OverviewBatch, matches bytes, 
       "PR20A 35-client reconnect storm: before=" + before_ms.to_string() + "ms (" + before_us.to_string() + "us) after=" + after_ms.to_string() + "ms (" + after_us.to_string() + "us) batch_builds=" + cache.batch_builds.to_string() + " doc_builds=" + cache.doc_builds.to_string() + " doc_hits=" + cache.doc_hits.to_string(),
     )
 
-    // Still hot at +1999ms.
-    now_mono = 11999L
+    // Still hot at +9999ms.
+    now_mono = 19999L
     let _ = get_doc(viewers[0])
-    debug_assert(cache.batch_builds == 1, "still valid at 1999ms")
+    debug_assert(cache.batch_builds == 1, "still valid at 9999ms")
 
-    // TTL expiry at +2000ms rebuilds.
-    now_mono = 12000L
+    // TTL expiry at +10000ms rebuilds.
+    now_mono = 20000L
     let _ = get_doc(viewers[0])
-    debug_assert(cache.batch_builds == 2, "rebuilds at 2000ms TTL")
+    debug_assert(cache.batch_builds == 2, "rebuilds at 10000ms TTL")
 
     // publish_overview invalidates the stale entry and seeds the freshly built batch.
     let ev = open_member_events("", db, None)
@@ -154,13 +154,13 @@ test "pr20a: 35-client reconnect storm shares one OverviewBatch, matches bytes, 
       Some(e) => e.created_mono_ms
       None => panic("clean publish_overview must seed resume_cache")
     }
-    debug_assert(seeded_at != 12000L, "publish_overview must replace the stale entry")
+    debug_assert(seeded_at != 20000L, "publish_overview must replace the stale entry")
     cache.invalidate()
     let _ = get_doc(viewers[0])
     debug_assert(cache.batch_builds == 3, "rebuilds after invalidate")
 
     // Backward monotonic clock invalidates.
-    now_mono = 11999L
+    now_mono = 19999L
     let _ = get_doc(viewers[0])
     debug_assert(cache.batch_builds == 4, "rebuilds on clock rewind")
 

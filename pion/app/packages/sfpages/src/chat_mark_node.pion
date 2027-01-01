@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "dmath"
 import "motion"
 import "sf"
@@ -88,6 +89,34 @@ fn chat_mark_in(m : view::View, tone : () -> String, key? : () -> String, filled
       }
     }), loc="src/sfpages/chat_mark_node.pion@stillfail")
     |> ignore
+  }
+  if task_icon && !filled_done && signals::untracked(sf::comma_look) {
+    let icon_name = fn() {
+      match tone() {
+        "wait" => "state-wait"
+        "alert" => "state-alert"
+        "busy" => "state-busy"
+        "done" => "state-done"
+        "waiting" => "state-waiting"
+        "stalled" => "state-offline"
+        _ => ""
+      }
+    }
+    let ink = fn() {
+      match tone() {
+        "busy" => comma_ui::colors().bg_brand_solid
+        "waiting" | "stalled" => comma_ui::TaskStatus::InProgress.look().1
+        "wait" => comma_ui::TaskStatus::NeedsReview.look().1
+        "done" => comma_ui::TaskStatus::Done.look().1
+        "alert" => comma_ui::TaskStatus::Cancelled.look().1
+        _ => 0L
+      }
+    }
+    sf::icon_node(m, "state-waiting", comma_side, .By(ink), name_now=icon_name, loc="src/sfpages/chat_mark_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/chat_mark_node.pion@stillfail")
+    .points(.Is(false))
+    |> ignore
+    return
   }
   m.pick(fn() {
     let comma = task_icon && sf::comma_look() && !filled_done

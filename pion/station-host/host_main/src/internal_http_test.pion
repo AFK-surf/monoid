@@ -37,11 +37,11 @@ test "internal_http: request JSON validation and response encoding" {
   let ok_15 = parse_internal_http_req("{\"method\":\"ABCDEFGHIJKLMNO\",\"url\":\"https://api.example.com/v1\"}")
   debug_assert(ok_15.is_ok(), "15-byte method accepted")
   let ok_full = parse_internal_http_req(
-    "{\"method\":\"POST\",\"url\":\"http://127.0.0.1:8080/tok\",\"headers\":[[\"Authorization\",\"Bearer abc\"],[\"X-Test\",\"1\"]],\"body\":\"hello\",\"timeout_ms\":5000,\"most\":4096}",
+    "{\"method\":\"POST\",\"url\":\"http://127.0.0.1:8080/tok\",\"headers\":[[\"Authorization\",\"Bearer abc\"],[\"X-Test\",\"1\"]],\"body\":\"hello\",\"timeout_ms\":5000,\"most\":4096,\"wantHead\":true}",
   )
   match ok_full {
     Ok(r) => {
-      debug_assert(r.method == "POST" && r.headers.length() == 2 && r.headers[0].0 == "Authorization" && r.body == "hello" && r.timeout_ms == 5000 && r.most == 4096, "full fields")
+      debug_assert(r.method == "POST" && r.headers.length() == 2 && r.headers[0].0 == "Authorization" && r.body == "hello" && r.timeout_ms == 5000 && r.most == 4096 && r.want_head, "full fields")
     }
     Err(e) => panic("valid full request rejected: " + e)
   }
@@ -64,6 +64,7 @@ test "internal_http: request JSON validation and response encoding" {
     "{\"method\":\"GET\",\"url\":\"https://example.com\",\"timeout_ms\":300001}",
     "{\"method\":\"GET\",\"url\":\"https://example.com\",\"most\":0}",
     "{\"method\":\"GET\",\"url\":\"https://example.com\",\"most\":67108865}",
+    "{\"method\":\"GET\",\"url\":\"https://example.com\",\"wantHead\":\"yes\"}",
   ] {
     debug_assert(parse_internal_http_req(bad).is_err(), "expected error for: " + bad)
   }
@@ -74,6 +75,12 @@ test "internal_http: request JSON validation and response encoding" {
   debug_assert(iht_jint(parsed_ok, "status") == Some(201), "status 201")
   debug_assert(iht_jstr(parsed_ok, "body") == Some("created"), "body")
   debug_assert(iht_jstr(parsed_ok, "etag") == Some("\"etag-1\""), "etag")
+  debug_assert(iht_jstr(parsed_ok, "head") == None, "head omitted by default")
+
+  let ok_head_json = encode_internal_http_ok(200, "", "", head=Some("X-Test: val\r\n"))
+  let parsed_ok_head = match base_codec::json_parse(ok_head_json) { Ok(v) => v; Err(_) => panic("ok head json parse") }
+  debug_assert(iht_jstr(parsed_ok_head, "etag") == Some(""), "etag kept for compat")
+  debug_assert(iht_jstr(parsed_ok_head, "head") == Some("X-Test: val\r\n"), "head included")
 
   let err_json = encode_internal_http_err("boom")
   let parsed_err = match base_codec::json_parse(err_json) { Ok(v) => v; Err(_) => panic("err json parse") }
@@ -135,4 +142,50 @@ test "internal_http: executes real local HTTP request with ExplicitDirect" (w : 
   debug_assert(raw_req.starts_with("POST /oauth/token HTTP/1.1"), "direct origin-form POST received, not proxy form: " + raw_req)
   debug_assert(station_common::ascii_lower(raw_req).contains("x-cage-test: ok"), "custom header forwarded: " + raw_req)
   debug_assert(raw_req.contains("grant_type=refresh_token"), "request body forwarded")
+}
+
+test "internal_http: wantHead returns full response headers and preserves etag compat" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "tcp_listen")
+  let port = tcp_local_port(w, lfd)
+  let accepted = Mutex::new(false)
+  let mut resp_line = ""
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd)
+      let _ = accepted.lock(); accepted.set(true); accepted.unlock()
+      if cfd < 0 { return }
+      let _ = tcp_read(w, cfd, 8192)
+      let resp = "HTTP/1.1 200 OK\r\nX-Fireworks-Account-Id: accounts/example-account\r\nX-Fireworks-Developer-Email: dev@example.com\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      let _ = tcp_write(w, cfd, resp)
+      let _ = tcp_close(w, cfd)
+    })
+    let req_json = base_codec::json_stringify(base_codec::json_obj([
+      ("method", base_codec::json_str("GET")),
+      ("url", base_codec::json_str("http://127.0.0.1:" + port.to_string() + "/verifyApiKey")),
+      ("wantHead", base_codec::json_bool(true)),
+      ("timeout_ms", base_codec::json_int(5000)),
+      ("most", base_codec::json_int(65536)),
+    ]))
+    resp_line = execute_internal_http_json(w, req_json)
+    if !accepted.with_lock(fn(v) { v }) {
+      let wake = tcp_connect(w, "127.0.0.1", port)
+      if wake >= 0 { let _ = tcp_close(w, wake) }
+    }
+    let _ = tcp_close(w, lfd)
+  })
+  let parsed = match base_codec::json_parse(resp_line) {
+    Ok(v) => v
+    Err(_) => panic("response not valid JSON: " + resp_line)
+  }
+  debug_assert(iht_jbool(parsed, "ok") == Some(true), "expected ok:true, got: " + resp_line)
+  debug_assert(iht_jint(parsed, "status") == Some(200), "expected 200")
+  debug_assert(iht_jstr(parsed, "body") == Some(""), "expected empty body")
+  debug_assert(iht_jstr(parsed, "etag") == Some(""), "etag kept as string")
+  let head = iht_jstr(parsed, "head").unwrap_or("")
+  let head_lower = station_common::ascii_lower(head)
+  debug_assert(head_lower.contains("x-fireworks-account-id: accounts/example-account"), "account header returned: " + head)
+  debug_assert(head_lower.contains("x-fireworks-developer-email: dev@example.com"), "email header returned: " + head)
 }

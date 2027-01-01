@@ -1,0 +1,317 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+
+fn csi_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic("bad test json: " + e) }
+}
+
+fn csi_int(doc : base_codec::Json, key : String) -> Int { station_common::json_int_field(doc, key).unwrap_or(-999) }
+
+/// The JSON of a frame-3 packet a simulator view writes.
+fn csi_op(raw : String) -> base_codec::Json { csi_json(raw.slice(5, raw.length())) }
+
+/// (usage, down) of each key op; any other op fails the test.
+fn csi_keys(ops : Array[base_codec::Json]) -> Array[(Int,Bool)] {
+  let out : Array[(Int,Bool)] = []
+  for op in ops {
+    debug_assert(tab_string(op, "op") == "key", "a key op, got " + base_codec::json_stringify(op))
+    out.push((csi_int(op, "usage"), tab_string(op, "type") == "down"))
+  }
+  out
+}
+
+let CSI_UP : String = "{\"x\":0.25,\"y\":0.5,\"t\":\"pointer\",\"kind\":\"up\",\"button\":0,\"buttons\":0,\"clickCount\":1}"
+
+test "simulator: a held touch's release lifts through a view that never saw its press; a person's stray up still writes nothing" {
+  let sim = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  let up = csi_json(CSI_UP)
+  debug_assert(sim.convert(up).length() == 0, "a stray up on a new view writes nothing for a person's stream")
+  let ops = sim.convert(up, release=true)
+  debug_assert(ops.length() == 1, "a release lifts: one op")
+  debug_assert(tab_string(ops[0], "op") == "touch" && tab_string(ops[0], "type") == "end", "a touch's end")
+  debug_assert(member_num(ops[0], "x") == Some(0.25) && member_num(ops[0], "y") == Some(0.5), "at the release's point")
+  debug_assert(base_codec::json_get(ops[0], "edge") is None, "no system gesture's edge")
+  debug_assert(sim.edge == -1, "no finger left down")
+  let hover = csi_json("{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0.5,\"y\":0.5,\"buttons\":0}")
+  debug_assert(sim.convert(hover, release=true).length() == 0, "only an up lifts")
+  // A view that saw its press ends its own touch as before, the gesture's edge kept.
+  let begin = sim.convert(csi_json("{\"t\":\"pointer\",\"kind\":\"down\",\"x\":0.5,\"y\":0.99,\"buttons\":1}"))
+  debug_assert(begin.length() == 1 && tab_string(begin[0], "type") == "begin" && csi_int(begin[0], "edge") == 3, "bottom edge begins")
+  let end = sim.convert(up, release=true)
+  debug_assert(end.length() == 1 && tab_string(end[0], "type") == "end" && csi_int(end[0], "edge") == 3 && sim.edge == -1, "its own end, edge kept")
+}
+
+test "simulator view: a release writes the lift; a hand-over whose wire fails keeps the agent's hold for the next view" (w : World) {
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+  let sent : Array[String] = []
+  let fail = AtomicInt::new(0)
+  let sim_frames = fn() -> DesktopFrames {
+    desktop_pipe(
+      host_runtime::CancelToken::new(),
+      Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }),
+      opts,
+      "jpeg",
+      fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) },
+      fn(raw : String) -> Result[Unit, String] { if fail.load() != 0 { Err("socket closed") } else { sent.push(raw); Ok(()) } },
+    )
+  }
+  let up = csi_json(CSI_UP)
+  let frames = sim_frames()
+  match frames.input_count(base_codec::json_null(), base_codec::json_null(), up) {
+    Ok(n) => debug_assert(n == 0 && sent.length() == 0, "a plain up on a new view writes nothing")
+    Err(e) => debug_assert(false, "plain up: " + e)
+  }
+  debug_assert(frames.release_input(base_codec::json_null(), base_codec::json_null(), up).is_ok(), "release written")
+  debug_assert(sent.length() == 1 && tab_string(csi_op(sent[0]), "type") == "end", "one lift on the wire")
+  sent.clear()
+
+  // An agent's click down left held on the screen; a person takes it over from a view of their own, new.
+  let views = ScreenViews::new()
+  let screen = "simulator:CSI-RELEASE"
+  let av = views.join(screen, ScreenReader::{ name: "agent: s1", device: "agent:s1", client: "", app: "", self_id: "" }, true, false, 1L, agent=true)
+  let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  debug_assert(
+    views.agent_input(w, screen, "mouse:0", "", fn() -> Result[Unit, String] { Ok(()) }, Some(("null", "null", CSI_UP)), fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) }, expected_gen=gen, expected_view_id=av.id).is_ok(),
+    "agent's press kept held",
+  )
+  debug_assert(views.has_held_inputs(screen), "hold seeded")
+  let pat = views.join(screen, ScreenReader::{ name: "Pat", device: "d-pat", client: "web", app: "still.fail", self_id: "" }, true, true, 2L)
+  let cap = ScreenCapture::{ ..desktop_screen_capture(sim_frames(), "sim"), screen }
+  fail.store(1)
+  debug_assert(views.handoff_agent_input(w, cap).is_err(), "a release the wire did not take is an error")
+  debug_assert(views.has_held_inputs(screen), "the hold is kept, never counted let go")
+  fail.store(0)
+  debug_assert(views.handoff_agent_input(w, cap).is_ok(), "released on the next try")
+  debug_assert(sent.length() == 1, "exactly the lift, got " + sent.length().to_string())
+  let op = csi_op(sent[0])
+  debug_assert(tab_string(op, "op") == "touch" && tab_string(op, "type") == "end", "the person's new view lifts the agent's finger")
+  debug_assert(!views.has_held_inputs(screen), "hold let go once sent")
+  // A closed view's release is never taken for sent.
+  let closed = sim_frames()
+  closed.closed = true
+  debug_assert(ScreenCapture::{ ..desktop_screen_capture(closed, "sim"), screen }.send_release(base_codec::json_null(), base_codec::json_null(), up).is_err(), "closed view refuses a release")
+  views.leave(pat.id)
+  views.leave(av.id)
+}
+
+test "Android: a held touch's release lifts through a view with no finger down; only an Android view's release is marked" {
+  let d = AndroidInput::{ finger: false }
+  let up = csi_json(CSI_UP)
+  debug_assert(d.messages(up, 1000, 2000).length() == 0, "a person's stray up writes nothing")
+  let lifted = d.messages(screen_release_marked(up), 1000, 2000)
+  debug_assert(lifted.length() == 1 && lifted[0][0].to_int() == 2 && lifted[0][1].to_int() == 1, "ACTION_UP for the release")
+  debug_assert(!d.finger, "no finger left down")
+  debug_assert(d.messages(screen_release_marked(up), 0, 0).length() == 0, "no size, no packet (the view refuses it: android_screen_stream)")
+  let got : Array[base_codec::Json] = []
+  let next = fn(_f : Bool, _k : Bool) -> Result[Option[ScreenVideo], String] { Err("unused") }
+  let keep = fn(_m : base_codec::Json, _l : base_codec::Json, p : base_codec::Json) -> Result[Unit, String] { got.push(p); Ok(()) }
+  debug_assert(ScreenCapture::from_backend("android:emu-5554", "Pixel", next, keep).send_release(base_codec::json_null(), base_codec::json_null(), up).is_ok(), "android release")
+  debug_assert(screen_input_is_release(got[0]) && tab_string(got[0], "kind") == "up", "marked for the Android converter")
+  debug_assert(ScreenCapture::from_backend("browser:T1", "Docs", next, keep).send_release(base_codec::json_null(), base_codec::json_null(), up).is_ok(), "browser release")
+  debug_assert(!screen_input_is_release(got[1]), "another screen's release goes unmarked")
+}
+
+test "agent screenshots ask a simulator for the desktop's picture size, not 4096" {
+  debug_assert(AGENT_PICTURE_MAX == 1280, "one agent picture size")
+  let opts = agent_picture_options()
+  debug_assert(opts.width == 1280 && opts.height == 1280, "options at most 1280 a side")
+  let req = base_codec::json_obj(simulator_view_fields(opts, "jpeg", "tok", "UDID-CSI"))
+  debug_assert(csi_int(req, "maxWidth") == 1280 && csi_int(req, "maxHeight") == 1280, "simulator.view asks 1280×1280: " + base_codec::json_stringify(req))
+  debug_assert(tab_string(req, "op") == "simulator.view" && tab_string(req, "codec") == "jpeg", "a JPEG simulator view")
+}
+
+test "simulator text: US-ASCII typed as keys with shift round it, anything else pasted whole before any key" {
+  let sim = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  let keys = csi_keys(sim.convert(csi_json("{\"t\":\"text\",\"text\":\"aZ1!\"}")))
+  let want = [(4,true),(4,false),(225,true),(29,true),(29,false),(225,false),(30,true),(30,false),(225,true),(30,true),(30,false),(225,false)]
+  debug_assert(keys.length() == want.length(), "aZ1! ops: " + keys.length().to_string())
+  for i in 0..<want.length() { debug_assert(keys[i] == want[i], "aZ1! op " + i.to_string()) }
+
+  // Each printable ASCII character, one at a time: its key and shift as a US keyboard has them.
+  let table = [
+    (" ",44,false),("a",4,false),("z",29,false),("A",4,true),("Z",29,true),("0",39,false),("9",38,false),
+    ("!",30,true),("@",31,true),("#",32,true),("$",33,true),("%",34,true),("^",35,true),("&",36,true),("*",37,true),("(",38,true),(")",39,true),
+    ("-",45,false),("_",45,true),("=",46,false),("+",46,true),("[",47,false),("{",47,true),("]",48,false),("}",48,true),("\\",49,false),("|",49,true),
+    (";",51,false),(":",51,true),("'",52,false),("\"",52,true),("`",53,false),("~",53,true),(",",54,false),("<",54,true),(".",55,false),(">",55,true),("/",56,false),("?",56,true),
+    ("\n",40,false),("\t",43,false),
+  ]
+  for row in table {
+    let (c,usage,shift) = row
+    let got = csi_keys(sim.text(c))
+    let expect : Array[(Int,Bool)] = if shift { [(225,true),(usage,true),(usage,false),(225,false)] } else { [(usage,true),(usage,false)] }
+    debug_assert(got.length() == expect.length(), "ops for " + base_codec::json_stringify(base_codec::json_str(c)))
+    for i in 0..<expect.length() { debug_assert(got[i] == expect[i], "key for " + base_codec::json_stringify(base_codec::json_str(c))) }
+  }
+
+  // All of printable ASCII at once: every press let go, nothing held at the end.
+  let all = Bytes::new(95)
+  for i in 0..<95 { all[i] = (32+i).to_byte() }
+  let down : Array[Int] = []
+  let ops = sim.text(all.to_string())
+  for key in csi_keys(ops) {
+    let (usage,press) = key
+    if press { debug_assert(!down.contains(usage), "pressed twice: " + usage.to_string()); down.push(usage) }
+    else {
+      debug_assert(down.contains(usage), "let go unpressed: " + usage.to_string())
+      let kept : Array[Int] = []
+      for u in down { if u != usage { kept.push(u) } }
+      down.clear()
+      for u in kept { down.push(u) }
+    }
+  }
+  debug_assert(down.length() == 0, "no key left held")
+
+  // A shift already held is not pressed again.
+  let _ = sim.key("ShiftLeft", true, 8)
+  debug_assert(csi_keys(sim.text("A")) == [(4,true),(4,false)], "held shift types the capital alone")
+  let _ = sim.key("ShiftLeft", false, 0)
+
+  // Anything but printable ASCII pastes the whole text, no key first.
+  for text in ["héllo", "中文", "ok 👍", "abc中", "tab\u{7f}"] {
+    let out = sim.convert(base_codec::json_obj([("t", base_codec::json_str("text")), ("text", base_codec::json_str(text))]))
+    debug_assert(out.length() == 1 && tab_string(out[0], "op") == "paste" && tab_string(out[0], "text") == text, "pasted whole: " + text)
+  }
+  debug_assert(sim.text("").length() == 0, "nothing for no text")
+}
+
+test "simulator writes cut short let go every key the batch pressed" {
+  let sim = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  let ops = sim.text("A")
+  let written : Array[String] = []
+  let calls = AtomicInt::new(0)
+  let res = simulator_write(fn(raw : String) -> Result[Unit, String] {
+    let n = calls.fetch_add(1)
+    // (the third write, the A's release, fails; the wire takes the rest)
+    if n == 2 { Err("socket closed") } else { written.push(raw); Ok(()) }
+  }, ops)
+  debug_assert(res.is_err(), "the failure is said")
+  let back : Array[base_codec::Json] = []
+  for raw in written { back.push(csi_op(raw)) }
+  let keys = csi_keys(back)
+  debug_assert(keys == [(225,true),(4,true),(4,false),(225,false)], "A and shift let go after the cut")
+}
+
+test "simulator: keys a write cut short could not let go are held on the screen, then let go last first through the next view" (w : World) {
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+  // The first view's wire takes `budget` more writes, then none (its lifts too).
+  let budget = AtomicInt::new(1000)
+  let first = desktop_pipe(
+    host_runtime::CancelToken::new(),
+    Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }),
+    opts,
+    "jpeg",
+    fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) },
+    fn(_raw : String) -> Result[Unit, String] { if budget.fetch_add(-1) > 0 { Ok(()) } else { Err("socket closed") } },
+  )
+  let views = ScreenViews::new()
+  let screen = "simulator:CSI-STUCK"
+  let av = views.join(screen, ScreenReader::{ name: "agent: s1", device: "agent:s1", client: "", app: "", self_id: "" }, true, false, 1L, agent=true)
+  let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  let none_emit = fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Err("unused") }
+  let unreleased = Some(fn() -> Array[(String, String, String)] { first.take_unreleased() })
+  let send = fn(portal : String) -> () -> Result[Unit, String] {
+    fn() -> Result[Unit, String] {
+      match first.input_count(base_codec::json_null(), base_codec::json_null(), csi_json(portal)) { Ok(_) => Ok(()); Err(e) => Err(e) }
+    }
+  }
+  // An X held by the agent before (its own hold, as any press).
+  let x_up = "{\"t\":\"key\",\"code\":\"KeyX\",\"kind\":\"up\",\"mods\":0}"
+  debug_assert(views.agent_input(w, screen, "key:KeyX", "", send("{\"t\":\"key\",\"code\":\"KeyX\",\"kind\":\"down\",\"mods\":0}"), Some(("null", "null", x_up)), none_emit, expected_gen=gen, expected_view_id=av.id, unreleased=unreleased).is_ok(), "X pressed")
+  // Typing "A" (shift, A, A up, shift up): the shift goes out, then the wire dies, the lifts failing too.
+  budget.store(1)
+  debug_assert(views.agent_input(w, screen, "", "", send("{\"t\":\"text\",\"text\":\"A\"}"), None, none_emit, expected_gen=gen, expected_view_id=av.id, unreleased=unreleased).is_err(), "the cut is an error")
+  let held = fn() -> Array[String] {
+    match views.input_gate(screen, false) {
+      Some(g) => g.held.with_lock(fn(h) { let out : Array[String] = []; for e in h { out.push(e.0) }; out })
+      None => []
+    }
+  }
+  let tags = held()
+  debug_assert(tags.length() == 3 && tags[0] == "key:KeyX", "X's hold and two keys left down: " + tags.join(" | "))
+  debug_assert(tags[1].contains("\"usage\":225") && tags[2].contains("\"usage\":4"), "the shift, then A, in the order pressed: " + tags.join(" | "))
+  debug_assert(first.take_unreleased().length() == 0, "taken once")
+  // Letting go through the dead view fails and keeps them all.
+  let dead_emit = fn(rm : String, rl : String, rp : String) -> Result[Unit, String] { first.release_input(csi_json(rm), csi_json(rl), csi_json(rp)) }
+  debug_assert(views.agent_release_holds(w, screen, dead_emit).is_err() && held().length() == 3, "kept while nothing takes them")
+  // The next view, which saw none of the presses, lets them go: A, the shift, then X.
+  let sent : Array[String] = []
+  let next = desktop_pipe(
+    host_runtime::CancelToken::new(),
+    Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }),
+    opts,
+    "jpeg",
+    fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) },
+    fn(raw : String) -> Result[Unit, String] { sent.push(raw); Ok(()) },
+  )
+  let emit = fn(rm : String, rl : String, rp : String) -> Result[Unit, String] { next.release_input(csi_json(rm), csi_json(rl), csi_json(rp)) }
+  debug_assert(views.agent_release_holds(w, screen, emit).is_ok(), "let go")
+  let back : Array[base_codec::Json] = []
+  for raw in sent { back.push(csi_op(raw)) }
+  debug_assert(csi_keys(back) == [(4, false), (225, false), (27, false)], "A, shift, X lifted last pressed first, got " + sent.length().to_string())
+  debug_assert(held().length() == 0, "cleared once written")
+  // A person's key up carrying a usage is a key as any other: the usage alone lifts only a release.
+  let sim = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  debug_assert(csi_keys(sim.convert(csi_json("{\"t\":\"key\",\"kind\":\"up\",\"usage\":225}"), release=true)) == [(225, false)], "a release's usage")
+  debug_assert(csi_keys(sim.convert(csi_json("{\"t\":\"key\",\"code\":\"KeyB\",\"kind\":\"up\",\"usage\":225}"))) == [(5, false)], "not a release: its code")
+  views.leave(av.id)
+}
+
+test "simulator: text marked paste is pasted whole, keys or not" {
+  let sim = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  let out = sim.convert(csi_json("{\"t\":\"text\",\"text\":\"abc\\ndef\",\"paste\":true}"))
+  debug_assert(out.length() == 1 && tab_string(out[0], "op") == "paste" && tab_string(out[0], "text") == "abc\ndef", "pasted, its line break in it")
+  debug_assert(simulator_text_as_keys("Hello, World!\n\t~") && !simulator_text_as_keys("OK\n中") && !simulator_text_as_keys("\r"), "which text has keys")
+}
+
+test "simulator: a screen's last view leaving while an agent step writes keeps its gate, so keys the step leaves down are let go by the next view" (w : World) {
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+  let views = ScreenViews::new()
+  let screen = "simulator:CSI-LEFT"
+  let av = views.join(screen, ScreenReader::{ name: "agent: s1", device: "agent:s1", client: "", app: "", self_id: "" }, true, false, 1L, agent=true)
+  let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  // The shift's write goes out and the agent's view leaves meanwhile (the last on the screen); every write after fails.
+  let writes = AtomicInt::new(0)
+  let first = desktop_pipe(
+    host_runtime::CancelToken::new(),
+    Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }),
+    opts,
+    "jpeg",
+    fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) },
+    fn(_raw : String) -> Result[Unit, String] {
+      if writes.fetch_add(1) == 0 {
+        views.leave(av.id)
+        Ok(())
+      } else { Err("socket closed") }
+    },
+  )
+  let send = fn() -> Result[Unit, String] {
+    match first.input_count(base_codec::json_null(), base_codec::json_null(), csi_json("{\"t\":\"text\",\"text\":\"A\"}")) { Ok(_) => Ok(()); Err(e) => Err(e) }
+  }
+  let unreleased = Some(fn() -> Array[(String, String, String)] { first.take_unreleased() })
+  let none_emit = fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Err("socket closed") }
+  debug_assert(views.agent_input(w, screen, "", "", send, None, none_emit, expected_gen=gen, expected_view_id=av.id, unreleased=unreleased).is_err(), "the cut is an error")
+  debug_assert(views.has_input_gate(screen), "the gate outlived its last view's leaving during the step")
+  debug_assert(views.has_held_inputs(screen), "and holds the keys the step left down")
+  // A person's new view lets them go, A before the shift, and the emptied gate goes with its last view.
+  let sent : Array[String] = []
+  let next = desktop_pipe(
+    host_runtime::CancelToken::new(),
+    Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }),
+    opts,
+    "jpeg",
+    fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) },
+    fn(raw : String) -> Result[Unit, String] { sent.push(raw); Ok(()) },
+  )
+  let pat = views.join(screen, ScreenReader::{ name: "Pat", device: "d-pat", client: "web", app: "still.fail", self_id: "" }, true, true, 2L)
+  debug_assert(views.handoff_agent_input(w, ScreenCapture::{ ..desktop_screen_capture(next, "sim"), screen }).is_ok(), "let go")
+  let back : Array[base_codec::Json] = []
+  for raw in sent { back.push(csi_op(raw)) }
+  debug_assert(csi_keys(back) == [(4, false), (225, false)], "A up, then shift up, got " + sent.length().to_string())
+  debug_assert(!views.has_held_inputs(screen), "nothing held")
+  views.leave(pat.id)
+  debug_assert(!views.has_input_gate(screen), "the emptied gate is dropped with the screen's last view")
+  // With no view on the screen, an agent release that empties the gate drops it too.
+  let _ = views.input_gate(screen, true)
+  debug_assert(views.agent_release_holds(w, screen, none_emit).is_ok() && !views.has_input_gate(screen), "the last step out drops an empty gate")
+}

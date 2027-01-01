@@ -51,6 +51,7 @@ test "UTF-8 boundary safety: computer_tree, computer_keyboard, unposted_reply, a
       Ok(())
     },
     release_holds: fn() -> Result[Unit, String] { Ok(()) },
+    entered: fn() -> Int { typed_chunks.length() },
   }
   match desktop_type(pipe, base_codec::json_obj([("text", base_codec::json_str(cjk350))])) {
     Ok(summary) => {

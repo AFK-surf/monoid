@@ -681,6 +681,7 @@ fn driver_profile_of_json(entry : base_codec::Json) -> station_drivers::Profile 
     runtime_order: string_items(prop(p, "runtimeOrder")),
     allowed_models: station_drivers::profile_allowed_models(p),
     third_party_models: prop(p, "thirdPartyModels") is Bool(true),
+    claude_disable_subagents: prop(p, "claudeDisableSubagents") is Bool(true),
     models_off_here: station_drivers::profile_models_off_here(p),
     borrowed: is_borrowed(p),
     access_kind: station_drivers::access_kind_from_str(kind),

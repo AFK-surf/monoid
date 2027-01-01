@@ -270,8 +270,7 @@ fn member_revocations(store : station_cloud::CloudStore, ws : String, now_secs :
 
 // When member `sub` was last taken out of `ws`, by what this station knows now; -1 for never.
 fn member_revoked_at(w : World, data : String, ws : String, sub : String, now_ms : Int64) -> Int64 {
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  member_revocations(store, ws, (now_ms / 1000L).to_double()).unwrap_or(Map::new()).get(sub).unwrap_or(-1L)
+  member_revoked_at_cached(data, ws, sub, now_ms, host_native::cloud_files(w))
 }
 
 // Current valid member emails of workspace `ws` on this station, keyed by lower-cased email with

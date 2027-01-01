@@ -850,8 +850,14 @@ fn ListReads::apply_counts(list : ListReads, station : String, old : Option[List
     None => list.body = None
   }
   let sums = match list.group_sums.get(station) {
-    Some(xs) => xs
-    None => { if list.group_by_project || list.personal_collapsed { list.body = None }; return }
+    Some(xs) if !list.personal_collapsed => xs
+    _ => {
+      if list.group_by_project || list.personal_collapsed {
+        list.body = None
+        list.drop_groups(station)
+      }
+      return
+    }
   }
   let a = match old { Some(x) => x.project.unwrap_or(""); None => "" }
   let b = match next { Some(y) => y.project.unwrap_or(""); None => "" }
@@ -1194,12 +1200,12 @@ fn ListReads::refresh_latest(self : ListReads, db : sql::Sql, q : store::ChatWin
   }
 }
 
-fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, totals : Map[String, GroupCounts], apart_cache~ : Option[store::ChatApartScanCache] = None) -> sql::SqlResult[Unit] {
-  self.refresh_latest(db, q, f)
+fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, totals : Map[String, GroupCounts], apart_cache~ : Option[store::ChatApartScanCache] = None, collapsed~ : Bool = false) -> sql::SqlResult[Unit] {
+  if !(collapsed && !self.group_by_project) { self.refresh_latest(db, q, f) }
   let missing : Array[String] = []
   for station in q.stations { if !self.group_sums.contains(station) { missing.push(station) } }
   if missing.length() > 0 {
-    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums, station_counts=Some(self.counts), apart_cache~) {
+    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums, station_counts=Some(self.counts), apart_cache~, collapsed=collapsed && !self.group_by_project) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }

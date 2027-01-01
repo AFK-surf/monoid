@@ -492,7 +492,7 @@ fn try_switch_missing_profile_locally(
   let home = failover_home_ws(w_opt, owner.data)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, console_only=is_console_only_mode(owner.borrow.share))
   let speed = kept_speed(row)
-  let sub_first = allow_cross_station && !skip_preturn && handoff_auto_eligible(db, owner, row, key, false, now_ms) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_id, rt)
+  let sub_first = allow_cross_station && !skip_preturn && !handoff_pool_start_blocked(owner) && handoff_auto_eligible(db, owner, row, key, false, now_ms) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_id, rt)
   // Prefer a healthy local subscription (free headroom first, then `uncapped=true` so callers queue
   // cleanly on `cap_queue` instead of spending a billed key or surfacing `noProfile`). When
   // `sub_first` is true, return `None` if no local subscription exists so the caller tries
@@ -524,10 +524,7 @@ fn try_switch_missing_profile_locally(
           _ => None
         }
       } else {
-        match commit_account_switch_tx(db, owner, key, prof_id, next_p.id, now_ms) {
-          Some((updated, _)) => Some(updated)
-          None => None
-        }
+        commit_account_switch_tx(db, owner, key, prof_id, next_p.id, now_ms)
       }
     }
     _ => None
@@ -622,6 +619,7 @@ fn handle_open_failure_failover_outcome(
         }
       }
     }
+    let pool_blocked_before = handoff_pool_start_blocked(owner)
     match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~, allow_cross_station=true, skip_preturn=skip_mark == "skip") {
       Some(updated) => return finish_local_switch(s_opt, updated)
       None => ()
@@ -630,7 +628,11 @@ fn handle_open_failure_failover_outcome(
     if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return OpenFailoverOutcome::NotHandled }
     let mut handoff_submit_failed = false
     if skip_mark != "skip" {
-      if handoff_auto_eligible(db, owner, row, key, false, now_ms) {
+      if handoff_pool_start_blocked(owner) {
+        if !pool_blocked_before {
+          handoff_submit_failed = true
+        }
+      } else if handoff_auto_eligible(db, owner, row, key, false, now_ms) {
         match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
           Ok(_) => {
             owner.release_slot(key)
@@ -638,7 +640,9 @@ fn handle_open_failure_failover_outcome(
             return OpenFailoverOutcome::DeferredWithoutPrompt
           }
           Err(e) => {
-            log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", e)
+            if e != HANDOFF_POOL_FULL_ERR {
+              log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", e)
+            }
             handoff_submit_failed = true
           }
         }
@@ -727,9 +731,5 @@ fn switch_unlent_profile(
     Ok(p) => p
     Err(_) => return None
   }
-  let (updated, _) = match commit_account_switch_tx(db, owner, key, prof_id, next.id, now_ms) {
-    Some(pair) => pair
-    None => return None
-  }
-  Some(updated)
+  commit_account_switch_tx(db, owner, key, prof_id, next.id, now_ms)
 }

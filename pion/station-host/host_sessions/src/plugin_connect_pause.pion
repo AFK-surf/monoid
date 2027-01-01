@@ -158,7 +158,7 @@ fn resume_connects_op(op_id : String, reload : host_connects::ConnectsCtlQueue) 
   host_plugins::connects_changed()
 }
 
-fn finish_pause_marker(pausing : Map[String, Channel[Bool]], token : String, ok : Bool) -> Unit {
+fn finish_pause_marker(pausing : Map[String, host_runtime::WaitChan[Bool]], token : String, ok : Bool) -> Unit {
   let done = PAUSING_JOIN.with_lock(fn(m) {
     match m.get(token) {
       Some((rem, prev_ok)) => {
@@ -271,7 +271,7 @@ fn plugin_move_pause_spools_clear(w : World, data : String, home : String, ids :
 /// Actor-safe pause entry: registers `(op_id, op_gen)` synchronously before spawning `plugin_move_drain`
 /// and never reads `config.json` or waits on `PLUGIN_CONNECTS_SETTLING` on the actor thread.
 /// Empty `ids` (actor sync markers) do not retain any entry in `PLUGIN_MOVE_PAUSES`.
-fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : String, pausing : Map[String, Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
+fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : String, pausing : Map[String, host_runtime::WaitChan[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : host_runtime::WaitChan[Bool]) -> Unit {
   let tok = if op_id != "" { op_id } else { plugin_pause_op_id("pause") }
   if ids.length() == 0 {
     pausing.set(tok, reply)

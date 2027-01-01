@@ -387,11 +387,12 @@ pub fn subset_efforts(accounts : Array[base_codec::Json], runtime : String) -> A
   reasoning_common(lists, runtime)
 }
 
-/// The accounts whose own default model a MAR or Pi chat of `workspace` that names none runs: those it is kept to
-/// (`asked`), else each that may serve it. A check that failed leaves an account out, but never the one it is pinned to.
+/// The accounts whose own default model a MAR, Pi or Claude Code chat of `workspace` that names none runs: those it is
+/// kept to (`asked`), else each that may serve it. A check that failed leaves an account out, but never the one it is
+/// pinned to.
 pub fn default_model_accounts(overview : base_codec::Json, workspace : String, joined : Bool, runtime : String, asked : Array[String]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  if runtime != "mar" && runtime != "pi" { return out }
+  if runtime != "mar" && runtime != "pi" && runtime != "claude" { return out }
   for p in profiles_running_raw(overview, runtime, None) {
     if asked.length() > 0 && !ch_has(asked, cj_string(p, "id").unwrap_or("")) { continue }
     if profile_serves(p, workspace, joined) && (asked.length() == 1 || profile_available(p)) { out.push(p) }
@@ -776,6 +777,19 @@ fn spent_until(quota : base_codec::Json, now : Int64) -> Option[Double] {
   } else {
     None
   }
+}
+
+/// Whether `spent_until` can find `quota` used up for any model: a window of it is now, or its pool's parts expire, which
+/// uses up its windows. What `quota_for` leaves out only makes that less.
+fn quota_may_be_spent(quota : base_codec::Json) -> Bool {
+  if cj_string(quota, "state") != Some("ok") || overage_credits(quota) { return false }
+  if cj_get(quota, "poolExpiries").is_some() { return true }
+  for key in ["windows", "scoped"] {
+    for w in cj_arr(quota, key) {
+      match cj_num(w, "usedPercent") { Some(u) if u >= 100.0 => return true; _ => () }
+    }
+  }
+  false
 }
 
 /// `quotaLine`: what is left of an account's allowance, in a few words (`QuotaLine`); none where none.

@@ -351,31 +351,33 @@ pub fn run_builtin_weixin_driver(
   BUILTIN_WX_ACCOUNTS.with_lock(fn(m) { m.set(cfg.id, (run_gen, cfg.weixin_bot_id, cfg.weixin_binding_id)) })
   if own_async {
     scope(w, fn(s : Scope) -> Unit {
-      spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "weixin_async_http", fn(_s : Scope) -> Unit {
-        while let Some(job) = async_ch.recv() {
-          // Guard outbound async sendmessage/sendtyping against in-flight A -> B rebind (P2-2).
-          let mut guard_err = ""
-          for r in job.requests {
-            if let Err(e) = wx_guard_sendmessage_fields(r.url, data, guard_id, guard_binding_id, guard_bot_id, guard_bot_token, Some(stop)) {
-              guard_err = e
-              break
-            }
-          }
-          if guard_err != "" {
-            let fails : Array[proto::AsyncResult] = []
+      for _ in 0..<host_plugins::MAX_INFLIGHT_ASYNC {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "weixin_async_http", fn(_hs : Scope) -> Unit {
+          while let Some(job) = async_ch.recv() {
+            // Guard outbound async sendmessage/sendtyping against in-flight A -> B rebind (P2-2).
+            let mut guard_err = ""
             for r in job.requests {
-              fails.push(proto::AsyncResult::Failed(r.id, "rebound", guard_err))
+              if let Err(e) = wx_guard_sendmessage_fields(r.url, data, guard_id, guard_binding_id, guard_bot_id, guard_bot_token, Some(stop)) {
+                guard_err = e
+                break
+              }
             }
-            host_plugins::finish_async_http_job(job, fails, [].to_imm())
-            continue
+            if guard_err != "" {
+              let fails : Array[proto::AsyncResult] = []
+              for r in job.requests {
+                fails.push(proto::AsyncResult::Failed(r.id, "rebound", guard_err))
+              }
+              host_plugins::finish_async_http_job(job, fails, [].to_imm())
+              continue
+            }
+            let rw = match override_origin {
+              Some(orig) => builtin_wx_rewrite_async_job(job, orig)
+              None => job
+            }
+            host_plugins::run_async_http_job_shell(rw, "", media_dir)
           }
-          let rw = match override_origin {
-            Some(orig) => builtin_wx_rewrite_async_job(job, orig)
-            None => job
-          }
-          host_plugins::run_async_http_job_shell(rw, "", media_dir)
-        }
-      }) })
+        }) })
+      }
       driver.run(inbox, stop, drained)
       async_ch.close()
     })

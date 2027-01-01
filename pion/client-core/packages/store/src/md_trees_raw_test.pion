@@ -109,3 +109,124 @@ test "md-trees-raw: json_array_valid takes only what json_parse reads as an arra
   long.write_string("]")
   mtr_must(!json_array_valid(long.to_string()), "400 digits")
 }
+
+test "md-trees-raw: json_array_valid_utf16_len covers bitmask crossover (62..70), depth 512 with value, 300/301 digits, escapes, and bad UTF-8 near quotes" {
+  // Mixed array/object nesting crossing the 63-bit mask -> extra Array[Bool] boundary.
+  for d in [62, 63, 64, 65, 70] {
+    let sb = StringBuilder::new()
+    let close = StringBuilder::new()
+    for i in 0..<d {
+      if i % 2 == 0 { sb.write_string("["); close.write_string("]") }
+      else { sb.write_string("{\"a\":"); close.write_string("}") }
+    }
+    sb.write_string("{\"k\":\"v !\u{7f}\"}")
+    let rev = StringBuilder::new()
+    let close_s = close.to_string()
+    let mut k = close_s.length() - 1
+    while k >= 0 { rev.write_byte(close_s.code_unit_at(k) as Byte); k -= 1 }
+    let full = sb.to_string() + rev.to_string()
+    mtr_must(json_array_valid_utf16_len(full) == utf16_len(full), "mixed depth ok " + d.to_string())
+    mtr_must(base_codec::json_parse(full) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(_)), "mixed depth parsed " + d.to_string())
+    let bad_close = sb.to_string() + "}" + rev.to_string()
+    mtr_must(json_array_valid_utf16_len(bad_close) == -1, "mixed depth mismatch refused " + d.to_string())
+  }
+  // Depth 512 with innermost value accepted; 513 refused.
+  let d512 = StringBuilder::new()
+  for _ in 0..<base_codec::JSON_PARSE_MAX_DEPTH { d512.write_string("[") }
+  d512.write_string("1")
+  for _ in 0..<base_codec::JSON_PARSE_MAX_DEPTH { d512.write_string("]") }
+  let s512 = d512.to_string()
+  mtr_must(json_array_valid_utf16_len(s512) == utf16_len(s512), "depth 512 with value")
+  mtr_must(json_array_valid_utf16_len("[" + s512 + "]") == -1, "depth 513 with value")
+  // 300-digit integer accepted; 301-digit refused.
+  let n300 = StringBuilder::new()
+  n300.write_string("[1")
+  for _ in 0..<299 { n300.write_string("0") }
+  let s300 = n300.to_string() + "]"
+  mtr_must(json_array_valid_utf16_len(s300) == utf16_len(s300), "300 digits ok")
+  mtr_must(json_array_valid_utf16_len("[1" + s300.slice(1, s300.length())) == -1, "301 digits refused")
+  for ok in ["[-0]", "[-0.5]", "[\" !~\u{7f}\"]", "[\"a\\\\b\"]", "[\"\\u0041\"]", "[{\"a\":{}},{\"b\":[]}]"] {
+    mtr_must(json_array_valid_utf16_len(ok) == utf16_len(ok), "edge valid: " + ok)
+  }
+  for bad in ["[-01]", "[- 1]", "[1,2", "[{\"a\":1} \"x\"]", "[\"x\":1]", "[true1]", "[nullx]", "[false,]", "[\"\\\\\"]x", "[\"a\u{0}b\"]", "[\"a\u{1f}b\"]"] {
+    mtr_must(json_array_valid_utf16_len(bad) == -1, "edge refused: " + bad)
+  }
+  // Truncated/invalid UTF-8 right before escape/newline/quote.
+  let raw_bad_nl = Bytes::new(6)
+  raw_bad_nl[0] = 91 as Byte; raw_bad_nl[1] = 34 as Byte; raw_bad_nl[2] = 0xC0 as Byte; raw_bad_nl[3] = 10 as Byte; raw_bad_nl[4] = 34 as Byte; raw_bad_nl[5] = 93 as Byte
+  mtr_must(json_array_valid_utf16_len(raw_bad_nl.to_string()) == -1, "bad utf8 before raw newline refused")
+}
+
+test "md-key: nomask matches golden keys across empty, ASCII, 2-byte, CJK, and emoji" {
+  mtr_must(md_key("") == "17.0.ztntfp.9zloz", "empty")
+  mtr_must(md_key("hello world") == "17.11.1n91413.ieqdk", "ascii")
+  mtr_must(md_key("café") == "17.4.e5rkos.m3chxm", "latin-1 2-byte")
+  mtr_must(md_key("中文分析 😀 🚀 🧪") == "17.13.1955z3z.jkbrdi", "cjk + emoji")
+}
+
+test "md-store: key_for_preload memoizes once, preserves pending_key, and respects puts/read/eviction" {
+  let fake = FakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let md = MdStore::new(db, "ws/a")
+  let t = "hello markdown 中文 😀"
+  let k = md_key(t)
+  // Does not clobber pending_key owned by md_of_kept.
+  md.trees().note_pending_key("other", "17.5.a.b")
+  mtr_must(md.key_for_preload(t, false) == Some(k), "first call computes and returns key")
+  mtr_must(md.keys_noted() == 1, "memoized once")
+  mtr_must(match md.trees().pending_key { Some((pt, pk)) => pt == "other" && pk == "17.5.a.b"; None => false }, "pending_key preserved")
+  // Negative read entry skips when older=false, retries when older=true.
+  md.read.set(k, None)
+  let _ = md.read_guard.settle(db)
+  mtr_must(md.key_for_preload(t, false) is None, "negative entry skipped when older=false")
+  mtr_must(md.key_for_preload(t, true) == Some(k), "negative entry returned when older=true")
+  // Positive read entry skips; eviction forces re-return.
+  md.read.set(k, Some(Kept::{ used: 1L, json: "[]" }))
+  mtr_must(md.key_for_preload(t, true) is None, "positive entry skipped")
+  md.budget.evicted.set("ws/a", [k])
+  mtr_must(md.key_for_preload(t, false) == Some(k), "evicted station forces preload")
+  md.budget.evicted.clear()
+  // Pending put always skips.
+  md.put_prepared(k, "[]", "t:1", 1L)
+  md.budget.evicted.set("ws/a", [k])
+  mtr_must(md.key_for_preload(t, false) is None, "pending put skipped even when evicted")
+  // take_key_for consumes the memoized key.
+  mtr_must(md.take_key_for(t) == k && md.keys_noted() == 0, "take_key_for consumes memo")
+}
+test "md-store: preload deduplicates non-adjacent duplicate missing keys before older expansion" {
+  let fake = FakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let md = MdStore::new(db, "ws/a")
+  let ka = md_key("repeated markdown A")
+  let kb = md_key("repeated markdown B")
+  let old_ka = older_md_keys(ka)[0]
+  let old_kb = older_md_keys(kb)[0]
+  fake.put_tree("ws/a", old_ka, "[]", 1L)
+  // Build alternating keys matching md_preload_texts (A, B, A, B x 20 -> 40 entries).
+  let texts : Array[String] = []
+  for _ in 0..<20 {
+    texts.push("repeated markdown A")
+    texts.push("repeated markdown B")
+  }
+  let keys : Array[String] = []
+  for text in texts {
+    if md.key_for_preload(text, true) is Some(k) {
+      if keys.length() == 0 || keys[keys.length() - 1] != k { keys.push(k) }
+    }
+  }
+  mtr_must(keys.length() == 40, "non-adjacent duplicates still reach preload")
+  md.preload(keys, older=true)
+  let expected_older = older_md_keys(ka).length() + older_md_keys(kb).length()
+  mtr_must(md.read.get(ka) is Some(None) && md.read.get(kb) is Some(None), "current keys cached negative")
+  mtr_must(md.read.get(old_ka) is Some(Some(_)), "older reading for A loaded")
+  mtr_must(md.read.get(old_kb) is Some(None), "older reading for B cached negative")
+  mtr_must(md.read.length() == 2 + expected_older, "read cache holds unique current + older keys")
+  // Parity check: fresh preload with unique [ka, kb] yields the exact same cache shape.
+  let fake2 = FakeDb::new()
+  let db2 = match sql::Sql::open(fake2.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let md2 = MdStore::new(db2, "ws/a")
+  fake2.put_tree("ws/a", old_ka, "[]", 1L)
+  md2.preload([ka, kb], older=true)
+  mtr_must(md2.read.length() == md.read.length(), "same read cache size as unique preload")
+  mtr_must(md2.read.get(old_ka) is Some(Some(_)) && md2.read.get(old_kb) is Some(None), "same older entries as unique preload")
+}

@@ -144,3 +144,10 @@ the same.
   datagram larger than the receive buffer left `MSG_TRUNC` set on the header. Subsequent `EAGAIN` errors did not clear
   that flag, so the loop spun at 100% CPU on Apple platforms and blocked the endpoint mutex. Both `recv_single` and
   `recv_via_recvmsg_x` also map a zero-byte nameless EOF (`SS_CANTRCVMORE`) to `WouldBlock`.
+- **noq-udp 1.3.0** (Cargo.toml, src/windows.rs): on Windows, `send` retries once without the IPv4 `IP_PKTINFO`
+  control message when `WSASendMsg` fails with `WSAEINVAL` (single datagram) or `WSAEHOSTUNREACH` (GSO burst) and
+  either the socket binding or a `GetBestRoute2` lookup (honoring `IP_UNICAST_IF`) confirms the stack already picks
+  the requested source IP. On Windows 11 builds with Wi-Fi plus virtual adapters (quinn-rs/quinn#2957), `tcpip.sys`
+  rejects `IP_PKTINFO` on wildcard-bound sockets for local and LAN replies, silently dropping every QUIC handshake
+  reply on that address and forcing direct links onto relays. Running the fallback before the GSO error handler keeps
+  segmentation offload active when omitting `IP_PKTINFO` recovers the send.

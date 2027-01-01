@@ -455,24 +455,51 @@ fn bus_json_sized(j : core_bus::BusJson, n : signals::Ref[Int]) -> codec::Json {
       codec::Json::String(s)
     }
     core_bus::BusJson::Arr(items) => {
-      n.v += if items.length() > 0 { items.length() + 1 } else { 2 }
-      let out : Array[codec::Json] = Array::with_capacity(items.length())
+      let len = items.length()
+      n.v += if len > 0 { len + 1 } else { 2 }
+      let out : Array[codec::Json] = Array::with_capacity(len)
       for x in items {
         out.push(bus_json_sized(x, n))
       }
       codec::Json::Array(out)
     }
     core_bus::BusJson::Obj(fields) => {
-      n.v += if fields.length() > 0 { fields.length() + 1 } else { 2 }
+      let len = fields.length()
+      let mut key_bytes = if len > 0 { len + 1 } else { 2 }
       // (sized for its fields at once: one of up to 8 kept as a short list never hashed, a longer one never grown)
-      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(fields.length())
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(len)
       for f in fields {
-        n.v += f.0.length() + 3
+        key_bytes += f.0.length() + 3
         collections::ordered_map_set_mapkey(m, f.0, bus_json_sized(f.1, n))
       }
+      n.v += key_bytes
       codec::Json::Object(m)
     }
   }
+}
+
+/// Decimal length of an `Int64` including any leading `-` (handles `Int64::MIN` without negation overflow).
+fn bus_int64_len(v : Int64) -> Int {
+  if v >= 0L {
+    if v < 10L { return 1 }
+    if v < 100L { return 2 }
+    if v < 1000L { return 3 }
+    if v < 10000L { return 4 }
+    let mut k = 5
+    let mut x = v / 10000L
+    while x >= 10L {
+      x = x / 10L
+      k += 1
+    }
+    return k
+  }
+  let mut k = 2
+  let mut x = v / 10L
+  while x != 0L {
+    x = x / 10L
+    k += 1
+  }
+  k
 }
 
 ///|
@@ -486,13 +513,7 @@ fn bus_num_len(d : Double) -> Int {
   if a != a.floor() || a >= 9007199254740992.0 {
     return 18
   }
-  let mut k = 1
-  let mut x = a
-  while x >= 10.0 {
-    x = x / 10.0
-    k += 1
-  }
-  if d < 0.0 { k + 1 } else { k }
+  bus_int64_len(d.to_int64())
 }
 
 ///|
@@ -688,6 +709,15 @@ fn typed_release_entry(e : (codec::Json, core_bus::TypedView)) -> Unit {
 /// Typed view `view` come with value `head` (bus_frame_to_wire): found by it from now on (typed_of), and the views no
 /// subscription holds let go of past the most kept (on the core's thread: core_bus::release_view).
 fn typed_came(head : codec::Json, view : core_bus::TypedView) -> Unit {
+  typed_came_inner(head, view, false)
+}
+
+/// Like `typed_came` for a freshly minted `view_mark()` head that no subscription can hold yet.
+fn typed_came_fresh(head : codec::Json, view : core_bus::TypedView) -> Unit {
+  typed_came_inner(head, view, true)
+}
+
+fn typed_came_inner(head : codec::Json, view : core_bus::TypedView, fresh : Bool) -> Unit {
   let seq = typed_seq_next.v
   typed_seq_next.v = seq + 1
   let slot = typed_heads.length()
@@ -713,7 +743,7 @@ fn typed_came(head : codec::Json, view : core_bus::TypedView) -> Unit {
   if is_sens {
     typed_sensitive_count.v += 1
   }
-  if was_fast && typed_other.is_empty() && !client.is_held_string_exact(head) {
+  if was_fast && typed_other.is_empty() && (fresh || !client.is_held_string_exact(head)) {
     typed_loose_add(seq)
     if is_sens {
       typed_loose_sensitive_add(seq)
@@ -743,6 +773,25 @@ fn typed_prune(most : Int) -> Unit {
             typed_swap_remove(slot)
             typed_release_entry(entry)
           }
+        }
+      }
+      return
+    }
+    // Steady-state single-eviction fast path: zero heap allocation to drop the oldest loose view.
+    if loose_len == most + 1 {
+      let mut min_seq = typed_loose_seqs[0]
+      for i in 1..<loose_len {
+        let sq = typed_loose_seqs[i]
+        if sq < min_seq {
+          min_seq = sq
+        }
+      }
+      match typed_seq_to_slot.get(min_seq) {
+        Option::None => typed_loose_remove(min_seq)
+        Some(slot) => {
+          let entry = typed_heads[slot]
+          typed_swap_remove(slot)
+          typed_release_entry(entry)
         }
       }
       return
@@ -874,12 +923,12 @@ fn sanitize_kept_typed(name : String, value : codec::Json) -> codec::Json {
   match typed_of(value) {
     Some(core_bus::TypedView::Station(sv)) if core_bus::typed_station_needs_sanitize(sv) => {
       let fresh = view_mark()
-      typed_came(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)))
+      typed_came_fresh(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)))
       fresh
     }
     Some(core_bus::TypedView::StationPart(sp)) if core_bus::typed_station_part_needs_sanitize(sp) => {
       let fresh = view_mark()
-      typed_came(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)))
+      typed_came_fresh(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)))
       fresh
     }
     _ => value
@@ -1161,90 +1210,107 @@ fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> codec::Json {
 /// bus_frame_to_wire's message and the length the core's JSON text of it would have had (bus_json_sized's, its
 /// fields' too): read in the one walk that makes it.
 fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
-  let n = signals::ref_new(0)
-  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(bus_frame_fields(frame))
+  let fields = bus_frame_fields(frame)
+  // Braces `{}` plus `fields - 1` commas = `fields + 1`.
+  let mut n = fields + 1
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(fields)
   match frame.kind {
     core_bus::CoreFrameKind::Value(id, v) => {
+      let vn = signals::ref_new(0)
+      n += 5 + bus_int64_len(id) + 8
       m.set("id", bus_int64(id))
-      m.set("value", bus_json_sized(v, n))
+      m.set("value", bus_json_sized(v, vn))
+      n += vn.v
     }
     core_bus::CoreFrameKind::Delta(id, ops, from, kept) => {
+      let oplen = ops.length()
+      n += 5 + bus_int64_len(id) + 8 + (if oplen > 0 { oplen + 1 } else { 2 })
       m.set("id", bus_int64(id))
-      let out : Array[codec::Json] = Array::with_capacity(ops.length())
-      for op in ops {
-        out.push(bus_json_sized(op, n))
+      let out : Array[codec::Json] = Array::with_capacity(oplen)
+      if oplen > 0 {
+        let dn = signals::ref_new(0)
+        for op in ops {
+          out.push(bus_json_sized(op, dn))
+        }
+        n += dn.v
       }
       m.set("delta", codec::Json::Array(out))
       match from {
-        Some(f) => m.set("from", bus_int64(f))
+        Some(f) => {
+          n += 7 + bus_int64_len(f)
+          m.set("from", bus_int64(f))
+        }
         Option::None => ()
       }
       if kept {
+        n += 7 + 4
         m.set("kept", codec::Json::True)
       }
     }
     core_bus::CoreFrameKind::Waiting(id) => {
+      n += 5 + bus_int64_len(id) + 10 + 4
       m.set("id", bus_int64(id))
       m.set("waiting", codec::Json::True)
     }
     core_bus::CoreFrameKind::Same(id) => {
+      n += 5 + bus_int64_len(id) + 7 + 4
       m.set("id", bus_int64(id))
       m.set("same", codec::Json::True)
     }
     core_bus::CoreFrameKind::Unsubscribed(id, token) => {
+      n += 5 + bus_int64_len(id) + 4
       m.set("id", bus_int64(id))
-      m.set("v", match token { Some(t) => codec::Json::String(t); Option::None => codec::Json::Null })
+      m.set("v", match token {
+        Some(t) => { n += t.length() + 2; codec::Json::String(t) }
+        Option::None => { n += 4; codec::Json::Null }
+      })
     }
     core_bus::CoreFrameKind::Ok(id, v) => {
+      let ok_n = signals::ref_new(0)
+      n += 5 + bus_int64_len(id) + 5
       m.set("id", bus_int64(id))
-      m.set("ok", bus_json_sized(v, n))
+      m.set("ok", bus_json_sized(v, ok_n))
+      n += ok_n.v
     }
     core_bus::CoreFrameKind::Err(id, e) => {
+      let err_n = signals::ref_new(0)
+      n += 5 + bus_int64_len(id) + 8
       m.set("id", bus_int64(id))
-      m.set("error", bus_json_sized(e, n))
+      m.set("error", bus_json_sized(e, err_n))
+      n += err_n.v
     }
     // (a typed view: its value what it says beside its rows, the view found by it, typed_of)
     core_bus::CoreFrameKind::Typed(id, view) => {
+      n += 5 + bus_int64_len(id) + 8
       m.set("id", bus_int64(id))
       let head = view_mark()
-      if head is codec::Json::String(s) { n.v += s.length() + 2 }
-      typed_came(head, view)
+      if head is codec::Json::String(s) { n += s.length() + 2 }
+      typed_came_fresh(head, view)
       m.set("value", head)
     }
   }
   match frame.conn {
     Some(c) => {
+      n += 7 + bus_int64_len(c)
       m.set("conn", bus_int64(c))
       match frame.auth_gen {
-        Some(ag) => m.set("authGen", codec::Json::Number(ag.to_double(), Option::None))
+        Some(ag) => {
+          n += 10 + bus_int64_len(ag.to_int64())
+          m.set("authGen", codec::Json::Number(ag.to_double(), Option::None))
+        }
         Option::None => ()
       }
       match frame.vault_gen {
-        Some(vg) => m.set("vaultGen", codec::Json::Number(vg.to_double(), Option::None))
+        Some(vg) => {
+          n += 11 + bus_int64_len(vg.to_int64())
+          m.set("vaultGen", codec::Json::Number(vg.to_double(), Option::None))
+        }
         Option::None => ()
       }
     }
     Option::None => ()
   }
-  // (the message's own fields, written around what was read: its braces, each key with its quotes and colon, the
-  // commas, and each value not read above)
-  n.v += collections::ordered_map_size(m) + 1
-  for i in 0..<m.slot_len() {
-    if !m.slot_live(i) {
-      continue
-    }
-    let k = m.slot_key(i)
-    n.v += k.length() + 3
-    match (k, m.slot_val(i)) {
-      ("value", _) | ("ok", _) | ("error", _) => ()
-      ("delta", codec::Json::Array(ops)) => n.v += if ops.length() > 0 { ops.length() + 1 } else { 2 }
-      (_, codec::Json::Number(d, t)) => n.v += match t { Some(x) => x.length(); Option::None => bus_num_len(d) }
-      (_, codec::Json::String(x)) => n.v += x.length() + 2
-      (_, codec::Json::False) => n.v += 5
-      _ => n.v += 4
-    }
-  }
-  (codec::Json::Object(m), n.v)
+  (codec::Json::Object(m), n)
 }
 
 ///|

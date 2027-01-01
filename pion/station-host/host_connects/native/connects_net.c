@@ -135,11 +135,26 @@ char *hc_http_request(const char *method, const char *url, const char *headers_n
                               out_status, out_len, out_etag, out_etag_cap);
 }
 
-// A request as hc_http_request makes it, its response's header lines ("name: value\n") kept in `out_head` (cut at
-// `out_head_cap`): MCP servers say a session's id and their body's type there.
-char *hc_http_request_head(const char *method, const char *url, const char *headers_nl, const char *body, int32_t body_len,
-                           int32_t timeout_ms, int32_t cancel_fd, int32_t *out_status, int32_t *out_len, char *out_head,
-                           int32_t out_head_cap) {
+static int copy_head_checked(const hn_response *rs, int ok, char *out_head, int32_t out_head_cap, int allow_trunc) {
+  if (ok && out_head && out_head_cap > 0 && rs->head) {
+    if (!allow_trunc && rs->head_len >= (size_t)out_head_cap) {
+      out_head[0] = '\0';
+      return 0;
+    }
+    if (out_head_cap > 1) {
+      size_t n = rs->head_len < (size_t)out_head_cap - 1 ? rs->head_len : (size_t)out_head_cap - 1;
+      memcpy(out_head, rs->head, n);
+      out_head[n] = '\0';
+    }
+  }
+  return 1;
+}
+
+static char *hc_http_request_head_proxy_impl(const char *method, const char *url, const char *headers_nl,
+                                             const char *body, int32_t body_len, int32_t timeout_ms,
+                                             int32_t cancel_fd, int32_t max_bytes, int32_t proxy_mode,
+                                             const char *proxy, int32_t *out_status, int32_t *out_len,
+                                             char *out_head, int32_t out_head_cap, int allow_trunc) {
   if (out_status) *out_status = 0;
   if (out_len) *out_len = 0;
   if (out_head && out_head_cap > 0) out_head[0] = '\0';
@@ -147,16 +162,63 @@ char *hc_http_request_head(const char *method, const char *url, const char *head
   hn_request rq = {
     .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
     .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
-    .wake = cancel_fd, .most = 16 * 1024 * 1024,
+    .wake = cancel_fd, .most = max_bytes > 0 ? (int64_t)max_bytes : 16 * 1024 * 1024,
+    .direct = (proxy_mode == 2) ? 1 : 0,
+    .proxy = (proxy_mode == 1 && proxy && proxy[0]) ? proxy : NULL,
   };
   hn_response rs;
   int ok = hn_http(&rq, &rs);
-  if (ok && out_head && out_head_cap > 1 && rs.head) {
-    size_t n = rs.head_len < (size_t)out_head_cap - 1 ? rs.head_len : (size_t)out_head_cap - 1;
-    memcpy(out_head, rs.head, n);
-    out_head[n] = '\0';
+  if (!copy_head_checked(&rs, ok, out_head, out_head_cap, allow_trunc)) {
+    hn_response_free(&rs);
+    return NULL;
   }
   return answer(&rs, ok, out_status, out_len);
+}
+
+// A request with an explicit proxy mode (0: process env default, 1: explicit proxy URL, 2: explicit direct bypass),
+// its response's header lines ("name: value\n") kept in `out_head`. Fails closed (returns NULL) on header truncation.
+char *hc_http_request_head_proxy(const char *method, const char *url, const char *headers_nl, const char *body,
+                                 int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                                 int32_t proxy_mode, const char *proxy, int32_t *out_status, int32_t *out_len,
+                                 char *out_head, int32_t out_head_cap) {
+  return hc_http_request_head_proxy_impl(method, url, headers_nl, body, body_len, timeout_ms, cancel_fd, max_bytes,
+                                         proxy_mode, proxy, out_status, out_len, out_head, out_head_cap, 0);
+}
+
+// A request with an explicit local source IP bind (and optional DNS server), returning response header lines in
+// `out_head`. Fails closed (returns NULL) on header truncation; never falls back to proxy or default NIC.
+char *hc_http_request_head_bound(const char *method, const char *url, const char *headers_nl, const char *body,
+                                 int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                                 const char *local_addr, const char *dns_server, int32_t *out_status,
+                                 int32_t *out_len, char *out_head, int32_t out_head_cap) {
+  if (out_status) *out_status = 0;
+  if (out_len) *out_len = 0;
+  if (out_head && out_head_cap > 0) out_head[0] = '\0';
+  if (!url || !url[0] || !local_addr || !local_addr[0]) return NULL;
+  hn_request rq = {
+    .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
+    .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
+    .wake = cancel_fd, .most = max_bytes > 0 ? (int64_t)max_bytes : 16 * 1024 * 1024,
+    .direct = 1,
+    .local_addr = local_addr,
+    .dns_server = (dns_server && dns_server[0]) ? dns_server : NULL,
+  };
+  hn_response rs;
+  int ok = hn_http(&rq, &rs);
+  if (!copy_head_checked(&rs, ok, out_head, out_head_cap, 0)) {
+    hn_response_free(&rs);
+    return NULL;
+  }
+  return answer(&rs, ok, out_status, out_len);
+}
+
+// A request as hc_http_request makes it, its response's header lines ("name: value\n") kept in `out_head` (cut at
+// `out_head_cap`): MCP servers say a session's id and their body's type there.
+char *hc_http_request_head(const char *method, const char *url, const char *headers_nl, const char *body, int32_t body_len,
+                           int32_t timeout_ms, int32_t cancel_fd, int32_t *out_status, int32_t *out_len, char *out_head,
+                           int32_t out_head_cap) {
+  return hc_http_request_head_proxy_impl(method, url, headers_nl, body, body_len, timeout_ms, cancel_fd,
+                                         16 * 1024 * 1024, 0, NULL, out_status, out_len, out_head, out_head_cap, 1);
 }
 
 // A request with configurable size limit, optional response headers (`out_head`) and transport error detail (`out_err`).

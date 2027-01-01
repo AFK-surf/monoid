@@ -618,10 +618,11 @@ test "connect v2 (4b): json_body secret injects escaped JSON, forbids redirects,
   }
   // prepare_connect_http_ask also injects json_body and marks redirect forbidden
   let given2 : Array[String] = []
-  let ask = match prepare_connect_http_ask(m, 0, 14L, req, fn(_k, _h) { Ok(Secret::{ value: secret_val, active: fn() { true } }) }, net, given2, 10000L, host_runtime::CancelToken::new(), fn() { 0L }, None) {
-    Ok(a) => a
+  let (ask, active_opt) = match prepare_connect_http_ask(m, 0, 14L, req, fn(_k, _h) { Ok(Secret::{ value: secret_val, active: fn() { true } }) }, net, given2, 10000L, host_runtime::CancelToken::new(), fn() { 0L }, None) {
+    Ok(p) => p
     Err(pe) => panic("prepare_connect_http_ask failed: " + pe.code + ": " + pe.message)
   }
+  ck(active_opt.is_some(), "prepare_connect_http_ask returns Secret.active closure")
   ck(ask.is_url_path_secret, "prepare_connect_http_ask forbids redirects for json_body")
   ck(given2.contains("s3cr\\\"et\\\\tok123"), "prepare_connect_http_ask records escaped form")
   let ab = match ask.body { Some(b) => b.to_bytes().to_string(); None => "" }
@@ -932,12 +933,12 @@ test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and asy
   ck(d_trap.start() is Ok(_), "trap driver started")
   let gen_before = d_trap.generation
   let old_job = match trap_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected background job") }
-  ck(d_trap.inflight_async == 1, "inflight_async == 1")
+  ck(d_trap.inflight_inbound_async == 1, "inflight_inbound_async == 1")
   // Set a timer and advance clock to fire it -> traps once (not quarantined yet).
   let _ = d_trap.perform(proto::Effect::SetTimer(9L, 100L))
   trap_clock.now = 1100L
   d_trap.fire_due()
-  ck(!d_trap.quarantined && d_trap.memory_released && d_trap.generation > gen_before && d_trap.inflight_async == 0 && d_trap.next_due() >= 0L, "single trap bumped gen, released memory, reset inflight, scheduled restart")
+  ck(!d_trap.quarantined && d_trap.memory_released && d_trap.generation > gen_before && d_trap.inflight_inbound_async == 0 && d_trap.inflight_outbound_async == 0 && d_trap.next_due() >= 0L, "single trap bumped gen, released memory, reset inflight, scheduled restart")
   ck(host_runtime::cancelled(old_job.stop), "old job cancelled on single trap")
   // Deliver stale AsyncDone from old generation: ignored cleanly.
   d_trap.handle_async_done(old_job.generation, "s1", "[]", [].to_imm(), 1, None)
@@ -945,7 +946,7 @@ test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and asy
   // Advancing to restart deadline starts a fresh instance via OP_CONNECT_START.
   trap_clock.now = d_trap.next_due()
   d_trap.fire_due()
-  ck(d_trap.init_count == 2 && d_trap.inflight_async == 1 && !d_trap.memory_released, "restart rebuilt instance via OP_CONNECT_START")
+  ck(d_trap.init_count == 2 && d_trap.inflight_inbound_async == 1 && !d_trap.memory_released, "restart rebuilt instance via OP_CONNECT_START")
   // (e) Full async_transport fails fast with concurrency without incrementing inflight_async.
   let full_ch : Channel[AsyncHttpJob] = Channel::new(1)
   let _ = full_ch.try_send(old_job)
@@ -968,7 +969,7 @@ test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and asy
     async_transport=Some(full_ch),
   )
   d_full.async_inbox = Some(ConnectInbox::new())
-  ck(d_full.start() is Ok(_) && d_full.inflight_async == 0, "full async_transport did not block or leak inflight_async")
+  ck(d_full.start() is Ok(_) && d_full.inflight_inbound_async == 0, "full async_transport did not block or leak inflight_inbound_async")
 }
 
 // 8. R2 regressions: STOP_BUDGET_MS clamps 90s ConnectHttp, maxBytes + finish Err abort, dotfile rejected,
@@ -1136,7 +1137,7 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   d_sa.async_inbox = Some(ConnectInbox::new())
   ck(d_sa.start() is Ok(_), "stopped_auth start ok")
   sa_c.now = 1200L
-  ck(d_sa.auth_stopped && d_sa.pending_timers() == 0 && d_sa.next_due() == -1L && d_sa.inflight_async == 0, "stopped_auth aborted batch: no timer, no next_due, no inflight")
+  ck(d_sa.auth_stopped && d_sa.pending_timers() == 0 && d_sa.next_due() == -1L && d_sa.inflight_inbound_async == 0 && d_sa.inflight_outbound_async == 0, "stopped_auth aborted batch: no timer, no next_due, no inflight")
   ck(sa_ch.try_recv() is Err(_), "stopped_auth did not dispatch trailing long-poll")
   // (b) Single START trap doubles backoff exactly once; post_v2 and drain during backoff do not create instance.
   let st_wasm = cv2_wasm([], trap_on_op=proto::OP_CONNECT_START)
@@ -1230,23 +1231,23 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   let two_in = ConnectInbox::new()
   let d_two = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-two"), SyncBox::new()), WS, CV2_ID, two_m, two_sha, two_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(two_ch))
   d_two.async_inbox = Some(two_in)
-  ck(d_two.start() is Ok(_) && d_two.inflight_async == 2, "two trailing long-polls set inflight_async == 2")
+  ck(d_two.start() is Ok(_) && d_two.inflight_inbound_async == 2, "two trailing long-polls set inflight_inbound_async == 2")
   let two_job = match two_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected 2-req job") }
   ck(two_job.requests.length() == 2, "job holds 2 requests")
   finish_async_http_job(two_job, [proto::AsyncResult::HttpResponse(1L, 200, [], "{}"), proto::AsyncResult::HttpResponse(2L, 200, [], "{}")], [].to_imm())
   let done_items = two_in.waiting()
   ck(done_items.length() == 1, "finish_async_http_job posted AsyncDone to inbox")
   match done_items[0] {
-    InboxItem::AsyncDone(_, _, _, _, cnt) => ck(cnt == 2, "finish_async_http_job passed count=2")
+    InboxItem::AsyncDone(_, _, _, _, cnt, _, _, _, _, _) => ck(cnt == 2, "finish_async_http_job passed count=2")
     _ => panic("expected AsyncDone item")
   }
   d_two.take(done_items[0])
-  ck(d_two.inflight_async == 0, "inflight_async returned to 0 via real inbox AsyncDone")
+  ck(d_two.inflight_inbound_async == 0, "inflight_inbound_async returned to 0 via real inbox AsyncDone")
   let closed_ch : Channel[AsyncHttpJob] = Channel::new(1)
   closed_ch.close()
   let d_cls = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-cls"), SyncBox::new()), WS, CV2_ID, two_m, two_sha, two_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(closed_ch))
   d_cls.async_inbox = Some(ConnectInbox::new())
-  ck(d_cls.start() is Ok(_) && d_cls.inflight_async == 0, "closed async_transport did not leak inflight_async")
+  ck(d_cls.start() is Ok(_) && d_cls.inflight_inbound_async == 0, "closed async_transport did not leak inflight_inbound_async")
   // (g) Sync batch stopped_auth aborts subsequent KvPut & ConnectHttp(timeout=0) and returns Err(auth_stopped) for post_v2.
   let sa_kv = "{\"id\":2,\"kind\":\"kv_put\",\"key\":\"k\",\"value\":\"v\"}"
   let sa_http = "{\"id\":3,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/after\",\"headers\":[],\"body\":\"no\",\"secretRef\":\"\",\"timeoutMs\":0}"
@@ -1294,7 +1295,7 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   d_mix3.async_inbox = Some(ConnectInbox::new())
   ck(d_mix3.start() is Ok(_), "mix3 start ok")
   ck(mix3_order == ["#1", "#2"], "mix3 sync prefix preserved [#1, #2] order")
-  ck(d_mix3.inflight_async == 1, "only trailing GET #3 went async")
+  ck(d_mix3.inflight_inbound_async == 1, "only trailing GET #3 went async")
   let mix3_job = match mix3_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected mix3 tail job") }
   ck(mix3_job.requests.length() == 1 && mix3_job.requests[0].url == "https://api.example.com/3", "only GET #3 queued in async_transport")
   match d_mix3.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "fast", card: "", attachments: [].to_imm() }) {
@@ -1678,4 +1679,903 @@ test "connect v2: verify/post/media contract validation and reaction unsupported
     _ => panic("reaction must return Failed(unsupported_event)")
   }
   ck(delivered == 0, "reaction must never reach on_event")
+}
+
+// 13. Non-blocking outbound RPC queue in `run_loop`: inbound WS frames/timers/AsyncDone never block,
+//     FIFO single-active serialization, abandoned queued PostV2Owned skips send and frees media once,
+//     multi-hop steps/deadline/stopped_auth preservation, abort on drain/stopped_auth/trap, and media_hook bypass guard.
+test "connect v2 (13): non-blocking outbound RPC FIFO queue, abort safety, budget/steps/stopped_auth, media_hook guard" (w : World) {
+  station_sys::set_world(w)
+  let ok_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  let http_pend = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/send\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":15000}],\"state\":\"s1\"}"
+  let timer_ev = "{\"status\":\"pending\",\"effects\":[{\"id\":2,\"kind\":\"connect_event\",\"event\":{\"type\":\"status\",\"state\":\"connected\"}}],\"state\":\"s1\"}"
+  let ws_ev = "{\"status\":\"pending\",\"effects\":[{\"id\":3,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"c1\",\"externalUid\":\"u1\",\"messageId\":\"m-ws\",\"text\":\"live-ws\"}}],\"state\":\"s1\"}"
+  let post_done = "{\"status\":\"done\",\"data\":{\"messageId\":\"out-@@\",\"threadId\":\"th-1\"}}"
+  let dl_done = "{\"status\":\"done\",\"data\":{\"mediaHandle\":\"h-ok\",\"size\":5,\"contentType\":\"image/png\"}}"
+
+  // (a) Outbound post_v2 / edit / delete / card_v2 / media_download park on AsyncHttpJob while ws_frame, timer,
+  //     and inbound AsyncDone run immediately; a second concurrent outbound RPC waits in FIFO queue.
+  let wasm_a = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_WS_FRAME, ws_ev),
+    (proto::OP_CONNECT_TIMER, timer_ev),
+    (proto::OP_CONNECT_POST, http_pend),
+    (proto::OP_CONNECT_EDIT, http_pend),
+    (proto::OP_CONNECT_DELETE, http_pend),
+    (proto::OP_CONNECT_CARD, http_pend),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, http_pend),
+    (proto::OP_ASYNC_COMPLETE, post_done),
+  ])
+  let sha_a = crypto::sha256_hex(wasm_a)
+  let m_a = cv2_parse_manifest(cv2_manifest_json(sha_a, connect_caps="[\"threads\",\"reply_to\",\"cards.options\",\"cards.text\",\"cards.close\",\"attachments_in\",\"attachments_out\",\"typing\",\"edit\",\"delete\"]"))
+  let ch_a : Channel[AsyncHttpJob] = Channel::new(8)
+  let in_a = ConnectInbox::new()
+  let clock_a = TestClock::{ now: 1000L }
+  let seen_msgs : Array[String] = []
+  let seen_status : Array[String] = []
+  let d_a = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-nb-a"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    m_a,
+    sha_a,
+    wasm_a,
+    FakeWire::new().wire(),
+    cv2_env(ok_net, clock_a, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    on_event=Some(fn(ev) {
+      if ev.event_type == "message" { seen_msgs.push(proto::jstr_or(ev.payload, "text", "")) }
+      if ev.event_type == "status" { seen_status.push(proto::jstr_or(ev.payload, "state", "")) }
+      Ok(())
+    }),
+    async_transport=Some(ch_a),
+  )
+  d_a.async_inbox = Some(in_a)
+  ck(d_a.start() is Ok(_) && d_a.conns().length() == 1, "nb-a started with ws conn")
+  let conn_id = d_a.conns()[0]
+
+  let r_post1 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  let r_post2 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  let r_edit : Channel[Result[Unit, String]] = Channel::new(1)
+  let r_del : Channel[Result[Unit, String]] = Channel::new(1)
+  let r_card : Channel[Result[Unit, String]] = Channel::new(1)
+  d_a.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "1", card: "", attachments: [].to_imm() }, r_post1), None)
+  ck(d_a.active_outbound.is_some() && d_a.inflight_outbound_async == 1 && d_a.inflight_inbound_async == 0, "post1 parked non-blockingly")
+  d_a.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "2", card: "", attachments: [].to_imm() }, r_post2), None)
+  d_a.take_with_bg(InboxItem::Edit("c1", "m1", "new", "", r_edit), None)
+  d_a.take_with_bg(InboxItem::Delete("c1", "m1", "", r_del), None)
+  d_a.take_with_bg(InboxItem::CardV2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "done", by_name: "", body_text: "", body_v2: false }, r_card), None)
+  ck(d_a.outbound_queue.length() == 4, "subsequent outbound RPCs queued FIFO")
+  let j1 = match ch_a.try_recv() { Ok(Some(j)) => j; _ => panic("expected job1") }
+  ck(j1.rpc_id > 0L, "job1 has positive rpc_id")
+  ck(ch_a.try_recv() is Err(_), "second outbound job NOT dispatched before first completes")
+
+  // Inbound WS frame and timer fire immediately while post1 is parked!
+  d_a.take_with_bg(InboxItem::Frame(conn_id, "{\"ok\":true}", false), None)
+  ck(seen_msgs == ["live-ws"], "inbound ws_frame processed while outbound RPC parked")
+  let _ = d_a.perform(proto::Effect::SetTimer(9L, 100L))
+  clock_a.now = 1100L
+  d_a.fire_due()
+  ck(seen_status == ["connected"], "inbound timer fired while outbound RPC parked")
+  // Inbound AsyncDone (rpc_id == 0) decrements only its own inbound inflight slot and does NOT affect active_outbound.
+  d_a.inflight_inbound_async = d_a.inflight_inbound_async + 1
+  d_a.take_with_bg(InboxItem::AsyncDone(d_a.generation, "s-in", "[]", [].to_imm(), 1, 0L, "", [].to_imm(), [].to_imm(), [].to_imm()), None)
+  ck(d_a.active_outbound.is_some() && d_a.inflight_inbound_async == 0 && d_a.inflight_outbound_async == 1, "inbound AsyncDone did not disturb active_outbound")
+
+  // Complete FIFO chain: post1 -> post2 -> edit -> delete -> card_v2, verifying each reply lands on its exact caller channel.
+  let mut cur_job = j1
+  let mut prev_rpc = j1.rpc_id
+  finish_async_http_job(cur_job, [proto::AsyncResult::HttpResponse(cur_job.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_a.waiting() { d_a.take_with_bg(item, None) }
+  ck(r_post1.try_recv() is Ok(Some(Ok(_))), "post1 completed")
+  ck(r_post2.try_recv() is Err(_) && r_edit.try_recv() is Err(_) && r_del.try_recv() is Err(_) && r_card.try_recv() is Err(_), "only post1 answered after step 1")
+
+  let mut step_idx = 0
+  for want in ["post2", "edit", "delete", "card_v2"] {
+    cur_job = match ch_a.try_recv() { Ok(Some(j)) => j; _ => panic("expected queued job " + want) }
+    ck(cur_job.rpc_id > prev_rpc, "rpc_id strictly increases in FIFO order")
+    prev_rpc = cur_job.rpc_id
+    finish_async_http_job(cur_job, [proto::AsyncResult::HttpResponse(cur_job.requests[0].id, 200, [], "{}")], [].to_imm())
+    for item in in_a.waiting() { d_a.take_with_bg(item, None) }
+    if step_idx == 0 {
+      ck(r_post2.try_recv() is Ok(Some(Ok(_))), "post2 answered second")
+      ck(r_edit.try_recv() is Err(_) && r_del.try_recv() is Err(_) && r_card.try_recv() is Err(_), "later items still queued after post2")
+    } else if step_idx == 1 {
+      ck(r_edit.try_recv() is Ok(Some(Ok(()))), "edit answered third")
+      ck(r_del.try_recv() is Err(_) && r_card.try_recv() is Err(_), "later items still queued after edit")
+    } else if step_idx == 2 {
+      ck(r_del.try_recv() is Ok(Some(Ok(()))), "delete answered fourth")
+      ck(r_card.try_recv() is Err(_), "card_v2 still queued after delete")
+    } else {
+      ck(r_card.try_recv() is Ok(Some(Ok(()))), "card_v2 answered fifth")
+    }
+    step_idx = step_idx + 1
+  }
+  ck(d_a.active_outbound.is_none() && d_a.outbound_queue.length() == 0 && d_a.inflight_outbound_async == 0 && d_a.inflight_inbound_async == 0, "queue fully drained")
+
+  // media_download parks non-blockingly too.
+  let wasm_dl = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, http_pend),
+    (proto::OP_ASYNC_COMPLETE, dl_done),
+  ])
+  let sha_dl = crypto::sha256_hex(wasm_dl)
+  let m_dl = cv2_parse_manifest(cv2_manifest_json(sha_dl, connect_caps="[\"attachments_in\"]"))
+  let ch_dl : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_dl = ConnectInbox::new()
+  let d_dl = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-dl"), SyncBox::new()), WS, CV2_ID, m_dl, sha_dl, wasm_dl, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_dl))
+  d_dl.async_inbox = Some(in_dl)
+  ck(d_dl.start() is Ok(_), "dl driver started")
+  let r_dl : Channel[Result[ConnectMediaResult, String]] = Channel::new(1)
+  d_dl.take_with_bg(InboxItem::MediaDownload("{\"id\":\"f1\"}", "1024", r_dl), None)
+  let j_dl = match ch_dl.try_recv() { Ok(Some(j)) => j; _ => panic("expected media_download job") }
+  ck(j_dl.rpc_id > 0L, "media_download parked with rpc_id")
+  finish_async_http_job(j_dl, [proto::AsyncResult::HttpResponse(j_dl.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_dl.waiting() { d_dl.take_with_bg(item, None) }
+  ck(r_dl.try_recv() is Ok(Some(Ok(mr))) && mr.media_handle == "h-ok", "media_download completed")
+
+  // (b) PostV2Owned abandoned while queued in outbound_queue skips send and frees staged media strictly once.
+  let mdir = temp_data("cv2-nb-abandoned")
+  let handle = "abandoned-media-01"
+  ck(station_sys::write_file_atomic(mdir + "/" + handle, "bytes".to_bytes(), mode=384), "staged media file")
+  let ch_b : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_b = ConnectInbox::new()
+  let d_b = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-b"), SyncBox::new()), WS, CV2_ID, m_a, sha_a, wasm_a, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_b))
+  d_b.async_inbox = Some(in_b)
+  ck(d_b.start() is Ok(_), "nb-b started")
+  let r_first : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_b.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "first", card: "", attachments: [].to_imm() }, r_first), None)
+  let j_first = match ch_b.try_recv() { Ok(Some(j)) => j; _ => panic("expected first job") }
+  let ab_slot = PostSlot::new()
+  d_b.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "ghost", card: "", attachments: [].to_imm() }, mdir, [handle].to_imm(), None, false, ab_slot), None)
+  ck(ab_slot.recv_timeout(0L) is Err(_), "abandoned slot returned timeout while queued")
+  ck(station_sys::read_file_strict_capped(mdir + "/" + handle, 64L) is Ok(_), "media still present until driver pops abandoned item")
+  finish_async_http_job(j_first, [proto::AsyncResult::HttpResponse(j_first.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_b.waiting() { d_b.take_with_bg(item, None) }
+  ck(ch_b.try_recv() is Err(_), "abandoned queued PostV2Owned skipped sending")
+  ck(station_sys::read_file_strict_capped(mdir + "/" + handle, 64L) is Err(_), "abandoned queued PostV2Owned released staged media")
+
+  // (c) Multi-hop outbound continuation preserves max_async_steps, deadline clamping, and stopped_auth error.
+  let step_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/1\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":50000}],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/2\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":50000}],\"state\":\"s2\"}"),
+  ])
+  let step_sha = crypto::sha256_hex(step_wasm)
+  let m_step_base = cv2_parse_manifest(cv2_manifest_json(step_sha))
+  let m_step1 = proto::Manifest::{ ..m_step_base, limits: proto::Limits::{ ..m_step_base.limits, max_async_steps: 1L } }
+  let ch_s1 : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_s1 = ConnectInbox::new()
+  let d_s1 = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-s1"), SyncBox::new()), WS, CV2_ID, m_step1, step_sha, step_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_s1))
+  d_s1.async_inbox = Some(in_s1)
+  ck(d_s1.start() is Ok(_), "s1 started")
+  let r_s1 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_s1.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() }, r_s1), None)
+  let j_s1 = match ch_s1.try_recv() { Ok(Some(j)) => j; _ => panic("expected s1 hop1 job") }
+  ck(j_s1.requests[0].timeout_ms == CONNECT_OP_MS, "hop1 timeout clamped to CONNECT_OP_MS")
+  finish_async_http_job(j_s1, [proto::AsyncResult::HttpResponse(j_s1.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_s1.waiting() { d_s1.take_with_bg(item, None) }
+  match r_s1.try_recv() {
+    Ok(Some(Err(e))) => ck(e.contains("max_async_steps"), "expected max_async_steps, got: " + e)
+    _ => panic("expected max_async_steps error")
+  }
+
+  let m_step4 = proto::Manifest::{ ..m_step_base, limits: proto::Limits::{ ..m_step_base.limits, max_async_steps: 4L } }
+  let ch_s4 : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_s4 = ConnectInbox::new()
+  let clk_s4 = TestClock::{ now: 1000L }
+  let d_s4 = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-s4"), SyncBox::new()), WS, CV2_ID, m_step4, step_sha, step_wasm, FakeWire::new().wire(), cv2_env(ok_net, clk_s4, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_s4))
+  d_s4.async_inbox = Some(in_s4)
+  ck(d_s4.start() is Ok(_), "s4 started")
+  let r_s4 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_s4.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() }, r_s4), None)
+  let j_s4_1 = match ch_s4.try_recv() { Ok(Some(j)) => j; _ => panic("expected s4 hop1") }
+  clk_s4.now = 1000L + CONNECT_OP_MS - 3000L
+  finish_async_http_job(j_s4_1, [proto::AsyncResult::HttpResponse(j_s4_1.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_s4.waiting() { d_s4.take_with_bg(item, None) }
+  let j_s4_2 = match ch_s4.try_recv() { Ok(Some(j)) => j; _ => panic("expected s4 hop2") }
+  ck(j_s4_2.requests[0].timeout_ms == 3000L, "hop2 timeout clamped to remaining deadline: " + j_s4_2.requests[0].timeout_ms.to_string())
+
+  let sa_ev = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"status\",\"state\":\"stopped_auth\",\"detail\":\"bad token\"}}"
+  let sa_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, http_pend),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"pending\",\"effects\":[" + sa_ev + "],\"state\":\"s2\"}"),
+  ])
+  let sa_sha = crypto::sha256_hex(sa_wasm)
+  let m_sa = cv2_parse_manifest(cv2_manifest_json(sa_sha))
+  let ch_sa : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_sa = ConnectInbox::new()
+  let d_sa = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-sa"), SyncBox::new()), WS, CV2_ID, m_sa, sa_sha, sa_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_sa))
+  d_sa.async_inbox = Some(in_sa)
+  ck(d_sa.start() is Ok(_), "sa started")
+  let r_sa : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_sa.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() }, r_sa), None)
+  let j_sa = match ch_sa.try_recv() { Ok(Some(j)) => j; _ => panic("expected sa hop1") }
+  finish_async_http_job(j_sa, [proto::AsyncResult::HttpResponse(j_sa.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_sa.waiting() { d_sa.take_with_bg(item, None) }
+  match r_sa.try_recv() {
+    Ok(Some(Err(e))) => ck(e.contains("auth_stopped"), "expected auth_stopped, got: " + e)
+    _ => panic("expected auth_stopped error on outbound continuation")
+  }
+
+  // (d) drain() and trap abort both active_outbound and outbound_queue cleanly (zero PostSlot deadlock, media freed).
+  let mdir_d = temp_data("cv2-nb-abort")
+  ck(station_sys::write_file_atomic(mdir_d + "/m-act", "a".to_bytes(), mode=384), "staged m-act")
+  ck(station_sys::write_file_atomic(mdir_d + "/m-q", "b".to_bytes(), mode=384), "staged m-q")
+  let ch_d : Channel[AsyncHttpJob] = Channel::new(4)
+  let d_d = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-d"), SyncBox::new()), WS, CV2_ID, m_a, sha_a, wasm_a, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_d))
+  d_d.async_inbox = Some(ConnectInbox::new())
+  ck(d_d.start() is Ok(_), "d_d started")
+  let s_act = PostSlot::new()
+  let s_q = PostSlot::new()
+  d_d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "a", card: "", attachments: [].to_imm() }, mdir_d, ["m-act"].to_imm(), None, false, s_act), None)
+  d_d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "q", card: "", attachments: [].to_imm() }, mdir_d, ["m-q"].to_imm(), None, false, s_q), None)
+  d_d.drain()
+  ck(s_act.recv_timeout(0L) is Err(e1) && e1.contains("stopped"), "drain aborted active_outbound")
+  ck(s_q.recv_timeout(0L) is Err(e2) && e2.contains("stopped"), "drain aborted outbound_queue")
+  ck(station_sys::read_file_strict_capped(mdir_d + "/m-act", 16L) is Err(_) && station_sys::read_file_strict_capped(mdir_d + "/m-q", 16L) is Err(_), "drain released all staged media")
+
+  let trap_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, http_pend),
+  ], trap_on_op=proto::OP_CONNECT_TIMER)
+  let trap_sha = crypto::sha256_hex(trap_wasm)
+  let m_trap = cv2_parse_manifest(cv2_manifest_json(trap_sha))
+  let ch_tr : Channel[AsyncHttpJob] = Channel::new(4)
+  let clk_tr = TestClock::{ now: 1000L }
+  let d_tr = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-trap"), SyncBox::new()), WS, CV2_ID, m_trap, trap_sha, trap_wasm, FakeWire::new().wire(), cv2_env(ok_net, clk_tr, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_tr))
+  d_tr.async_inbox = Some(ConnectInbox::new())
+  ck(d_tr.start() is Ok(_), "d_tr started")
+  let t_act = PostSlot::new()
+  let t_q = PostSlot::new()
+  d_tr.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "ta", card: "", attachments: [].to_imm() }, mdir_d, [].to_imm(), None, false, t_act), None)
+  d_tr.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "tq", card: "", attachments: [].to_imm() }, mdir_d, [].to_imm(), None, false, t_q), None)
+  let _ = d_tr.perform(proto::Effect::SetTimer(9L, 100L))
+  clk_tr.now = 1100L
+  d_tr.fire_due()
+  ck(t_act.recv_timeout(0L) is Err(te1) && te1.contains("restarting"), "trap aborted active_outbound")
+  ck(t_q.recv_timeout(0L) is Err(te2) && te2.contains("restarting"), "trap aborted outbound_queue")
+
+  // (e) media_hook.is_some() keeps `bodyFile` / `stage_media` synchronous (never bypassed to async_transport).
+  let mh_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/dl\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":15000,\"responseMode\":\"stage_media\"}],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"mh-1\"}}"),
+  ])
+  let mh_sha = crypto::sha256_hex(mh_wasm)
+  let m_mh = cv2_parse_manifest(cv2_manifest_json(mh_sha, connect_caps="[\"attachments_in\",\"attachments_out\"]"))
+  let ch_mh : Channel[AsyncHttpJob] = Channel::new(4)
+  let mut mh_calls = 0
+  let d_mh = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-nb-mh"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    m_mh,
+    mh_sha,
+    mh_wasm,
+    FakeWire::new().wire(),
+    cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    media=Some(disk_media_hooks(temp_data("cv2-nb-mh-dir"))),
+    async_transport=Some(ch_mh),
+    media_hook=Some(fn(id, _req, _dl, _max_b, _stop) {
+      mh_calls = mh_calls + 1
+      Some(proto::AsyncResult::MediaStaged(id, 200, [], "mh-handle", 4L, "aa", "image/png"))
+    }),
+  )
+  d_mh.async_inbox = Some(ConnectInbox::new())
+  ck(d_mh.start() is Ok(_), "mh started")
+  let r_mh : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_mh.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "mh", card: "", attachments: [].to_imm() }, r_mh), None)
+  ck(mh_calls == 1 && ch_mh.try_recv() is Err(_), "media_hook intercepted stage_media without bypassing to async_transport")
+  ck(r_mh.try_recv() is Ok(Some(Ok(r))) && r.message_id == "mh-1", "media_hook post completed synchronously")
+}
+
+// 14. R2 P1/P2 regressions: staged download handle cleanup on close/stale/abort, active outbound deadline expiry,
+//     run_stop blocks queue pumping, timeoutMs=0 ConnectHttp & HttpRequest dispatch non-blockingly, and maybe_down ignores outbound.
+test "connect v2 (14): R2 staged handle cleanup, deadline expiry, run_stop, timeoutMs=0 & HttpRequest async, maybe_down" (w : World) {
+  station_sys::set_world(w)
+  let ok_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  let http_zero = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/zero\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":0}],\"state\":\"s1\"}"
+  let http_legacy = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"http\",\"method\":\"POST\",\"url\":\"https://api.example.com/legacy\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\"}],\"state\":\"s1\"}"
+  let http_pend = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/dl\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":15000,\"responseMode\":\"stage_media\"}],\"state\":\"s1\"}"
+
+  // (a) Staged media handles from MediaStaged are deleted on inbox.close(), closed async_done(), and stale-gen drop.
+  let mdir = temp_data("cv2-r2-staged")
+  ck(station_sys::write_file_atomic(mdir + "/sh-closed", "1".to_bytes(), mode=384), "wrote sh-closed")
+  ck(station_sys::write_file_atomic(mdir + "/sh-queued", "2".to_bytes(), mode=384), "wrote sh-queued")
+  ck(station_sys::write_file_atomic(mdir + "/sh-stale", "3".to_bytes(), mode=384), "wrote sh-stale")
+  let closed_in = ConnectInbox::new()
+  closed_in.async_done(1L, "s1", "[]", [].to_imm(), count=1, rpc_id=1L, media_dir=mdir, staged_handles=["sh-queued"].to_imm())
+  closed_in.close()
+  ck(station_sys::read_file_strict_capped(mdir + "/sh-queued", 16L) is Err(_), "inbox.close released AsyncDone staged handle")
+  closed_in.async_done(1L, "s1", "[]", [].to_imm(), count=1, rpc_id=1L, media_dir=mdir, staged_handles=["sh-closed"].to_imm())
+  ck(station_sys::read_file_strict_capped(mdir + "/sh-closed", 16L) is Err(_), "closed inbox.async_done released staged handle immediately")
+
+  let dl_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, http_pend),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"mediaHandle\":\"sh-keep\",\"size\":1,\"contentType\":\"image/png\"}}"),
+  ])
+  let dl_sha = crypto::sha256_hex(dl_wasm)
+  let m_dl = cv2_parse_manifest(cv2_manifest_json(dl_sha, connect_caps="[\"attachments_in\"]"))
+  let ch_st : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_st = ConnectInbox::new()
+  let d_st = ConnectDriver::new(PluginTools::new(temp_data("cv2-r2-stale"), SyncBox::new()), WS, CV2_ID, m_dl, dl_sha, dl_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, media=Some(disk_media_hooks(mdir)), async_transport=Some(ch_st), media_dir=mdir)
+  d_st.async_inbox = Some(in_st)
+  ck(d_st.start() is Ok(_), "stale driver started")
+  let r_st : Channel[Result[ConnectMediaResult, String]] = Channel::new(1)
+  d_st.take_with_bg(InboxItem::MediaDownload("{\"id\":\"f1\"}", "1024", r_st), None)
+  let j_st = match ch_st.try_recv() { Ok(Some(j)) => j; _ => panic("expected dl job") }
+  ck(j_st.media_dir == mdir && j_st.deadline_mono_ms > 0L, "job carries media_dir and monotonic deadline")
+  d_st.generation = d_st.generation + 1L
+  finish_async_http_job(j_st, [proto::AsyncResult::MediaStaged(j_st.requests[0].id, 200, [], "sh-stale", 1L, "aa", "image/png")], [].to_imm())
+  for item in in_st.waiting() { d_st.take_with_bg(item, None) }
+  ck(station_sys::read_file_strict_capped(mdir + "/sh-stale", 16L) is Err(_), "stale-gen AsyncDone released staged handle")
+
+  // (b) Silent transport: active_outbound deadline expires in fire_due(), cancelling job and waking PostSlot (zero hang).
+  let z_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_WS_FRAME, "{\"status\":\"pending\",\"effects\":[{\"id\":2,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"c1\",\"externalUid\":\"u1\",\"messageId\":\"m1\",\"text\":\"ws-ok\"}}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_POST, http_zero),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"ok-1\"}}"),
+  ])
+  let z_sha = crypto::sha256_hex(z_wasm)
+  let m_z = cv2_parse_manifest(cv2_manifest_json(z_sha))
+  let ch_z : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_z = ConnectInbox::new()
+  let clk_z = TestClock::{ now: 1000L }
+  let got_ws : Array[String] = []
+  let d_z = ConnectDriver::new(PluginTools::new(temp_data("cv2-r2-exp"), SyncBox::new()), WS, CV2_ID, m_z, z_sha, z_wasm, FakeWire::new().wire(), cv2_env(ok_net, clk_z, host_runtime::CancelToken::new()), fn(_m) { () }, on_event=Some(fn(ev) { if ev.event_type == "message" { got_ws.push(proto::jstr_or(ev.payload, "text", "")) }; Ok(()) }), async_transport=Some(ch_z))
+  d_z.async_inbox = Some(in_z)
+  ck(d_z.start() is Ok(_) && d_z.conns().length() == 1, "zero driver started")
+  let slot_exp = PostSlot::new()
+  let slot_q = PostSlot::new()
+  d_z.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "slow", card: "", attachments: [].to_imm() }, "", [].to_imm(), None, false, slot_exp), None)
+  d_z.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "next", card: "", attachments: [].to_imm() }, "", [].to_imm(), None, false, slot_q), None)
+  let j_z = match ch_z.try_recv() { Ok(Some(j)) => j; _ => panic("timeoutMs=0 ConnectHttp dispatched async for outbound") }
+  d_z.take_with_bg(InboxItem::Frame(d_z.conns()[0], "{}", false), None)
+  ck(got_ws == ["ws-ok"], "ws_frame not blocked by timeoutMs=0 outbound")
+  let due_z = d_z.next_due()
+  ck(due_z == 1000L + CONNECT_OP_MS, "next_due includes active_outbound deadline: " + due_z.to_string())
+  clk_z.now = due_z
+  d_z.fire_due()
+  ck(host_runtime::cancelled(j_z.stop), "expired outbound job cancelled via its own CancelToken")
+  ck(slot_exp.recv_timeout(0L) is Err(ee) && ee.contains("timeout"), "expired PostSlot woke with timeout")
+  let j_next = match ch_z.try_recv() { Ok(Some(j)) => j; _ => panic("queued next started after expiry") }
+  // Late same-gen completion reconciles inflight_outbound_async to 0!
+  finish_async_http_job(j_z, [proto::AsyncResult::Failed(j_z.requests[0].id, "cancelled", "cancelled")], [].to_imm())
+  for item in in_z.waiting() { d_z.take_with_bg(item, None) }
+  ck(d_z.inflight_outbound_async == 1, "late expired AsyncDone reconciled count without affecting active next")
+  // run_stop blocks pumping subsequent queued item after next finishes.
+  let stop_tok = host_runtime::CancelToken::new()
+  d_z.run_stop = Some(stop_tok)
+  let slot_after_stop = PostSlot::new()
+  d_z.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "after", card: "", attachments: [].to_imm() }, "", [].to_imm(), None, false, slot_after_stop), None)
+  host_runtime::cancel(stop_tok)
+  finish_async_http_job(j_next, [proto::AsyncResult::HttpResponse(j_next.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_z.waiting() { d_z.take_with_bg(item, None) }
+  ck(slot_after_stop.recv_timeout(0L) is Err(se) && se.contains("stopped"), "run_stop aborted queued item instead of starting it")
+
+  // (c) Outbound legacy Effect::HttpRequest dispatches non-blockingly AND maybe_down is NOT delayed by outbound RPC.
+  let leg_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_WS_CLOSED, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, http_legacy),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"leg-1\"}}"),
+  ])
+  let leg_sha = crypto::sha256_hex(leg_wasm)
+  let m_leg = cv2_parse_manifest(cv2_manifest_json(leg_sha))
+  let ch_leg : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_leg = ConnectInbox::new()
+  let d_leg = ConnectDriver::new(PluginTools::new(temp_data("cv2-r2-leg"), SyncBox::new()), WS, CV2_ID, m_leg, leg_sha, leg_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_leg))
+  d_leg.async_inbox = Some(in_leg)
+  ck(d_leg.start() is Ok(_) && d_leg.conns().length() == 1, "leg driver started")
+  let r_leg : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_leg.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "leg", card: "", attachments: [].to_imm() }, r_leg), None)
+  let j_leg = match ch_leg.try_recv() { Ok(Some(j)) => j; _ => panic("outbound Effect::HttpRequest dispatched async") }
+  ck(j_leg.rpc_id > 0L && d_leg.inflight_outbound_async == 1 && d_leg.inflight_inbound_async == 0, "outbound HttpRequest tracked in inflight_outbound_async only")
+  d_leg.dropped(d_leg.conns()[0])
+  ck(d_leg.next_due() >= 1000L && d_leg.restart_at >= 1000L, "maybe_down scheduled reconnect even while outbound RPC is in flight")
+}
+
+// 15. R3 regressions:
+//     (a) 4 consecutive silent outbound timeouts free inflight_outbound_async so the 5th outbound RPC & inbound poll proceed;
+//     (b) mixed [stage_media, kv_get, http] parks on first HTTP without blocking WS, cleans staged file on later failure,
+//         and sync media_hook MediaStaged is cleaned on later failure;
+//     (c) run_stop or budget exhaustion inside DNS resolve aborts before dispatch with stopped/timeout;
+//     (d) run_async_http_ask_shell follows 302 and 303->GET, rejects >MAX_REDIRECTS, cross-origin, and url_path secret redirects.
+test "connect v2 (15): R3 silent timeout slot recovery, mixed outbound batch, resolve-time stop/timeout, async redirects" (w : World) {
+  station_sys::set_world(w)
+  let ok_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+
+  // (a) 4 silent outbound timeouts with ZERO AsyncDone callbacks release all slots.
+  let http_post = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/send\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":5000}],\"state\":\"s1\"}"
+  let t_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_POST, http_post),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"ok-5\"}}"),
+  ])
+  let t_sha = crypto::sha256_hex(t_wasm)
+  let m_t = cv2_parse_manifest(cv2_manifest_json(t_sha))
+  let ch_t : Channel[AsyncHttpJob] = Channel::new(8)
+  let in_t = ConnectInbox::new()
+  let clk_t = TestClock::{ now: 1000L }
+  let d_t = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-slot"), SyncBox::new()), WS, CV2_ID, m_t, t_sha, t_wasm, FakeWire::new().wire(), cv2_env(ok_net, clk_t, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_t))
+  d_t.async_inbox = Some(in_t)
+  ck(d_t.start() is Ok(_) && d_t.conns().length() == 1, "r3-slot started with ws conn")
+  for _ in 0..<MAX_INFLIGHT_ASYNC {
+    let sl = PostSlot::new()
+    d_t.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() }, "", [].to_imm(), None, false, sl), None)
+    let _ = match ch_t.try_recv() { Ok(Some(j)) => j; _ => panic("expected silent outbound job") }
+    let due = d_t.next_due()
+    ck(due == clk_t.now + CONNECT_OP_MS, "expected outbound deadline in next_due, got " + due.to_string())
+    clk_t.now = due
+    d_t.fire_due()
+    ck(sl.recv_timeout(0L) is Err(_), "silent outbound timed out")
+  }
+  ck(d_t.inflight_outbound_async == 0, "4 silent timeouts left 0 inflight_outbound_async, got " + d_t.inflight_outbound_async.to_string())
+  let r5 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_t.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "5", card: "", attachments: [].to_imm() }, r5), None)
+  let j5 = match ch_t.try_recv() { Ok(Some(j)) => j; _ => panic("5th outbound RPC must dispatch after silent timeout recovery") }
+  ck(j5.rpc_id > 0L && d_t.inflight_outbound_async == 1, "5th outbound dispatched with inflight=1")
+  finish_async_http_job(j5, [proto::AsyncResult::HttpResponse(j5.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_t.waiting() { d_t.take_with_bg(item, None) }
+  ck(r5.try_recv() is Ok(Some(Ok(r))) && r.message_id == "ok-5", "5th outbound completed cleanly")
+  ck(d_t.inflight_outbound_async == 0, "inflight_outbound_async back to 0")
+
+  // (b1) Mixed outbound [stage_media, kv_get, http] parks on first HTTP without blocking WS,
+  //      and deletes first staged file when the second HTTP fails.
+  let mdir_mix = temp_data("cv2-r3-mix")
+  ck(station_sys::write_file_atomic(mdir_mix + "/mix-h1", "abc".to_bytes(), mode=384), "wrote mix-h1")
+  let mix_pend = "{\"status\":\"pending\",\"effects\":[" +
+  "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/dl\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":5000,\"responseMode\":\"stage_media\"}," +
+  "{\"id\":2,\"kind\":\"kv_get\",\"key\":\"k1\"}," +
+  "{\"id\":3,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/next\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":5000}" +
+  "],\"state\":\"s-mix-batch\"}"
+  let mix_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_WS_FRAME, "{\"status\":\"pending\",\"effects\":[{\"id\":2,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"c1\",\"externalUid\":\"u1\",\"messageId\":\"m1\",\"text\":\"ws-during-mix\"}}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_POST, mix_pend),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"mix-done\"}}"),
+  ])
+  let mix_sha = crypto::sha256_hex(mix_wasm)
+  let m_mix = cv2_parse_manifest(cv2_manifest_json(mix_sha, connect_caps="[\"attachments_in\"]"))
+  let ch_mix : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_mix = ConnectInbox::new()
+  let mix_ws : Array[String] = []
+  let mix_tools = cv2_tools_with_heard(temp_data("cv2-r3-mix-d"))
+  let d_mix = ConnectDriver::new(mix_tools, WS, CV2_ID, m_mix, mix_sha, mix_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, on_event=Some(fn(ev) { if ev.event_type == "message" { mix_ws.push(proto::jstr_or(ev.payload, "text", "")) }; Ok(()) }), media=Some(disk_media_hooks(mdir_mix)), async_transport=Some(ch_mix), media_dir=mdir_mix)
+  d_mix.async_inbox = Some(in_mix)
+  ck(d_mix.start() is Ok(_) && d_mix.conns().length() == 1, "mix driver started")
+  let r_mix : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_mix.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "m", card: "", attachments: [].to_imm() }, r_mix), None)
+  let jm1 = match ch_mix.try_recv() { Ok(Some(j)) => j; _ => panic("expected first span job") }
+  ck(jm1.requests.length() == 1 && jm1.requests[0].id == 1L, "first span dispatched alone")
+  d_mix.take_with_bg(InboxItem::Frame(d_mix.conns()[0], "{}", false), None)
+  ck(mix_ws == ["ws-during-mix"], "ws_frame not blocked by mixed batch first HTTP")
+  finish_async_http_job(jm1, [proto::AsyncResult::MediaStaged(1L, 200, [], "mix-h1", 3L, "aa", "image/png")], [].to_imm())
+  for item in in_mix.waiting() { d_mix.take_with_bg(item, None) }
+  let jm2 = match ch_mix.try_recv() { Ok(Some(j)) => j; _ => panic("expected second span job after kv_get") }
+  ck(jm2.requests.length() == 1 && jm2.requests[0].id == 3L, "second span dispatched after kv_get")
+  let jm2_pre = decode_async_results(jm2.pre_results_json)
+  ck(jm2_pre.length() == 3 && jm2_pre[0] is proto::AsyncResult::MediaStaged(1L, _, _, "mix-h1", _, _, _), "second job preserves MediaStaged at slot 0")
+  finish_async_http_job(jm2, [proto::AsyncResult::Failed(3L, "timeout", "second failed")], [].to_imm())
+  for item in in_mix.waiting() { d_mix.take_with_bg(item, None) }
+  ck(r_mix.try_recv() is Ok(Some(Ok(res))) && res.message_id == "mix-done", "mixed batch completed cleanly with valid messageId")
+  ck(station_sys::read_file_strict_capped(mdir_mix + "/mix-h1", 16L) is Err(_), "unused staged file deleted after post completion")
+  let mix_acs : Array[proto::Json] = []
+  for pair in cv2_heard_ops(mix_tools) {
+    if pair.0 == proto::OP_ASYNC_COMPLETE {
+      match proto::parse_json(pair.1) {
+        Ok(j) if proto::jstr_or(j, "state", "") == "s-mix-batch" => mix_acs.push(j)
+        _ => ()
+      }
+    }
+  }
+  ck(mix_acs.length() == 1, "OP_ASYNC_COMPLETE invoked exactly once for s-mix-batch, got " + mix_acs.length().to_string())
+  let mix_rs = match proto::jget(mix_acs[0], "results") {
+    Some(proto::Json::Arr(xs)) => xs
+    _ => panic("missing results array in s-mix-batch OP_ASYNC_COMPLETE")
+  }
+  ck(mix_rs.length() == 3, "s-mix-batch results length == 3")
+  ck(proto::jint_or(mix_rs[0], "id", 0L) == 1L && proto::jstr_or(mix_rs[0], "kind", "") == "media_staged" && proto::jstr_or(mix_rs[0], "mediaHandle", "") == "mix-h1", "results[0] is MediaStaged(1, mix-h1)")
+  ck(proto::jint_or(mix_rs[1], "id", 0L) == 2L && proto::jstr_or(mix_rs[1], "kind", "") == "kv", "results[1] is KvValue(2)")
+  ck(proto::jint_or(mix_rs[2], "id", 0L) == 3L && proto::jstr_or(mix_rs[2], "kind", "") == "error" && proto::jstr_or(mix_rs[2], "code", "") == "timeout", "results[2] is Failed(3, timeout)")
+
+  // (b1b) Outbound mixed batch [ConnectHttp, KvGet] ending in sync KV completes via `drive_v2_loop_inner`
+  //       with `tools.hear(OP_ASYNC_COMPLETE, ...)` and ordered [HttpResponse(1), KvValue(2)].
+  let tkv_pend = "{\"status\":\"pending\",\"effects\":[" +
+  "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/ok\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":5000}," +
+  "{\"id\":2,\"kind\":\"kv_get\",\"key\":\"k2\"}" +
+  "],\"state\":\"s-tail-kv\"}"
+  let tkv_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, tkv_pend),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"tkv-done\"}}"),
+  ])
+  let tkv_sha = crypto::sha256_hex(tkv_wasm)
+  let m_tkv = cv2_parse_manifest(cv2_manifest_json(tkv_sha))
+  let ch_tkv : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_tkv = ConnectInbox::new()
+  let tkv_tools = cv2_tools_with_heard(temp_data("cv2-r5-tkv"))
+  let d_tkv = ConnectDriver::new(tkv_tools, WS, CV2_ID, m_tkv, tkv_sha, tkv_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_tkv))
+  d_tkv.async_inbox = Some(in_tkv)
+  ck(d_tkv.start() is Ok(_), "tkv driver started")
+  let r_tkv : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_tkv.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "tkv", card: "", attachments: [].to_imm() }, r_tkv), None)
+  let jt1 = match ch_tkv.try_recv() { Ok(Some(j)) => j; _ => panic("expected tkv http job") }
+  finish_async_http_job(jt1, [proto::AsyncResult::HttpResponse(1L, 200, [], "{}")], [].to_imm())
+  for item in in_tkv.waiting() { d_tkv.take_with_bg(item, None) }
+  ck(r_tkv.try_recv() is Ok(Some(Ok(res))) && res.message_id == "tkv-done", "trailing-kv mixed batch completed cleanly")
+  let tkv_acs : Array[proto::Json] = []
+  for pair in cv2_heard_ops(tkv_tools) {
+    if pair.0 == proto::OP_ASYNC_COMPLETE {
+      match proto::parse_json(pair.1) {
+        Ok(j) if proto::jstr_or(j, "state", "") == "s-tail-kv" => tkv_acs.push(j)
+        _ => ()
+      }
+    }
+  }
+  ck(tkv_acs.length() == 1, "OP_ASYNC_COMPLETE invoked once for s-tail-kv, got " + tkv_acs.length().to_string())
+  let tkv_rs = match proto::jget(tkv_acs[0], "results") {
+    Some(proto::Json::Arr(xs)) => xs
+    _ => panic("missing results array in s-tail-kv OP_ASYNC_COMPLETE")
+  }
+  ck(tkv_rs.length() == 2 && proto::jint_or(tkv_rs[0], "id", 0L) == 1L && proto::jstr_or(tkv_rs[0], "kind", "") == "http" && proto::jint_or(tkv_rs[1], "id", 0L) == 2L && proto::jstr_or(tkv_rs[1], "kind", "") == "kv", "s-tail-kv received ordered [HttpResponse(1), KvValue(2)]")
+
+  // (b2) Sync media_hook returning MediaStaged cleans up file when subsequent step fails.
+  let mdir_mh = temp_data("cv2-r3-mh")
+  ck(station_sys::write_file_atomic(mdir_mh + "/mh-del", "xyz".to_bytes(), mode=384), "wrote mh-del")
+  let mh_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/dl\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":5000,\"responseMode\":\"stage_media\"}],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"error\",\"code\":\"after_mh\",\"message\":\"failed\"}"),
+  ])
+  let mh_sha = crypto::sha256_hex(mh_wasm)
+  let m_mh = cv2_parse_manifest(cv2_manifest_json(mh_sha, connect_caps="[\"attachments_in\"]"))
+  let ch_mh : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_mh = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-r3-mh-d"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    m_mh,
+    mh_sha,
+    mh_wasm,
+    FakeWire::new().wire(),
+    cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    media=Some(disk_media_hooks(mdir_mh)),
+    async_transport=Some(ch_mh),
+    media_dir=mdir_mh,
+    media_hook=Some(fn(id, _req, _dl, _max_b, _stop) {
+      Some(proto::AsyncResult::MediaStaged(id, 200, [], "mh-del", 3L, "bb", "image/png"))
+    }),
+  )
+  d_mh.async_inbox = Some(ConnectInbox::new())
+  ck(d_mh.start() is Ok(_), "mh cleanup driver started")
+  let r_mh : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_mh.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "mh", card: "", attachments: [].to_imm() }, r_mh), None)
+  ck(r_mh.try_recv() is Ok(Some(Err(_))), "sync media_hook post failed as expected")
+  ck(station_sys::read_file_strict_capped(mdir_mh + "/mh-del", 16L) is Err(_), "sync media_hook staged file deleted on subsequent failure")
+
+  // (c) run_stop or deadline exhaustion inside DNS resolve aborts without dispatching to async_transport.
+  let stop_res = host_runtime::CancelToken::new()
+  let res_net_stop = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) {
+      host_runtime::cancel(stop_res)
+      Ok(["93.184.216.34"])
+    },
+    send: fn(_ask, _ms) { Err("unexpected sync send") },
+  }
+  let ch_sr : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_sr = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-rs"), SyncBox::new()), WS, CV2_ID, m_t, t_sha, t_wasm, FakeWire::new().wire(), cv2_env(res_net_stop, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_sr))
+  d_sr.async_inbox = Some(ConnectInbox::new())
+  d_sr.run_stop = Some(stop_res)
+  ck(d_sr.start() is Ok(_), "sr driver started")
+  let r_sr : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_sr.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "sr", card: "", attachments: [].to_imm() }, r_sr), None)
+  ck(ch_sr.try_recv() is Err(_), "run_stop in resolve must not dispatch async job")
+  ck(r_sr.try_recv() is Ok(Some(Err(e))) && e.contains("stopped"), "run_stop in resolve returns stopped")
+
+  let clk_exp = TestClock::{ now: 1000L }
+  let res_net_exp = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) {
+      clk_exp.now = 1000L + CONNECT_OP_MS + 10L
+      Ok(["93.184.216.34"])
+    },
+    send: fn(_ask, _ms) { Err("unexpected sync send") },
+  }
+  let ch_ex : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_ex = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-ex"), SyncBox::new()), WS, CV2_ID, m_t, t_sha, t_wasm, FakeWire::new().wire(), cv2_env(res_net_exp, clk_exp, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_ex))
+  d_ex.async_inbox = Some(ConnectInbox::new())
+  ck(d_ex.start() is Ok(_), "ex driver started")
+  let r_ex : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_ex.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "ex", card: "", attachments: [].to_imm() }, r_ex), None)
+  ck(ch_ex.try_recv() is Err(_), "deadline exhaustion in resolve must not dispatch async job")
+  ck(r_ex.try_recv() is Ok(Some(Err(e))) && e.contains("timeout"), "deadline exhaustion in resolve returns timeout")
+
+  // (d) run_async_http_ask_shell redirect behavior on HTTPS with real proto::check_redirect & check_resolved.
+  let r_stop = host_runtime::CancelToken::new()
+  let r_wake = host_runtime::subscribe(r_stop)
+  let base_https = "https://api.example.com"
+  let allowed = ["https://api.example.com/*", "https://cdn.example.com/*"].to_imm()
+  let mk_ask = fn(method : String, path : String, body : Option[ImmBytes], is_url_path_secret : Bool, secret_ref : String, allow_priv : Bool) -> AsyncHttpAsk {
+    AsyncHttpAsk::{
+      slot: 0,
+      id: 1L,
+      method,
+      url: base_https + path,
+      ips: ["93.184.216.34"].to_imm(),
+      proxy: "",
+      headers: [("user-agent", "monoid-test"), ("accept-encoding", "identity")].to_imm(),
+      body,
+      timeout_ms: 5000L,
+      stage_media: false,
+      is_url_path_secret,
+      max_media_bytes: 1024L,
+      secret_ref,
+      allowed_http: allowed,
+      allow_private_ip: allow_priv,
+      secret_check_id: 0L,
+    }
+  }
+  let seen_hops : Array[String] = []
+  let fake_send = fn(ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    let body_len = match ask.body { Some(b) => b.length(); None => 0 }
+    seen_hops.push(ask.method + " " + ask.url + " len=" + body_len.to_string())
+    if ask.url.ends_with("/r302") {
+      Ok(answer_of(["HTTP/1.1 302 Found\r\nLocation: https://cdn.example.com/ok\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else if ask.url.ends_with("/ok") {
+      Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
+    } else if ask.url.ends_with("/r303") {
+      Ok(answer_of(["HTTP/1.1 303 See Other\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else if ask.url.ends_with("/final") {
+      Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"], fn() { () }))
+    } else if ask.url.contains("/loop/") {
+      Ok(answer_of(["HTTP/1.1 302 Found\r\nLocation: /loop/1\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else if ask.url.ends_with("/cross") {
+      Ok(answer_of(["HTTP/1.1 302 Found\r\nLocation: https://evil.example.org/x\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else if ask.url.ends_with("/to-priv") {
+      Ok(answer_of(["HTTP/1.1 302 Found\r\nLocation: https://cdn.example.com/priv\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else {
+      Ok(answer_of(["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    }
+  }
+  let pub_res : Option[(String, Int64) -> Result[Array[String], String]] = Some(fn(_h, _ms) { Ok(["93.184.216.34"]) })
+  match run_async_http_ask_shell(mk_ask("GET", "/r302", None, false, "", false), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(fake_send)) {
+    proto::AsyncResult::HttpResponse(1L, 200, _, body) => ck(body == "ok", "302 followed: " + body)
+    other => panic("expected 302->200 ok, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  seen_hops.clear()
+  match run_async_http_ask_shell(mk_ask("POST", "/r303", Some("secret-body".to_bytes().to_imm()), false, "", false), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(fake_send)) {
+    proto::AsyncResult::HttpResponse(1L, 200, _, body) => ck(body == "done", "303 followed as GET: " + body)
+    other => panic("expected 303->200 done, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  ck(seen_hops.length() == 2 && seen_hops[1] == "GET https://api.example.com/final len=0", "303 switched to GET and cleared body, hops=" + seen_hops.join(","))
+  match run_async_http_ask_shell(mk_ask("GET", "/loop/0", None, false, "", false), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(fake_send)) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "redirects", "loop refused with redirects, got: " + code)
+    other => panic("expected redirects error, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  match run_async_http_ask_shell(mk_ask("GET", "/cross", None, false, "", false), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(fake_send)) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "not_allowed", "cross-origin host refused with not_allowed, got: " + code)
+    other => panic("expected not_allowed error, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  match run_async_http_ask_shell(mk_ask("GET", "/r302", None, false, "api_tok", false), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(fake_send)) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "secret_cross_origin", "header-secret cross-origin redirect refused, got: " + code)
+    other => panic("expected secret_cross_origin error, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  match run_async_http_ask_shell(mk_ask("GET", "/r302", None, true, "api_tok", false), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(fake_send)) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "redirect_forbidden", "url_path secret redirect forbidden, got: " + code)
+    other => panic("expected redirect_forbidden error, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  let priv_res : Option[(String, Int64) -> Result[Array[String], String]] = Some(fn(_h, _ms) { Ok(["127.0.0.1"]) })
+  match run_async_http_ask_shell(mk_ask("GET", "/to-priv", None, false, "", false), [], r_stop, r_wake, "", "", resolve=priv_res, send=Some(fake_send)) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "ssrf_blocked", "redirect resolving to private IP refused, got: " + code)
+    other => panic("expected ssrf_blocked error, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  host_runtime::unsubscribe(w, r_stop, r_wake)
+}
+
+// 16. R4 P1-2 + P2-1 regressions:
+//     (a) Secret.active turning false before redirect hop 2 returns secret_unavailable without sending hop 2;
+//     (b) Secret.active turning false before lost_under_way retry returns secret_unavailable;
+//     (c) cross-origin 302 redirect recomputes dynamic via(next_url) and sends through the new proxy;
+//     (d) 303 redirect does not reset already-consumed `again` read retry budget;
+//     (e) ConnectInbox::close() wakes blocked async_preflight with (false, "") (zero deadlock).
+test "connect v2 (16): R4 dynamic secret active check, redirect via(), 303 retry budget, inbox close wakeup" (w : World) {
+  station_sys::set_world(w)
+  let r_stop = host_runtime::CancelToken::new()
+  let r_wake = host_runtime::subscribe(r_stop)
+  let allowed = ["https://api.example.com/*", "https://cdn.example.com/*"].to_imm()
+  let pub_res : Option[(String, Int64) -> Result[Array[String], String]] = Some(fn(_h, _ms) { Ok(["93.184.216.34"]) })
+  let mk_s_ask = fn(method : String, url : String, cid : Int64) -> AsyncHttpAsk {
+    AsyncHttpAsk::{
+      slot: 0,
+      id: 1L,
+      method,
+      url,
+      ips: ["93.184.216.34"].to_imm(),
+      proxy: "",
+      headers: [("user-agent", "monoid-test"), ("accept-encoding", "identity")].to_imm(),
+      body: None,
+      timeout_ms: 5000L,
+      stage_media: false,
+      is_url_path_secret: false,
+      max_media_bytes: 1024L,
+      secret_ref: "",
+      allowed_http: allowed,
+      allow_private_ip: false,
+      secret_check_id: cid,
+    }
+  }
+
+  // (a) Secret.active flips false before redirect hop 2 -> secret_unavailable, hop 2 never sent.
+  let mut active_a = true
+  let mut hops_a = 0
+  let send_a = fn(ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    hops_a = hops_a + 1
+    if ask.url.ends_with("/hop1") {
+      active_a = false
+      Ok(answer_of(["HTTP/1.1 302 Found\r\nLocation: /hop2\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else {
+      Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
+    }
+  }
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/hop1", 7L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_a), check_active=Some(fn(_cid, dl) { ck(dl > 0L, "check_active receives actual deadline"); active_a })) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "secret_unavailable" && hops_a == 1, "redirect hop2 blocked when secret ended: " + code + " hops=" + hops_a.to_string())
+    other => panic("expected secret_unavailable on hop2, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+
+  // (b) Secret.active flips false before lost_under_way retry -> secret_unavailable, retry never sent.
+  let mut active_b = true
+  let mut sends_b = 0
+  let send_b = fn(_ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    sends_b = sends_b + 1
+    active_b = false
+    Err("client error (SendRequest)")
+  }
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/flaky", 8L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_b), check_active=Some(fn(_cid, _dl) { active_b })) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "secret_unavailable" && sends_b == 1, "retry blocked when secret ended: " + code + " sends=" + sends_b.to_string())
+    other => panic("expected secret_unavailable on retry, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+
+  // (c) Cross-origin 302 recomputes via(next_url) and sends hop 2 through the new proxy.
+  let seen_proxies : Array[String] = []
+  let send_c = fn(ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    seen_proxies.push(ask.url + "@" + ask.proxy)
+    if ask.url.ends_with("/p1") {
+      Ok(answer_of(["HTTP/1.1 302 Found\r\nLocation: https://cdn.example.com/p2\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else {
+      Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
+    }
+  }
+  let via_fn = fn(u : String, dl : Int64) -> Option[String] {
+    ck(dl > 0L, "via receives actual single-request deadline")
+    Some(if u.contains("cdn.example.com") { "http://proxy.example.test:8080" } else { "" })
+  }
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/p1", 0L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_c), via=Some(via_fn)) {
+    proto::AsyncResult::HttpResponse(1L, 200, _, "ok") => ()
+    other => panic("expected 302 with dynamic proxy ok, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  ck(seen_proxies.length() == 2 && seen_proxies[1] == "https://cdn.example.com/p2@http://proxy.example.test:8080", "redirect hop2 used dynamic via() proxy: " + seen_proxies.join(","))
+
+  // (d) 303 redirect does not reset already-consumed `again` read retry budget.
+  let mut calls_d = 0
+  let send_d = fn(ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    calls_d = calls_d + 1
+    if calls_d == 1 {
+      Err("client error (SendRequest)")
+    } else if ask.url.ends_with("/g1") {
+      Ok(answer_of(["HTTP/1.1 303 See Other\r\nLocation: /g2\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else {
+      Err("client error (SendRequest)")
+    }
+  }
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/g1", 0L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_d)) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "network" && calls_d == 3, "303 did not reset again retry budget: code=" + code + " calls=" + calls_d.to_string())
+    other => panic("expected network error after single retry, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+
+  // (e) ConnectInbox::close() wakes a blocked async_preflight call with (false, "") (zero deadlock).
+  let inbox = ConnectInbox::new()
+  let got_pf : Channel[(Bool, String)] = Channel::new(1)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let _ = got_pf.send(inbox.async_preflight(42L, "https://cdn.example.com/x"))
+    })
+    let _ = inbox.wake.wait_timeout(2000L)
+    inbox.close()
+  })
+  match got_pf.recv_timeout(5000L) {
+    Ok(Some((false, ""))) => ()
+    _ => panic("expected (false, \"\") on inbox.close()")
+  }
+  ck(inbox.async_preflight(42L, "https://cdn.example.com/y") == (false, ""), "closed inbox returns (false, \"\") immediately")
+
+  // (f) R5 P1-2: check_active cancelling stop and returning true prefers `stopped` and never calls send.
+  let stop_f = host_runtime::CancelToken::new()
+  let wake_f = host_runtime::subscribe(stop_f)
+  let mut sends_f = 0
+  let send_f = fn(_ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    sends_f = sends_f + 1
+    Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
+  }
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/f", 9L), [], stop_f, wake_f, "", "", resolve=pub_res, send=Some(send_f), check_active=Some(fn(_cid, _dl) { host_runtime::cancel(stop_f); true })) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "stopped" && sends_f == 0, "stop during check_active returned stopped without sending: " + code)
+    other => panic("expected stopped, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  host_runtime::unsubscribe(w, stop_f, wake_f)
+
+  // (g) R5 P1-2: async_preflight with cancelled stop or short deadline returns (false, "") without blocking.
+  let open_in = ConnectInbox::new()
+  let pre_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(pre_stop)
+  ck(open_in.async_preflight(1L, "https://cdn.example.com/z", stop=Some(pre_stop)) == (false, ""), "cancelled stop aborts async_preflight immediately")
+  let short_dl = clock_monotonic_us() / 1000L + 20L
+  ck(open_in.async_preflight(1L, "https://cdn.example.com/z", deadline_ms=short_dl) == (false, ""), "expired deadline aborts async_preflight without blocking")
+
+  // (h) R5 P2-1: redirect to an allowed public IP literal still calls via(next_url).
+  let ip_allowed = ["https://api.example.com/*", "https://93.184.216.35/*"].to_imm()
+  let ip_ask = AsyncHttpAsk::{ ..mk_s_ask("GET", "https://api.example.com/to-ip", 0L), allowed_http: ip_allowed }
+  let ip_proxies : Array[String] = []
+  let send_ip = fn(ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    ip_proxies.push(ask.url + "@" + ask.proxy)
+    if ask.url.ends_with("/to-ip") {
+      Ok(answer_of(["HTTP/1.1 302 Found\r\nLocation: https://93.184.216.35/ok\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+    } else {
+      Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
+    }
+  }
+  match run_async_http_ask_shell(ip_ask, [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_ip), via=Some(fn(u, dl) { ck(dl > 0L, "ip via receives actual deadline"); Some(if u.contains("93.184.216.35") { "http://ip-proxy.example.test:8080" } else { "" }) })) {
+    proto::AsyncResult::HttpResponse(1L, 200, _, "ok") => ()
+    other => panic("expected public IP redirect via proxy ok, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  ck(ip_proxies.length() == 2 && ip_proxies[1] == "https://93.184.216.35/ok@http://ip-proxy.example.test:8080", "public IP redirect used via() proxy: " + ip_proxies.join(","))
+
+  // (i) R6 P1: inbound job (`rpc_id == 0L`) merges `run_stop` independently of `env.stop`.
+  let in_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":15000}],\"state\":\"s-poll\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let in_sha = crypto::sha256_hex(in_wasm)
+  let in_m = cv2_parse_manifest(cv2_manifest_json(in_sha))
+  let env_stop_i = host_runtime::CancelToken::new()
+  let run_stop_i = host_runtime::CancelToken::new()
+  let ch_i : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_i = ConnectDriver::new(PluginTools::new(temp_data("cv2-r6-in"), SyncBox::new()), WS, CV2_ID, in_m, in_sha, in_wasm, FakeWire::new().wire(), cv2_env(Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) }, send: fn(_a, _ms) { Err("unexpected") } }, TestClock::{ now: 1000L }, env_stop_i), fn(_m) { () }, async_transport=Some(ch_i))
+  d_i.async_inbox = Some(ConnectInbox::new())
+  d_i.run_stop = Some(run_stop_i)
+  ck(d_i.start() is Ok(_), "r6 inbound driver started")
+  let j_in = match ch_i.try_recv() { Ok(Some(j)) => j; _ => panic("expected inbound poll job") }
+  ck(j_in.rpc_id == 0L && !host_runtime::cancelled(j_in.stop), "inbound job starts uncancelled")
+  host_runtime::cancel(run_stop_i)
+  ck(host_runtime::cancelled(j_in.stop) && !host_runtime::cancelled(env_stop_i), "cancelling run_stop cancels inbound job.stop without touching env.stop")
+
+  // (j) R6 P2-1: via() returning None aborts 307 redirect with `stopped` (never falls back to direct "").
+  let mut sends_j = 0
+  let send_j = fn(_ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    sends_j = sends_j + 1
+    Ok(answer_of(["HTTP/1.1 307 Temporary Redirect\r\nLocation: https://cdn.example.com/r2\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+  }
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/r307", 0L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_j), via=Some(fn(_u, _dl) { None })) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "stopped" && sends_j == 1, "via=None aborted 307 without sending hop2: code=" + code + " sends=" + sends_j.to_string())
+    other => panic("expected stopped on via=None, got: " + proto::json_text(proto::async_result_json(other)))
+  }
+  host_runtime::unsubscribe(w, r_stop, r_wake)
 }

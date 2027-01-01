@@ -2,12 +2,36 @@
 // waiting for the chat, a person's stop, the station's.
 
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
+import "sql_db"
 import "station_sys"
 
-fn cuw_outcome(rig : CxuRig) -> String {
-  let t = ma_row(rig.st.db, "SELECT COALESCE(outcome,'') AS outcome,COALESCE(detail,'') AS detail FROM turns WHERE id='t'")
+// How the turn ended: `|` alone is one under way still. An outcome without the time it ended, or that time alone, is neither.
+fn cuw_outcome(rig : CxuRig, turn~ : String = "t") -> String {
+  let t = ma_row(rig.st.db, "SELECT COALESCE(outcome,'')||CASE WHEN (outcome IS NULL)=(ended_at IS NULL) THEN '' ELSE ' by half' END AS outcome,COALESCE(detail,'') AS detail FROM turns WHERE id='" + turn + "'")
   text_column(t, "outcome") + "|" + text_column(t, "detail")
+}
+
+fn cuw_running(rig : CxuRig) -> Bool {
+  int_column(ma_row(rig.st.db, "SELECT running FROM sessions WHERE key='s'"), "running") != 0L
+}
+
+// A move waiting for the chat's turn to end: told once it may go on.
+fn cuw_moving(rig : CxuRig) -> Channel[Bool] {
+  let ch : Channel[HoldOutcome] = Channel::new(1)
+  handle_hold_all_or_wait(rig.st.db, waiting_jobs(rig.owner.data), rig.owner, ["s"], ch)
+  match ch.try_recv() { Ok(Some(WaitTurn("s", _, told))) => told; _ => panic("the move waits for the turn") }
+}
+
+// A second chat, at work on the same account: its turn is "t2".
+fn cuw_second(rig : CxuRig) -> Unit {
+  let (db, owner) = (rig.st.db, rig.owner)
+  fo_seed_session(db, "s2", "codex", "old", 0, "NULL", "gpt-6.2-astra")
+  r2_seed_turn(db, "s2", "t2", "old", "input", 10L)
+  jno_must_run(db, "UPDATE sessions SET running=1,runtime_session_id='rs2' WHERE key='s2'", [])
+  owner.active.set("s2", Running::{ ..r2_make_run("old", "t2", ["old"]), thread_id: 2L })
+  owner.accounts.set("old", owner.accounts["old"].assign(owner, "s2", "t2"))
 }
 
 test "codex too old: the app-server is replaced though another chat's turn began on it meanwhile" (w : World) {
@@ -29,16 +53,87 @@ test "codex too old: a move waiting for the chat goes on at once when nothing be
   station_sys::set_world(w)
   let rig = cxu_rig("codex-update-move")
   rig.end("t", 100L)
-  let ch : Channel[HoldOutcome] = Channel::new(1)
-  handle_hold_all_or_wait(rig.st.db, waiting_jobs(rig.owner.data), rig.owner, ["s"], ch)
-  let told = match ch.try_recv() { Ok(Some(WaitTurn("s", _, told))) => told; _ => panic("the move waits for the turn") }
+  let told = cuw_moving(rig)
   let ask = rig.asked()
   debug_assert(!(told.try_recv() is Ok(Some(_))), "still waiting")
   jno_must_run(rig.st.db, "UPDATE sessions SET archived_at=150 WHERE key='s'", [])
   rig.answer(ask, "{}", 200L)
   debug_assert(rig.starts.length() == 0 && !has_suspended_turn(rig.owner, "s"), "nothing begun")
-  debug_assert(told.try_recv() is Ok(Some(true)), "told at once")
-  debug_assert(int_column(ma_row(rig.st.db, "SELECT running FROM sessions WHERE key='s'"), "running") == 0L, "and not running")
+  debug_assert(told.try_recv() is Ok(Some(true)) && !cuw_running(rig), "told at once, and not running")
+  debug_assert(cuw_outcome(rig).starts_with("failed|") && rig.engine.owed.by.length() == 0, "over: " + cuw_outcome(rig))
+  debug_assert(fo_notices(rig.st.db, "s").length() == 0, "an archived chat is told nothing: " + rig.codes().join(","))
+  rig.close()
+}
+
+test "codex too old: a move waiting for the chat goes on at once when the turn after the update fails as it begins" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-move-failed")
+  rig.end("t", 100L)
+  let told = cuw_moving(rig)
+  rig.asked().reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+  let _ = codex_updates_taken(None, None, rig.engine, rig.st.db, rig.owner, 200L, on_start=Some(fn(_row, _turn, _prompt, _tried) { Err("no app-server") }))
+  debug_assert(told.try_recv() is Ok(Some(true)) && !has_suspended_turn(rig.owner, "s"), "told at once, nothing waits")
+  debug_assert(!cuw_running(rig) && cuw_outcome(rig).starts_with("failed|"), "over, and not running: " + cuw_outcome(rig))
+  let rows = fo_notices(rig.st.db, "s")
+  debug_assert(rows.length() == 1 && rows[0].0.contains("no app-server"), "its chat told once, why: " + rig.codes().join(","))
+  rig.close()
+}
+
+// The update is done and the store takes no new turn: the one before ends alone, at once, or as soon as the store takes that.
+test "codex too old: a store that takes no new turn after the update ends the one before alone" (w : World) {
+  station_sys::set_world(w)
+  let refuse = fn(db : sql_db::Db, name : String, what : String) -> Unit {
+    jno_must_run(db, "CREATE TRIGGER " + name + " BEFORE " + what + " BEGIN SELECT RAISE(ABORT,'no room for it'); END", [])
+  }
+  for more in ["", "INSERT ON entries", "UPDATE ON turns"] {
+    let rig = cxu_rig("codex-update-no-turn")
+    let db = rig.st.db
+    rig.end("t", 100L)
+    let told = cuw_moving(rig)
+    let ask = rig.asked()
+    refuse(db, "no_turn", "INSERT ON turns")
+    if more != "" { refuse(db, "no_more", more) }
+    rig.answer(ask, "{}", 200L)
+    debug_assert(rig.starts.length() == 0 && !has_suspended_turn(rig.owner, "s"), more + ": nothing begun, nothing waits")
+    debug_assert(!cuw_running(rig) && told.try_recv() is Ok(Some(true)), more + ": not running, the move told at once")
+    debug_assert(if more == "UPDATE ON turns" { cuw_outcome(rig) == "|" } else { cuw_outcome(rig).starts_with("failed|") }, more + ": over by then: " + cuw_outcome(rig))
+    if more != "" { jno_must_run(db, "DROP TRIGGER no_more", []) }
+    settle_owed_ends(None, rig.engine, db, rig.owner, 300L)
+    debug_assert(cuw_outcome(rig).starts_with("failed|") && cuw_outcome(rig).contains("requires a newer version of Codex") && rig.engine.owed.by.length() == 0, more + ": over, as it had failed: " + cuw_outcome(rig))
+    rig.close()
+  }
+}
+
+// Two chats asked, both answered, and the station begins to stop as the first goes on.
+test "codex too old: the station beginning to stop as the answers are taken leaves each turn not gone on with to the settling" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-stop-between")
+  let (db, owner) = (rig.st.db, rig.owner)
+  cuw_second(rig)
+  rig.end("t", 100L)
+  rig.end("t2", 100L, key="s2")
+  let asks = [rig.asked(), rig.asked()]
+  let leaving = host_runtime::CancelToken::new()
+  owner.failover.waits = Some(WaitPool::new(1, 1, leaving~))
+  for ask in asks { ask.reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None))) }
+  let begun : Array[String] = []
+  let _ = codex_updates_taken(None, None, rig.engine, db, owner, 200L, on_start=Some(fn(row, turn, _prompt, _tried) {
+    begun.push(text_column(row, "key"))
+    owner.active.set(text_column(row, "key"), r2_make_run("old", turn, []))
+    host_runtime::cancel(leaving)
+    Ok(())
+  }))
+  debug_assert(begun == ["s"] && cuw_outcome(rig).starts_with("failed|"), "one goes on, its turn before over: " + begun.join(","))
+  debug_assert(has_suspended_turn(owner, "s2") && cuw_outcome(rig, turn="t2") == "|", "the other waits still, under way: " + cuw_outcome(rig, turn="t2"))
+  // (begun to stop after its answer was looked at: the same)
+  let (token, wt, slot) = owner.failover.codex_updates.waiting["s2"]
+  let _ = owner.failover.codex_updates.waiting.remove("s2")
+  codex_updated(None, None, rig.engine, db, owner, token, wt, slot, 210L, rig.on_start())
+  settle_owed_ends(None, rig.engine, db, owner, 220L)
+  debug_assert(rig.starts.length() == 0 && has_suspended_turn(owner, "s2") && cuw_outcome(rig, turn="t2") == "|", "waits again, under way: " + cuw_outcome(rig, turn="t2"))
+  settle_auth_recheck_for_handover(w, rig.engine, db, owner)
+  debug_assert(!has_suspended_turn(owner, "s2") && cuw_outcome(rig, turn="t2").starts_with("failed|"), "settled: " + cuw_outcome(rig, turn="t2"))
+  debug_assert(rig.codes(key="s2") == ["failedWhy"] && rig.codes().length() == 0, "its chat told why, the other nothing: " + rig.codes(key="s2").join(",") + ";" + rig.codes().join(","))
   rig.close()
 }
 
@@ -47,10 +142,10 @@ test "codex too old: a person's stop ends the turn as stopped, the update's answ
   let rig = cxu_rig("codex-update-stop")
   rig.end("t", 100L)
   let ask = rig.asked()
-  debug_assert(stop_session_at(rig.st.db, rig.owner, "s", waiting_jobs(rig.owner.data), 150L, fn() { Ok(()) }).is_ok(), "stopped")
-  debug_assert(cuw_outcome(rig).starts_with("aborted|"), cuw_outcome(rig))
+  debug_assert(stop_session(w, rig.st.db, rig.owner, "s", waiting_jobs(rig.owner.data)).is_ok(), "stopped")
+  debug_assert(cuw_outcome(rig).starts_with("aborted|") && rig.codes() == ["stopped"], "its chat told of the stop: " + cuw_outcome(rig) + " " + rig.codes().join(","))
   rig.answer(ask, "{}", 200L)
-  debug_assert(rig.starts.length() == 0 && !rig.owner.active.contains("s") && rig.codes() == ["codexUpdating"], "nothing begun or said: " + rig.codes().join(","))
+  debug_assert(rig.starts.length() == 0 && !rig.owner.active.contains("s") && rig.codes() == ["stopped"], "nothing begun or said after it: " + rig.codes().join(","))
   rig.close()
 }
 
@@ -84,7 +179,7 @@ test "codex too old: a message given to the turn and not read is held when the u
   rig.owner.active.set("s", run)
   rig.end("t", 100L)
   rig.answer(rig.asked(), "{\"why\":\"npm ERR! ENOSPC\"}", 200L)
-  debug_assert(rig.codes() == ["codexUpdating", "codexUpdateFailed"], rig.codes().join(","))
+  debug_assert(rig.codes() == ["codexUpdateFailed"], rig.codes().join(","))
   debug_assert(rig.owner.failed_input.get("s") == Some(b.newest()), "held until a person says more")
   rig.close()
 }

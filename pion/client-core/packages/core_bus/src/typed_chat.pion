@@ -982,6 +982,11 @@ pub fn chat_head_wire_text(v : TypedChatView) -> String {
   strip_null_fields(json::to_string(typed_chat_head_only(v)), keep_md_in_content=true)
 }
 
+/// Compact wire JSON for a `TypedChatView`, or `None` when nesting exceeds `strip_null_fields_opt` depth.
+pub fn chat_view_wire_text_opt(v : TypedChatView) -> Option[String] {
+  strip_null_fields_opt(json::to_string(v), keep_md_in_content=true)
+}
+
 fn validate_chat_quota(q : TypedQuota) -> Result[Unit, String] {
   for w in q.windows.items { cj_finite(w.used_percent, "quota.windows.usedPercent")? }
   if q.machines is Some(ms) {

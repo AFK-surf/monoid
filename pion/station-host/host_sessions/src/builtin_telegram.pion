@@ -658,11 +658,13 @@ fn run_builtin_telegram_driver_once(w : World, data : String, cfg : host_connect
   let drained : Channel[String] = Channel::new(1)
   match (loopback_ch, loopback_origin) {
     (Some(ch), Some(base_origin)) => scope(w, fn(sc : Scope) -> Unit {
-      spawn(sc, fn() -> Unit { host_upkeep::sessions_thread(sc, "connect:telegram-plugin-loopback", fn(_sc : Scope) -> Unit {
-        while let Some(job) = ch.recv() {
-          host_plugins::run_async_http_job_shell(builtin_tg_rewrite_async_job(job, base_origin), "", media_dir)
-        }
-      }) })
+      for _ in 0..<host_plugins::MAX_INFLIGHT_ASYNC {
+        spawn(sc, fn() -> Unit { host_upkeep::sessions_thread(sc, "connect:telegram-plugin-loopback", fn(_hs : Scope) -> Unit {
+          while let Some(job) = ch.recv() {
+            host_plugins::run_async_http_job_shell(builtin_tg_rewrite_async_job(job, base_origin), "", media_dir)
+          }
+        }) })
+      }
       d.run(inbox, eff_stop, drained)
       ch.close()
     })

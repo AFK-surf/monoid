@@ -383,9 +383,11 @@ fn check_api_provider_core(
       Ok((_, body)) => {
         let billing = fetch_command_code_billing_core(command_code_api_origin(Some(list_at)), key, http_fn)
         let levels : Array[(String, base_codec::Json)] = []
-        let models = filter_command_code_models(body, billing, efforts=Some(levels))
+        let reported : Map[String, Bool] = Map::new()
+        let models = filter_command_code_models(body, billing, efforts=Some(levels), reported=Some(reported))
+        fill_catalog_efforts(data, models, levels, reported=Some(reported))
         let plan = match billing { Some(b) => b.plan_name; None => None }
-        with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels)
+        with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels, claude=at.anthropic.is_some())
       }
       Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
     }
@@ -427,11 +429,15 @@ fn check_api_provider_core(
         } else {
           None
         }
-        let models = filter_opencode_models(body, plan, efforts=Some(levels))
-        return with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels)
+        let reported : Map[String, Bool] = Map::new()
+        let models = filter_opencode_models(body, plan, efforts=Some(levels), reported=Some(reported))
+        fill_catalog_efforts(data, models, levels, reported=Some(reported))
+        return with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels, claude=at.anthropic.is_some())
       }
-      let models = parse_model_ids(body, true, efforts=if anthropic_only { None } else { Some(levels) })
-      with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None), levels)
+      let reported : Map[String, Bool] = Map::new()
+      let models = parse_model_ids(body, true, efforts=Some(levels), reported=Some(reported))
+      fill_catalog_efforts(data, models, levels, reported=Some(reported))
+      with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None), levels, claude=at.anthropic.is_some())
     }
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
@@ -448,6 +454,7 @@ fn check_opencode_go_core(
   is_login : Bool,
   words : host_upkeep::Words,
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+  data~ : String = "",
 ) -> base_codec::Json {
   let hdrs = [("authorization", "Bearer " + use_key)]
   let plan = match http_fn("GET", base + "/v1/usage", hdrs, "", 15000) {
@@ -462,8 +469,10 @@ fn check_opencode_go_core(
   match http_fn("GET", base + "/v1/models", hdrs, "", 15000) {
     Ok((st, body)) if st >= 200 && st < 300 => {
       let levels : Array[(String, base_codec::Json)] = []
-      let models = filter_opencode_models(body, plan, efforts=Some(levels))
-      with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels)
+      let reported : Map[String, Bool] = Map::new()
+      let models = filter_opencode_models(body, plan, efforts=Some(levels), reported=Some(reported))
+      fill_catalog_efforts(data, models, levels, reported=Some(reported))
+      with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels, claude=true)
     }
     Ok((st, _)) if is_login && (st == 401 || st == 403) => check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
     Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None, http_check_failure(st))
@@ -477,12 +486,16 @@ fn check_anthropic_api_core(
   raw_key : String,
   words : host_upkeep::Words,
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+  data~ : String = "",
 ) -> base_codec::Json {
   let hdrs = [("x-api-key", raw_key), ("anthropic-version", "2023-06-01")]
   match http_fn("GET", base + "/v1/models?limit=100", hdrs, "", 15000) {
     Ok((st, body)) if st >= 200 && st < 300 => {
-      let models = parse_model_ids(body, false)
-      check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+      let levels : Array[(String, base_codec::Json)] = []
+      let reported : Map[String, Bool] = Map::new()
+      let models = parse_model_ids(body, false, efforts=Some(levels), reported=Some(reported))
+      fill_catalog_efforts(data, models, levels, reported=Some(reported))
+      with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None), levels, claude=true)
     }
     Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "Anthropic"), ("status", st.to_string())]), None, None, http_check_failure(st))
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
@@ -768,11 +781,11 @@ fn check_profile_checked(
         Err(ConsoleRenewErr::Transient(_)) => raw_key
       }
     } else { raw_key }
-    return check_opencode_go_core(clock_now_ms(w), base, use_key, is_login, words, live_http)
+    return check_opencode_go_core(clock_now_ms(w), base, use_key, is_login, words, live_http, data=data)
   }
 
   if kind == "anthropic-api" {
-    return check_anthropic_api_core(clock_now_ms(w), anthropic_origin(w), raw_key, words, live_http)
+    return check_anthropic_api_core(clock_now_ms(w), anthropic_origin(w), raw_key, words, live_http, data=data)
   }
 
   if kind == "api-provider" {

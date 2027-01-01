@@ -77,6 +77,32 @@ pub fn claude_disallowed_tools() -> Array[String] {
   ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "RemoteTrigger"]
 }
 
+pub fn claude_subagent_tools() -> Array[String] {
+  ["Agent", "Task"]
+}
+
+/// Whether a Claude Code CLI argument list disallows its internal subagent tools (`Agent` / `Task`).
+pub fn claude_args_disables_subagents(args : Array[String]) -> Bool {
+  let mut i = 0
+  while i + 1 < args.length() {
+    if args[i] == "--disallowedTools" {
+      for tool in args[i + 1].split(",") {
+        if tool == "Agent" || tool == "Task" { return true }
+      }
+      i += 2
+    } else {
+      i += 1
+    }
+  }
+  false
+}
+
+/// Whether a built Claude Code launch spec disallows its internal subagent tools (`Agent` / `Task`).
+pub fn claude_spec_disables_subagents(spec : DriverLaunchSpec) -> Bool {
+  if !(spec.runtime is Claude) { return false }
+  claude_args_disables_subagents(spec.args.to_array())
+}
+
 pub fn claude_silent_subagents_matcher() -> String {
   let servers = tool_servers()
   let tools = speaks_tools()
@@ -254,9 +280,21 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     args.push("--allowedTools")
     args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED.to_array(), ","))
   }
+  let disable_subagents = !bare && (opts.profile.claude_disable_subagents || opts.force_disable_claude_subagents)
+  let disallowed : Array[String] = []
   if ours {
+    for t in claude_disallowed_tools() {
+      if !disallowed.contains(t) { disallowed.push(t) }
+    }
+  }
+  if disable_subagents {
+    for t in claude_subagent_tools() {
+      if !disallowed.contains(t) { disallowed.push(t) }
+    }
+  }
+  if disallowed.length() > 0 {
     args.push("--disallowedTools")
-    args.push(station_common::join_strings(claude_disallowed_tools(), ","))
+    args.push(station_common::join_strings(disallowed, ","))
   }
 
   let hook_exe = resolve_native_station_exe(opts.assets_dir, opts.has_path, opts.sep, opts.os_name, opts.self_exe)

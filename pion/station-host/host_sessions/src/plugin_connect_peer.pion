@@ -673,7 +673,9 @@ fn plugin_singleton_move_decision(data : String, ws : String, id : String, runs_
 }
 
 /// Plugin `id`'s connect of `ws` handed to station `to` (the order above); why not, and then it runs here as before.
-fn hand_plugin_connect(data : String, here : String, home : String, ws : String, id : String, to : String, h : PluginHand) -> Result[Unit, String] {
+fn hand_plugin_connect(data : String, here : String, home : String, ws : String, id : String, to : String, h : PluginHand, stop~ : Option[host_runtime::CancelToken] = None, dispatched~ : Option[AtomicInt] = None) -> Result[Unit, String] {
+  let is_stopped = fn() -> Bool { match stop { Some(t) => host_runtime::cancelled(t); None => false } }
+  if is_stopped() { return Err("station is stopping") }
   let known = plugin_known(id)
   let asked = fn(method : String, more : Array[(String, base_codec::Json)]) -> Option[base_codec::Json] {
     let fs : Array[(String, base_codec::Json)] = [("method", base_codec::json_str(method)), ("workspace", base_codec::json_str(ws)), ("connect", known)]
@@ -683,25 +685,32 @@ fn hand_plugin_connect(data : String, here : String, home : String, ws : String,
   match asked("connect.holds", []) {
     Some(a) if said_true(a, "runs") => ()
     Some(_) => return Err("the plugin " + id + " cannot run on that station: it is not installed or approved there, or that station is from before")
-    None => return Err("that station does not answer")
+    None => return Err(if is_stopped() { "station is stopping" } else { "that station does not answer" })
   }
+  if is_stopped() { return Err("station is stopping") }
   (h.pause)()
   let spool_check = check_plugin_singleton_spool(data, ws, id)
   let done = match spool_check {
     Err(e) => Err(e)
-    Ok(_) => if !(h.taken_in)() { Err("the plugin " + id + "'s connect did not stop taking messages in time") } else {
+    Ok(_) => if is_stopped() { Err("station is stopping") } else if !(h.taken_in)() { Err(if is_stopped() { "station is stopping" } else { "the plugin " + id + "'s connect did not stop taking messages in time" }) } else {
       match host_upkeep::plugin_connect_threads(data, here, home, ws, id, to) {
         Err(e) => Err(e)
         Ok(threads) => {
           let mut told = true
           let mut at = 0
           while told && at < threads.length() {
+            if is_stopped() { told = false; break }
             let page : Array[base_codec::Json] = []
             while at < threads.length() && page.length() < host_upkeep::PAGE_SIZE { page.push(threads[at]); at = at + 1 }
-            told = asked("connect.route", [("threads", base_codec::json_arr(page))]) is Some(_)
+            let routed = asked("connect.route", [("threads", base_codec::json_arr(page))])
+            if routed is Some(_) || !is_stopped() { match dispatched { Some(d) => d.store(1); None => () } }
+            told = routed is Some(_)
           }
-          if !told { Err("that station did not take the plugin " + id + "'s threads") } else {
-            match host_upkeep::plugin_connect_give(data, ws, id, here, to) { Ok(_) => Ok(()); Err(e) => Err(e) }
+          if is_stopped() { Err("station is stopping") } else if !told { Err("that station did not take the plugin " + id + "'s threads") } else {
+            match host_upkeep::plugin_connect_give(data, ws, id, here, to, stop=stop) {
+              Ok(_) => { match dispatched { Some(d) => d.store(1); None => () }; Ok(()) }
+              Err(e) => Err(e)
+            }
           }
         }
       }
@@ -714,11 +723,13 @@ fn hand_plugin_connect(data : String, here : String, home : String, ws : String,
 
 /// The plugins' connects of `ws` this station holds handed to `to`: which went and which did not (one no station can run
 /// any more, its plugin gone, is passed over).
-fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, to : String, only~ : String = "") -> (Array[String], Array[(String, String)]) {
-  let (here, home) = here_of(plane)
+fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, to : String, only~ : String = "", stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), progressed~ : Option[AtomicInt] = None) -> (Array[String], Array[(String, String)]) {
+  let (here, home) = here_of(plane, stop=stop)
   let went : Array[String] = []
   let stayed : Array[(String, String)] = []
+  if host_runtime::cancelled(stop) { return (went, stayed) }
   for id in host_upkeep::plugin_connects_held(w, data, here, ws) {
+    if host_runtime::cancelled(stop) { break }
     if only != "" && id != only { continue }
     match plugin_singleton_move_decision(data, ws, id, host_plugins::connect_runs(w, data, ws, id)) {
       Ok(true) => ()
@@ -729,25 +740,33 @@ fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String,
       }
     }
     let hand = PluginHand::{
-      ask: fn(rq) { ask_within(plane, ws, to, rq, PROBE_MS) },
+      ask: fn(rq) { ask_within(plane, ws, to, rq, PROBE_MS, stop=stop) },
       pause: fn() { pause_plugin_connect(w, ws, id) },
       resume: fn() { resume_plugin_connect(ws, id) },
       // (the actor's own word for a pause, of no connect: it comes after everything the connect sent)
       taken_in: fn() {
-        let ch : Channel[Bool] = Channel::new(1)
-        if !box.send(Request::ConnectsPause(plugin_pause_op_id("sync"), [], ch)) { return false }
+        let sync_op = plugin_pause_op_id("sync")
+        let ch : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+        if host_runtime::cancelled(stop) || !box.send(Request::ConnectsPause(sync_op, [], ch)) { return false }
         wake()
-        ch.recv_timeout(PLUGIN_HANDED_MS) is Ok(Some(true))
+        let ok = ch.recv_until(stop, PLUGIN_HANDED_MS) is Got(true)
+        if !ok { if box.send(Request::ConnectsResume(sync_op)) { wake() } }
+        ok
       },
     }
-    match hand_plugin_connect(data, here, home, ws, id, to, hand) {
+    let plugin_dispatched = AtomicInt::new(0)
+    match hand_plugin_connect(data, here, home, ws, id, to, hand, stop=Some(stop), dispatched=Some(plugin_dispatched)) {
       Ok(_) => {
+        match progressed { Some(p) => p.store(1); None => () }
         went.push(id + "@" + PLUGIN_ORIGIN)
         self.dir_changed()
         // (one not told now is told as it is next heard from, or by the exchange's own retry)
-        let _ = self.exchange_directory(w, data, plane, box, to, PROBE_MS)
+        if !host_runtime::cancelled(stop) { let _ = self.exchange_directory(w, data, plane, box, to, PROBE_MS, stop=Some(stop)) }
       }
-      Err(e) => stayed.push((id + "@" + PLUGIN_ORIGIN, e))
+      Err(e) => {
+        if plugin_dispatched.load() != 0 { match progressed { Some(p) => p.store(1); None => () } }
+        stayed.push((id + "@" + PLUGIN_ORIGIN, e))
+      }
     }
   }
   (went, stayed)

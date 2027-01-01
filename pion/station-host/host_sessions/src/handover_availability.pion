@@ -76,7 +76,11 @@ pub fn HandoverAvailability::drain_pending(self : HandoverAvailability) -> ImmAr
 }
 
 /// Records when the sessions actor main loop actually enters `Serving` (`Request::Serving`), once.
-pub fn HandoverAvailability::mark_serving(self : HandoverAvailability, now_mono_ms : Int64) -> Option[String] {
+pub fn HandoverAvailability::mark_serving(
+  self : HandoverAvailability,
+  now_mono_ms : Int64,
+  start_steps~ : Option[host_mesh::HandoverStartSteps] = None,
+) -> Option[String] {
   if self.start_mono_ms <= 0L { return None }
   self.state.with_lock(fn(st : HandoverAvailabilityState) -> Option[String] {
     if st.serving_recorded { return None }
@@ -91,6 +95,7 @@ pub fn HandoverAvailability::mark_serving(self : HandoverAvailability, now_mono_
       "actor_serving",
       elapsed,
       actor_serving_ms=elapsed,
+      start_steps=start_steps,
     ))
   })
 }

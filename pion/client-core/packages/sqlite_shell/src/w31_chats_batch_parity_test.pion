@@ -187,3 +187,138 @@ test "w31p: groups_with_run + apart cache + latest batch match reference counts 
   w31p_must(ov_sess_ref.length() == 1 && ov_sess_opt.length() == 1 && ov_sess_opt[0].id == "n1" && ov_sess_hits[0] == 0, "pre_pinned matches apart_sessions even when th is Some")
   w31p_must(ov_sess_ref[0].station == ov_sess_opt[0].station && ov_sess_ref[0].id == ov_sess_opt[0].id && ov_sess_ref[0].ord == ov_sess_opt[0].ord, "pre_pinned session row parity")
 }
+
+test "w31p: collapsed group sums match reference and skip chat_group double seek" {
+  let db = w31p_open_db("w31p-collapsed")
+  let _ = store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true })
+  // Station s0: pinned/folder apart rows sit on top of groups; one group ("alpha") is emptied by apart.
+  w31p_seed_chat(db, "ws/s0", "n1", 0, None, 5000L, Some("run"), 1, 1, 1, 101L, "n1", None, Some(9000L), 1.0)
+  w31p_seed_chat(db, "ws/s0", "n2", 0, None, 4000L, None, 1, 1, 0, 102L, "n2", None, None, 2.0)
+  w31p_seed_chat(db, "ws/s0", "e1", 0, Some(""), 6000L, Some("run"), 1, 0, 1, 103L, "e1", None, None, 3.0)
+  w31p_seed_chat(db, "ws/s0", "e2", 0, Some(""), 3500L, Some("run"), 1, 0, 0, 104L, "e2", None, None, 4.0)
+  w31p_seed_chat(db, "ws/s0", "a1", 0, Some("alpha"), 7000L, Some("run"), 1, 1, 1, 105L, "a1", None, Some(7000L), 5.0)
+  // Station s1: non-pinned top row is apart; remaining row belongs to "beta" with mine=0.
+  w31p_seed_chat(db, "ws/s1", "b1", 0, Some("beta"), 8000L, None, 0, 1, 1, 201L, "b1", None, None, 1.0)
+  w31p_seed_chat(db, "ws/s1", "b2", 0, Some("beta"), 2000L, Some("run"), 1, 0, 0, 202L, "b2", None, None, 2.0)
+  // Alert row to catch alert/latest column swaps.
+  let _ = db.run("UPDATE chat SET tone = 'alert', asks = 1 WHERE station = 'ws/s0' AND id = 'n2'")
+  let _ = db.flush_soon()
+  w31p_must(db.verified_tables.contains("chat_counts") && db.verified_tables.contains("chat_visible"), "indexes verified")
+  let f = store::chat_list_filter_none()
+  for mine_only in [false, true] {
+    let q = store::ChatWindowQuery::{
+      stations: ["ws/s0", "ws/s1", "ws/s2"],
+      mine: mine_only, hidden: 0, watching: false,
+      apart_threads: ["ws/s0\u{1}101", "ws/s0\u{1}103", "ws/s0\u{1}105", "ws/s1\u{1}201"],
+      apart_sessions: [], limit: 50,
+    }
+    let ref_groups : Map[String, Array[store::ChatGroupSum]] = Map::new()
+    let ref_counts : Map[String, (Int, Int)] = Map::new()
+    match store::read_chat_group_sums_by_station(db, q, f, ref_groups, station_counts=Some(ref_counts)) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("ref collapsed: " + e.to_string())
+    }
+    let col_groups : Map[String, Array[store::ChatGroupSum]] = Map::new()
+    let col_counts : Map[String, (Int, Int)] = Map::new()
+    let sql_n = [0]
+    let bad_sql = [0]
+    let _ = db.with_read_trace(fn(stmt : String) -> Unit {
+      sql_n[0] += 1
+      if stmt.contains("chat_group") || stmt.contains("json_group_array") || stmt.contains("latest_batch") {
+        bad_sql[0] += 1
+      }
+    }, fn() -> Int {
+      match store::read_chat_group_sums_by_station(db, q, f, col_groups, station_counts=Some(col_counts), collapsed=true) {
+        sql::SqlResult::Ok(_) => 0
+        sql::SqlResult::Err(e) => panic("col collapsed: " + e.to_string())
+      }
+    })
+    let lbl = if mine_only { "mine=true" } else { "mine=false" }
+    w31p_must(sql_n[0] == 2 && bad_sql[0] == 0, lbl + " expected 2 SQL with zero chat_group/json_group_array, got sql_n=" + sql_n[0].to_string() + " bad=" + bad_sql[0].to_string())
+    let agg_ref = [0, 0, 0, 0, 0, 0]
+    let mut lat_ref = 0L
+    let agg_col = [0, 0, 0, 0, 0, 0]
+    let mut lat_col = 0L
+    for st in q.stations {
+      w31p_must(col_counts.get(st) == ref_counts.get(st), lbl + " station count mismatch for " + st)
+      for g in ref_groups.get(st).unwrap_or([]) {
+        agg_ref[0] += g.chat_count
+        agg_ref[1] += g.running
+        agg_ref[2] += g.asking
+        agg_ref[3] += g.unread
+        agg_ref[4] += g.alert
+        agg_ref[5] += g.active
+        if g.latest > lat_ref { lat_ref = g.latest }
+      }
+      for g in col_groups.get(st).unwrap_or([]) {
+        agg_col[0] += g.chat_count
+        agg_col[1] += g.running
+        agg_col[2] += g.asking
+        agg_col[3] += g.unread
+        agg_col[4] += g.alert
+        agg_col[5] += g.active
+        if g.latest > lat_col { lat_col = g.latest }
+      }
+    }
+    w31p_must(agg_col == agg_ref && lat_col == lat_ref, lbl + " totals/latest mismatch")
+    w31p_must(lat_ref == 4000L && agg_ref[4] == 1, lbl + " expected latest=4000 and alert=1")
+  }
+}
+
+test "w31p: collapsed falls back on >64 apart keys and single session matching >64 rows" {
+  let db = w31p_open_db("w31p-collapsed-cap")
+  let _ = store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true })
+  let mut i = 1
+  while i <= 70 {
+    let proj = if i % 3 == 0 { None } else { Some("p" + (i % 3).to_string()) }
+    w31p_seed_chat(db, "ws/s0", "sh" + i.to_string(), 0, proj, 1000L + i.to_int64(), if i % 5 == 0 { Some("run") } else { None }, 1, i % 2, if i % 4 == 0 { 1 } else { 0 }, i.to_int64(), "shared-sess", None, None, i.to_double())
+    i += 1
+  }
+  w31p_seed_chat(db, "ws/s0", "keep1", 0, None, 900L, None, 1, 0, 1, 900L, "keep-sess", None, None, 90.0)
+  w31p_seed_chat(db, "ws/s0", "keep2", 0, Some("p1"), 800L, Some("run"), 0, 1, 0, 901L, "keep2-sess", None, None, 91.0)
+  let _ = db.flush_soon()
+  let ts65 : Array[String] = []
+  let mut k = 1
+  while k <= 65 {
+    ts65.push("ws/s0\u{1}" + k.to_string())
+    k += 1
+  }
+  let f = store::chat_list_filter_none()
+  let cases = [
+    ("keys65", ts65, []),
+    ("sess70", [], ["ws/s0\u{1}shared-sess"]),
+  ]
+  for c in cases {
+    let (lbl, ts, ss) = c
+    let q = store::ChatWindowQuery::{ stations: ["ws/s0"], mine: false, hidden: 0, watching: false, apart_threads: ts, apart_sessions: ss, limit: 50 }
+    let ref_g : Map[String, Array[store::ChatGroupSum]] = Map::new()
+    let ref_c : Map[String, (Int, Int)] = Map::new()
+    match store::read_chat_group_sums_by_station(db, q, f, ref_g, station_counts=Some(ref_c)) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(lbl + " ref: " + e.to_string())
+    }
+    let col_g : Map[String, Array[store::ChatGroupSum]] = Map::new()
+    let col_c : Map[String, (Int, Int)] = Map::new()
+    let grp_sql = [0]
+    let apart_sql = [0]
+    let instr_sql = [0]
+    let _ = db.with_read_trace(fn(stmt : String) -> Unit {
+      if stmt.contains("json_group_array") { grp_sql[0] += 1 }
+      if stmt.contains("INDEXED BY chat_thread") || stmt.contains("INDEXED BY chat_session") { apart_sql[0] += 1 }
+      if stmt.contains("instr(?3") { instr_sql[0] += 1 }
+    }, fn() -> Int {
+      match store::read_chat_group_sums_by_station(db, q, f, col_g, station_counts=Some(col_c), collapsed=true) {
+        sql::SqlResult::Ok(_) => 0
+        sql::SqlResult::Err(e) => panic(lbl + " col: " + e.to_string())
+      }
+    })
+    w31p_must(grp_sql[0] == 1 && apart_sql[0] == 1 && instr_sql[0] == 0, lbl + " expected fallback grp=1 apart=1 instr=0, got grp=" + grp_sql[0].to_string() + " apart=" + apart_sql[0].to_string() + " instr=" + instr_sql[0].to_string())
+    w31p_must(col_c.get("ws/s0") == ref_c.get("ws/s0"), lbl + " counts mismatch")
+    let rg = ref_g.get("ws/s0").unwrap_or([])
+    let cg = col_g.get("ws/s0").unwrap_or([])
+    w31p_must(cg.length() == rg.length(), lbl + " group len mismatch")
+    for j in 0..<rg.length() {
+      w31p_must(cg[j].project == rg[j].project && cg[j].chat_count == rg[j].chat_count && cg[j].running == rg[j].running && cg[j].latest == rg[j].latest, lbl + " group sum mismatch at " + j.to_string())
+    }
+  }
+}

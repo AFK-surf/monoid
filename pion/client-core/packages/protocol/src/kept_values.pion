@@ -27,6 +27,8 @@ pub fn KeptValues::new(host : shell::Shell) -> KeptValues {
   KeptValues::{ shell: host, values: Map::new(), order: [], run: "", sequence: 0L }
 }
 
+pub fn KeptValues::has(self : KeptValues, topic : Topic) -> Bool { self.values.contains(topic_key(topic)) }
+
 pub fn KeptValues::length(self : KeptValues) -> Int {
   self.order.length()
 }

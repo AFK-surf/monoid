@@ -127,7 +127,7 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
       assert.deepEqual(stored.map(x => x.id), pages.flat().map(x => x.id));
       assert.equal(db.prepare("SELECT count(*) AS n FROM archive_audit").get().n, LENGTH + 1, "exactly one row write per inserted chat");
       const plan = db.prepare("EXPLAIN QUERY PLAN SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 AND archived_at > ? AND archived_at <= ?").all(address, tieAt, AT);
-      assert.ok(plan.some(r => /SEARCH chat USING INDEX chat_archived_at/.test(r.detail)), JSON.stringify(plan));
+      assert.ok(plan.some(r => /SEARCH chat USING COVERING INDEX chat_archived_at/.test(r.detail)), JSON.stringify(plan));
       db.exec("DELETE FROM archive_audit");
     } finally { db.close(); }
 

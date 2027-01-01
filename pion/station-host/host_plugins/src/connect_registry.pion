@@ -11,6 +11,10 @@ fn ConnectDriver::take(self : ConnectDriver, it : InboxItem) -> Unit {
 }
 
 fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option[Scope]) -> Unit {
+  if self.chat.is_none() && self.is_v2() && is_outbound_v2_item(it) {
+    self.enqueue_or_start_outbound(it, bg)
+    return
+  }
   match it {
     InboxItem::Frame(conn, text, binary) => {
       let _ = self.frame_with_bg(conn, text, binary, bg)
@@ -58,7 +62,20 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     InboxItem::MediaDownloadOwned(file_json, max_bytes, slot) => {
       slot.deliver(self.media_download(file_json, max_bytes, bg=bg))
     }
-    InboxItem::AsyncDone(gen, state, results_json, added_given, count) => self.handle_async_done(gen, state, results_json, added_given, count, bg)
+    InboxItem::AsyncDone(gen, state, results_json, added_given, count, rpc_id, media_dir, staged_handles, job_given, check_ids) =>
+    self.handle_async_done(gen, state, results_json, added_given, count, bg, rpc_id=rpc_id, media_dir=media_dir, staged_handles=staged_handles, job_given=job_given, check_ids=check_ids)
+    InboxItem::AsyncPreflight(cid, via_url, reply) => {
+      let ok = if cid <= 0L {
+        true
+      } else {
+        match self.secret_checks.get(cid) {
+          Some(f) => f()
+          None => false
+        }
+      }
+      let proxy = if via_url != "" { (self.env.net.via)(via_url) } else { "" }
+      let _ = reply.send((ok, proxy))
+    }
     InboxItem::Card(channel, card, choice) => {
       let _ = self.card_with_bg(channel, card, choice, bg)
     }
@@ -70,6 +87,7 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
 pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : host_runtime::CancelToken, drained : Channel[String]) -> Unit {
   inbox.allow_binary(self.is_v2())
   self.async_inbox = Some(inbox)
+  self.run_stop = Some(stop)
   match host_shim::world() {
     Some(w) =>
     scope(w, fn(s : Scope) -> Unit {
@@ -87,6 +105,7 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
       self.drain()
     }
   }
+  self.run_stop = None
   let _ = drained.send(self.id)
 }
 

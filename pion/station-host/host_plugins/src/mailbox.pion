@@ -272,6 +272,14 @@ fn bytes_of(st : Map[String, Item]) -> Int {
   n
 }
 
+// When the rosters' look is due: now for a mark, else its retry's time.
+fn rosters_due_at(st : Map[String, Item]) -> Int64 {
+  match st.get("rosters") {
+    Some(Item::Due(r)) => r.due
+    _ => 0L
+  }
+}
+
 pub fn SyncBox::rosters(self : SyncBox) -> Unit {
   self.state.with_lock(fn(st) {
     st.set("rosters", Item::Mark)
@@ -279,14 +287,34 @@ pub fn SyncBox::rosters(self : SyncBox) -> Unit {
   self.wake.notify()
 }
 
-/// Whether the rosters changed since last asked (asked by the thread that marks the workspaces `dirty`).
-pub fn SyncBox::take_rosters(self : SyncBox) -> Bool {
-  let was = self.state.with_lock(fn(st) {
-    let was = st.contains("rosters")
-    let _ = st.remove("rosters")
-    was
+/// Says the rosters' look failed transiently: taken again `wait_ms` after `now_ms`, unless a fresh `rosters()` word
+/// arrives sooner.
+pub fn SyncBox::rosters_retry(self : SyncBox, now_ms : Int64, wait_ms~ : Int64 = RETRY_FIRST_MS) -> Unit {
+  self.state.with_lock(fn(st) {
+    if !st.contains("rosters") {
+      // timer: a transient rosters fetch failure's retry with backoff
+      st.set("rosters", Item::Due(Retry::{ wait: wait_ms, due: now_ms + wait_ms }))
+    }
   })
-  was
+  self.wake.notify()
+}
+
+/// Whether the rosters changed (or a retry is due at `now_ms`) since last asked (asked by the thread that marks the
+/// workspaces `dirty`).
+pub fn SyncBox::take_rosters(self : SyncBox, now_ms~ : Int64 = 9223372036854775807L) -> Bool {
+  self.state.with_lock(fn(st) {
+    match st.get("rosters") {
+      Some(Item::Mark) => {
+        let _ = st.remove("rosters")
+        true
+      }
+      Some(Item::Due(r)) if r.due <= now_ms => {
+        let _ = st.remove("rosters")
+        true
+      }
+      _ => false
+    }
+  })
 }
 
 /// Each of `wss` to be looked at with every station of it.
@@ -577,7 +605,12 @@ pub fn SyncBox::forget_workspace(self : SyncBox, ws : String) -> Unit {
 /// word waiting is due now, whichever thread took the wake that told it.
 pub fn SyncBox::next_wait(self : SyncBox, now_ms : Int64) -> Int64 {
   self.state.with_lock(fn(st) {
-    let mut wait = if st.contains("rosters") { 0L } else { -1L }
+    let mut wait = if st.contains("rosters") {
+      let due = rosters_due_at(st)
+      if due > now_ms { due - now_ms } else { 0L }
+    } else {
+      -1L
+    }
     for ws in local_workspaces(st) {
       if !st.contains("f:" + ws) {
         wait = 0L

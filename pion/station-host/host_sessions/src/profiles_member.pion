@@ -1001,7 +1001,7 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       let kind = field(prop(p, "access"), "kind")
       if kind == "subscription" {
         is_borrowed(p) || (!paused(id) && !self.tokens.quota_backed_off(id, now))
-      } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "kimi-code-global" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn" || field(prop(p,"access"),"provider") == "command-code" || field(prop(p,"access"),"provider") == "openrouter" || field(prop(p,"access"),"provider") == "featherless" || field(prop(p,"access"),"provider") == "mistral")) {
+      } else if kind == "opencode-go" || (kind == "api-provider" && api_provider_has_quota(field(prop(p, "access"), "provider"))) {
         is_borrowed(p) || (!paused(id) && !self.tokens.quota_backed_off(id, now))
       } else {
         false
@@ -1101,7 +1101,7 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       }
       any = true
       if self.submit_quota(id,p,None,now_ms=now,db=Some(db)) { self.tokens.last_round_dispatched_at.set(id, now) }
-    } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "kimi-code-global" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn" || field(prop(p,"access"),"provider") == "command-code" || field(prop(p,"access"),"provider") == "openrouter" || field(prop(p,"access"),"provider") == "featherless" || field(prop(p,"access"),"provider") == "mistral")) {
+    } else if kind == "opencode-go" || (kind == "api-provider" && api_provider_has_quota(field(prop(p, "access"), "provider"))) {
       if !is_borrowed(p) && (paused(id) || self.tokens.quota_backed_off(id,now)) { continue }
       let acc = account_key_round(id, p)
       if self.tokens.has_live_quota_req(id, acc) { continue }
@@ -1110,6 +1110,18 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     }
   }
   any || models_asked
+}
+
+fn api_provider_has_quota(provider : String) -> Bool {
+  provider == "kimi-code" ||
+  provider == "kimi-code-global" ||
+  provider == "minimax-cn" ||
+  provider == "zai-coding-cn" ||
+  provider == "command-code" ||
+  provider == "openrouter" ||
+  provider == "featherless" ||
+  provider == "fireworks" ||
+  provider == "mistral"
 }
 
 // A token login's allowance where none was told of it (accounts/index.ts `#notTold`): not told, kept so once; a
