@@ -682,7 +682,7 @@ fn attention_dismiss(src : sfbase::Source, i : core_bus::TypedMarkItem) -> Optio
     Some(attention_let_go(key, fn(undo, ok, failed) { sfbase::dismiss_failure(src, ws, failure, ok=ok, failed=failed, undo=undo) }))
   } else if i.kind == "wait" && thread > 0L && i.seq is Some(seq) {
     Some(attention_let_go(key, answer_says=true, fn(undo, ok, failed) {
-      sfbase::dismiss_ask(src, i.station, thread.to_double(), seq.to_double(), ok=ok, failed=failed, undo=undo)
+      sfbase::dismiss_ask(src, i.station, thread, seq, ok=ok, failed=failed, undo=undo)
     }))
   } else {
     Option::None

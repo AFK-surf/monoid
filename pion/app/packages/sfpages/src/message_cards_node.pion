@@ -70,6 +70,16 @@ fn request_over(m : sfbase::Message) -> Bool {
 }
 
 ///|
+/// Whether post `m`'s request's card says itself whom it waits on with no core to answer it with (a chat on its way to
+/// another station); the others say what is asked alone.
+fn request_names_whom(m : sfbase::Message) -> Bool {
+  match in_place_of(m) {
+    .Rig | .Phone | .SignIn => true
+    _ => false
+  }
+}
+
+///|
 /// Post `m`'s request as its card in place of its words (prose_with_files' cards, as nodes) in `v`, of the chat `here`
 /// is, answered with `core` (None where nothing is answered); nothing where it has none.
 // the chat's page as nodes: held by its tests, not used by the app yet
@@ -94,11 +104,13 @@ fn message_card_node(v : view::View, here : MessageNodeHere, core : Option[setti
 }
 
 ///|
-/// Whether what is asked of `assignee` is the viewer's to answer in the chat `here` is (mine_to's, as the view says it
-/// now): anyone's where it names no one.
-fn mine_to_node(here : MessageNodeHere, assignee : String) -> Bool {
-  let me = (here.view)().me
-  assignee == "" || me == "" || utf16::to_lower(assignee) == utf16::to_lower(me)
+/// Whether what `card` asks is the viewer's to answer in the chat `here` is, as the core says whom it waits on: anyone's
+/// where it names no one.
+fn mine_to_node(here : MessageNodeHere, card : Option[sfbase::Card]) -> Bool {
+  match card {
+    Some(c) => c.assignee == "" || (here.view)().me == "" || !c.assignee_other
+    Option::None => true
+  }
 }
 
 ///|
@@ -202,7 +214,6 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
   let ask = fn() { ask_of(m()) }
   ask_in_place_node(v, m, m, ask_room_under, fn(r, open_m) {
     let ask = fn() { ask_of(open_m()) }
-    let assignee = fn() { collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("") }
     let who = fn() { collections::opt_bind(open_m().card, fn(c) { c.assignee_text }) }
     let card = signals::computed(fn(_) -> settings::RigCard {
       let a = ask()
@@ -214,7 +225,7 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
         reason: a.reason,
         timeout: (a.timeout_kind, a.timeout_seconds.to_int()),
         ask: codec::Json::Object(collections::ordered_map_from_array([("rig", codec::Json::String(a.rig)), ("name", codec::Json::String(a.name)), ("session", codec::Json::String(a.session)), ("chat", codec::Json::String(a.chat)), ("title", codec::Json::String(a.title)), ("by", codec::Json::String(a.by)), ("device", codec::Json::String(a.device.unwrap_or(""))), ("deviceName", codec::Json::String(device_name)), ("station", codec::Json::String(a.station.unwrap_or("")))])),
-        mine: mine_to_node(here, assignee()),
+        mine: mine_to_node(here, open_m().card),
         who: who(),
         device: device_name,
         ended: if status != "" {
@@ -269,10 +280,8 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
     }
   }
   let ask = fn() { ask_of(m()) }
-  let assignee = fn() { collections::opt_map(m().card, fn(c) { c.assignee }).unwrap_or("") }
   ask_in_place_node(v, m, m, ask_room_under, fn(r, open_m) {
     let ask = fn() { ask_of(open_m()) }
-    let assignee = fn() { collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("") }
     let who = fn() { collections::opt_bind(open_m().card, fn(c) { c.assignee_text }) }
     let card = signals::computed(fn(_) -> settings::PhoneCard {
       let a = ask()
@@ -281,7 +290,7 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
         request: a.request,
         reason: a.reason,
         lasts: a.lasts.unwrap_or(""),
-        mine: mine_to_node(here, assignee()),
+        mine: mine_to_node(here, open_m().card),
         who: who(),
         ended: if status != "" { Some((status, a.grant_scope.unwrap_or(""), a.why.unwrap_or(""))) } else { Option::None },
       }
@@ -296,7 +305,7 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   }, fn(p) {
     let th_st = fn() { match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station } }
     // (on the phone, granted to the viewer: what is left to do on it, as its host and the core say it now)
-    let mine_granted = fn() { core is Some(_) && ask().status.unwrap_or("") == "granted" && mine_to_node(here, assignee()) }
+    let mine_granted = fn() { core is Some(_) && ask().status.unwrap_or("") == "granted" && mine_to_node(here, m().card) }
     let step = fn() -> Option[settings::AdbStep] {
       match core {
         Some(core) if mine_granted() => settings::adb_step_of(core, th_st(), settings::adb_phone_now())
@@ -454,7 +463,7 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
       settings::vault_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { collections::opt_map(card(), fn(c) { c.vault }).unwrap_or("") }, asked, fn() {
         let c = card()
         let a = ask()
-        settings::card_answer(a.answer.unwrap_or(""), a.lasts.unwrap_or(""), mine_to_node(here, collections::opt_map(c, fn(c) { c.assignee }).unwrap_or("")), who=collections::opt_bind(c, fn(c) { c.assignee_text }))
+        settings::card_answer(a.answer.unwrap_or(""), a.lasts.unwrap_or(""), mine_to_node(here, c), who=collections::opt_bind(c, fn(c) { c.assignee_text }))
       }, fn() {
         let a = ask()
         match a.status {
@@ -563,7 +572,7 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
           let a = ask()
           (a.grant_scope.unwrap_or(""), a.approved_timeout_kind.unwrap_or(""), a.approved_timeout_seconds.unwrap_or(0L).to_int())
         },
-        mine=fn() { mine_to_node(here, collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("")) },
+        mine=fn() { mine_to_node(here, open_m().card) },
         who=fn() {
           // (whose it is in the core's words, else as it names them: never an empty tray)
           match open_m().card {
@@ -629,7 +638,6 @@ fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
       Option::Some(c) => c.enroll
       Option::None => Option::None
     }
-    let assignee = collections::opt_map(m.card, fn(c) { c.assignee }).unwrap_or("")
     let who = collections::opt_bind(m.card, fn(c) { c.assignee_text })
     match a {
       Some(a) => settings::EnrollCard::{
@@ -638,7 +646,7 @@ fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
         name: a.name,
         mode: if a.mode == "tasks" { "tasks" } else { "full" },
         reason: a.reason,
-        mine: mine_to_node(here, assignee),
+        mine: mine_to_node(here, m.card),
         who,
         status: a.status.unwrap_or(""),
         by: a.by.unwrap_or(""),
@@ -685,7 +693,6 @@ fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Optio
       Option::Some(c) => c.folder_organize
       Option::None => Option::None
     }
-    let assignee = collections::opt_map(m.card, fn(c) { c.assignee }).unwrap_or("")
     let who = collections::opt_bind(m.card, fn(c) { c.assignee_text })
     match a {
       Some(a) => settings::FolderOrganizeCard::{
@@ -700,7 +707,7 @@ fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Optio
         updates: a.updates.to_array(),
         deletes: a.deletes.to_array(),
         moves: a.moves.to_array(),
-        mine: mine_to_node(here, assignee),
+        mine: mine_to_node(here, m.card),
         who,
         status: a.status.unwrap_or(""),
         by: a.by.unwrap_or(""),

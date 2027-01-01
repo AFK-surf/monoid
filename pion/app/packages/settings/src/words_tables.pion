@@ -589,6 +589,7 @@ let words_keys : String =
 "android-settings.vault.ask.notChanged\u{1e}" +
 "android-settings.vault.ask.notKept\u{1e}" +
 "android-settings.vault.ask.notRemoved\u{1e}" +
+"android-settings.vault.ask.oddSep\u{1e}" +
 "android-settings.vault.ask.on\u{1e}" +
 "android-settings.vault.ask.plain\u{1e}" +
 "android-settings.vault.ask.remove\u{1e}" +
@@ -596,6 +597,7 @@ let words_keys : String =
 "android-settings.vault.ask.save\u{1e}" +
 "android-settings.vault.ask.saveShared\u{1e}" +
 "android-settings.vault.ask.saveSharedNamed\u{1e}" +
+"android-settings.vault.ask.sep\u{1e}" +
 "android-settings.vault.ask.timedGranted\u{1e}" +
 "android-settings.vault.ask.typed.file\u{1e}" +
 "android-settings.vault.ask.typed.login\u{1e}" +
@@ -2932,6 +2934,7 @@ let zh_packed : String =
 "未修改 {name}\u{1e}" +
 "未存入 {name}\u{1e}" +
 "保留了 {name}\u{1e}" +
+"，\u{1e}" +
 "在 {station} 运行\u{1e}" +
 "可读取明文\u{1e}" +
 "删除密钥 {name}\u{1e}" +
@@ -2939,6 +2942,7 @@ let zh_packed : String =
 "存入{kind} {name}\u{1e}" +
 "将存入 Workspace 密钥库（团队共享）\u{1e}" +
 "将存入团队共享密钥库「{name}」\u{1e}" +
+"，\u{1e}" +
 "已允许使用 {name}\u{1e}" +
 "选择文件\u{1e}" +
 "密码\u{1e}" +
@@ -5275,6 +5279,7 @@ let zh_tw_packed : String =
 "未修改 {name}\u{1e}" +
 "未存入 {name}\u{1e}" +
 "保留了 {name}\u{1e}" +
+"，\u{1e}" +
 "在 {station} 執行\u{1e}" +
 "可讀取明文\u{1e}" +
 "刪除金鑰 {name}\u{1e}" +
@@ -5282,6 +5287,7 @@ let zh_tw_packed : String =
 "存入{kind} {name}\u{1e}" +
 "將存入 Workspace 金鑰庫（團隊共享）\u{1e}" +
 "將存入團隊共享金鑰庫「{name}」\u{1e}" +
+"，\u{1e}" +
 "已允許使用 {name}\u{1e}" +
 "選擇檔案\u{1e}" +
 "密碼\u{1e}" +
@@ -7618,6 +7624,7 @@ let en_packed : String =
 "Didn't change {name}\u{1e}" +
 "Didn't save {name}\u{1e}" +
 "Kept {name}\u{1e}" +
+". \u{1e}" +
 "Runs on {station}\u{1e}" +
 "Can read it in plain text\u{1e}" +
 "Delete the secret {name}\u{1e}" +
@@ -7625,6 +7632,7 @@ let en_packed : String =
 "Save {kind} {name}\u{1e}" +
 "Saves to Workspace vault (shared)\u{1e}" +
 "Saves to shared vault “{name}”\u{1e}" +
+", \u{1e}" +
 "Allowed {name}\u{1e}" +
 "Choose a file\u{1e}" +
 "Password\u{1e}" +
@@ -9961,6 +9969,7 @@ let ja_packed : String =
 "{name} を変更しませんでした\u{1e}" +
 "{name} を保存しませんでした\u{1e}" +
 "{name} を保持しました\u{1e}" +
+"、\u{1e}" +
 "{station} で実行\u{1e}" +
 "平文の読み取りが可能\u{1e}" +
 "シークレット {name} を削除\u{1e}" +
@@ -9968,6 +9977,7 @@ let ja_packed : String =
 "{kind} {name} を保存\u{1e}" +
 "ワークスペースのキー保管庫（チーム共有）に保存されます\u{1e}" +
 "チーム共有キー保管庫「{name}」に保存されます\u{1e}" +
+"、\u{1e}" +
 "{name} の使用を許可しました\u{1e}" +
 "ファイルを選択\u{1e}" +
 "パスワード\u{1e}" +
@@ -12304,6 +12314,7 @@ let ko_packed : String =
 "{name} 변경 안 함\u{1e}" +
 "{name} 저장 안 함\u{1e}" +
 "{name} 유지됨\u{1e}" +
+", \u{1e}" +
 "{station}에서 실행\u{1e}" +
 "평문으로 읽을 수 있음\u{1e}" +
 "시크릿 {name} 삭제\u{1e}" +
@@ -12311,6 +12322,7 @@ let ko_packed : String =
 "{kind} {name} 저장\u{1e}" +
 "워크스페이스 키 보관함(팀 공유)에 저장됩니다\u{1e}" +
 "팀 공유 키 보관함 ‘{name}’에 저장됩니다\u{1e}" +
+", \u{1e}" +
 "{name} 사용 허용됨\u{1e}" +
 "파일 선택\u{1e}" +
 "비밀번호\u{1e}" +

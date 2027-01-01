@@ -33,6 +33,7 @@ fn signin_post_with(more? : collections::OrderedMap[String, codec::Json], theirs
       Some(codec::Json::Object(card)) => {
         if theirs {
           card.set("assignee", codec::Json::String("chen@example.com"))
+          card.set("assigneeOther", codec::Json::True)
           card.set("assigneeText", codec::Json::String("等 陈 完成"))
         }
         match collections::ordered_map_get_mapkey(card, "signinAsk") {

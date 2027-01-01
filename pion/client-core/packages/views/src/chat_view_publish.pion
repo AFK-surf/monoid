@@ -1058,7 +1058,7 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   }
   // (what it asks is the viewer's to decide, or another's: let go of by the viewer alone, whatever an app from before let go of)
   let me = marks_viewer(self.viewer_email, self.reads.viewer_id)
-  let asks_me = row_now is Some(row) && asks_viewer(row, me)
+  let asks_me = row_now is Some(row) && asks_viewer(row, me, self.reads.members)
   let row_system = match row_now {
     Some(row) => match card_of_row(row) {
       Some(d) => is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
@@ -1148,7 +1148,7 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     None => None
   }
   let asks = match row_now {
-    Some(row) if !self.eff_archived_bool => row_asks(row, me, answered, self.lang)
+    Some(row) if !self.eff_archived_bool => row_asks(row, me, self.reads.members, answered, self.lang)
     _ => []
   }
   let need = chat_need_state(row_now.unwrap_or(self.chat_doc), me, self.reads.members, self.chat_agents_raw, self.chat_agents_out, shown_messages, outbox_out, answered, self.lang, self.eff_archived_bool, outbox_raw~)

@@ -1,0 +1,14 @@
+import "ui"
+
+///|
+test "what is let go of, or asked again, is named by its chat's and its post's whole numbers, however large" {
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/let_go_call_test.pion:6@stillfail")
+  let sent : Array[String] = []
+  let src = Source::{ ..made_source(), call: fn(name, params, _) { sent.push(name + " " + params.stringify()) } }
+  for undo in [false, true] { dismiss_ask(src, "ws1/st1", 9007199254740993L, 9007199254740995L, undo=undo) }
+  for i in 0..<2 {
+    if sent.length() != 2 || !sent[i].starts_with("decision.dismiss ") || !sent[i].contains("\"thread\":9007199254740993") || !sent[i].contains("\"seq\":9007199254740995") || sent[i].contains("\"undo\":true") != (i == 1) {
+      panic(sent.join("\n"))
+    }
+  }
+}

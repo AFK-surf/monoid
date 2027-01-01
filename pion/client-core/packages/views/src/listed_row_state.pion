@@ -354,17 +354,15 @@ fn waits_on_other(row : base_codec::Json, me : base_codec::Json, members : () ->
   }
 }
 
-/// `decisions.ts` `askOf(row, d, me).text`: explicit `card.title`, else the agent's need as it said it, else the ask summary.
+/// `decisions.ts` `askOf(row, d, me).text`: explicit `card.title`, else what the agent asking says it needs (never the last
+/// words of another, as what that one finished), else the ask summary.
 fn lr_ask_text(row : base_codec::Json, d : base_codec::Json, lang : String) -> String {
   let card_obj = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
   if let Some(t) = card_explicit_title(card_obj) {
     return t
   }
-  for a in j_arr(row, "agents") {
-    match lr_turn(a, "need") {
-      Some(base_codec::Json::Str(n)) if n.trim().length() > 0 => return n.trim()
-      _ => ()
-    }
+  for a in session_state::raw_sessions_of_row(row) {
+    if session_state::shown_status(a) == "block" && lr_non_empty(lr_turn(a.as_json(), "need")) is Some(n) { return n }
   }
   card_ask_summary(card_obj, lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
 }

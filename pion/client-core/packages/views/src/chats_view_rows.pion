@@ -292,11 +292,22 @@ fn asked_card_of_row(row : base_codec::Json) -> (base_codec::Json, Bool) {
   (card, is_led_subchat(row) && !is_system_card(card))
 }
 
+/// Whether `who`, who decides what a chat asks (`decider_of`), is another than the viewer `me`: whoever its card names
+/// (`named`), else the chat's starter where a member here has their address. A starter no member is known by (a platform's
+/// account, one who left) may be the viewer, so nothing is held back from them.
+pub fn is_another_decider(who : String, named : Bool, me : base_codec::Json, members : () -> Members) -> Bool {
+  !is_viewer_match(me, who) && (named || members().of_email_ascii(who) is Some(_))
+}
+
 /// Whether what the row asks is the viewer's to decide, asked still or let go of: what its page offers 忽略 and 撤销 for.
-fn asks_viewer(row : base_codec::Json, me : base_codec::Json) -> Bool {
+/// What nobody known here decides is anyone's.
+fn asks_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
   let (card, by_lead) = asked_card_of_row(row)
-  let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())
-  card is base_codec::Json::Obj(_) && !by_lead && decider_of(card, creator) is Some(who) && is_viewer_match(me, who)
+  if by_lead || !(card is base_codec::Json::Obj(_)) { return false }
+  match decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())) {
+    Some(who) => !is_another_decider(who, j_trimmed(base_codec::json_get(card, "assignee")) is Some(_), me, members)
+    None => true
+  }
 }
 
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {

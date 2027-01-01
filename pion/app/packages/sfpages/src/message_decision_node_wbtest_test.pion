@@ -1272,13 +1272,14 @@ test "decision multi-select: the button counts what is ticked, 回复 then 回�
 }
 
 ///|
-test "an answer in another member's place is asked about first, whether the card names them or the chat is theirs; any other goes at once" {
+test "an answer in another member's place is asked about first, whether the card names them or the chat is theirs; any other goes at once, in a chat begun from a platform by somebody no member is known by too" {
   let asked = dec_msg("asked")
   let card = collections::opt_unwrap(asked.card)
   let cases : Array[(String, sfbase::Card, Bool)] = [
     ("a card that names them", sfbase::Card::{ ..card, assignee: "wu@example.com", assignee_text: Some("待 Wu 决策"), assignee_other: true }, true),
     ("a card that names nobody, in their chat", sfbase::Card::{ ..card, assignee_text: Some("待 Wu 决策"), assignee_other: true }, true),
-    ("the viewer's own, by another address of theirs", sfbase::Card::{ ..card, assignee: "U1", assignee_text: Some("待你决策") }, false),
+    ("the viewer's own", sfbase::Card::{ ..card, assignee: "lin@example.com", assignee_text: Some("待你决策") }, false),
+    ("one that names nobody, in a chat begun from a platform", sfbase::Card::{ ..card, assignee_text: Some("待 Lin T 决策") }, false),
     ("one the leading chat decides", sfbase::Card::{ ..card, assignee: "wu@example.com", assignee_text: Some("待主对话决策") }, false),
   ]
   for c in cases {

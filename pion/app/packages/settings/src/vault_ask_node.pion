@@ -971,7 +971,7 @@ fn vault_title_runs(ask : Asked) -> Array[text::Run] {
 ///|
 /// Two things a card says in one line, the second where there is one: a login and whose it is, a file and its size.
 pub fn said_with(what : String, more : String) -> String {
-  if more == "" { what } else { what + tr("android-settings.add.sep") + more }
+  if more == "" { what } else { what + tr("android-settings.vault.ask.sep") + more }
 }
 
 ///|
@@ -988,7 +988,7 @@ fn vault_odd_runs(ask : Asked, request : String, chosen? : Option[(String, Strin
     runs.push(text::span(tr("android-settings.vault.ask.plain"), color=sf::theme().p.warn_ink))
   }
   if (shared != "" || risky) && elsewhere {
-    runs.push(text::span(tr("android-settings.add.sep")))
+    runs.push(text::span(tr("android-settings.vault.ask.oddSep")))
   }
   if elsewhere {
     runs.push(text::span(fill("android-settings.vault.ask.on", [("station", ask.station)])))

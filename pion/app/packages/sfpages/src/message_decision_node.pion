@@ -48,8 +48,7 @@ fn decision_asks(m : sfbase::Message) -> Asks {
     // so one gone stale, from another station or with nothing left to press is never a way that ends)
     Option::Some(_) if !(in_place_of(m) is InPlace::Words) => card_asks(m)
     // (a plugin's with plugins off here: its post's words, and why there is no card while it waits)
-    Option::Some(at2) if at2.plugin is Some(_) =>
-    if collections::opt_bind(at2.plugin, fn(a) { a.status }).unwrap_or("") == "" && !decision_settled(m) { .PluginOff } else { card_asks(m) }
+    Option::Some(at2) if at2.plugin is Some(_) => if plugin_waits(m) && !decision_settled(m) { .PluginOff } else { card_asks(m) }
     Option::Some(atq) if atq.kind == "questions" && atq.vault == "" => .Questions
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
     _ => .Options
@@ -61,6 +60,12 @@ fn decision_asks(m : sfbase::Message) -> Asks {
 /// once answered or let go), else nothing.
 fn card_asks(m : sfbase::Message) -> Asks {
   if m.asked && !decision_settled(m) { .Alone } else { Asks::Nothing }
+}
+
+///|
+/// Whether post `m`'s plugin ask waits still and has no card here: plugins are off on this device.
+fn plugin_waits(m : sfbase::Message) -> Bool {
+  in_place_of(m) is InPlace::Words && m.card is Some(c) && c.plugin is Some(a) && a.status.unwrap_or("") == ""
 }
 
 ///|
@@ -173,14 +178,16 @@ fn asks_again(here : MessageNodeHere, seq : Double) -> Bool {
 
 ///|
 /// What post `m` asks under it as the viewer has it in the chat `here` is: as the post says (decision_asks), and of a card
-/// let go of the one line that stays while it can be asked again; what it asks with that line alone, of the viewer alone.
+/// let go of the one line that stays while it can be asked again (a plugin's with plugins off: its card, whose last line that
+/// is); what it asks with that line alone, of the viewer alone.
 /// Comma's look: nothing under a request's card, whose own last line that is (request_card_node).
 fn asks_here(here : MessageNodeHere, m : sfbase::Message) -> Asks {
   if sf::comma_look_now() && !(in_place_of(m) is InPlace::Words) { return Asks::Nothing }
   let gone = decision_let_go(here, m)
   match decision_asks(m) {
     Asks::Alone if !decision_asked(here, m) && !(gone && here.picture is Option::None) => Asks::Nothing
-    Asks::Nothing if m.card is Some(_) && (if gone { asks_again(here, m.seq) } else { decision_asked(here, m) }) => Asks::Alone
+    Asks::Nothing if m.card is Some(_) && (if gone { asks_again(here, m.seq) } else { decision_asked(here, m) }) =>
+    if plugin_waits(m) { .PluginOff } else { Asks::Alone }
     asks => asks
   }
 }
@@ -394,18 +401,19 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
 ///|
 /// Under a post whose plugin ask waits while 实验性功能 › 工作区插件 is off on this device: a quiet step card telling
 /// the viewer why no approval card is shown and opening 设置 › 实验性功能, with 忽略 while asked: its last line in Comma's
-/// look, else under it.
+/// look, which says whom it waits on where that is another, else under it.
 fn decision_plugin_off_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core]) -> Unit {
   v.box(fn(b) {
     sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let comma = sf::comma_look_now()
+    let others = fn() { match m().card { Some(c) if c.assignee_other => c.assignee_text.unwrap_or(""); _ => "" } }
     sfbase::step_card_node(b, fn() { sf::t("web-pages.plugins.ask.featureOffTitle") }, fn() { sf::t("web-pages.plugins.ask.featureOffNote") }, fn() {
       if here.picture is Option::None && core is Some(_) {
         Some(fn() { sfbase::open_page(.Setting(.Workspace)) })
       } else {
         Option::None
       }
-    }, foot?=if comma { Some(fn(card, inset) { ask_line_node(card, src, here, m, fn() { "" }, in_card=Some(inset)) }) } else { Option::None }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    }, foot?=if comma { Some(fn(card, inset) { ask_line_node(card, src, here, m, others, in_card=Some(inset)) }) } else { Option::None }, loc="src/sfpages/message_decision_node.pion@stillfail")
     if !comma { ask_line_node(b, src, here, m, fn() { "" }) }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
@@ -596,7 +604,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
                 sf::style_node(a, fn() { vault_actions_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 a.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
                 settings::vault_actions_node(a, core, fn() { settings::workspace_of(here.station) }, vault, fn() {
-                  mine_to_node(here, collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or(""))
+                  mine_to_node(here, open_m().card)
                 })
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               Option::None => ()
@@ -3280,7 +3288,7 @@ fn let_go(src : sfbase::Source, here : MessageNodeHere, seq : Double, undo~ : Bo
   // (what was pressed is said in every window: its answer is taken once the one it was pressed in closed too)
   let was = settings::answer_process.v
   settings::answer_process.v = true
-  sfbase::dismiss_ask(src, th_st, thread, seq, undo=undo, ok=fn(_) {
+  sfbase::dismiss_ask(src, th_st, thread.to_int64(), seq.to_int64(), undo=undo, ok=fn(_) {
     if stands() { let_go_said.put(k, LetGoSaid::{ gone: !undo, press: press, answered: true }) }
   }, failed=fn() {
     // (how it was before, said till the view says it too: that says what was pressed still, and what was picked in the

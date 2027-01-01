@@ -885,7 +885,7 @@ pub fn card_decision_line(card : base_codec::Json, fallback_text : String, lang 
 /// What a chat asks that no one has decided and the viewer has not let go (`views.ts` `#chat`'s `asks`: of its row,
 /// `undecided` and `askOf`), the post each is about with whether it is a card, whether the viewer decides it, and what
 /// is wanted in a line; `answered`: whether a card is answered from here (`local.ts` `answered`).
-fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> Bool, lang : String) -> Array[core_bus::TypedChatAsk] {
+fn row_asks(row : base_codec::Json, me : base_codec::Json, members : () -> Members, answered : (Int) -> Bool, lang : String) -> Array[core_bus::TypedChatAsk] {
   let out : Array[core_bus::TypedChatAsk] = []
   for d in undecided_of_row(row) {
     let seq = match j_u64(j_get_opt(Some(d), "seq")) {
@@ -893,28 +893,11 @@ fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> B
       None => continue
     }
     if answered(seq) { continue }
-    let mut need : Option[String] = None
-    for a in j_arr(row, "agents") {
-      let n = j_str(base_codec::json_get(a, "lastTurn").unwrap_or(base_codec::Json::Null), "need")
-      if n.trim().length() > 0 {
-        need = Some(n.trim())
-        break
-      }
-    }
-    let message = base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null)
-    let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
-    let text = match card_explicit_title(card) {
-      Some(t) => t
-      None => match need {
-        Some(n) => n
-        None => card_ask_summary(card, j_str(message, "text"), lang)
-      }
-    }
     out.push(core_bus::TypedChatAsk::{
       seq: seq.to_int64(),
       card: card_of_row(row).is_some(),
-      mine: asks_viewer(row, me),
-      text,
+      mine: asks_viewer(row, me, members),
+      text: lr_ask_text(row, d, lang),
     })
   }
   out

@@ -554,3 +554,24 @@ test "vault save card defaults to personal vault even when historical prefs.save
   sf::set_comma_look(false)
   sf::set_language(Option::None)
 }
+
+///|
+test "two things a request says in one line are told apart in every language: a login and whose it is; a key given as it is, and where it runs" {
+  let ask = Asked::{
+    name: "gh", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env",
+    command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "",
+    typed: false, oauth: "", station: "Maple", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false,
+    browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", hosts: [],
+    save_plain: false, mine: false, mine_ask: false,
+  }
+  for one in [("zh", "，", "，"), ("zh-TW", "，", "，"), ("en", ", ", ". "), ("ja", "、", "、"), ("ko", ", ", ", ")] {
+    let (lang, between, odd) = one
+    sf::set_language(Some(lang))
+    if said_with("gh", "octocat") != "gh" + between + "octocat" || said_with("gh", "") != "gh" { panic(lang + ": " + said_with("gh", "octocat")) }
+    let said = collections::arr_map(vault_odd_runs(ask, "r1"), fn(r) { r.text }).join("")
+    let plain = tr("android-settings.vault.ask.plain")
+    let on = fill("android-settings.vault.ask.on", [("station", "Maple")])
+    if plain == "" || said != plain + odd + on { panic(lang + ": " + said) }
+  }
+  sf::set_language(Option::None)
+}
