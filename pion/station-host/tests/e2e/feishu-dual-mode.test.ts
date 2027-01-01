@@ -546,6 +546,7 @@ async function runLongAndFreshCase(mode: PluginMode) {
 }
 
 test("feishu dual-mode (default unset): gapmany", { skip, timeout: 170_000 }, () => runGapCase("default", "gapmany"));
+test("feishu dual-mode (on): gapmany", { skip, timeout: 170_000 }, () => runGapCase("on", "gapmany"));
 test("feishu dual-mode (off): gapmany", { skip, timeout: 170_000 }, () => runGapCase("off", "gapmany"));
 test("feishu dual-mode (on): gapdrop", { skip, timeout: 170_000 }, () => runGapCase("on", "gapdrop"));
 test("feishu dual-mode (on): gapstop", { skip, timeout: 170_000 }, () => runGapCase("on", "gapstop"));

@@ -56,8 +56,12 @@ async function startHost(
   extraEnv: Record<string, string> = {},
 ): Promise<{ child: ChildProcess; adminPort: number; mcpPort: number; stderr: () => string }> {
   let errBuf = "";
+  const env: NodeJS.ProcessEnv = { ...process.env, STILLFAIL_NO_BROWSER: "1", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_RUNNER: "", ...extraEnv };
+  if (!("STILLFAIL_WEIXIN_PLUGIN" in extraEnv)) {
+    delete env.STILLFAIL_WEIXIN_PLUGIN;
+  }
   const child = spawn(bin, ["run", "--data", data], {
-    env: { ...process.env, STILLFAIL_NO_BROWSER: "1", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_RUNNER: "", ...extraEnv },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stderr?.on("data", (d) => { errBuf += String(d); });
@@ -575,13 +579,15 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
     } finally {
       db2.close();
     }
-    const logText = host.stderr();
+    const wxPrefix = `weixin: starting connect ${connectId} (`;
+    const wxStartLines = host.stderr().split("\n").filter((l) => l.includes(wxPrefix));
+    assert.ok(wxStartLines.length > 0, `expected weixin startup line (${wxPrefix}) in stderr:\n${host.stderr().slice(-1500)}`);
     if (expectedMode === "builtin_plugin") {
-      assert.match(logText, /weixin: starting connect [^\n]* \(mode=builtin_plugin\)/, "expected opt-in plugin test to run in builtin_plugin mode");
-      assert.doesNotMatch(logText, /weixin: starting connect [^\n]* \(mode=native\)/, "opt-in plugin test must not fall back to native mode");
+      assert.ok(wxStartLines.some((l) => l.includes("(mode=builtin_plugin)")), `expected opt-in plugin test to start weixin in builtin_plugin mode, got:\n${wxStartLines.join("\n")}`);
+      assert.ok(!wxStartLines.some((l) => l.includes("(mode=native)")), `opt-in plugin test must not start weixin in native mode, got:\n${wxStartLines.join("\n")}`);
     } else {
-      assert.match(logText, /weixin: starting connect [^\n]* \(mode=native\)/, "expected default test to run in native mode");
-      assert.doesNotMatch(logText, /weixin: starting connect [^\n]* \(mode=builtin_plugin\)/, "default test must not run builtin_plugin mode");
+      assert.ok(wxStartLines.some((l) => l.includes("(mode=native)")), `expected default test to start weixin in native mode, got:\n${wxStartLines.join("\n")}`);
+      assert.ok(!wxStartLines.some((l) => l.includes("(mode=builtin_plugin)")), `default test must not start weixin in builtin_plugin mode, got:\n${wxStartLines.join("\n")}`);
     }
   } catch (e) {
     if (host) console.error("--- host stderr tail ---\n" + host.stderr().slice(-4000));
