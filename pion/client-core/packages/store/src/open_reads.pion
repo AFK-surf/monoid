@@ -52,7 +52,6 @@ pub fn session_volatile_put(db : sql::Sql, st : String, key : String, listed : B
   if !map.contains(entry) && map.length() >= ROW_CACHE_MAX { return false }
   map.set(entry, (None, raw_json))
   db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (cur, map))
-  db.bump_side_gen()
   session_cards_sync(db, cur, cur, st, [key], session_summary_try_update_one(db, cur, st, key, listed, raw_json))
   true
 }
@@ -62,10 +61,7 @@ pub fn session_volatile_clear(db : sql::Sql, st : String, key : Option[String] =
   let pfx = open_reads_key(st, "")
   let gone : Array[String] = []
   for e in (match key { Some(k) => [pfx + k]; None => m.keys() }) { if e.starts_with(pfx) && m.contains(e) { m.remove(e); gone.push(e.slice(pfx.length(), e.length())) } }
-  if !gone.is_empty() {
-    db.bump_side_gen()
-    session_cards_sync(db, cur, cur, st, gone, None)
-  }
+  if !gone.is_empty() { session_cards_sync(db, cur, cur, st, gone, None) }
 }
 
 fn overlay_encode(raw : Option[String]) -> String {

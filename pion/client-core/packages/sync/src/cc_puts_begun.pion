@@ -62,7 +62,6 @@ fn ClientCore::begun_show(self : ClientCore, name : String, params : base_codec:
     _ => {
       let s = PutShown::{ at: plan.at, ws, gen, fields: Map::new() }
       self.puts.shown.set(key, s)
-      self.puts.overlay_gen += 1L
       s
     }
   }
@@ -73,7 +72,6 @@ fn ClientCore::begun_show(self : ClientCore, name : String, params : base_codec:
       None => sh.fields.set(s.field, [x])
     }
   }
-  self.puts.overlay_gen += 1L
   self.puts_told(station)
   let item = match plan.at {
     PutAt::Item(_, id) => id
@@ -281,7 +279,6 @@ fn ClientCore::puts_begun_waiting(self : ClientCore, st : String, up_to : Int, r
     if release && sh.fields.length() == 0 {
       self.puts.shown.remove(key)
     }
-    if found { self.puts.overlay_gen += 1L }
   }
   found
 }

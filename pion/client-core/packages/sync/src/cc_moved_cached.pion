@@ -158,9 +158,10 @@ fn MovedStationsCache::settle(self : MovedStationsCache, db : sql::Sql) -> Unit 
 /// Where `session` of `station` is now, of the stations held whole: `Some(None)` where it never moved or its walk
 /// comes back to a station it passed (as `store::sql_moved_stations_for` leaves a cycle out), `Some(Some(at))` where
 /// it ends, `None` where its walk reaches a station not held whole.
-fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session : String) -> Option[Option[String]] {
+fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session : String, visited~ : Option[Array[String]] = None) -> Option[Option[String]] {
   let first = match self.stations.get(station) { Some(Some(of)) => of; _ => return None }
   self.touch_station(station)
+  if visited is Some(v) { v.push(station) }
   let mut hop = match first.get(session) { Some(h) => h; None => return Some(None) }
   let seen : Map[String, Bool] = Map::new()
   seen.set(station, true)
@@ -173,6 +174,7 @@ fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session
     match self.stations.get(at) {
       Some(Some(of)) => {
         self.touch_station(at)
+        if visited is Some(v) { v.push(at) }
         match of.get(session) {
           Some(next) => hop = next
           None => return Some(Some(at))
@@ -261,15 +263,52 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
   // (the stations asked held whole where they hold few moves, read together; the chats of those walked in memory)
   let by_key : Array[(String, String)] = []
   if store::row_cache_trusted(self.db) {
-    if !self.moved_snapshots_read(missing, extra_stations~, sql_stats=sql_stats) {
-      moved_failed(failed)
-      return Map::new()
+    // Walk pairs whose origin is already cached FIRST (touching origin + every hop/destination station to MRU)
+    // and protect all visited cached stations before reading missing origin snapshots (avoids evicting
+    // batch-referenced warm stations like `l0..l4` or a hop target like `B` in `[(A,x), (C,plain)]`).
+    let to_read : Array[(String, String)] = []
+    let walked_protected : Array[String] = []
+    let prot_seen : Map[String, Bool] = Map::new()
+    let protect_st = fn(st : String) -> Unit {
+      if !prot_seen.contains(st) {
+        prot_seen.set(st, true)
+        walked_protected.push(st)
+      }
     }
     for pair in missing {
-      match cache.walk(pair.0, pair.1) {
-        Some(Some(st)) => out.set(pair.0 + "\u{1}" + pair.1, st)
-        Some(None) => ()
-        None => by_key.push(pair)
+      if cache.stations.contains(pair.0) {
+        protect_st(pair.0)
+        let hops : Array[String] = []
+        match cache.walk(pair.0, pair.1, visited=Some(hops)) {
+          Some(Some(st)) => {
+            for h in hops { protect_st(h) }
+            out.set(pair.0 + "\u{1}" + pair.1, st)
+            continue
+          }
+          Some(None) => {
+            for h in hops { protect_st(h) }
+            continue
+          }
+          None => {
+            for h in hops { protect_st(h) }
+            by_key.push(pair)
+            continue
+          }
+        }
+      }
+      to_read.push(pair)
+    }
+    if to_read.length() > 0 {
+      if !self.moved_snapshots_read(to_read, extra_stations~, extra_protected=walked_protected, sql_stats=sql_stats) {
+        moved_failed(failed)
+        return Map::new()
+      }
+      for pair in to_read {
+        match cache.walk(pair.0, pair.1) {
+          Some(Some(st)) => out.set(pair.0 + "\u{1}" + pair.1, st)
+          Some(None) => ()
+          None => by_key.push(pair)
+        }
       }
     }
   } else {
@@ -307,7 +346,7 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
 
 /// The stations of `pairs` not held yet read whole where they hold few moves (adding `extra_stations` only while
 /// remaining capacity fits `MOVED_STATIONS_HELD`); falls back to `pairs`' stations alone if a widened read fails.
-fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, String)], extra_stations~ : Array[String] = [], sql_stats : Option[Array[Int]] = None) -> Bool {
+fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, String)], extra_stations~ : Array[String] = [], extra_protected~ : Array[String] = [], sql_stats : Option[Array[Int]] = None) -> Bool {
   let req : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for pair in pairs {
@@ -315,7 +354,7 @@ fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, St
     seen.set(pair.0, true)
     req.push(pair.0)
   }
-  self.moved_snapshots_read_stations(req, extra_stations~, sql_stats=sql_stats)
+  self.moved_snapshots_read_stations(req, extra_stations~, extra_protected~, sql_stats=sql_stats)
 }
 
 /// The stations of `stations` not held yet read whole where they hold at most `store::MOVED_STATION_MOST`, bounded

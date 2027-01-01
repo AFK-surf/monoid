@@ -74,11 +74,10 @@ pub struct Puts {
   /// The writes shown begun (`cc_puts_begun.pion`) whose calls are not answered yet, by the call.
   begun : Map[Int64, PutBegun]
   mut seq : Int
-  mut overlay_gen : Int64
 }
 
 pub fn Puts::new() -> Puts {
-  Puts::{ shown: Map::new(), waiting: Map::new(), busy: Map::new(), parked: Map::new(), begun: Map::new(), seq: 0, overlay_gen: 0L }
+  Puts::{ shown: Map::new(), waiting: Map::new(), busy: Map::new(), parked: Map::new(), begun: Map::new(), seq: 0 }
 }
 
 /// All let go of (the account gone): the calls of the writes waiting, never to be sent, answered by the caller.
@@ -687,7 +686,6 @@ fn ClientCore::call_put(self : ClientCore, id : Int64, name : String, params : b
       _ => {
         let s = PutShown::{ at: plan.at, ws, gen, fields: Map::new() }
         self.puts.shown.set(key, s)
-        self.puts.overlay_gen += 1L
         s
       }
     }
@@ -698,7 +696,6 @@ fn ClientCore::call_put(self : ClientCore, id : Int64, name : String, params : b
         None => sh.fields.set(s.field, [x])
       }
     }
-    self.puts.overlay_gen += 1L
     self.puts_told(station, memory=plan.at.of_memory())
   }
   let ask = PutAsk::{ id, at: plan.at, op: name, params, sets: plan.sets, seq, ws, gen }
@@ -918,7 +915,6 @@ fn ClientCore::put_drop(self : ClientCore, key : String, seq : Int) -> Unit {
       if sh.fields.length() == 0 {
         self.puts.shown.remove(key)
       }
-      self.puts.overlay_gen += 1L
     }
     None => ()
   }
@@ -1119,7 +1115,6 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
     }
     if self.auth.workspace_auth_gen(sh.ws) != sh.gen {
       self.puts.shown.remove(key)
-      self.puts.overlay_gen += 1L
       if sh.at.of_memory() { gone_memory = true } else { gone = true }
       continue
     }
@@ -1179,7 +1174,6 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
     }
     if sh.fields.length() == 0 {
       self.puts.shown.remove(key)
-      self.puts.overlay_gen += 1L
     }
   }
   if again {

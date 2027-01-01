@@ -1044,15 +1044,15 @@ fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String
 }
 
 // ── Incremental `chat.older` prepend fast path (`ChatPage.older_frame`) ──
-// Guarded by an O(1) non-`entry*`/non-`log_use` write generation counter
-// (`sql::Sql::non_exempt_write_generation`), in-memory `side_generation` (`session_volatile`),
-// `puts.overlay_gen` (`profile.put` / `tag.rename` / `puts.shown`), plus
-// `DbGuard::new([], require_trusted=true)`: zero extra SQL, zero stale views across every direct
-// table write, DDL, rollback, opaque multi-statement `exec`, and in-memory overlay.
 
-fn ClientCore::note_older_miss(self : ClientCore, metric : String) -> Option[protocol::CoreEvent] {
-  self.spent_add(metric, 1L); None
-}
+let OLDER_FRAME_TABLES : Array[String] = [
+  "chat", "chat_agent", "chat_tag", "thread", "outbox", "changing", "first", "moved",
+  "station", "station_part", "station_part_profiles", "station_profile", "file_kept",
+  "session", "session_detail", "session_detail_jobs", "session_job", "job",
+  "workspace", "workspace_pref", "meta", "chat_opened", "chat_opened_named",
+  "chat_linked_meta", "account_doc", "shared_mark", "shared_meta", "shared_sidecar",
+  "thread_member", "slack_app", "inbox_item",
+]
 
 struct ChatFrameMeta {
   station : String
@@ -1080,14 +1080,27 @@ struct OlderPrependPending {
 }
 
 struct OlderPrependFrame {
-  topic_key : String; station : String; thread : Int; ws : String
-  host_lang : String; host_offset : Int; host_viewer : String; host_online : Bool; compact : Bool
-  auth_gen : Int; account_epoch : Int64; now_minute : Int64; read_cursor : Int
-  db : sql::Sql; guard_ : store::DbGuard
-  non_exempt_gen : Int64; volatile_gen : Int64; overlay_gen : Int64
-  mut entries : Array[(Int, base_codec::Json)]; mut edits_past : Array[(Int, base_codec::Json)]
-  thread_read : store::ThreadRead; chat_doc : base_codec::Json; overview : base_codec::Json
-  mut view : core_bus::TypedChatView; mut pending : Option[OlderPrependPending]
+  topic_key : String
+  station : String
+  thread : Int
+  host_lang : String
+  host_offset : Int
+  host_viewer : String
+  host_online : Bool
+  compact : Bool
+  auth_gen : Int
+  account_epoch : Int64
+  now_minute : Int64
+  read_cursor : Int
+  db : sql::Sql
+  guard_ : store::DbGuard
+  mut entries : Array[(Int, base_codec::Json)]
+  mut edits_past : Array[(Int, base_codec::Json)]
+  thread_read : store::ThreadRead
+  chat_doc : base_codec::Json
+  overview : base_codec::Json
+  mut view : core_bus::TypedChatView
+  mut pending : Option[OlderPrependPending]
 }
 
 fn ChatPage::note_older_prepend(self : ChatPage, joined : Array[(Int, base_codec::Json)], prepended_len : Int, prev_raw : Array[(Int, base_codec::Json)], prev_first : Int, prev_last : Option[Int], prev_has_gap : Bool, jump_gen : Int) -> Unit {
@@ -1113,25 +1126,16 @@ fn ClientCore::make_chat_frame_meta(self : ClientCore, _page : ChatPage, station
 fn ClientCore::save_older_prepend_frame(self : ClientCore, page : ChatPage, topic : protocol::Topic, host : TopicHost, view : core_bus::TypedChatView) -> Unit {
   let fm = match page.pending_frame_meta { Some(m) => m; None => return }
   page.pending_frame_meta = None
-  if !view.more || fm.had_elsewhere || fm.had_first_items || view.outbox.items.length() > 0 || view.at.is_some() || page.skipped_holes.is_some() { page.older_frame = None; return }
+  if fm.had_elsewhere || fm.had_first_items || view.outbox.items.length() > 0 || view.at.is_some() || page.skipped_holes.is_some() { page.older_frame = None; return }
   let (tr, cdoc) = match (fm.thread_read, fm.chat_doc) { (Some(r), Some(d)) => (r, d); _ => { page.older_frame = None; return } }
-  // Item #5: if `page_edits_past` transiently failed (no cached entry matching `fm.entries`), do not save
-  // an empty-edits frame that would swallow retries on subsequent `chat.older`.
-  if (page.last.is_some() || page.has_gap) && !(page.edits_past is Some((of, _)) && physical_equal(of, fm.entries)) {
-    page.older_frame = None
-    return
-  }
-  let ws = self.membership.station_workspace(fm.station, fallback_ws=self.workspace)
-  self.db.set_write_exempt("entry", "log_use")
-  let g = store::DbGuard::new([], require_trusted=true)
+  let g = store::DbGuard::new(OLDER_FRAME_TABLES)
   if !(g.settle(self.db) is store::DbSettle::Reset) { page.older_frame = None; return }
+  let ws = self.membership.station_workspace(fm.station, fallback_ws=self.workspace)
   page.older_frame = Some(OlderPrependFrame::{
-    topic_key: protocol::topic_key(topic), station: fm.station, thread: fm.thread, ws,
+    topic_key: protocol::topic_key(topic), station: fm.station, thread: fm.thread,
     host_lang: host.lang, host_offset: host.utc_offset_min, host_viewer: host.viewer_email, host_online: fm.online, compact: fm.compact,
     auth_gen: self.auth.workspace_auth_gen(ws), account_epoch: self.account_epoch, now_minute: host.now_ms / 60000L, read_cursor: fm.read_cursor,
-    db: self.db, guard_: g, non_exempt_gen: self.db.non_exempt_write_generation(),
-    volatile_gen: self.db.side_generation(), overlay_gen: self.puts.overlay_gen,
-    entries: fm.entries, edits_past: fm.edits_past, thread_read: tr, chat_doc: cdoc, overview: fm.overview, view, pending: None,
+    db: self.db, guard_: g, entries: fm.entries, edits_past: fm.edits_past, thread_read: tr, chat_doc: cdoc, overview: fm.overview, view, pending: None,
   })
 }
 
@@ -1272,6 +1276,11 @@ fn older_unread_line(read_cursor : Int, has_more : Bool, first_seq : Int64, now_
   }
 }
 
+fn ClientCore::note_older_miss(self : ClientCore, metric : String) -> Option[protocol::CoreEvent] {
+  self.spent_add(metric, 1L)
+  None
+}
+
 fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
   let st = topic.param_nonempty_str("station").unwrap_or(self.station)
   let th = match topic.param_num("thread") { Some(n) => n.to_int(); None => return None }
@@ -1285,18 +1294,15 @@ fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic :
   if status_only && (!physical_equal(p.entries.unwrap_or([]), frame.entries) || (frame.view.older == want_older && frame.view.older_failed == want_failed)) {
     return None
   }
-  let miss = fn(why : String) -> Option[protocol::CoreEvent] {
-    if status_only { None } else { self.note_older_miss(why) }
+  let miss = fn(metric : String) -> Option[protocol::CoreEvent] {
+    if status_only { None } else { self.note_older_miss(metric) }
   }
   if protocol::topic_key(topic) != frame.topic_key || st != frame.station || th != frame.thread { return miss("chat.older.miss.topic") }
   if host.lang != frame.host_lang || host.utc_offset_min != frame.host_offset || host.viewer_email != frame.host_viewer || host.now_ms / 60000L != frame.now_minute { return miss("chat.older.miss.topic") }
   let online = self.chat_online(host, st)
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if online != frame.host_online || ws != frame.ws || self.account_epoch != frame.account_epoch || self.auth.workspace_auth_gen(ws) != frame.auth_gen { return miss("chat.older.miss.topic") }
-  if !physical_equal(self.db, frame.db) || !frame.guard_.is_current(self.db) { return miss("chat.older.miss.db_epoch") }
-  if !self.db.write_exempt_matches("entry", "log_use") || self.db.non_exempt_write_generation() != frame.non_exempt_gen { return miss("chat.older.miss.db_write") }
-  if self.db.side_generation() != frame.volatile_gen { return miss("chat.older.miss.volatile") }
-  if self.puts.overlay_gen != frame.overlay_gen { return miss("chat.older.miss.overlay") }
+  if online != frame.host_online || self.account_epoch != frame.account_epoch || self.auth.workspace_auth_gen(ws) != frame.auth_gen { return miss("chat.older.miss.topic") }
+  if !physical_equal(self.db, frame.db) || !frame.guard_.is_current(self.db) { return miss("chat.older.miss.db_guard") }
   if !self.can_read_station(st) || !self.page_station_open(st, Some(th)) || !self.page_chat_confirmed(st, Some(th)) || self.station_confirm_pending(st) { return miss("chat.older.miss.auth_or_page") }
   if p.skipped_holes.is_some() || p.tail_changed || frame.view.outbox.items.length() > 0 || frame.view.at.is_some() { return miss("chat.older.miss.auth_or_page") }
   if self.has_live_chat_sync(st) {
@@ -1305,8 +1311,6 @@ fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic :
       _ => return miss("chat.older.miss.auth_or_page")
     }
   }
-  let ov_shown = self.puts_overview_shown(st, frame.overview, whole=true, connects=false)
-  if !physical_equal(ov_shown, frame.overview) && !protocol::json_equal(ov_shown, frame.overview) { return miss("chat.older.miss.overview") }
   let pend = match pend_opt {
     None => {
       let updated = core_bus::TypedChatView::{ ..frame.view, older: want_older, older_failed: want_failed }
@@ -1320,9 +1324,6 @@ fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic :
   if !physical_equal(frame.entries, pend.prev_entries) || p.jump_gen != pend.jump_gen || pend.prepended.length() == 0 { return self.note_older_miss("chat.older.miss.pend_shape") }
   let (new_first, new_last) = (target[0].0, target[target.length() - 1].0)
   let prev_old_last = if pend.prev_entries.length() > 0 { pend.prev_entries[pend.prev_entries.length() - 1].0 } else { pend.prev_first }
-  let tail_trimmed = new_last < prev_old_last
-  // Item #6a: tail trimming can drop an entry referenced by `inline_previews`.
-  if tail_trimmed && frame.view.inline_previews.is_some() { return self.note_older_miss("chat.older.miss.boundary") }
   let kept_msgs : Array[core_bus::TypedChatMessage] = []
   for m in frame.view.messages.items {
     let end = match m.notice { Some(nn) => nn.last_seq.unwrap_or(m.seq); None => m.seq }
@@ -1335,11 +1336,7 @@ fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic :
   for row in pend.prev_entries {
     let kind = j_str(row.1, "kind")
     if kind == "delete" {
-      if let Some(t) = older_entry_target(row.1) {
-        if (t >= new_first && t < pend.prev_first) || (row.0 > new_last && t >= new_first && t <= new_last) {
-          return self.note_older_miss("chat.older.miss.boundary")
-        }
-      }
+      if let Some(t) = older_entry_target(row.1) { if t >= new_first && t < pend.prev_first { return self.note_older_miss("chat.older.miss.boundary") } }
     } else if kind == "edit" {
       if let Some(t) = older_entry_target(row.1) {
         if t >= new_first && t < pend.prev_first {
@@ -1376,12 +1373,7 @@ fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic :
   for m in p_view.messages.items {
     if m.waiting || older_notice_may_interact(m) || (pending_row_seq >= 0 && m.seq.to_int() == pending_row_seq) { return self.note_older_miss("chat.older.miss.boundary") }
     if m.author_kind == "agent" && m.notice.is_none() {
-      let atts = m.attachments.items
-      for f in atts { if preview_name(f.name) { return self.note_older_miss("chat.older.miss.boundary") } }
-      // Item #6b: fall back to full `placed` / `inline_previews` pass if a prepended agent message places attachments.
-      if atts.length() > 0 && present::placed_names_with_card_typed(m.text, m.card, atts.to_array()).length() > 0 {
-        return self.note_older_miss("chat.older.miss.boundary")
-      }
+      for f in m.attachments.items { if preview_name(f.name) { return self.note_older_miss("chat.older.miss.boundary") } }
     }
   }
   let p_raw = p_view.messages.items
@@ -1402,6 +1394,7 @@ fn ClientCore::try_chat_older_incremental(self : ClientCore, id : Int64, topic :
       if txt.length() > 0 { p_final_msgs[i] = core_bus::TypedChatMessage::{ ..p_final_msgs[i], card: Some(core_bus::TypedMessageCard::{ ..card_in, assignee_text: Some(txt) }) } }
     }
   }
+  let tail_trimmed = new_last < prev_old_last
   let stitched = stitch_older_messages(p_final_msgs, kept_msgs, tail_trimmed)
   let mut first_seq = 0L
   for m in stitched { if m.seq > 0L && (first_seq == 0L || m.seq < first_seq) { first_seq = m.seq } }

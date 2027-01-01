@@ -173,7 +173,6 @@ fn ClientCore::tag_write_settled(self : ClientCore, ws : String) -> Unit {
 
 /// The `tags` pages of `ws` made again.
 fn ClientCore::tags_refresh(self : ClientCore, ws : String) -> Unit {
-  self.puts.overlay_gen += 1L
   self.outbox.tell(CoreEvent::OverlayApplied(ws, "", "tags"))
   let archives = self.archives_moved()
   let changed = self.router.refresh_names_matching(["tags", "chats", "chat", "archive"], fn(t : protocol::Topic) -> Bool {

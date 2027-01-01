@@ -411,14 +411,9 @@ fn sql_is_plain_tx_end(sql : String) -> Bool {
 fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_multi : Bool = true) -> Unit {
   if owner_is_managed(self.tx_owner) { return }
   match classify_stmt(sql) {
-    StmtKind::ReadOnly | StmtKind::WalCheckpoint | StmtKind::Write => ()
-    StmtKind::RollbackTo => self.any_table_gen += 1L
+    StmtKind::ReadOnly | StmtKind::WalCheckpoint | StmtKind::RollbackTo | StmtKind::Write => ()
     StmtKind::TxBegin | StmtKind::Savepoint => if self.tx_owner is TxOwner::Idle { self.enter_bare_tx(ro_before) }
-    StmtKind::TxCommit => if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }
-    StmtKind::TxRollback => {
-      if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }
-      self.any_table_gen += 1L
-    }
+    StmtKind::TxCommit | StmtKind::TxRollback => if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }
     StmtKind::Release =>
     if (self.tx_owner is TxOwner::Bare(_)) && self.sp_depth() == 0 && !self.closed {
       match self.probe_tx_open() {

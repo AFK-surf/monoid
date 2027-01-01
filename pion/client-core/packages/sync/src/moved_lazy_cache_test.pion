@@ -399,22 +399,50 @@ test "moved lazy cache: LRU evicts only the oldest station at MOVED_SNAPSHOT_ROW
   }
   mlz_must(idx_l0 >= 0 && idx_h1 > idx_l0 && idx_h2 > idx_l0, "multi-hop walk touched h1 and h2 past l0")
 
-  // #8: `moved_rows_if_held([l0, l1, l2, l3])` must protect already-hit stations l0..l2 when fetching l3,
-  // so fetching l3 evicts non-batch ws/l4 instead of evicting oldest ws/l0 and dropping back to None.
+  // P2 #14: Pre-warm A..D (1800 rows each = 7200) + X (500 rows = 7700 total). Calling
+  // `moved_rows_if_held([A, B, C, D, E])` (E = 1800 rows -> 7200 + 1800 = 9000 > 8192) MUST return None
+  // AND evict NEITHER A..D NOR X (fails if `extra_protected=uniq` is removed).
+  match core.db.run(
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 500) INSERT INTO moved (station, session, there_station, at, came) SELECT 'ws/x', 'x-' || i, 'ws/dst', 1, 0 FROM n"
+  ) { sql::SqlResult::Err(e) => panic("seed x: " + e.message); _ => () }
   let core4 = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
   core4.membership.set_unauthenticated(false)
-  let _ = core4.moved_stations_cached([("ws/l0", "m-0")]) // oldest, will be in batch -> MUST be protected!
-  let _ = core4.moved_stations_cached([("ws/l1", "m-0")]) // 1800
-  let _ = core4.moved_stations_cached([("ws/l2", "m-0")]) // 1800
-  let _ = core4.moved_stations_cached([("ws/l4", "m-0")]) // 1800 (7200 rows; l0 oldest, l4 newest)
-  // `moved_rows_if_held([l0, l1, l2, l3])` with l0..l2 warm and l3 missing (1800 rows):
-  // l4 (1800 rows, NOT in batch!) MUST be evicted instead of l0 (oldest, IN batch!), returning Some(...)!
-  let held_batch = core4.moved_rows_if_held(h.db, ["ws/l0", "ws/l1", "ws/l2", "ws/l3"])
-  mlz_must(held_batch is Some(_), "moved_rows_if_held protected already-hit ws/l0..ws/l2 while fetching ws/l3")
-  mlz_must(!core4.moved_cache.stations.contains("ws/l4") && core4.moved_cache.stations.contains("ws/l0"), "evicted non-batch ws/l4 instead of protected ws/l0")
+  let _ = core4.moved_stations_cached([("ws/l0", "m-0")]) // A: 1800
+  let _ = core4.moved_stations_cached([("ws/l1", "m-0")]) // B: 1800
+  let _ = core4.moved_stations_cached([("ws/l2", "m-0")]) // C: 1800
+  let _ = core4.moved_stations_cached([("ws/l3", "m-0")]) // D: 1800
+  let _ = core4.moved_stations_cached([("ws/x", "x-0")]) // X: 500 (total 7700)
+  let held_batch = core4.moved_rows_if_held(h.db, ["ws/l0", "ws/l1", "ws/l2", "ws/l3", "ws/l4"])
+  mlz_must(held_batch is None, "moved_rows_if_held([A,B,C,D,E]) returns None when E cannot fit beside protected A..D")
+  mlz_must(core4.moved_cache.station_rows() == 7700, "neither A..D nor X evicted: rows=" + core4.moved_cache.station_rows().to_string())
+  for kept in ["ws/l0", "ws/l1", "ws/l2", "ws/l3", "ws/x"] {
+    mlz_must(core4.moved_cache.stations.contains(kept), "preserved station: " + kept)
+  }
   // #10: `thread_never_moved` hit touches station in LRU order.
   let _ = core4.moved_cache.thread_never_moved("ws/l0", 999)
   let o4 = core4.moved_cache.station_order
   mlz_must(o4[o4.length() - 1] == "ws/l0", "thread_never_moved hit touched ws/l0 to MRU")
+
+  // P2 #11: At 64 slots full with `ws/b` (dest of `a/x`) as LRU, calling `moved_stations_cached([(a,x), (c,plain)])`
+  // must walk `(a,x)` first (touching `ws/b` to MRU) so loading `ws/c` evicts an idle station, keeping `ws/b`
+  // warm and adding 0 extra `by_key` SQL.
+  match core.db.run("INSERT INTO moved (station, session, there_station, at, came) VALUES ('ws/a64', 'x', 'ws/b64', 1, 0)") {
+    sql::SqlResult::Err(e) => panic("seed a64: " + e.message)
+    _ => ()
+  }
+  let core5 = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core5.membership.set_unauthenticated(false)
+  let _ = core5.moved_stations_cached([("ws/b64", "plain")])
+  let _ = core5.moved_stations_cached([("ws/a64", "plain")])
+  for i in 0..<62 {
+    let _ = core5.moved_stations_cached([("ws/idle" + i.to_string(), "plain")])
+  }
+  mlz_must(core5.moved_cache.stations.length() == MOVED_STATIONS_HELD, "64 slots full")
+  mlz_must(core5.moved_cache.station_order[0] == "ws/b64", "ws/b64 is LRU before batch")
+  let stats5 = [0, 0]
+  let res5 = core5.moved_stations_cached([("ws/c64", "plain"), ("ws/a64", "x")], sql_stats=Some(stats5))
+  mlz_must(res5.get("ws/a64\u{1}x") == Some("ws/b64"), "a64/x resolved to ws/b64")
+  mlz_must(core5.moved_cache.stations.contains("ws/b64"), "ws/b64 kept warm (not evicted)")
+  mlz_must(stats5[0] == 1 && stats5[1] == 0, "only 1 snapshot SQL for ws/c64 and 0 by_key SQL, got " + stats5[0].to_string() + "/" + stats5[1].to_string())
   s.dispose()
 }
