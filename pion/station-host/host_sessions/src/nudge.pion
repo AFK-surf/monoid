@@ -107,19 +107,21 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
       }
     }
   }
+  if drop_early_wait(db,key,run.turn) { row.set("declared",base_codec::json_null()) }
   if !unposted_all_done && !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return None }
   // (one its monoid.link room alone woke says nothing of its chat: link_rooms.pion)
   if !unposted_all_done && !link_turn_owes(db, owner, key, run.turn, owner.wall_ms(w)) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return None }
   let most = max_nudges(w,owner.data)
   // A turn that ended with no state on a card it posted (or the turns it is asked after did), still waiting: end it
   // need_help on that card without nudging (mb-actor.ts `cardAsks`, hub-tools.test.ts:289), but for one that stops nothing,
-  // of which its agent is told first (open_choice.pion).
+  // of which its agent is told first (open_choice.pion). One whose tool told it so, and that said nothing since, is asked too:
+  // that it ends says nothing of what it lacks.
   let mut choice : Option[OpenChoice] = None
   if text_column(row,"declared") == "" {
     let (asked,since) = match owner.nudging.get(key) { Some(n) if !matches_null(n.since) => (n.count,n.since); _ => (0,sql_db::row_val(row,"started_at")) }
-    if let Ok(Some(card)) = db.first("SELECT e.thread,e.n,e.ts FROM thread_sessions m JOIN pending_cards c ON c.thread=m.thread JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE m.session=?1 AND m.left_at IS NULL AND e.author_kind='agent' AND e.author=?1 AND e.at>=?2 ORDER BY e.at DESC,e.n DESC LIMIT 1",[k,since]) {
+    if let Some(card) = card_up(db,key,since) {
       let (thread,number) = (sql_db::row_val(card,"thread"),sql_db::row_val(card,"n"))
-      if asked < most { choice = open_choice(db,key,run.turn,thread,number,0L).unwrap_or(None) }
+      match open_choice(db,key,run.turn,"choice",thread,number,0L) { Ok(Some(open)) if asked < most && (asked == 0 || !open.told) => choice = Some(open); _ => () }
       if choice is None {
         match db.run_outflow_session("UPDATE turns SET declared='need_help',about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",[thread,number,sql_db::row_val(card,"ts"),id,k], key) {
           Ok(changed) if changed > 0 => { let _ = owner.nudging.remove(key); return None }
@@ -196,7 +198,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Err(err) => { cancel_model_switch(owner,key,turn=run.turn); io_eprintln(w,err); let _ = owner.nudging.remove(key); let _ = e.store("setRunning",[k,base_codec::json_bool(false)]); return false }
     _ => ()
   }
-  if let Some(open) = n.choice { if let Err(err) = open.told(db,turn) { io_eprintln(w,"nudge: "+err.message) } }
+  if let Some(open) = n.choice { if let Err(err) = open.mark_told(db,turn) { io_eprintln(w,"nudge: "+err.message) } }
   match start_nudge_with(Some(w), Some(s), e, db, owner, key, srow, turn, words, run, owner.wall_ms(w)) {
     Err(err) => {
       cancel_model_switch(owner,key,turn=run.turn)

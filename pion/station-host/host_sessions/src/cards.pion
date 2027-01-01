@@ -460,7 +460,7 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     let card_ts = text_column(row, "ts")
     let who = base_codec::json_str(viewer)
     let _ = t.run_thread_entry("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?4,?3)", [id, n, now, who], tid_i64)?
-    // (its agent hears nothing now: told the choice with what it is next handed, `untoldCardChoices`)
+    // (no message: its agent is told the choice with what it is next handed, `untoldCardChoices`, and one that goes on now, `picks_told`)
     let _ = t.run("INSERT OR REPLACE INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?7,?5,?6)", [id, n, author, sql_db::row_val(row, "ts"), base_codec::json_str(matched_label), now, who])?
     // (store.ts `closeCard`: the turn that ended asking on it, or before it with no question named in its thread, is
     // final, the choice its need; the turn still asking on it has the choice as its need, final as it ends)
@@ -609,7 +609,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
       match label_row { Some((p, _)) if card_ts != "" => label_share_done(w, db, owner, p, matched_id == Some("confirm"), viewer); _ => () }
       if card_ts != "" {
         // (in a connect plugin's thread its plugin is told the choice: plugin_connect_peer.pion)
-        match owner { Some(o) => plugin_card_answered(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, kept_label); None => () }
+        match owner { Some(o) => { plugin_card_answered(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, kept_label); picks_told(db, o, [(tid_i64, n_i64)]) }; None => () }
         match owner {
           Some(o) => group_notify_card_ended(o.group_bridge, db, home_workspace(w, o.data).unwrap_or(""), tid_i64, card_ts)
           None => ()

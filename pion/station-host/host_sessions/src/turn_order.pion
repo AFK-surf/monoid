@@ -14,7 +14,7 @@
 //
 // `turns.posted` says by thread which call was the last one there that its agent posted with, and says so of the whole turn only where
 // it is `begun` and `over` too: this station began and ended it. A station from before notes none of the three. (`names`:
-// name_untitled.pion. `offers`, `refused`, of a pause: cap_choice.pion. `choice…`: open_choice.pion.)
+// name_untitled.pion. `offers`, `refused`, of a pause: cap_choice.pion. `choice…`, `works`: open_choice.pion.)
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -91,9 +91,11 @@ fn SaidState::why_not(self : SaidState) -> String {
 /// call and comes now. What the agent was given before that call is answered by it, recorded or not.
 fn says_state_in_tx(t : sql_db::Db, key : String, turn : String, said : Array[base_codec::Json], asked : Int64) -> Result[SaidState, sql_db::SqlError] {
   let (id, at) = (base_codec::json_str(turn), sql_db::int64_to_json(asked))
-  if said[0] is Str("need_help") || said[0] is Str("block") {
-    if let Some(card) = open_choice(t, key, turn, said[5], said[6], asked)? {
-      card.told(t, turn)?
+  if let Some(card) = stops_on_choice(t, key, turn, said, asked)? {
+    if !card.told {
+      card.mark_told(t, turn)?
+      // (nor does what it said before stand: it would end its turn by it, told to go on)
+      let _ = t.run_outflow_session(UNDECLARE_SQL, [id, base_codec::json_str(key)], key)?
       return Ok(SaidState::GoOn(card.words))
     }
   }

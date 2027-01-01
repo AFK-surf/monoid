@@ -592,6 +592,8 @@ fn plugin_card_pressed_checked(
   home_ws~ : String = "",
   hooks~ : Option[HookFeed] = None,
   told~ : Option[MemberEvents] = None,
+  // (the card it closed with no message, for `picks_told`)
+  closed~ : Array[(Int64, Int64)] = [],
 ) -> Result[Bool, String] {
   let pid = match plugin_target_of(ev.surface, ev.connect_id) {
     Some((id, _)) => id
@@ -664,7 +666,7 @@ fn plugin_card_pressed_checked(
   if ans_items.length() == 1 && match_close_card_option(card, ans_items[0], None) is Some(_) {
     return match close_card_in_tx_db_matched(db, tid, n, ans_items[0], ev.author, now_ms, None, hooks=hooks, told=told, check_closed_after=true) {
       Ok((closed_by, _, _)) => {
-        if closed_by != "" { plugin_card_answered(db, home_ws, tid, n, ans_items[0]) }
+        if closed_by != "" { plugin_card_answered(db, home_ws, tid, n, ans_items[0]); closed.push((tid, n)) }
         Ok(closed_by != "")
       }
       Err(e) => Err(e.message)

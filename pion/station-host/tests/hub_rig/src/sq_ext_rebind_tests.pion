@@ -255,6 +255,8 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
   //     (a) explicit `about` card closed during chat.update -> 1 edit, 0 normal posts, original waiting state kept;
   //     (b) explicit `about` card still valid during chat.update -> 1 edit, 1 normal post succeeds!
   {
+    // (said before that card is up: with it up this wait is not recorded, host_sessions open_choice.pion)
+    let _ = rig.mcp_ok(t1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("keep")), ("seconds", base_codec::json_int(60))]))
     let d5 = rig.db()
     rig_assert(
       d5.exec(
@@ -264,7 +266,6 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     )
     d5.close()
     // (5a) Close card 1700.10 during chat.update -> 1 edit, 0 fallback chat.postMessage!
-    let _ = rig.mcp_ok(t1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("keep")), ("seconds", base_codec::json_int(60))]))
     let u5a = update_calls.load()
     let p5a = post_calls.load()
     host_sessions::register_relay_opening(910L, key, "1700.2", "Opening", "")

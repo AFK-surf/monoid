@@ -1,5 +1,5 @@
 // A card that has people choose stops nothing (open_choice.pion): what its agent is told where it would end its turn on one,
-// which cards that holds for, and whom it asks told as it is posted.
+// which cards and states that holds for, whom it asks told as it is posted, and its agent told an answer that sends no message.
 import "base_codec"
 import "host_native"
 import "host_runtime"
@@ -17,6 +17,8 @@ fn oc_post(card : String, said : String) -> base_codec::Json {
 }
 
 let OC_NEEDS : String = ",\"kind\":\"need_human\",\"need\":\"which way\""
+
+let OC_WAITS : String = ",\"kind\":\"waiting\",\"for\":\"the build\",\"seconds\":60"
 
 // The chat is one that another agent opened and leads.
 let OC_LED : String = "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) SELECT '',key,'','chat:leader','k',1,1 FROM sessions"
@@ -43,6 +45,14 @@ fn oc_turn(db : sql_db::Db, id : String, at : Int64) -> Unit {
   jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,started_at) SELECT ?1,key,1,'input',?2 FROM sessions", [base_codec::json_str(id), sql_db::int64_to_json(at)])
 }
 
+/// What comes of `args` at `at`: `told` to go on, or `recorded`, then what the turn stands by.
+fn oc_comes(f : AgentPostFixture, args : base_codec::Json, at : Int64) -> String {
+  let said = oc_says(f, args, at)
+  let recorded = said.contains("ecorded state ")
+  debug_assert(recorded != said.contains("not recorded: your card asks"), "one of both: " + said)
+  (if recorded { "recorded " } else { "told " }) + oc_stands(f.db)
+}
+
 test "open choice: a turn that would end needing a person about a card that has them choose is told to go on, once a card, and the card stays open" (w : World) {
   let f = app_fixture(w, "choice")
   let first = oc_says(f, oc_post(OC_ASKS, OC_NEEDS), 2000L)
@@ -55,18 +65,15 @@ test "open choice: a turn that would end needing a person about a card that has 
   // (said again of that card, by either tool, it stands: nothing is left to do without the answer)
   let again = oc_says(f, app_json("{\"kind\":\"need_human\",\"need\":\"all else is done\"}"), 2100L)
   debug_assert(again.contains("Recorded state need_human.") && oc_stands(f.db) == "need_help 1", "it stands: " + again + oc_stands(f.db))
-  // (the next turn is told of it anew, whether it points at the card, or posts more with it still up)
-  for row in [
-    ("turn-2", app_json("{\"kind\":\"need_human\",\"need\":\"which way\",\"about\":\"" + chr_text(f.db, "SELECT ts AS v FROM entries WHERE thread=1 AND n=1", []) + "\"}")),
-    ("turn-3", oc_post("", OC_NEEDS)),
-  ] {
-    let (id, how) = row
+  // (the next turn is told of it anew, whether it points at the card, posts more with it still up, or points at those words)
+  let about = fn(n : String) -> base_codec::Json { app_json("{\"kind\":\"need_human\",\"need\":\"which way\",\"about\":\"" + chr_text(f.db, "SELECT ts AS v FROM entries WHERE thread=1 AND n=" + n, []) + "\"}") }
+  for row in [("turn-2", "1", "1"), ("turn-3", "", "1"), ("turn-4", "3", "3")] {
+    let (id, points, stands) = row
     oc_turn(f.db, id, 3000L)
-    let told = oc_says(f, how, 3100L)
-    debug_assert(told.contains("tate was not recorded: your card asks") || told.contains("State not recorded: your card asks"), "anew: " + told)
-    let before = oc_stands(f.db)
-    let then = oc_says(f, how, 3200L)
-    debug_assert(before == "none -" && then.contains("ecorded state need_human.") && oc_stands(f.db) == "need_help 1", "then it stands: " + then + oc_stands(f.db))
+    for want in ["told none -", "recorded need_help " + stands] {
+      let came = oc_comes(f, if points == "" { oc_post("", OC_NEEDS) } else { about(points) }, 3100L)
+      debug_assert(came == want, id + ": " + came)
+    }
   }
   f.end()
 }
@@ -79,8 +86,8 @@ test "open choice: what ends a turn for a person as before, and what does not" (
     // (a value to type is waited for, and a question without a card)
     ("", OC_TYPED, OC_NEEDS, true),
     ("", "", OC_NEEDS, true),
-    // (while work of its own goes on, it may end its turn with the card up)
-    ("", OC_ASKS, ",\"kind\":\"waiting\",\"for\":\"the build\",\"seconds\":60", true),
+    // (nor does it wait with nothing begun in the turn: what it says it waits for may be that answer)
+    ("", OC_ASKS, OC_WAITS, false),
     // (who leads it answers at once; a store from before keeps nothing of what a turn is told)
     (OC_LED, OC_ASKS, OC_NEEDS, true),
     ("ALTER TABLE turns DROP COLUMN posted", OC_ASKS, OC_NEEDS, true),
@@ -95,14 +102,14 @@ test "open choice: what ends a turn for a person as before, and what does not" (
   for row in [("", OC_TYPED), (OC_LED, OC_ASKS)] {
     let f = app_fixture(w, "choice-waits")
     if row.0 != "" { jno_must_run(f.db, row.0, []) }
-    let refused = oc_says(f, oc_post(row.1, ",\"kind\":\"waiting\",\"for\":\"the build\",\"seconds\":60"), 2000L)
+    let refused = oc_says(f, oc_post(row.1, OC_WAITS), 2000L)
     debug_assert(refused.contains("a card waits on a person: end with kind"), row.0 + row.1 + ": " + refused)
     f.end()
   }
-  // (one that puts up a new card at each answer ends)
+  // (one that puts up a new card at each answer ends, however it says it stops)
   let f = app_fixture(w, "choice-most")
   for n in 1..<6 {
-    let said = oc_says(f, oc_post(OC_ASKS, OC_NEEDS), 2000L + n.to_int64())
+    let said = oc_says(f, oc_post(OC_ASKS, if n % 2 == 1 { OC_NEEDS } else { OC_WAITS }), 2000L + n.to_int64())
     debug_assert(said.contains("and recorded state") == (n > CHOICES_TOLD_MOST), "card " + n.to_string() + ": " + said)
   }
   f.end()
@@ -125,33 +132,156 @@ test "open choice: a card posted in a Slack thread stops nothing there either" (
 
 test "open choice: a turn that ends with no state on one is told to go on, and the next ends on the card" (w : World) {
   station_sys::set_world(w)
-  // (how often a turn with no state is asked, the card, the words of the turn that follows, what the one after that ends by)
-  for row in [(2, OC_ASKS, true), (0, OC_ASKS, false), (2, OC_TYPED, false)] {
+  // (how often a turn with no state is asked, what its agent did before, the card, what it said with that, and what the turn
+  // ends by, `told` as another follows that is told of the card. One told of it as it said that it needs them, and that ends
+  // with no more said, is as one that said nothing. So is a wait that it said before the card was up, but for its own work.)
+  let waits = "{" + OC_WAITS.slice(1, OC_WAITS.length()) + "}"
+  for row in [
+    (2, "", OC_ASKS, "", "told"),
+    (2, "", OC_ASKS, OC_NEEDS, "told"),
+    (2, waits, OC_ASKS, "", "told"),
+    (2, "works", OC_ASKS, "", "waiting -"),
+    (2, waits, OC_TYPED, "", "waiting -"),
+    (2, "", OC_TYPED, "", "need_help 2"),
+    (0, "", OC_ASKS, "", "need_help 2"),
+    (0, "", OC_ASKS, OC_NEEDS, "need_help 2"),
+    (0, waits, OC_ASKS, "", "need_help 2"),
+  ] {
+    let (most, before, card, with, ends) = row
     let dir = scratch("choice-silent")
     let db = unposted_test_db(dir)
     let owner = wt_test_owner(dir)
-    debug_assert(station_sys::write_file_mode(dir + "/config.json", ("{\"maxNudges\":" + row.0.to_string() + "}").to_bytes()), "config")
+    debug_assert(station_sys::write_file_mode(dir + "/config.json", ("{\"maxNudges\":" + most.to_string() + "}").to_bytes()), "config")
     owner.active.set("s1", r2_make_run("p1", "t1", ["p1"]))
-    let posts = base_codec::json_stringify(post_state_at(db, owner, "s1", oc_post(row.1, ""), true, 1100L, now_mono_ms=1100L))
-    debug_assert(posts.contains("Posted to CHAT/100.1."), posts)
+    if before == "works" { turn_works(db, owner, "s1") }
+    if before != "" { debug_assert(base_codec::json_stringify(post_state_at(db, owner, "s1", app_json(waits), false, 1050L, now_mono_ms=1050L)).contains("Recorded state waiting."), "it waits") }
+    let posts = base_codec::json_stringify(post_state_at(db, owner, "s1", oc_post(card, with), true, 1100L, now_mono_ms=1100L))
+    debug_assert(posts.contains("Posted to CHAT/100.1") && posts.contains("not recorded: your card asks") == (with != ""), posts)
     let stands = fn() -> String { chr_text(db, "SELECT COALESCE(declared,'none')||' '||COALESCE(about_n,'-') AS v FROM turns ORDER BY rowid DESC LIMIT 1", []) }
     match state_owed(w, db, owner, "s1", r2_make_run("p1", "t1", ["p1"])) {
       Some((_, n, _)) => {
         let (kind, words) = nudge_words(n, true)
-        debug_assert(row.2 && stands() == "none -" && kind == "nudge" && words == "Your turn ended without a state: " + open_choice_words(app_json(OC_ASKS)), "told: " + words)
+        debug_assert(ends == "told" && stands() == "none -" && kind == "nudge" && words == "Your turn ended without a state: " + open_choice_words(app_json(OC_ASKS)), "told: " + words)
         // (the turn that says so begins, told of the card: it ends with no state too)
         jno_must_run(db, "UPDATE turns SET ended_at=1200,outcome='completed' WHERE id='t1'", [])
         jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('t2','s1','nudge',1200,10)", [])
-        match n.choice { Some(open) => debug_assert(open.told(db, "t2").is_ok(), "noted"); None => panic("no card") }
+        match n.choice { Some(open) => debug_assert(open.mark_told(db, "t2").is_ok(), "noted"); None => panic("no card") }
         debug_assert(state_owed(w, db, owner, "s1", r2_make_run("p1", "t2", ["p1"])) is None && stands() == "need_help 2", "ends on the card: " + stands())
       }
-      None => debug_assert(!row.2 && stands() == "need_help 2", "it ends on the card at once: " + stands())
+      None => debug_assert(stands() == ends, before + card + with + ": " + stands())
     }
     db.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
   // (one that ended on no card is asked for its state alone)
   debug_assert(nudge_words(Nudging::new(), true).1 == station_drivers::NUDGE, "its state alone")
+}
+
+/// Which card the turn under way is told of as it says `said` (the state, why, its seconds, what for, whether a watch, what it is about).
+fn oc_stops(f : AgentPostFixture, said : String) -> String {
+  match stops_on_choice(f.db, f.key, "turn-1", values(app_json(said)), 0L) { Ok(Some(card)) => card.mark; Ok(None) => "none"; Err(e) => panic(e.message) }
+}
+
+test "open choice: whichever state would stop on a card that has them choose, about it, about other words or about nothing" (w : World) {
+  let f = app_fixture(w, "choice-states")
+  // (words, then the card; in another thread of its chat a value to type)
+  let _ = oc_says(f, oc_post("", ""), 2000L)
+  let _ = oc_says(f, oc_post(OC_ASKS, ""), 2100L)
+  jno_must_run(f.db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,ts,card) SELECT 2,1,'message','agent',key,'Which key?',2050,'1700.2',?1 FROM sessions", [base_codec::json_str(OC_TYPED)])
+  debug_assert(chr_int(f.db, "SELECT COUNT(*) AS c FROM pending_cards", []) == 2L, "both wait for a person")
+  let rows = [
+    ("[\"need_help\",\"which way\",null,null,null,1,2,\"x\"]", "choice1_2"),
+    ("[\"block\",\"which way\",null,null,null,1,2,\"x\"]", "choice1_2"),
+    ("[\"need_help\",\"which way\",null,null,null,1,1,\"x\"]", "choice1_2"),
+    ("[\"need_help\",\"which way\",null,null,null,null,null,null]", "choice1_2"),
+    // (the value it lacks is none that this card stands for)
+    ("[\"need_help\",\"which key\",null,null,null,2,1,\"x\"]", "none"),
+    ("[\"waiting\",\"the build\",60,\"the build\",null,null,null,null]", "choice_wait1_2"),
+    // (a watch is known to run, and a wait for nothing is the station's own)
+    ("[\"waiting\",\"the build\",60,\"the build\",true,null,null,null]", "none"),
+    ("[\"waiting\",\"\",1,null,false,null,null,null]", "none"),
+    ("[\"all_done\",\"merged\",null,null,null,null,null,null]", "none"),
+  ]
+  for row in rows { debug_assert(oc_stops(f, row.0) == row.1, row.0 + ": " + oc_stops(f, row.0)) }
+  // (once it is answered no state stops on it, and one about it is refused before it comes here: readops_core `state_question`)
+  jno_must_run(f.db, "INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,2,'ada@example.com',2200)", [])
+  for row in rows { if !row.0.contains(",1,2,") { debug_assert(oc_stops(f, row.0) == "none", "answered, " + row.0 + ": " + oc_stops(f, row.0)) } }
+  f.end()
+}
+
+test "open choice: a wait with one up is told too, but in a turn that began work of its own, and nothing said before it stands" (w : World) {
+  let f = app_fixture(w, "choice-wait")
+  let (waits, needs) = (app_json("{" + OC_WAITS.slice(1, OC_WAITS.length()) + "}"), app_json("{" + OC_NEEDS.slice(1, OC_NEEDS.length()) + "}"))
+  // (each turn, whether its agent begins work in it, what it says in turn and what comes of that)
+  for turn in [
+    ("turn-2", false, [(oc_post(OC_ASKS, OC_WAITS), "told none -"), (waits, "recorded waiting -"), (needs, "told none -"), (needs, "recorded need_help 1")]),
+    ("turn-3", false, [(waits, "told none -"), (waits, "recorded waiting -")]),
+    ("turn-4", true, [(waits, "recorded waiting -"), (needs, "told none -"), (waits, "recorded waiting -")]),
+  ] {
+    let (id, works, says) = turn
+    oc_turn(f.db, id, 3000L)
+    f.owner.active.set(f.key, r2_make_run("cc", id, ["cc"]))
+    if works { turn_works(f.db, f.owner, f.key) }
+    for s in says {
+      let came = oc_comes(f, s.0, 3100L)
+      debug_assert(came == s.1, id + " " + base_codec::json_stringify(s.0) + ": " + came)
+    }
+  }
+  f.end()
+}
+
+test "open choice: what has work go on that brings an agent back" {
+  for row in [
+    ("job_start", "{}", true),
+    ("session_send", "{}", true),
+    ("chat_create", "{\"for\":\"me\"}", true),
+    ("station_task", "{\"action\":\"run\"}", true),
+    ("station_task", "{\"action\":\"start\"}", true),
+    // (a chat handed to a person is theirs, and what is only got ready or looked at runs nothing)
+    ("chat_create", "{\"for\":\"person\"}", false),
+    ("station_task", "{\"action\":\"prepare\"}", false),
+    ("station_task", "{\"action\":\"get\"}", false),
+    ("chat_post", "{\"text\":\"I start the build\"}", false),
+  ] { debug_assert(begins_work(row.0, app_json(row.1)) == row.2, row.0 + " " + row.1) }
+}
+
+test "open choice: an answer that sends no message is told at once to an agent that goes on without it, and to no other" (w : World) {
+  // (how its turn stands as the answer comes, whether its agent is told)
+  for row in [
+    ("", true),
+    ("UPDATE turns SET declared='waiting',wait_for='the build'", true),
+    ("UPDATE turns SET declared='waiting',wait_for='the build',ended_at=3000,outcome='completed'", true),
+    // (it asks as before, and waits for its own work beside that: kept_ask.pion)
+    ("UPDATE turns SET declared='need_help',need='which way',wait_for='the build',ended_at=3000,outcome='completed'", true),
+    // (one that stopped for its person is woken by what they say, and told this with that)
+    ("UPDATE turns SET declared='need_help',need='which way'", false),
+    ("UPDATE turns SET declared='need_help',need='which way',ended_at=3000,outcome='completed'", false),
+    ("UPDATE turns SET declared='all_done',ended_at=3000,outcome='completed'", false),
+  ] {
+    let f = app_fixture(w, "choice-picked")
+    let _ = oc_says(f, oc_post(OC_ASKS, ""), 2000L)
+    if row.0 != "" { jno_must_run(f.db, row.0, []) }
+    if row.0.contains("need_help") && row.0.contains("wait_for") { f.owner.failover.turn_ends.kept_waits.set(f.key, "turn-1") }
+    oc_card_posts(f, 1L)
+    f.owner.inbox_changed = false
+    // (pressed twice: told once)
+    for _ in 0..<2 {
+      let rep = close_card(w, f.db, "1", "{\"n\":1,\"option\":\"stop \\\"here\\\"\"}", "ada@example.com", owner=Some(f.owner))
+      debug_assert(rep.status == 200, row.0 + ": " + rep.status.to_string() + " " + rep.body)
+    }
+    let told : Array[String] = []
+    for note in f.owner.notices.pending.get(f.key).unwrap_or([]) { told.push(note.text) }
+    debug_assert(told == (if row.1 { [PICKED] } else { [] }) && f.owner.inbox_changed == row.1, row.0 + ": " + told.join(" | "))
+    debug_assert(chr_int(f.db, "SELECT COUNT(*) AS c FROM card_choices WHERE n=1 AND option='stop \"here\"' AND told_at IS NULL", []) == 1L, "the choice goes along with what it is next given")
+    f.end()
+  }
+  // (what the station asks with a card of its own it tells the answer of itself)
+  let f = app_fixture(w, "choice-picked-station")
+  jno_must_run(f.db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,ts,card) SELECT 1,1,'message','agent',key,'Use this phone?',2000,'1700.2','{\"type\":\"options\",\"device\":{\"id\":\"d1\"},\"options\":[{\"label\":\"Allow\"}]}' FROM sessions", [])
+  jno_must_run(f.db, "INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) SELECT 1,1,key,'1700.2','ada@example.com','Allow',2100 FROM sessions", [])
+  picks_told(f.db, f.owner, [(1L, 1L), (1L, 7L)])
+  debug_assert(!f.owner.notices.waits_for(f.key), "the station's own")
+  f.end()
 }
 
 test "open choice: whom a card asks is told as it is posted, and not again as its turn ends on it" (w : World) {

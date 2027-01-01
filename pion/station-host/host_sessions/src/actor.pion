@@ -39,9 +39,11 @@ fn handle_plugin_card_event(
   // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
     ConnectInboundRoute::Local => {
-      let reply = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
+      let closed : Array[(Int64, Int64)] = []
+      let reply = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events), closed~) {
         Ok(true) => {
           pressed_local = true
+          picks_told(db, owner, closed)
           host_connects::InboundAck::Taken
         }
         // Stale, already-closed, unmatched, or duplicate clicks must not report success (✓).

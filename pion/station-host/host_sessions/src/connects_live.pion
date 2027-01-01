@@ -417,6 +417,7 @@ fn handle_connect_inbound_in_db(
   ambient_out~ : Array[AmbientTriageCandidate] = [],
   delivered_out~ : Array[String] = [],
   mark_ext_entry~ : Bool = false,
+  closed~ : Array[(Int64, Int64)] = [],
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
@@ -456,7 +457,7 @@ fn handle_connect_inbound_in_db(
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "plugin-card" {
-    return plugin_card_pressed_checked(db, now, ev, home_ws=home_ws_str)
+    return plugin_card_pressed_checked(db, now, ev, home_ws=home_ws_str, closed~)
   }
   if ev.kind == "slack-edit" || ev.kind == "plugin-edit" {
     let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~, data~, went~, since~, event_at~, hub_relay_stream~, hub_relay_seq~)?

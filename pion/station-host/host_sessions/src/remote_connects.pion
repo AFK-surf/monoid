@@ -1589,7 +1589,7 @@ fn local_connect_effective_desc(c : host_connects::LiveConnectConfig, workspace 
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None, resolved_local~ : Option[String] = None, ambient_triage~ : Bool = false, ambient_out~ : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = [], ambient_skip_out~ : Array[(AmbientTriageCandidate, String)] = [], delivered_out~ : Array[String] = []) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None, resolved_local~ : Option[String] = None, ambient_triage~ : Bool = false, ambient_out~ : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = [], ambient_skip_out~ : Array[(AmbientTriageCandidate, String)] = [], delivered_out~ : Array[String] = [], closed~ : Array[(Int64, Int64)] = []) -> Result[Bool, String] {
   if hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~)? {
     hub_dup.push(true)
     return Ok(false)
@@ -1771,7 +1771,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         None
       }
       let triage_cands : Array[AmbientTriageCandidate] = []
-      let res = handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~,event_at~,hub_relay_stream~,hub_relay_seq~,ambient_triage=triage_gate,ambient_ext_shared=triage_ext_shared,ambient_out=triage_cands,delivered_out=delivered_out,mark_ext_entry=mark_ext)
+      let res = handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~,event_at~,hub_relay_stream~,hub_relay_seq~,ambient_triage=triage_gate,ambient_ext_shared=triage_ext_shared,ambient_out=triage_cands,delivered_out=delivered_out,mark_ext_entry=mark_ext,closed~)
       match res {
         Ok(_) => {
           if triage_ext_shared {
@@ -2270,8 +2270,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let hub_dup : Array[Bool] = []
   let ambient_out : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
   let ambient_skip_out : Array[(AmbientTriageCandidate, String)] = []
+  let closed : Array[(Int64, Int64)] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local, ambient_triage=true, ambient_out=ambient_out, ambient_skip_out=ambient_skip_out, delivered_out=delivered_out) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local, ambient_triage=true, ambient_out=ambient_out, ambient_skip_out=ambient_skip_out, delivered_out=delivered_out, closed~) {
     Ok(deliver) => {
       let is_dup = hub_dup.length() > 0 && hub_dup[0]
       if !is_dup {
@@ -2312,6 +2313,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         for item in ambient_out {
           let _ = submit_ambient_triage(w, self.db, owner, item.1, item.0)
         }
+        picks_told(self.db, owner, closed)
         if deliver {
           match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
         }

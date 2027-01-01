@@ -12,6 +12,62 @@ fn HubTestRig::ends_on_its_card(self : HubTestRig, t : FakeTurn) -> Unit {
   t.complete()
 }
 
+/// The agent of `t` puts up a card in its chat `tid`, and says nothing of how its turn ends. Its option `label` closes it with
+/// no message.
+fn HubTestRig::puts_up_card(self : HubTestRig, t : FakeTurn, tid : String, label : String) -> Unit {
+  let options = [
+    base_codec::json_obj([("label", base_codec::json_str("go on"))]),
+    base_codec::json_obj([("label", base_codec::json_str(label)), ("action", base_codec::json_str("close"))]),
+  ]
+  let _ = self.mcp_ok(t.credential, "chat_post", base_codec::json_obj([
+    ("to", base_codec::json_str(self.thread_addr(tid))),
+    ("text", base_codec::json_str("Which way?")),
+    ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr(options))])),
+  ]))
+}
+
+/// A member chooses `label` on the last card of chat `tid`.
+fn HubTestRig::chooses(self : HubTestRig, tid : String, label : String) -> Unit {
+  let db = self.db()
+  let n = match db.first("SELECT n FROM entries WHERE thread=?1 AND card IS NOT NULL ORDER BY n DESC LIMIT 1", [base_codec::json_str(tid)]) { Ok(Some(r)) => sql_db::row_val(r, "n"); _ => panic("the card") }
+  db.close()
+  let (st, body) = self.member_req("PUT", "/threads/" + tid + "/closed-card", base_codec::json_stringify(base_codec::json_obj([("n", n), ("option", base_codec::json_str(label))])))
+  rig_assert(st == 200, label + ": " + st.to_string() + " " + body)
+}
+
+/// A choice that sends no message reaches the agent that goes on without it: in the turn it is at work in, and in a turn of its own
+/// where it waits for work it began, a wait that stands with its card up.
+fn suite_card_chosen_going_on(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let (other, _) = rig.open_chat(runtime="claude", title="the other")
+    let (key, tid) = rig.open_chat(runtime="claude")
+    rig_assert(rig.send_message(tid, "make it faster").status == 200, "said")
+    let t1 = rig.wait_turn()
+    t1.mark_written()
+    rig.puts_up_card(t1, tid, "leave it")
+    rig.chooses(tid, "leave it")
+    let heard = t1.take_steer(w).unwrap_or("")
+    rig_assert(heard.contains("Chosen: leave it") && heard.contains("was made on your card just now"), "at work: " + heard)
+    t1.mark_written()
+    t1.mark_read()
+    rig.puts_up_card(t1, tid, "stop there")
+    let _ = rig.mcp_ok(t1.credential, "session_send", base_codec::json_obj([("to", base_codec::json_str(other)), ("text", base_codec::json_str("please test it"))]))
+    let waits = rig.mcp_ok(t1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("its answer")), ("seconds", base_codec::json_int(3600))]))
+    rig_assert(waits.body.contains("Recorded state waiting"), "its work goes on: " + waits.body)
+    let theirs = rig.wait_turn()
+    rig_assert(theirs.key == other, "the letter's: " + theirs.key)
+    theirs.mark_written()
+    t1.complete()
+    rig.wait_idle(key)
+    rig.chooses(tid, "stop there")
+    let t2 = rig.wait_turn()
+    rig_assert(t2.key == key && t2.prompt.contains("Chosen: stop there") && t2.prompt.contains("was made on your card just now"), "while it waits: " + t2.prompt)
+    rig_assert(!t2.prompt.contains("Chosen: leave it"), "each once: " + t2.prompt)
+    rig.close()
+  })
+}
+
 fn suite_card_chosen_live(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let rig = HubTestRig::start(w, s)
@@ -50,6 +106,9 @@ fn suite_card_chosen_live(w : World) -> Unit {
       _ => panic("no read mark kept for who chose")
     }
     db2.close()
+    // (one that stopped for its person hears it with what they say next)
+    rig.assert_no_turn("nothing began")
+    rig_assert(hps_count_turns(rig, key) == 1 && hps_count_pending_deliveries(rig, key) == 0, "nothing wakes it")
     rig.close()
   })
 }

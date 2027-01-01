@@ -24,7 +24,7 @@ fn options_said(card : base_codec::Json) -> String {
   }
   for o in all { if !recommended(o) { say(o) } }
   for o in all { if recommended(o) { say(o) } }
-  " People can pick, numbered as the card shows them: " + labels.join("; ") + "; a reply option reaches you as their message quoting this one with the option's label (action=close ends the wait silently: you are told the choice with what you are next handed)." + CARD_CLOSED_BY
+  " People can pick, numbered as the card shows them: " + labels.join("; ") + "; a reply option reaches you as their message quoting this one with the option's label (action=close sends none: you are told the choice at once while you go on, else with what you are next handed)." + CARD_CLOSED_BY
 }
 
 fn questions_said(card : base_codec::Json) -> String {

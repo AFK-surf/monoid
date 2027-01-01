@@ -5,21 +5,25 @@ import "base_codec"
 import "js_json"
 import "sql_db"
 
-/// When the first of `agents` reads a letter that comes `now`. None: one does at once, or it is not known when.
+/// When the first of `agents` is expected to read a letter that comes `now`. None: one does at once. 0: each is out of quota, and
+/// it is not known when the first is back: its limit names no time, or one that is past (tried again then and refused, it is put
+/// off in memory alone: wait_put_off.pion).
 fn letter_read_at(db : sql_db::Db, agents : Array[String], now : Int64) -> Result[Option[Int64], sql_db::SqlError] {
   let mut first : Option[Int64] = None
   for key in agents {
-    let left = match before_pause(db, key)? { Some(last) if is_rate_limit_refill(last) => wait_left_ms(last, now).unwrap_or(0L); _ => 0L }
-    if left <= 0L { return Ok(None) }
-    first = match first { Some(at) if at <= now + left => first; _ => Some(now + left) }
+    let at = match before_pause(db, key)? {
+      Some(last) if is_rate_limit_refill(last) => match wait_left_ms(last, now) { Some(left) if left > 0L => now + left; _ => 0L }
+      _ => return Ok(None)
+    }
+    first = match first { Some(known) if at == 0L || (known > 0L && known <= at) => first; _ => Some(at) }
   }
   Ok(first)
 }
 
-/// What `session_send` answers of the letter that chat `to` was given, its agent reading it at `read_at` where that is later.
+/// What `session_send` answers of the letter that chat `to` was given, its agent out of quota where `read_at` says when it may read it.
 fn letter_sent(to : String, read_at : Option[Int64]) -> String {
   "Sent to " + to + "." + (match read_at {
-    Some(at) => " Its agent is out of quota and reads this only at " + js_json::format_iso_ms(at) + ". Do not wait for its answer: go on without it, or have another chat do it."
+    Some(at) => " Its agent is out of quota" + (if at > 0L { " and is not expected to read this before " + js_json::format_iso_ms(at) } else { ", and it is not known when it reads this" }) + ". Do not wait for its answer: go on without it, or have another chat do it and tell this one that it is taken, for it still reads this letter once it is back."
     None => ""
   })
 }

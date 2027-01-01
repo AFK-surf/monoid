@@ -118,7 +118,7 @@ test "tool-asks: a search, every station's chats, a letter and a new chat leave 
     // (its station says when it is read, where its agent is out of quota)
     give(letter_to, "{\"readAt\":4102444800000}")
     let sent = said(letter)
-    debug_assert(sent.contains("Sent to ") && sent.contains(" reads this only at 2100-01-01T00:00:00.000Z."), "the letter went, and waits: " + sent)
+    debug_assert(sent.contains("Sent to ") && sent.contains(" is not expected to read this before 2100-01-01T00:00:00.000Z."), "the letter went, and waits: " + sent)
     let made = tool("chat_create", "{\"station\":\"b\",\"for\":\"me\",\"key\":\"k\",\"text\":\"hi\"}")
     give(asked("list"), "{\"id\":\"st-b\",\"name\":\"b\"}")
     let made_to = asked("session.create")
