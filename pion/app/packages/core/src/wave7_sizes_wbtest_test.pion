@@ -218,3 +218,62 @@ test "a frame read off the bus is billed apart from JSON parsed: bus_decode_ms_t
   bus_decode_total_ms.v = saved.2
   bus_decode_fg_ms.v = saved.3
 }
+
+///|
+test "bus_int64_len and bus_num_len match decimal lengths including Int64 extremes and bus_frame_sized counts Typed frames" {
+  let vals : Array[Int64] = [
+    0L, 1L, 9L, 10L, 99L, 100L, 999L, 1000L, 9999L, 10000L,
+    -1L, -9L, -10L, -99L, -1000L, -9999L, -10000L,
+    9007199254740991L, 9007199254740992L, -9007199254740991L, -9007199254740992L,
+    9223372036854775807L, -9223372036854775807L - 1L,
+  ]
+  for v in vals {
+    let want = v.to_string().length()
+    let got = bus_int64_len(v)
+    if got != want { panic("bus_int64_len(\{v}) = \{got}, want \{want}") }
+  }
+  if bus_num_len(0.0 / 0.0) != 4 || bus_num_len(1.0 / 0.0) != 4 || bus_num_len(-1.0 / 0.0) != 4 {
+    panic("bus_num_len non-finite")
+  }
+  if bus_num_len(0.0) != 1 || bus_num_len(-0.0) != 1 || bus_num_len(1.5) != 18 || bus_num_len(9007199254740992.0) != 18 {
+    panic("bus_num_len zero/frac/big")
+  }
+  for i in -500..<501 {
+    let d = i.to_double()
+    let want = i.to_string().length()
+    if bus_num_len(d) != want { panic("bus_num_len(\{i})") }
+  }
+  // Exact byte-size parity for Typed frame + single-eviction fast path in typed_prune.
+  typed_forget()
+  let prev_marks = view_marks.v
+  let tf = core_bus::CoreBusFrame::{
+    kind: core_bus::CoreFrameKind::Typed(42L, core_bus::TypedView::LockLive(true)),
+    conn: Some(7L),
+    auth_gen: Some(3),
+    vault_gen: Some(1),
+  }
+  let (msg, sz) = bus_frame_sized(tf)
+  guard msg is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "value") is Some(codec::Json::String(head)) else {
+    panic("typed frame missing head")
+  }
+  let want_sz = ("{\"id\":42,\"value\":\"" + head + "\",\"conn\":7,\"authGen\":3,\"vaultGen\":1}").length()
+  if sz != want_sz { panic("typed frame size \{sz} != \{want_sz}") }
+  // Evict strictly oldest loose view across steady-state single-eviction fast path.
+  let heads : Array[codec::Json] = [codec::Json::String(head)]
+  for _ in 0..<(typed_kept_most + 3) {
+    let (tm, _) = bus_frame_sized(tf)
+    guard tm is codec::Json::Object(tm_m) && collections::ordered_map_get_mapkey(tm_m, "value") is Some(th) else {
+      panic("typed frame head")
+    }
+    heads.push(th)
+  }
+  if typed_heads.length() != typed_kept_most { panic("typed_heads len \{typed_heads.length()} != \{typed_kept_most}") }
+  for i in 0..<(heads.length() - typed_kept_most) {
+    if typed_of(heads[i]) is Some(_) { panic("old loose view \{i} was not evicted") }
+  }
+  for i in (heads.length() - typed_kept_most)..<heads.length() {
+    if typed_of(heads[i]) is Option::None { panic("newest loose view \{i} was evicted") }
+  }
+  typed_forget()
+  view_marks.v = prev_marks
+}
