@@ -491,8 +491,10 @@ test "history_sidecar_v3_prb: fg_read yields index_file & compact_if_needed <= 5
   debug_assert(st_c.compact_state.backoff_until_ms == 0L, "fg_read yield must not enter 60s backoff")
   debug_assert(st_c.compact_state.cooldown_until.length() == 0, "fg_read yield must not cool down window")
 
-  // Immediately after fg_read ends (SAME timestamp, zero cooldown skip), compaction completes cleanly.
-  let t_after = now_fn()
+  // Immediately after the 50 ms fg_read yield pacing elapses (zero 60s/600s cooldown skip), compaction completes cleanly.
+  let t_now = now_fn()
+  debug_assert(st_c.compact_state.next_due_ms <= t_now + 50L, "fg_read yield wakeup must stay <= 50ms")
+  let t_after = if st_c.compact_state.next_due_ms > t_now { st_c.compact_state.next_due_ms } else { t_now }
   match wr_c.compact_if_needed(wall_ms=cw, now_ms=Some(fn() -> Int64 { t_after }), deadline_ms=t_after + 15000L) {
     Ok(true) => ()
     Ok(false) => panic("compact_if_needed immediately after fg_read ended returned Ok(false)")

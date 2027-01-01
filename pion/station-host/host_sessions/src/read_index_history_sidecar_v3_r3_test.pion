@@ -2732,3 +2732,463 @@ test "history_sidecar_v3_r16: apply_manifest_swap protects replaced cold segment
   host_native::release_shell()
   rhs_cleanup(dir)
 }
+
+test "history_sidecar_v3_r3: full cold segments raise dynamic threshold and skip without opening cold DBs" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r3-dyn-thresh-full")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let mut wall = rhs_stable_wall(w, [main_p])
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open wr0: " + e)
+  }
+  for i in 0..<34 {
+    let fp = dir + "/full_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "dynfulltok" + i.to_string() + "zq"))
+    wall = rhs_stable_wall(w, [fp], prior=wall)
+    debug_assert(wr0.index_file(fp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx full")
+    debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll full")
+  }
+  debug_assert(wr0.cold_count() == 34, "expected 34 cold segs")
+  debug_assert(wr0.needs_cold_compact(), "default 64MiB max_bytes keeps 32 threshold so 34 segs need compact")
+  wr0.close()
+  let seg_sz = match sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 1L)) {
+    Some((_, b, _)) => b
+    None => panic("stat seg 1")
+  }
+  let next_before = match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => m.next_seg_id
+    _ => panic("manifest missing")
+  }
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, max_bytes=seg_sz, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("reopen wr: " + e)
+  }
+  debug_assert(!wr.needs_cold_compact(), "full cold segments must not require compaction")
+  let opens_before = wr.cold_open_count()
+  match wr.compact_if_needed(wall_ms=wall) {
+    Ok(false) => ()
+    Ok(true) => panic("full cold segments must skip compaction")
+    Err(e) => panic("full cold segments compact err: " + e)
+  }
+  debug_assert(wr.cold_open_count() == opens_before, "skip must not open any cold segment DB")
+  debug_assert(!wr.take_did_compact(), "did_compact must be false when skipped")
+  let b_scan = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
+  let st_scan = HistorySidecarWorkerState::new()
+  st_scan.pending_compact = true
+  debug_assert(b_scan.maybe_compact_during_scan(wr, st_scan, dir, host_shim::now_ms(), wall, Some(w), None, fn() -> Int64 { host_shim::now_ms() }).is_none(), "scan compact returns None when skipped")
+  debug_assert(!st_scan.pending_compact, "scan skip must clear stale pending_compact")
+  let next_after = match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => m.next_seg_id
+    _ => panic("manifest missing after")
+  }
+  debug_assert(next_after == next_before, "next_seg_id must not advance when skipped")
+  wr.close()
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r3: fragmented cold segments exceeding dynamic threshold still compact" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r3-dyn-thresh-frag")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let mut wall = rhs_stable_wall(w, [main_p])
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open wr0: " + e)
+  }
+  for i in 0..<24 {
+    let fp = dir + "/big_" + i.to_string() + ".jsonl"
+    let sb = StringBuilder::new()
+    for k in 0..<400 {
+      sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", "fragbig_" + i.to_string() + "_" + k.to_string() + "_uniquetok_" + (k * 37 + i).to_string()))
+    }
+    rhs_write(fp, sb.to_string())
+    wall = rhs_stable_wall(w, [fp], prior=wall)
+    debug_assert(wr0.index_file(fp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx big")
+    debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll big")
+  }
+  let big_sz = match sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 1L)) {
+    Some((_, b, _)) => b
+    None => panic("stat big seg 1")
+  }
+  for i in 0..<20 {
+    let fp = dir + "/tiny_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "fragtiny_" + i.to_string() + "_zq"))
+    wall = rhs_stable_wall(w, [fp], prior=wall)
+    debug_assert(wr0.index_file(fp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx tiny")
+    debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll tiny")
+  }
+  let tiny_sz = match sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 25L)) {
+    Some((_, b, _)) => b
+    None => panic("stat tiny seg 25")
+  }
+  wr0.close()
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, max_bytes=big_sz + 16384L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("reopen wr: " + e)
+  }
+  debug_assert(wr.needs_cold_compact(), "expected fragmented cold segments to need compact, cold=" + wr.cold_count().to_string() + " big_sz=" + big_sz.to_string() + " tiny_sz=" + tiny_sz.to_string())
+  let mut did_any = false
+  for _ in 0..<12 {
+    if !wr.needs_cold_compact() { break }
+    match wr.compact_if_needed(wall_ms=wall) {
+      Ok(true) => { did_any = true; let _ = wr.flush_pending_cleanup() }
+      Ok(false) => break
+      Err(e) => panic("frag compact err: " + e)
+    }
+  }
+  debug_assert(did_any && wr.take_did_compact(), "fragmented segments must compact and set did_compact")
+  debug_assert(!wr.needs_cold_compact(), "expected !needs_cold_compact after compact, cold=" + wr.cold_count().to_string())
+  wr.close()
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r3: failed_attempts past max uses exponential backoff capped at 30m" (w : World) {
+  debug_assert(builders_search::history_v3_compact_backoff_ms(7) == 60_000L, "attempts=7 -> 60s")
+  debug_assert(builders_search::history_v3_compact_backoff_ms(8) == 60_000L, "attempts=8 -> 60s")
+  debug_assert(builders_search::history_v3_compact_backoff_ms(9) == 120_000L, "attempts=9 -> 120s")
+  debug_assert(builders_search::history_v3_compact_backoff_ms(10) == 240_000L, "attempts=10 -> 240s")
+  debug_assert(builders_search::history_v3_compact_backoff_ms(11) == 480_000L, "attempts=11 -> 480s")
+  debug_assert(builders_search::history_v3_compact_backoff_ms(12) == 960_000L, "attempts=12 -> 960s")
+  debug_assert(builders_search::history_v3_compact_backoff_ms(13) == 1_800_000L, "attempts=13 -> 30m cap")
+  debug_assert(builders_search::history_v3_compact_backoff_ms(20) == 1_800_000L, "attempts=20 -> 30m cap")
+
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r3-exp-backoff")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let mut wall = rhs_stable_wall(w, [main_p])
+  let cs = builders_search::HistoryV3CompactState::new()
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall, compact_state=Some(cs)) {
+    Ok(x) => x
+    Err(e) => panic("open wr: " + e)
+  }
+  for i in 0..<4 {
+    let fp = dir + "/eb_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "ebtok_" + i.to_string() + "_zq"))
+    wall = rhs_stable_wall(w, [fp], prior=wall)
+    debug_assert(wr.index_file(fp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx eb")
+    if i >= 2 {
+      debug_assert(wr.delete_file(dir + "/eb_" + (i - 2).to_string() + ".jsonl").is_ok(), "del eb")
+    }
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll eb")
+  }
+  let base_t = 100_000L
+  let mut cut = 16
+  let mut hit_mid = false
+  while cut < 120 {
+    cs.failed_attempts = builders_search::HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS
+    cs.backoff_until_ms = 0L
+    cs.next_due_ms = 0L
+    cs.cooldown_until.clear()
+    let mut ticks = 0
+    let c = cut
+    let clk = fn() -> Int64 {
+      ticks = ticks + 1
+      if ticks <= c { base_t } else { base_t + 1000L }
+    }
+    match wr.compact_if_needed(wall_ms=wall, now_ms=Some(clk), deadline_ms=base_t + 500L) {
+      Ok(false) => {
+        if cs.failed_attempts == 9 {
+          hit_mid = true
+          break
+        }
+      }
+      Ok(true) => panic("unexpected compact success during forced timeout cut=" + c.to_string())
+      Err(e) => panic("expected Ok(false) past failure cap, got Err(" + e + ")")
+    }
+    cut = cut + 2
+  }
+  debug_assert(hit_mid && cs.failed_attempts == 9, "expected mid-exec timeout with failed_attempts=9, got " + cs.failed_attempts.to_string())
+  debug_assert(cs.backoff_until_ms == base_t + 1000L + 120_000L, "expected 120s backoff, got " + (cs.backoff_until_ms - base_t).to_string())
+  // Prescan timeout with failed_attempts=9 must also use 120s exponential backoff (never reset to 60s).
+  cs.backoff_until_ms = 0L
+  cs.next_due_ms = 0L
+  cs.cooldown_until.clear()
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(fn() -> Int64 { base_t }), deadline_ms=base_t - 1L) {
+    Ok(false) => ()
+    _ => panic("expected Ok(false) on expired prescan deadline")
+  }
+  debug_assert(cs.backoff_until_ms == base_t + 120_000L, "prescan timeout must honor exponential backoff 120s, got " + (cs.backoff_until_ms - base_t).to_string())
+  wr.close()
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r3: aborted compact with WAL logs outcome=compact_aborted not compacted" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r3-compact-aborted-log")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let mut wall = rhs_stable_wall(w, [main_p])
+  let f0 = dir + "/ab_0.jsonl"
+  let f1 = dir + "/ab_1.jsonl"
+  rhs_write(f0, rhs_make_line("2026-10-18T08:00:00Z", "abtok0zq"))
+  rhs_write(f1, rhs_make_line("2026-10-18T08:00:00Z", "abtok1zq"))
+  wall = rhs_stable_wall(w, [f0, f1], prior=wall)
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open wr0: " + e)
+  }
+  debug_assert(wr0.index_file(f0, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f0")
+  debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll 0")
+  debug_assert(wr0.index_file(f1, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx f1")
+  debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll 1")
+  debug_assert(wr0.delete_file(f0).is_ok(), "del f0")
+  debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll 2")
+  wr0.close()
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, max_bytes=1024L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("reopen wr: " + e)
+  }
+  match wr.compact_cold_range(0, 2, wall_ms=wall) {
+    Ok(false) => ()
+    Ok(true) => panic("expected Ok(false) when out_db_sz > max_bytes")
+    Err(e) => panic("expected Ok(false) on oversized compact abort, got Err(" + e + ")")
+  }
+  debug_assert(!wr.take_did_compact(), "aborted compact must not set did_compact")
+  let st = HistorySidecarWorkerState::new()
+  st.writer = Some(wr)
+  st.dirty = false
+  st.build_start_us = 1000L
+  let logs : Array[String] = []
+  let log_fn = Some(fn(l : String) -> Unit { logs.push(l) })
+  match st.seal_and_close_writer(dir, false, wall, fn() -> Int64 { 2000L }, Some(w), log_fn, "scan") {
+    Ok(()) => ()
+    Err(e) => panic("seal_and_close_writer err: " + e)
+  }
+  debug_assert(st.last_log_outcome == "compact_aborted", "expected outcome=compact_aborted, got " + st.last_log_outcome)
+  let mut saw_aborted = false
+  for l in logs {
+    debug_assert(!l.contains("outcome=compacted"), "must not log outcome=compacted on aborted compact: " + l)
+    if l.contains("outcome=compact_aborted") { saw_aborted = true }
+  }
+  debug_assert(saw_aborted, "expected log line containing outcome=compact_aborted")
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r3: shadowed dead cold segments do not raise dynamic threshold" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r3-shadowed-dead-thresh")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let mut wall = rhs_stable_wall(w, [main_p])
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open wr0: " + e)
+  }
+  let fp_a = dir + "/same_shadow_a.jsonl"
+  let fp_b = dir + "/same_shadow_b.jsonl"
+  let fp_x = dir + "/same_shadow_x.jsonl"
+  let fp_y = dir + "/same_shadow_y.jsonl"
+  for v in 0..<34 {
+    rhs_write(fp_a, rhs_make_line("2026-10-18T08:00:00Z", "shadowdeada_v" + v.to_string() + "_zq"))
+    rhs_write(fp_b, rhs_make_line("2026-10-18T08:00:00Z", "shadowdeadb_v" + v.to_string() + "_zq"))
+    wall = rhs_stable_wall(w, [fp_a, fp_b], prior=wall)
+    debug_assert(wr0.index_file(fp_a, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true).is_ok(), "idx shadow a")
+    debug_assert(wr0.index_file(fp_b, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true).is_ok(), "idx shadow b")
+    if v == 0 || v == 33 {
+      rhs_write(fp_x, rhs_make_line("2026-10-18T08:00:00Z", "shadowx_v" + v.to_string() + "_zq"))
+      rhs_write(fp_y, rhs_make_line("2026-10-18T08:00:00Z", "shadowy_v" + v.to_string() + "_zq"))
+      wall = rhs_stable_wall(w, [fp_x, fp_y], prior=wall)
+      debug_assert(wr0.index_file(fp_x, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true).is_ok(), "idx shadow x")
+      debug_assert(wr0.index_file(fp_y, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true).is_ok(), "idx shadow y")
+    } else if v % 2 == 1 {
+      // Seg v deletes fp_x (live in v-1) and keeps fp_y live for seg v+1 to delete.
+      rhs_write(fp_y, rhs_make_line("2026-10-18T08:00:00Z", "shadowy_v" + v.to_string() + "_zq"))
+      wall = rhs_stable_wall(w, [fp_y], prior=wall)
+      debug_assert(wr0.index_file(fp_y, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true).is_ok(), "idx shadow y")
+      debug_assert(wr0.delete_file(fp_x).is_ok(), "del shadow x")
+    } else {
+      rhs_write(fp_x, rhs_make_line("2026-10-18T08:00:00Z", "shadowx_v" + v.to_string() + "_zq"))
+      wall = rhs_stable_wall(w, [fp_x], prior=wall)
+      debug_assert(wr0.index_file(fp_x, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true).is_ok(), "idx shadow x")
+      debug_assert(wr0.delete_file(fp_y).is_ok(), "del shadow y")
+    }
+    debug_assert(wr0.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll shadow")
+  }
+  let live_sz = match sql_db::file_stat_of(builders_search::history_v3_seg_db_path(dir, 34L)) {
+    Some((_, b, _)) => b
+    None => panic("stat live seg 34")
+  }
+  wr0.close()
+  match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => {
+      let mut tomb_segs = 0
+      let mut tot_live = 0
+      let mut tot_tomb = 0
+      for se in m.segments {
+        if se.tombstones > 0 { tomb_segs = tomb_segs + 1 }
+        tot_live = tot_live + se.files
+        tot_tomb = tot_tomb + se.tombstones
+      }
+      debug_assert(m.segments.length() == 34 && tomb_segs >= 32 && tot_tomb * 2 < tot_live, "expected 34 segs with >=32 tomb segs and low tomb ratio, tomb_segs=" + tomb_segs.to_string() + " tomb=" + tot_tomb.to_string() + " live=" + tot_live.to_string())
+    }
+    _ => panic("manifest missing before shadowed dead check")
+  }
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, max_bytes=live_sz, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("reopen wr: " + e)
+  }
+  // 32 intermediate segs carry shadowed tombstones (ce.tombstones > 0) with low tomb ratio
+  // and 0 owned paths; they MUST NOT inflate live_cold_bytes or skip compaction.
+  debug_assert(wr.cold_count() == 34 && wr.needs_cold_compact(), "shadowed dead cold segs (incl. shadowed tombstones) must NOT raise threshold above 32")
+  let mut reclaimed = false
+  for _ in 0..<16 {
+    if !wr.needs_cold_compact() { break }
+    match wr.compact_if_needed(wall_ms=wall) {
+      Ok(true) => { reclaimed = true; let _ = wr.flush_pending_cleanup() }
+      Ok(false) => break
+      Err(e) => panic("shadow compact err: " + e)
+    }
+  }
+  debug_assert(reclaimed && wr.cold_count() <= 32, "expected shadowed dead segments reclaimed <= 32, got " + wr.cold_count().to_string())
+  wr.close()
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r3: high_tombstones below seg cap keeps next_due_ms on fg yield" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r3-tomb-fg-yield")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let mut wall = rhs_stable_wall(w, [main_p])
+  let cs = builders_search::HistoryV3CompactState::new()
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall, compact_state=Some(cs)) {
+    Ok(x) => x
+    Err(e) => panic("open wr: " + e)
+  }
+  for i in 0..<4 {
+    let fp = dir + "/ht_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "httok_" + i.to_string() + "_zq"))
+    wall = rhs_stable_wall(w, [fp], prior=wall)
+    debug_assert(wr.index_file(fp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx ht")
+    if i >= 2 {
+      debug_assert(wr.delete_file(dir + "/ht_" + (i - 2).to_string() + ".jsonl").is_ok(), "del ht")
+    }
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll ht")
+  }
+  debug_assert(wr.cold_count() == 4 && wr.needs_cold_compact(), "4 segs with high_tombstones must need compact")
+  let t0 = 50_000L
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(fn() -> Int64 { t0 }), deadline_ms=t0 + 60_000L, is_fg_yield=Some(fn() -> Bool { true })) {
+    Ok(false) => ()
+    _ => panic("fg yield should return Ok(false)")
+  }
+  debug_assert(cs.last_yielded_fg && cs.next_due_ms == t0 + 50L, "high_tombstones fg yield must set next_due_ms=t0+50L, got " + cs.next_due_ms.to_string())
+  wr.close()
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v3_r3: high_tombstones with unshrinkable windows sets no_progress_sig without fallback loop" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("r3-tomb-no-progress")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let mut wall = rhs_stable_wall(w, [main_p])
+  let b_np = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
+  let st_np = HistorySidecarWorkerState::new()
+  let cs = st_np.compact_state
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=2L, wall_ms=wall, compact_state=Some(cs)) {
+    Ok(x) => x
+    Err(e) => panic("open wr: " + e)
+  }
+  // max_chunks=2 => 1024 blocks/seg. seg 0: 4 tiny deletable files (4 blocks, chunk 0) + 1 600-block file (auto-rolls at chunk 2).
+  for d in 0..<4 {
+    let td = dir + "/np_d" + d.to_string() + ".jsonl"
+    rhs_write(td, rhs_make_line("2026-10-18T08:00:00Z", "npdeltok_" + d.to_string() + "_zq"))
+    wall = rhs_stable_wall(w, [td], prior=wall)
+    debug_assert(wr.index_file(td, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx np_d")
+  }
+  let b0 = dir + "/np_big_0.jsonl"
+  hsr2_write_blocks(w, b0, 600, fn(bi : Int) -> String { if bi == 0 { "npbig0zq" } else { "" } })
+  wall = rhs_stable_wall(w, [b0], prior=wall)
+  debug_assert(wr.index_file(b0, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx np_big_0")
+  if wr.has_hot() { debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll np seg 0") }
+
+  // seg 1: 4 tombstones for np_d0..3 + 1 600-block file; segs 2..3: 1 600-block file each.
+  // total_live=8, total_tomb=4 (high_tombstones=true), yet any 2 big files (1200 blocks) > 1024.
+  for d in 0..<4 {
+    debug_assert(wr.delete_file(dir + "/np_d" + d.to_string() + ".jsonl").is_ok(), "del np_d")
+  }
+  for i in 1..<4 {
+    let bi_p = dir + "/np_big_" + i.to_string() + ".jsonl"
+    let tag = "npbig" + i.to_string() + "zq"
+    hsr2_write_blocks(w, bi_p, 600, fn(bi : Int) -> String { if bi == 0 { tag } else { "" } })
+    wall = rhs_stable_wall(w, [bi_p], prior=wall)
+    debug_assert(wr.index_file(bi_p, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx np_big")
+    if wr.has_hot() { debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll np seg") }
+  }
+  debug_assert(wr.cold_count() == 4 && wr.needs_cold_compact(), "expected 4 unshrinkable high_tombstones segs, got " + wr.cold_count().to_string())
+  let t0 = 90_000L
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(fn() -> Int64 { t0 }), deadline_ms=t0 + 60_000L) {
+    Ok(false) => ()
+    Ok(true) => panic("unshrinkable full-chunk windows must not report Ok(true)")
+    Err(e) => panic("unshrinkable compact err: " + e)
+  }
+  let saved_np = cs.no_progress_sig
+  debug_assert(saved_np != "", "unshrinkable high_tombstones must cache no_progress_sig")
+  debug_assert(cs.next_due_ms == 0L && cs.failed_attempts == 0 && cs.cooldown_until.length() == 0, "must not burn attempts, cool down, or schedule retry")
+  st_np.pending_compact = true
+  debug_assert(b_np.maybe_compact_during_scan(wr, st_np, dir, t0, wall, Some(w), None, fn() -> Int64 { t0 }).is_none(), "scan compact returns None on no_progress")
+  debug_assert(!st_np.pending_compact, "no_progress high_tombstones must clear pending_compact")
+
+  // Unrelated new path and UpToDate cold path MUST NOT clear no_progress_sig.
+  let f_unrel = dir + "/np_unrelated.jsonl"
+  rhs_write(f_unrel, rhs_make_line("2026-10-18T08:00:00Z", "npunrelzq"))
+  wall = rhs_stable_wall(w, [f_unrel], prior=wall)
+  debug_assert(wr.index_file(f_unrel, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "idx unrelated")
+  debug_assert(cs.no_progress_sig == saved_np, "unrelated new file must NOT clear no_progress_sig")
+  let b2 = dir + "/np_big_2.jsonl"
+  let b3 = dir + "/np_big_3.jsonl"
+  match wr.index_file(b2, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => ()
+    _ => panic("expected UpToDate for unchanged np_big_2")
+  }
+  debug_assert(cs.no_progress_sig == saved_np, "UpToDate cold path must NOT clear no_progress_sig")
+
+  // First hot-segment shadow of cold paths np_big_2/np_big_3 clears no_progress_sig and lets compaction reclaim [2, 3].
+  rhs_write(b2, rhs_make_line("2026-10-18T08:00:00Z", "npbig2smallzq"))
+  rhs_write(b3, rhs_make_line("2026-10-18T08:00:00Z", "npbig3smallzq"))
+  wall = rhs_stable_wall(w, [b2, b3], prior=wall)
+  debug_assert(wr.index_file(b2, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "shadow np_big_2")
+  debug_assert(cs.no_progress_sig == "", "first hot shadow of cold path must clear no_progress_sig")
+  debug_assert(wr.index_file(b3, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "shadow np_big_3")
+  match wr.compact_if_needed(wall_ms=wall, now_ms=Some(fn() -> Int64 { t0 }), deadline_ms=t0 + 60_000L) {
+    Ok(true) => ()
+    Ok(false) => panic("expected Ok(true) after hot shadow freed cold window [2, 3]")
+    Err(e) => panic("reclaim after hot shadow err: " + e)
+  }
+  debug_assert(wr.cold_count() < 4, "expected cold window [2, 3] reclaimed, got " + wr.cold_count().to_string())
+  wr.close()
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

@@ -1179,3 +1179,15 @@ test "history_sidecar: RollingAnchor with_prefix resume parity and packer flush_
   }
   hsc_expect(covered == off_f && entries_sum == p_full.cur_idx, "combined blocks cover 100% of bytes and entries")
 }
+
+test "history_sidecar: v3_simulate_pack_out_segs uses exact max_bytes without 7/8 cutoff" {
+  // 29 MiB + 29 MiB = 58 MiB > 7/8 * 64 MiB (56 MiB) yet <= 64 MiB -> MUST pack into 1 segment.
+  let mib = 1024L * 1024L
+  let max_b = 64L * mib
+  hsc_expect(v3_simulate_pack_out_segs([(1L, 29L * mib), (1L, 29L * mib)], 512L, max_b) == 1, "58 MiB must fit in 1x 64 MiB segment")
+  hsc_expect(v3_simulate_pack_out_segs([(1L, 33L * mib), (1L, 33L * mib)], 512L, max_b) == 2, "66 MiB must split into 2x 64 MiB segments")
+  hsc_expect(history_v3_compact_backoff_ms(7) == 60_000L, "backoff 7 -> 60s")
+  hsc_expect(history_v3_compact_backoff_ms(8) == 60_000L, "backoff 8 -> 60s")
+  hsc_expect(history_v3_compact_backoff_ms(9) == 120_000L, "backoff 9 -> 120s")
+  hsc_expect(history_v3_compact_backoff_ms(13) == 1_800_000L, "backoff 13 -> 30m cap")
+}
