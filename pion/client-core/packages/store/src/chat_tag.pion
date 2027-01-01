@@ -553,7 +553,7 @@ pub fn sql_chat_tag_tables() -> String {
 /// `sql_chat_tag_ddl` and the runtime's own (`chat_recent`, `chat_client`, `chat_marks`: `account_db.pion`) run.
 pub fn chat_indexes() -> Array[(String, String, String)] {
   [
-    ("chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"),
+    ("chat_recent", "chat", CHAT_RECENT_INDEX),
     ("chat_pin_folder", "chat", CHAT_PIN_FOLDER_INDEX),
     ("chat_project_folder", "chat", CHAT_PROJECT_FOLDER_INDEX),
     ("chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"),
@@ -572,13 +572,13 @@ pub fn chat_indexes() -> Array[(String, String, String)] {
     ("chat_listed_id", "chat", CHAT_LISTED_ID_INDEX),
     ("chat_listed_session", "chat", chat_listed_session_ddl()),
     ("chat_at_work", "chat", CHAT_AT_WORK_INDEX),
-    ("chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"),
+    ("chat_marks", "chat", CHAT_MARKS_INDEX),
     ("chat_origin_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"),
     ("chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator)"),
     ("chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark, creator)"),
     ("chat_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL"),
     ("chat_summary_plain", "chat", chat_summary_plain_ddl()),
-    ("chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"),
+    ("chat_client", "chat", CHAT_CLIENT_INDEX),
     ("chat_agent_row", "chat_agent", "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id)"),
     ("chat_tag_window", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0"),
     ("chat_tag_unread", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"),
@@ -633,10 +633,11 @@ fn replace_chat_index_checked(
     _ => []
   }
   let mut old_name = ""
+  let mut old_ddl = ""
   let found_redundant : Map[String, String] = Map::new()
   let params = [base_codec::json_str(name)]
   for r in redundant { params.push(base_codec::json_str(r)) }
-  match db.all("SELECT name, tbl_name FROM main.sqlite_master WHERE type = 'index' AND name COLLATE NOCASE IN (" + sql_marks(params.length()) + ")", params~) {
+  match db.all("SELECT name, tbl_name, sql FROM main.sqlite_master WHERE type = 'index' AND name COLLATE NOCASE IN (" + sql_marks(params.length()) + ")", params~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for row in rows {
@@ -646,6 +647,7 @@ fn replace_chat_index_checked(
         if found_lower == name_lower {
           if tbl_lower == target_lower {
             old_name = found
+            old_ddl = sql::col_text(row, 2)
           } else {
             return sql::SqlResult::Ok(false)
           }
@@ -655,15 +657,18 @@ fn replace_chat_index_checked(
       }
     }
   }
-  if old_name != "" {
-    match exec_fn("DROP INDEX main." + quote_sql_ident(old_name)) {
+  let skip_rebuild = old_name != "" && chat_index_current(name_lower, old_ddl) && ro_index_ddl_compatible(name_lower, old_ddl)
+  if !skip_rebuild {
+    if old_name != "" {
+      match exec_fn("DROP INDEX main." + quote_sql_ident(old_name)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    match exec_fn(qualify_main_create_index(stmt)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
-  }
-  match exec_fn(qualify_main_create_index(stmt)) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
   }
   for r in redundant {
     match found_redundant.get(ascii_lower_preserve(r)) {
@@ -718,9 +723,9 @@ fn chat_index_current(name : String, ddl : String) -> Bool {
     "chat_thread" => chat_index_covers(Some(ddl), CHAT_THREAD_COVERS)
     "chat_archive" => chat_index_covers(Some(ddl), ["station"])
     "chat_tag_archive" => chat_index_covers(Some(ddl), ["archived_mark"])
-    "chat_recent" => ddl.contains("WHERE archived = 0")
-    "chat_marks" => ddl.contains("coalesce(led, 0) = 0")
-    "chat_client" => chat_client_index_ok(ddl)
+    "chat_recent" => ro_index_ddl_compatible("chat_recent", ddl)
+    "chat_marks" => ro_index_ddl_compatible("chat_marks", ddl)
+    "chat_client" => ro_index_ddl_compatible("chat_client", ddl)
     _ => true
   }
 }
