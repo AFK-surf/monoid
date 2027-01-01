@@ -1,27 +1,26 @@
 // Budgeted, resumable reconciliation helpers for running remote rig jobs.
 // Uses a stable lexicographically sorted owner cursor (`after_owner`), measures total wall-clock
-// budget before taking snapshots or reading workspace roles, checks unstarted jobs strictly with
-// `for_running=false`, and retains already-started OS processes only on transient busy/timeout.
+// budget before taking snapshots or reading workspace roles, and applies a single-RPC
+// `RigSessionDecision` per owner with explicit `BudgetExhausted` vs `Transient` vs `Decision`.
 import "host_devices"
 import "station_jobs"
 
 let RECONCILE_RIG_PASS_BUDGET_MS : Int64 = 2000L
 let RECONCILE_RIG_ONE_TIMEOUT_MS : Int64 = 1000L
 
+enum ReconcileOutcome {
+  BudgetExhausted
+  Transient
+  Decision(host_devices::RigSessionDecision)
+}
+
 fn rig_job_has_process(j : station_jobs::JobRecord) -> Bool {
   j.state is Running && !j.queued && j.pgid.is_some()
 }
 
-fn is_devices_transient_err(res : Result[Unit, String]) -> Bool {
-  match res {
-    Err(e) if e == host_devices::DEVICES_ACTOR_BUSY_ERR || e == host_devices::DEVICES_ACTOR_TIMEOUT_ERR => true
-    _ => false
-  }
-}
-
 fn reconcile_rig_jobs_budgeted(
   jobs : station_jobs::JobManager,
-  check : (String, String, String, Bool, Int64) -> Result[Unit, String],
+  check : (String, String, String, Int64) -> ReconcileOutcome,
   stop : (String) -> Unit,
   after_owner~ : String = "",
   budget_ms~ : Int64 = 999999999L,
@@ -59,8 +58,7 @@ fn reconcile_rig_jobs_budgeted(
   let mut next_after = after_owner
   let mut transient_stop = false
   for step in 0..<n {
-    let rem = deadline_ms - now_ms()
-    if transient_stop || rem <= 0L { break }
+    if transient_stop || deadline_ms - now_ms() <= 0L { break }
     let owner = owners[(start + step) % n]
     let (ws, peer, session) = match parse_remote_job_owner(owner) {
       Some(t) => t
@@ -76,35 +74,23 @@ fn reconcile_rig_jobs_budgeted(
       if rig_job_has_process(j) { started.push(j) } else { unstarted.push(j) }
     }
     if started.length() == 0 && unstarted.length() == 0 { continue }
-    next_after = owner
-    if unstarted.length() > 0 {
-      let strict_res = check(ws, peer, session, false, deadline_ms)
-      match strict_res {
-        Ok(()) => ()
-        Err(_) => {
-          for j in unstarted { stop(j.id) }
-          if is_devices_transient_err(strict_res) {
-            transient_stop = true
-          } else if started.length() > 0 {
-            let rem2 = deadline_ms - now_ms()
-            if rem2 <= 0L {
-              transient_stop = true
-            } else {
-              let run_res = check(ws, peer, session, true, deadline_ms)
-              if is_devices_transient_err(run_res) {
-                transient_stop = true
-              } else if run_res is Err(_) {
-                for j in started { stop(j.id) }
-              }
-            }
-          }
-        }
-      }
-    } else {
-      let run_res = check(ws, peer, session, true, deadline_ms)
-      if is_devices_transient_err(run_res) {
+    match check(ws, peer, session, deadline_ms) {
+      ReconcileOutcome::BudgetExhausted => break
+      ReconcileOutcome::Transient => {
+        next_after = owner
+        for j in unstarted { stop(j.id) }
         transient_stop = true
-      } else if run_res is Err(_) {
+      }
+      ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowAll) => {
+        next_after = owner
+      }
+      ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowRunningOnly) => {
+        next_after = owner
+        for j in unstarted { stop(j.id) }
+      }
+      ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll) => {
+        next_after = owner
+        for j in unstarted { stop(j.id) }
         for j in started { stop(j.id) }
       }
     }

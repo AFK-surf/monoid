@@ -347,7 +347,6 @@ test "kick_all_rig_outbox_peers enqueues empty RigHeard for every tracked peer" 
     product: station_ops::stillfail_product(),
     rig_unsent: host_runtime::RigUnsent::new(),
     rig_outbox_peers: peers,
-    rig_overflow: Mutex::new([]),
   }
   svc.kick_all_rig_outbox_peers()
   let mut saw_a = false

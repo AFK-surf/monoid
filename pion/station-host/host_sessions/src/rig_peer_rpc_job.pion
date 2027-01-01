@@ -11,12 +11,14 @@ struct RigPeerRpcJob {
   plane : Option[host_mesh::PlaneInbox]
   req : host_mesh::PeerRequest
   deadline_ms : Int64
+  on_enter : Option[Channel[Unit]]
 }
 
 fn RigPeerRpcJob::run(self : RigPeerRpcJob, is_stopping : () -> Bool) -> Unit {
   let req = self.req
   if is_stopping() { req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR)); return }
   if req.is_cancelled() { req.discard_spool(); return }
+  match self.on_enter { Some(ch) => { let _ = ch.try_send(()) }; None => () }
   let res = host_devices::recv_rig_reply_until(
     self.reply,
     self.deadline_ms,
@@ -65,7 +67,7 @@ fn handle_rig_rpc_request(
     Ok(reply) => {
       let budget = if timeout_ms > 0L { timeout_ms } else { 0L }
       let deadline_ms = clock_monotonic_us() / 1000L + budget
-      let job = RigPeerRpcJob::{ reply, plane, req, deadline_ms }
+      let job = RigPeerRpcJob::{ reply, plane, req, deadline_ms, on_enter: None }
       if !waits.submit_reserved(Job::RigPeerRpc(job)) {
         req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR))
       }

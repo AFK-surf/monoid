@@ -231,20 +231,27 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
   // Keep the workspace role for this pass only. Each session still needs its own grant.
   let roles : Map[String, WorkspaceRole] = Map::new()
-  let next = reconcile_rig_jobs_budgeted(self.jobs, fn(ws : String, peer : String, session : String, for_running : Bool, deadline_ms : Int64) -> Result[Unit, String] {
+  let next = reconcile_rig_jobs_budgeted(self.jobs, fn(ws : String, peer : String, session : String, deadline_ms : Int64) -> ReconcileOutcome {
     let role = match roles.get(ws) {
       Some(r) => r
       None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
     }
     match role {
-      WorkspaceRole::OrgOneway(_, _) => Ok(())
-      WorkspaceRole::Full(_) => Ok(())
-      WorkspaceRole::Unknown(why) => Err("cannot verify workspace role: " + why)
+      WorkspaceRole::OrgOneway(_, _) | WorkspaceRole::Full(_) => ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowAll)
+      WorkspaceRole::Unknown(_) => ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll)
       WorkspaceRole::Rig(station_id) => {
         let rem = deadline_ms - clock_monotonic_us() / 1000L
-        if rem <= 0L { return Err(host_devices::DEVICES_ACTOR_TIMEOUT_ERR) }
+        if rem <= 0L { return ReconcileOutcome::BudgetExhausted }
+        let dev = match self.devices {
+          Some(d) => d
+          None => return ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll)
+        }
         let call_timeout = if rem < RECONCILE_RIG_ONE_TIMEOUT_MS { rem } else { RECONCILE_RIG_ONE_TIMEOUT_MS }
-        check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true, for_running=for_running, timeout_ms=call_timeout)
+        match dev.check_rig_session_reconcile_access(ws, station_id, peer, session, true, timeout_ms=call_timeout) {
+          Ok(decision) => ReconcileOutcome::Decision(decision)
+          Err(e) if e == host_devices::DEVICES_ACTOR_BUSY_ERR || e == host_devices::DEVICES_ACTOR_TIMEOUT_ERR => ReconcileOutcome::Transient
+          Err(_) => ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll)
+        }
       }
     }
   }, fn(id : String) -> Unit {
@@ -379,16 +386,26 @@ fn run_rig_software_request(
   req : host_mesh::PeerRequest,
   stop : host_runtime::CancelToken,
 ) -> Unit {
+  if req.is_cancelled() { req.discard_spool(); return }
+  if host_runtime::cancelled(stop) { req.answer(Err("rig stopping")); return }
   let dev = match devices {
     Some(d) => d
     None => { req.answer(Err("rig devices service unavailable")); return }
   }
   let verified = match dev.handle_rig_peer_rpc_bounded(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer, is_stopping=fn() { host_runtime::cancelled(stop) || req.is_cancelled() }) {
-    Ok(raw) => match base_codec::json_parse(raw) {
-      Ok(v) => v
-      Err(_) => { req.answer(Err("invalid software verification response")); return }
+    Ok(raw) => {
+      if req.is_cancelled() { req.discard_spool(); return }
+      if host_runtime::cancelled(stop) { req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR)); return }
+      match base_codec::json_parse(raw) {
+        Ok(v) => v
+        Err(_) => { req.answer(Err("invalid software verification response")); return }
+      }
     }
-    Err(e) => { req.answer(Err(e)); return }
+    Err(e) => {
+      if req.is_cancelled() { req.discard_spool(); return }
+      req.answer(Err(e))
+      return
+    }
   }
   let action = field(verified, "action")
   let auto_opt = match base_codec::json_get(verified, "auto") {
@@ -432,16 +449,26 @@ fn run_rig_network_request(
   req : host_mesh::PeerRequest,
   stop : host_runtime::CancelToken,
 ) -> Unit {
+  if req.is_cancelled() { req.discard_spool(); return }
+  if host_runtime::cancelled(stop) { req.answer(Err("rig stopping")); return }
   let dev = match devices {
     Some(d) => d
     None => { req.answer(Err("rig devices service unavailable")); return }
   }
   let verified = match dev.handle_rig_peer_rpc_bounded(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer, is_stopping=fn() { host_runtime::cancelled(stop) || req.is_cancelled() }) {
-    Ok(raw) => match base_codec::json_parse(raw) {
-      Ok(v) => v
-      Err(_) => { req.answer(Err("invalid network verification response")); return }
+    Ok(raw) => {
+      if req.is_cancelled() { req.discard_spool(); return }
+      if host_runtime::cancelled(stop) { req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR)); return }
+      match base_codec::json_parse(raw) {
+        Ok(v) => v
+        Err(_) => { req.answer(Err("invalid network verification response")); return }
+      }
     }
-    Err(e) => { req.answer(Err(e)); return }
+    Err(e) => {
+      if req.is_cancelled() { req.discard_spool(); return }
+      req.answer(Err(e))
+      return
+    }
   }
   let dht = match base_codec::json_get(verified, "dht") {
     Some(Bool(b)) => b

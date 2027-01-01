@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_devices"
 import "station_jobs"
 import "station_sys"
 
@@ -7,8 +8,12 @@ fn reconcile_rig_jobs(
   allowed : (String, String, String) -> Bool,
   stop : (String) -> Unit,
 ) -> Unit {
-  let _ = reconcile_rig_jobs_budgeted(jobs, fn(ws, peer, session, _for_running, _deadline_ms) {
-    if allowed(ws, peer, session) { Ok(()) } else { Err("denied") }
+  let _ = reconcile_rig_jobs_budgeted(jobs, fn(ws, peer, session, _deadline_ms) {
+    if allowed(ws, peer, session) {
+      ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowAll)
+    } else {
+      ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll)
+    }
   }, stop)
 }
 
