@@ -10,8 +10,11 @@
 //   3. `chat.send`: immediate outbox display in `subscribe:chat`, strict 1-item dedup on
 //      SSE/history arrival, 4xx failure retention + `chat.retry` convergence, offline send
 //      surviving real WAL restart + reconnect dedup, and 1x/3x O(1) scaling.
-//   4. `chat.read` baseline (read-only assertion): immediate unread clear on `subscribe:chats`,
-//      no ghosting/duplication on `subscribe:chat`, and convergence after 200 + marks.
+//   4. `chat.read`: immediate unread clear on `subscribe:chats` (zero ghosting on `subscribe:chat`),
+//      per-thread `meta` persistence (`read-asked:<station>\x01<thread>`), 503 backoff retry + 200
+//      convergence, offline/disconnected real WAL restart recovery (no rebound/re-ghosting, replay
+//      once on reconnect), 404 local-only floor (`l`, zero retry after restart), 403 rollback +
+//      meta drop, and 1x/3x (300 vs 900 chats) O(1) read/VM-step scaling.
 
 import "base_codec"
 import "effect"
@@ -781,11 +784,32 @@ fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String]
   Ok(m)
 }
 
-fn opt_run_chat_read_baseline(path : String, label : String) -> Result[Unit, String] {
+fn opt_read_meta_json(db : sql::Sql, st : String, thread : Int) -> Option[base_codec::Json] {
+  let key = "read-asked:" + st + "\u{01}" + thread.to_string()
+  match store::get_meta(db, key) {
+    sql::SqlResult::Ok(Some(raw)) => Some(opt_parse(raw, "read-asked meta " + key))
+    sql::SqlResult::Ok(None) => None
+    sql::SqlResult::Err(e) => panic("OPT_GATE_FAIL: get_meta " + key + " err: " + e.to_string())
+  }
+}
+
+fn opt_pump_rt(rt : effect::Runtime, ms : Int) -> Unit {
+  let _ = rt.run_ready()
+  let mut left = ms
+  while left > 0 {
+    let d = if left < 50 { left } else { 50 }
+    rt.advance(d)
+    let _ = rt.run_ready()
+    left -= d
+  }
+}
+
+fn opt_run_chat_read_o1(path : String, label : String) -> Result[OptMetric, String] {
   let st_ids = ["s0", "s1"]
   let s0 = OptStation::new()
   let s1 = OptStation::new()
   let (ps, core) = opt_attach_core(path, st_ids, [s0, s1])?
+  core.start()
   let wire = OptWire::new()
   let chats0 = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
   let chat0 = wire.sub(core, 2, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":7}", keyed=true)
@@ -795,30 +819,202 @@ fn opt_run_chat_read_baseline(path : String, label : String) -> Result[Unit, Str
     None => panic(label + " target missing")
   }
   wire.drain(core)
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  ps.reset_meter()
+
+  // 1) Immediate optimistic unread clear + per-thread meta record (measure 1x/3x).
   let _ = wire.call(core, 50, "chat.read", "{\"station\":\"ws/s0\",\"thread\":7,\"seq\":10}")
   wire.drain(core)
+  let m = opt_take_metric(ps)
   match opt_chat_item(wire.current(1), "target") {
     Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " immediate optimistic unread clear")
     None => panic(label + " target missing after chat.read")
   }
   opt_must(get_arr(wire.current(2), "messages").length() == msgs_before, label + " no message ghosting on chat.read")
+  match opt_read_meta_json(core.db, "ws/s0", 7) {
+    Some(meta) => {
+      opt_must(opt_int(meta, "p") == 10, label + " pending meta p=10, got " + base_codec::json_stringify(meta))
+      opt_must(opt_int(meta, "l") == -1, label + " pending meta must not set local-only l")
+    }
+    None => panic(label + " missing per-thread read-asked meta record")
+  }
+
+  // 2) Transient 503 stays read, preserves `p=10`, retries after backoff, and clears meta only on 200 + marks.
   let _ = core.rt.run_ready()
-  opt_must(s0.answer_next("PUT", "/threads/7/read", 200, "{\"n\":10}"), label + " answer chat.read 200")
+  opt_must(s0.count("PUT", "/threads/7/read") == 1, label + " initial PUT count=" + s0.count("PUT", "/threads/7/read").to_string())
+  opt_must(s0.answer_next("PUT", "/threads/7/read", 503, "{\"error\":\"unavailable\"}"), label + " answer chat.read 503")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " unread stays false after 503")
+    None => panic(label + " target missing after 503")
+  }
+  match opt_read_meta_json(core.db, "ws/s0", 7) {
+    Some(meta) => opt_must(opt_int(meta, "p") == 10, label + " meta p=10 retained after 503")
+    None => panic(label + " meta dropped prematurely on 503")
+  }
+  opt_pump_rt(core.rt, 35500)
+  opt_must(s0.count("PUT", "/threads/7/read") == 2, label + " backoff retried PUT count=" + s0.count("PUT", "/threads/7/read").to_string())
+  opt_must(s0.answer_next("PUT", "/threads/7/read", 200, "{\"n\":10}"), label + " answer retried chat.read 200")
+  let _ = core.rt.run_ready()
   let marks = opt_parse("{\"reads\":{\"7\":10},\"pins\":{},\"hidden\":[],\"muted\":[],\"selves\":[]}", "marks")
   let _ = core.events.apply_marks_to_db(marks, false, scoped_threads=[7L])
   let _ = core.rt.run_ready()
   wire.drain(core)
   match opt_chat_item(wire.current(1), "target") {
-    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " unread stays false after 200 + marks")
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " unread stays false after retry 200 + marks")
     None => panic(label + " target missing after marks")
   }
+  opt_must(opt_read_meta_json(core.db, "ws/s0", 7).is_none(), label + " meta cleared after 200")
   opt_must(get_arr(wire.current(2), "messages").length() == msgs_before, label + " no duplicate messages after marks")
+
+  core.stop()
+  ps.close()
+  Ok(m)
+}
+
+fn opt_run_chat_read_offline_restart(path : String, label : String) -> Result[Unit, String] {
+  let st_ids = ["s0", "s1"]
+  let s0 = OptStation::new()
+  s0.fail_all = true
+  let s1 = OptStation::new()
+  let (ps, core) = opt_attach_core(path, st_ids, [s0, s1])?
+  core.start()
+  let wire = OptWire::new()
+  let chats0 = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let chat0 = wire.sub(core, 2, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":7}", keyed=true)
+  let msgs_before = get_arr(chat0, "messages").length()
+  match opt_chat_item(chats0, "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(true), label + " expected initially unread")
+    None => panic(label + " target missing")
+  }
+  wire.drain(core)
+  let _ = wire.call(core, 51, "chat.read", "{\"station\":\"ws/s0\",\"thread\":7,\"seq\":10}")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " offline immediate unread clear")
+    None => panic(label + " target missing offline")
+  }
+  match opt_read_meta_json(core.db, "ws/s0", 7) {
+    Some(meta) => opt_must(opt_int(meta, "p") == 10, label + " offline meta persisted p=10")
+    None => panic(label + " offline read-asked meta missing")
+  }
+  opt_must(get_arr(wire.current(2), "messages").length() == msgs_before, label + " offline no ghosting")
+  let _ = core.db.flush_soon()
+  core.stop()
+  ps.close()
+
+  // Real 4 KiB WAL restart: persisted read stays cleared before any HTTP 200 and replays on reconnect.
+  let s0_re = OptStation::new()
+  let s1_re = OptStation::new()
+  let (ps_re, core_re) = opt_attach_core(path, st_ids, [s0_re, s1_re])?
+  core_re.start()
+  let w_re = OptWire::new()
+  let chats_re = w_re.sub(core_re, 60, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let chat_re = w_re.sub(core_re, 61, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":7}", keyed=true)
+  match opt_chat_item(chats_re, "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " post-restart unread stays false before 200")
+    None => panic(label + " target missing after restart")
+  }
+  opt_must(get_arr(chat_re, "messages").length() == msgs_before, label + " post-restart no ghosting")
+  opt_must(opt_read_meta_json(core_re.db, "ws/s0", 7).is_some(), label + " post-restart meta retained before 200")
+  let _ = core_re.rt.run_ready()
+  opt_must(s0_re.count("PUT", "/threads/7/read") == 1, label + " post-restart replay PUT count=" + s0_re.count("PUT", "/threads/7/read").to_string())
+  opt_must(s0_re.answer_next("PUT", "/threads/7/read", 200, "{\"n\":10}"), label + " answer replayed read 200")
+  let _ = core_re.rt.run_ready()
+  w_re.drain(core_re)
+  match opt_chat_item(w_re.current(60), "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " unread stays false after replayed 200")
+    None => panic(label + " target missing after replayed 200")
+  }
+  opt_must(opt_read_meta_json(core_re.db, "ws/s0", 7).is_none(), label + " meta cleared after replayed 200")
+  core_re.stop()
+  ps_re.close()
+  Ok(())
+}
+
+fn opt_run_chat_read_404_and_restart(path : String, label : String) -> Result[Unit, String] {
+  let st_ids = ["s0", "s1"]
+  let s0 = OptStation::new()
+  let s1 = OptStation::new()
+  let (ps, core) = opt_attach_core(path, st_ids, [s0, s1])?
+  core.start()
+  let wire = OptWire::new()
+  let _ = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  wire.drain(core)
+  let _ = wire.call(core, 52, "chat.read", "{\"station\":\"ws/s0\",\"thread\":7,\"seq\":10}")
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("PUT", "/threads/7/read", 404, "{\"error\":\"not_found\"}"), label + " answer chat.read 404")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " 404 keeps unread false locally")
+    None => panic(label + " target missing after 404")
+  }
+  match opt_read_meta_json(core.db, "ws/s0", 7) {
+    Some(meta) => {
+      opt_must(opt_int(meta, "l") == 10, label + " 404 persists local-only floor l=10, got " + base_codec::json_stringify(meta))
+      opt_must(opt_int(meta, "p") == -1, label + " 404 clears pending p, got " + base_codec::json_stringify(meta))
+    }
+    None => panic(label + " 404 meta missing")
+  }
+  let _ = core.db.flush_soon()
+  core.stop()
+  ps.close()
+
+  let s0_re = OptStation::new()
+  let s1_re = OptStation::new()
+  let (ps_re, core_re) = opt_attach_core(path, st_ids, [s0_re, s1_re])?
+  core_re.start()
+  let w_re = OptWire::new()
+  let chats_re = w_re.sub(core_re, 70, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let _ = core_re.rt.run_ready()
+  opt_pump_rt(core_re.rt, 35500)
+  match opt_chat_item(chats_re, "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " 404 stays read after restart")
+    None => panic(label + " target missing after 404 restart")
+  }
+  opt_must(s0_re.count("PUT", "/threads/7/read") == 0, label + " 404 must never retry PUT after restart")
+  core_re.stop()
+  ps_re.close()
+  Ok(())
+}
+
+fn opt_run_chat_read_403_rollback(path : String, label : String) -> Result[Unit, String] {
+  let st_ids = ["s0", "s1"]
+  let s0 = OptStation::new()
+  let s1 = OptStation::new()
+  let (ps, core) = opt_attach_core(path, st_ids, [s0, s1])?
+  core.start()
+  let wire = OptWire::new()
+  let _ = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let chat0 = wire.sub(core, 2, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":7}", keyed=true)
+  let msgs_before = get_arr(chat0, "messages").length()
+  wire.drain(core)
+  let _ = wire.call(core, 53, "chat.read", "{\"station\":\"ws/s0\",\"thread\":7,\"seq\":10}")
+  wire.drain(core)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " immediate clear before 403")
+    None => panic(label + " target missing before 403")
+  }
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("PUT", "/threads/7/read", 403, "{\"error\":\"forbidden\"}"), label + " answer chat.read 403")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(true), label + " 403 rolls back unread to true")
+    None => panic(label + " target missing after 403 rollback")
+  }
+  opt_must(opt_read_meta_json(core.db, "ws/s0", 7).is_none(), label + " 403 drops read-asked meta")
+  opt_must(get_arr(wire.current(2), "messages").length() == msgs_before, label + " 403 no message ghosting")
   core.stop()
   ps.close()
   Ok(())
 }
 
-test "optimistic ops gate: chat.rename, project.rename/merge, chat.send, chat.read baseline on 4 KiB WAL 1x/3x" {
+test "optimistic ops gate: chat.rename, project.rename/merge, chat.send, chat.read on 4 KiB WAL 1x/3x" {
   let dir = phys_test_dir()
   let st_ids = ["s0", "s1"]
   let errs : Array[String] = []
@@ -855,8 +1051,26 @@ test "optimistic ops gate: chat.rename, project.rename/merge, chat.send, chat.re
   opt_check_o1(errs, "chat.send", ms1, ms3, 10L, 2L, 8192L, 300L, 4L, 1L)
 
   let rd1 = dir + "/read_1x.db"
+  let rd3 = dir + "/read_3x.db"
   match opt_build_db(rd1, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build read 1x: " + e) } }
-  match opt_run_chat_read_baseline(rd1, "chat.read_baseline") { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic(e) } }
+  match opt_build_db(rd3, 900, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build read 3x: " + e) } }
+  let mrd1 = match opt_run_chat_read_o1(rd1, "chat.read_1x") { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let mrd3 = match opt_run_chat_read_o1(rd3, "chat.read_3x") { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  opt_log_metric("chat.read_1x", mrd1)
+  opt_log_metric("chat.read_3x", mrd3)
+  opt_check_o1(errs, "chat.read", mrd1, mrd3, 10L, 8L, 32768L, 1400L, 8L, 1L)
+
+  let rd_off = dir + "/read_off.db"
+  match opt_build_db(rd_off, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build read offline: " + e) } }
+  match opt_run_chat_read_offline_restart(rd_off, "chat.read_offline") { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic(e) } }
+
+  let rd_404 = dir + "/read_404.db"
+  match opt_build_db(rd_404, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build read 404: " + e) } }
+  match opt_run_chat_read_404_and_restart(rd_404, "chat.read_404") { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic(e) } }
+
+  let rd_403 = dir + "/read_403.db"
+  match opt_build_db(rd_403, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build read 403: " + e) } }
+  match opt_run_chat_read_403_rollback(rd_403, "chat.read_403") { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic(e) } }
 
   phys_test_gone(dir)
   if errs.length() > 0 {
