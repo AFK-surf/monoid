@@ -3376,9 +3376,10 @@ test "w38d view_as_json_from reuses unchanged History and Lock Json pointers wit
     guard base_codec::json_get(whole_e, "items") is Some(base_codec::Json::Arr(ei)) && ei.length() == 1 else { panic("exact items") }
     rv_must(core_bus::history_item_to_json(exact_it) == base_codec::json_stringify(ei[0]), "history_item_to_json exact depth=" + (layers + 5).to_string() + " parity")
   }
+  // Quote nesting at 2 array levels per layer: layers=60..63 cross depth 126..132 (cap 128).
   for layers in [60, 61, 62, 63] {
     let mut deep_md = "[\"leaf\"]"
-    for _ in 0..<layers { deep_md = "[[\"quote\",[" + deep_md + "]]]" }
+    for _ in 0..<layers { deep_md = "[\"quote\",[" + deep_md + "]]" }
     let deep_it = core_bus::TypedHistoryItem::{
       key: "d" + layers.to_string(),
       entries: core_bus::Rows::of([1L]),
@@ -3403,6 +3404,42 @@ test "w38d view_as_json_from reuses unchanged History and Lock Json pointers wit
     let back_j = view_as_json_from(Some((deep_view, whole_j)), hv0)
     rv_must(base_codec::json_stringify(back_j) == base_codec::json_stringify(hj0), "history deep md layers=" + layers.to_string() + " reverse byte parity")
   }
+  // All 6 optional header fields Some (no root Null) + deep row deleted leaving a previously uncompacted shallow row.
+  let mut deep62_md = "[\"leaf\"]"
+  for _ in 0..<62 { deep62_md = "[\"quote\",[" + deep62_md + "]]" }
+  let deep62_it = core_bus::TypedHistoryItem::{
+    key: "deep62",
+    entries: core_bus::Rows::of([1L]),
+    body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+      text: "deep", md: core_bus::TypedMd::{ raw: deep62_md }, line: "deep", subagent: false,
+    }),
+    turn: None, work: None,
+  }
+  let shallow_it = core_bus::TypedHistoryItem::{
+    key: "sh1",
+    entries: core_bus::Rows::of([2L]),
+    body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+      text: "shallow", md: core_bus::TypedMd::{ raw: "[[\"p\",[\"hi\"]]]" }, line: "shallow", subagent: false,
+    }),
+    turn: None, work: None,
+  }
+  let all_some_phase = Some(core_bus::TypedHistoryPhase::{ phase: "idle", text: "ok", since: 1L })
+  let all_some_usage : Option[core_bus::Rows[core_bus::TypedUsageLine]] = Some(core_bus::Rows::of([]))
+  let both_view = core_bus::TypedView::History(core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([deep62_it, shallow_it]),
+    live: core_bus::Rows::of([]),
+    phase: all_some_phase, usage: all_some_usage, usage_line: Some("1"),
+    edge: "", empty: false, loaded: true, more: Some(false), failed: Some(""), older: Some("0"),
+  })
+  let after_del = core_bus::TypedView::History(core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([shallow_it]),
+    live: core_bus::Rows::of([]),
+    phase: all_some_phase, usage: all_some_usage, usage_line: Some("1"),
+    edge: "", empty: false, loaded: true, more: Some(false), failed: Some(""), older: Some("0"),
+  })
+  let both_j = view_as_json(both_view)
+  let del_from_j = view_as_json_from(Some((both_view, both_j)), after_del)
+  rv_must(base_codec::json_stringify(del_from_j) == base_codec::json_stringify(view_as_json(after_del)), "history all-some-head delete deep row byte parity")
   // Lock: 12 stations, 16 members, 4 devices/member; update 1 station, 1 nested device, reorder, and optional transitions.
   let lv0_raw = rv_mk_lock_view(12, 16, 4, -1, -1, -1, false, false, 1)
   let lv0 = core_bus::TypedView::Lock(lv0_raw)

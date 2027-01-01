@@ -1465,3 +1465,15 @@ fn keyed_at_keep(list : Array[codec::Json], fields : Array[codec::Json], at : Op
 fn keyed_ats_clear() -> Unit {
   keyed_ats.clear()
 }
+
+///|
+/// Number of lists currently retained in global `keyed_ats`.
+pub fn keyed_ats_len() -> Int {
+  keyed_ats.length()
+}
+
+///|
+/// Whether `list` with `fields` is currently retained in global `keyed_ats`.
+pub fn keyed_at_has(list : Array[codec::Json], fields : Array[codec::Json]) -> Bool {
+  keyed_at_lookup(list, fields) is Some(_)
+}

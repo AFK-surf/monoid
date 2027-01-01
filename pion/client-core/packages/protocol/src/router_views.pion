@@ -333,6 +333,13 @@ fn rv_composer_as_json_from(
   }
 }
 
+fn rv_obj_has_null(fields : Array[(String, base_codec::Json)]) -> Bool {
+  for f in fields {
+    if f.1 is base_codec::Json::Null { return true }
+  }
+  false
+}
+
 fn rv_history_as_json_from(
   pv : core_bus::TypedHistoryView,
   pj : base_codec::Json,
@@ -341,11 +348,14 @@ fn rv_history_as_json_from(
   if physical_equal(pv, nv) { return pj }
   let fresh = fn() { view_as_json(core_bus::TypedView::History(nv)) }
   guard pj is base_codec::Json::Obj(pf) else { return fresh() }
-  for f in pf {
-    if f.1 is base_codec::Json::Null { return fresh() }
-  }
+  if rv_obj_has_null(pf) { return fresh() }
   let ii = obj_find_key(pf, "items")
   guard ii >= 0 else { return fresh() }
+  if pf[ii].1 is base_codec::Json::Arr(prev_items) {
+    for it in prev_items {
+      if it is base_codec::Json::Obj(itf) && rv_obj_has_null(itf) { return fresh() }
+    }
+  }
   let overflow = [false]
   let enc = fn(it : core_bus::TypedHistoryItem) -> String {
     match core_bus::history_item_to_json_opt(it) {
