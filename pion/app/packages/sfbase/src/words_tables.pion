@@ -1764,8 +1764,6 @@ let words_keys : String =
 "web-main.onboarding.later\u{1e}" +
 "web-main.onboarding.lead\u{1e}" +
 "web-main.onboarding.leadAgain\u{1e}" +
-"web-main.onboarding.makeAndStart\u{1e}" +
-"web-main.onboarding.making\u{1e}" +
 "web-main.onboarding.nameLabel\u{1e}" +
 "web-main.onboarding.needAdminBody\u{1e}" +
 "web-main.onboarding.needAdminTitle\u{1e}" +
@@ -1781,22 +1779,6 @@ let words_keys : String =
 "web-main.onboarding.pickFirst\u{1e}" +
 "web-main.onboarding.ready\u{1e}" +
 "web-main.onboarding.reopen\u{1e}" +
-"web-main.onboarding.report.barred\u{1e}" +
-"web-main.onboarding.report.choose\u{1e}" +
-"web-main.onboarding.report.closed\u{1e}" +
-"web-main.onboarding.report.existing\u{1e}" +
-"web-main.onboarding.report.hint\u{1e}" +
-"web-main.onboarding.report.invite\u{1e}" +
-"web-main.onboarding.report.label\u{1e}" +
-"web-main.onboarding.report.me\u{1e}" +
-"web-main.onboarding.report.meChoose\u{1e}" +
-"web-main.onboarding.report.meFirst\u{1e}" +
-"web-main.onboarding.report.new\u{1e}" +
-"web-main.onboarding.report.people\u{1e}" +
-"web-main.onboarding.report.pickFirst\u{1e}" +
-"web-main.onboarding.report.taken\u{1e}" +
-"web-main.onboarding.report.unfit\u{1e}" +
-"web-main.onboarding.report.unread\u{1e}" +
 "web-main.onboarding.search\u{1e}" +
 "web-main.onboarding.searchNone\u{1e}" +
 "web-main.onboarding.skip\u{1e}" +
@@ -7760,7 +7742,7 @@ let zh_packed : String =
 "直接用它\u{1e}" +
 "频道较多，只列出了前 {n} 个。\u{1e}" +
 "还没有能选的公开频道，在 Slack 里建一个再来。\u{1e}" +
-"最多选 {n} 个，拿不准就先选一个。\u{1e}" +
+"最多选 {n} 个。加入后，它会在 Slack 私信里问你首份简报发到哪。\u{1e}" +
 "最多选 {n} 个，取消一个再换。\u{1e}" +
 "正在读取 Slack 频道…\u{1e}" +
 "重新读取频道\u{1e}" +
@@ -7813,8 +7795,6 @@ let zh_packed : String =
 "先不等，继续\u{1e}" +
 "起个名字，连上就能开工。\u{1e}" +
 "再连同一个 Slack，会沿用原来那位并更新名字、应答方式和模型。想多一位请用配置码。\u{1e}" +
-"建频道并开始工作\u{1e}" +
-"正在建频道…\u{1e}" +
 "AI 同事名字\u{1e}" +
 "请工作区的管理员打开「连接」来接入 Slack，连上后你直接在 Slack 里喊它就行。\u{1e}" +
 "接入 Slack\n要管理员来做。\u{1e}" +
@@ -7830,22 +7810,6 @@ let zh_packed : String =
 "先选一个频道\u{1e}" +
 "Slack 已连上，挑个频道就能开工。\u{1e}" +
 "重新打开网页\u{1e}" +
-"你们的 Slack 不让它新建频道，选一个已有的公开频道就行。\u{1e}" +
-"选一个公开频道\u{1e}" +
-"这个频道不是公开的，换一个公开频道。\u{1e}" +
-"选已有\u{1e}" +
-"跨频道的简报和汇总都发在这里，团队都能看到。\u{1e}" +
-"拉人\u{1e}" +
-"公开汇报频道\u{1e}" +
-"你在 Slack 里是哪位？\u{1e}" +
-"选你自己\u{1e}" +
-"先选你是哪位\u{1e}" +
-"新建\u{1e}" +
-"先拉进来的人\u{1e}" +
-"先选一个汇报频道\u{1e}" +
-"{name} 已经有频道在用了，换一个名字。\u{1e}" +
-"频道名只能用文字、数字、- 和 _，换一个试试。\u{1e}" +
-"暂时读不到成员，建好后在 Slack 里拉人也行。\u{1e}" +
 "搜索公开频道\u{1e}" +
 "没有叫这个名字的公开频道\u{1e}" +
 "跳过\u{1e}" +
@@ -13809,7 +13773,7 @@ let zh_tw_packed : String =
 "直接用它\u{1e}" +
 "頻道較多，只列出了前 {n} 個。\u{1e}" +
 "還沒有能選的公開頻道，在 Slack 裡建一個再來。\u{1e}" +
-"最多選 {n} 個，拿不準就先選一個。\u{1e}" +
+"最多選 {n} 個。加入後，它會在 Slack 私訊裡問你第一份簡報要發到哪裡。\u{1e}" +
 "最多選 {n} 個，取消一個再換。\u{1e}" +
 "正在讀取 Slack 頻道…\u{1e}" +
 "重新讀取頻道\u{1e}" +
@@ -13862,8 +13826,6 @@ let zh_tw_packed : String =
 "先不等，繼續\u{1e}" +
 "取個名字，連上就能開工。\u{1e}" +
 "再連同一個 Slack，會沿用原來那位並更新名稱、應答方式和模型。想多一位請用設定碼。\u{1e}" +
-"建頻道並開始工作\u{1e}" +
-"正在建頻道…\u{1e}" +
 "AI 同事名稱\u{1e}" +
 "請工作區的管理員開啟「連線」來接入 Slack，連上後你直接在 Slack 裡喊它就行。\u{1e}" +
 "接入 Slack\n要管理員來做。\u{1e}" +
@@ -13879,22 +13841,6 @@ let zh_tw_packed : String =
 "先選一個頻道\u{1e}" +
 "Slack 已連上，挑個頻道就能開工。\u{1e}" +
 "重新開啟網頁\u{1e}" +
-"你們的 Slack 不讓它建立頻道，選一個現有的公開頻道就行。\u{1e}" +
-"選一個公開頻道\u{1e}" +
-"這個頻道不是公開的，換一個公開頻道。\u{1e}" +
-"選現有\u{1e}" +
-"跨頻道的簡報和彙整都發在這裡，團隊都能看到。\u{1e}" +
-"拉人\u{1e}" +
-"公開匯報頻道\u{1e}" +
-"你在 Slack 裡是哪位？\u{1e}" +
-"選你自己\u{1e}" +
-"先選你是哪位\u{1e}" +
-"新建\u{1e}" +
-"先拉進來的人\u{1e}" +
-"先選一個匯報頻道\u{1e}" +
-"{name} 已經有頻道在用了，換一個名稱。\u{1e}" +
-"頻道名稱只能用文字、數字、- 和 _，換一個試試。\u{1e}" +
-"暫時讀不到成員，建好後在 Slack 裡拉人也行。\u{1e}" +
 "搜尋公開頻道\u{1e}" +
 "沒有叫這個名字的公開頻道\u{1e}" +
 "略過\u{1e}" +
@@ -19858,7 +19804,7 @@ let en_packed : String =
 "Use this one\u{1e}" +
 "There are many channels. These are the first {n}.\u{1e}" +
 "No public channels yet. Create one in Slack, then read again.\u{1e}" +
-"Up to {n}. Not sure? Start with one.\u{1e}" +
+"Choose up to {n}. After joining, it asks you in a Slack DM where to send the first brief.\u{1e}" +
 "Up to {n}. Clear one to switch.\u{1e}" +
 "Reading Slack channels…\u{1e}" +
 "Read channels again\u{1e}" +
@@ -19911,8 +19857,6 @@ let en_packed : String =
 "Continue for now\u{1e}" +
 "Name it, connect, and go.\u{1e}" +
 "Connecting the same Slack again keeps the AI already there and updates its name, replies and model. To add one, use a config token.\u{1e}" +
-"Create channel and start\u{1e}" +
-"Creating the channel…\u{1e}" +
 "AI colleague name\u{1e}" +
 "Ask a workspace admin to connect Slack under Connects. After that, just call it in Slack.\u{1e}" +
 "An admin has to\nconnect Slack.\u{1e}" +
@@ -19928,22 +19872,6 @@ let en_packed : String =
 "Pick a channel first\u{1e}" +
 "Slack is connected. Pick a channel to get started.\u{1e}" +
 "Open the page again\u{1e}" +
-"Your Slack does not let it create channels. Pick an existing public channel.\u{1e}" +
-"Pick a public channel\u{1e}" +
-"This channel is not public. Pick a public one.\u{1e}" +
-"Existing\u{1e}" +
-"Its briefs go here, for the whole team to read.\u{1e}" +
-"Add people\u{1e}" +
-"Public report channel\u{1e}" +
-"Who are you in Slack?\u{1e}" +
-"Pick yourself\u{1e}" +
-"Say who you are first\u{1e}" +
-"New\u{1e}" +
-"People added at the start\u{1e}" +
-"Pick a report channel first\u{1e}" +
-"{name} is already in use. Try another name.\u{1e}" +
-"Use only letters, numbers, - and _. Try another name.\u{1e}" +
-"Members cannot be read right now. You can add them in Slack later.\u{1e}" +
 "Search public channels\u{1e}" +
 "No public channel by that name\u{1e}" +
 "Skip\u{1e}" +
@@ -25907,7 +25835,7 @@ let ja_packed : String =
 "これを使う\u{1e}" +
 "チャンネルが多いため、最初の {n} 件だけ表示しています。\u{1e}" +
 "公開チャンネルがありません。Slack で作ってから再読み込みしてください。\u{1e}" +
-"{n} つまで。迷ったら 1 つから。\u{1e}" +
+"最大 {n} 件。参加後、最初のレポートの送り先を Slack の DM でお聞きします。\u{1e}" +
 "{n} つまでです。1 つ外してから選んでください。\u{1e}" +
 "Slack チャンネルを読み込み中…\u{1e}" +
 "チャンネルを再読み込み\u{1e}" +
@@ -25960,8 +25888,6 @@ let ja_packed : String =
 "待たずに続ける\u{1e}" +
 "名前をつけて、つなぐだけ。\u{1e}" +
 "同じ Slack に再接続すると、今の同僚のまま名前、応答方法、モデルが更新されます。増やすには設定トークンを使います。\u{1e}" +
-"チャンネルを作って始める\u{1e}" +
-"チャンネルを作成中…\u{1e}" +
 "AI 同僚の名前\u{1e}" +
 "ワークスペースの管理者に「接続」から Slack をつないでもらってください。つながれば Slack で呼ぶだけです。\u{1e}" +
 "Slack の接続は\n管理者が行います\u{1e}" +
@@ -25977,22 +25903,6 @@ let ja_packed : String =
 "チャンネルを選択\u{1e}" +
 "Slack につながりました。チャンネルを選べば始められます。\u{1e}" +
 "ページをもう一度開く\u{1e}" +
-"この Slack ではチャンネルを作れません。既存の公開チャンネルを選んでください。\u{1e}" +
-"公開チャンネルを選ぶ\u{1e}" +
-"このチャンネルは公開ではありません。公開チャンネルを選んでください。\u{1e}" +
-"既存\u{1e}" +
-"チャンネルをまたぐ報告とまとめはここに届き、チーム全員が読めます。\u{1e}" +
-"招待\u{1e}" +
-"公開の報告チャンネル\u{1e}" +
-"Slack ではどなたですか？\u{1e}" +
-"自分を選ぶ\u{1e}" +
-"自分を選択\u{1e}" +
-"新規\u{1e}" +
-"最初に招待する人\u{1e}" +
-"報告チャンネルを選択\u{1e}" +
-"{name} はすでに使われています。別の名前にしてください。\u{1e}" +
-"使えるのは文字、数字、-、_ だけです。別の名前にしてください。\u{1e}" +
-"いまメンバーを読み込めません。作成後に Slack で招待できます。\u{1e}" +
 "公開チャンネルを検索\u{1e}" +
 "その名前の公開チャンネルはありません\u{1e}" +
 "スキップ\u{1e}" +
@@ -31956,7 +31866,7 @@ let ko_packed : String =
 "이 봇 쓰기\u{1e}" +
 "채널이 많아 처음 {n}개만 표시합니다.\u{1e}" +
 "공개 채널이 없습니다. Slack에서 만든 뒤 다시 읽어 주세요.\u{1e}" +
-"최대 {n}개. 고민되면 하나부터 시작하세요.\u{1e}" +
+"최대 {n}개까지 선택하세요. 참여 후 Slack DM으로 첫 보고서를 어디에 보낼지 물어봐요.\u{1e}" +
 "최대 {n}개입니다. 하나를 해제하고 고르세요.\u{1e}" +
 "Slack 채널을 읽는 중…\u{1e}" +
 "채널 다시 읽기\u{1e}" +
@@ -32009,8 +31919,6 @@ let ko_packed : String =
 "기다리지 않고 계속\u{1e}" +
 "이름만 짓고 연결하세요.\u{1e}" +
 "같은 Slack을 다시 연결하면 기존 동료를 그대로 쓰고 이름, 응답 방식, 모델을 업데이트합니다. 한 명 더 두려면 설정 토큰을 쓰세요.\u{1e}" +
-"채널 만들고 시작\u{1e}" +
-"채널을 만드는 중…\u{1e}" +
 "AI 동료 이름\u{1e}" +
 "워크스페이스 관리자에게 ‘연결’에서 Slack을 연결해 달라고 하세요. 연결되면 Slack에서 부르기만 하면 됩니다.\u{1e}" +
 "Slack 연결은\n관리자가 합니다\u{1e}" +
@@ -32026,22 +31934,6 @@ let ko_packed : String =
 "채널을 먼저 선택\u{1e}" +
 "Slack이 연결됐어요. 채널을 고르면 시작할 수 있어요.\u{1e}" +
 "페이지 다시 열기\u{1e}" +
-"이 Slack에서는 채널을 만들 수 없습니다. 기존 공개 채널을 고르세요.\u{1e}" +
-"공개 채널 선택\u{1e}" +
-"공개 채널이 아닙니다. 공개 채널을 고르세요.\u{1e}" +
-"기존\u{1e}" +
-"여러 채널의 보고와 요약이 여기에 올라오고, 팀 모두가 볼 수 있습니다.\u{1e}" +
-"초대\u{1e}" +
-"공개 보고 채널\u{1e}" +
-"Slack에서 누구신가요?\u{1e}" +
-"본인 선택\u{1e}" +
-"본인을 먼저 선택\u{1e}" +
-"신규\u{1e}" +
-"처음 초대할 사람\u{1e}" +
-"보고 채널을 먼저 선택\u{1e}" +
-"{name}은(는) 이미 사용 중입니다. 다른 이름을 써 주세요.\u{1e}" +
-"문자, 숫자, -, _만 쓸 수 있습니다. 다른 이름을 써 주세요.\u{1e}" +
-"지금은 멤버를 읽을 수 없습니다. 만든 뒤 Slack에서 초대하세요.\u{1e}" +
 "공개 채널 검색\u{1e}" +
 "그런 이름의 공개 채널이 없습니다\u{1e}" +
 "건너뛰기\u{1e}" +

@@ -18,8 +18,8 @@ import "view"
 //    without it, or takes the config token's own bot (hub_new_dialog, never on Claude), which is what is left where the
 //    Hub says `not_configured`. Or a bot the workspace has in Slack already, by the press of its row (TobPage::takes_on).
 //    As its Slack connector is there, it is ticked and the next step comes.
-// 2. Some of the channels the bot reads of Slack (`connect.hubAdmin` `channels`), the public one it reports in
-//    (team_onboarding_report.pion), and whether it looks for itself at what is new. `joinChannels` with `startOnboarding`
+// 2. Choose public channels and whether to watch for unanswered questions. The Hub asks the creator in a Slack DM
+//    where to send the brief. Joining the channels with `startOnboarding`
 //    sets it to work, and the app is on at the connector's own page, which says what came of it. Skipped, it is on there
 //    too (TobPage::leave). Another colleague is made in 连接, never here: this page is of one.
 //
@@ -45,7 +45,7 @@ struct TobSlack {
   state : String
 }
 
-/// A channel it may listen and report in.
+/// A public channel it may listen in.
 #derive(Eq)
 struct TeamOnboardingChannel {
   id : String
@@ -101,7 +101,6 @@ struct TeamOnboardingWs {
   find_field : ui::Field
   selected_ids : signals::Signal[Array[String]]
   limit_hit : signals::Signal[Bool]
-  report : TobReport
   // (whether it looks for itself at what is new, not only as someone calls it)
   patrol : signals::Signal[Bool]
   joining : signals::Signal[Bool]
@@ -157,23 +156,6 @@ fn team_onboarding_cold(ws_id : String, mode : TobColdMode) -> Option[TeamOnboar
           find_field: ui::Field::new(),
           selected_ids: signals::signal([]),
           limit_hit: signals::signal(false),
-          report: TobReport::{
-            made: signals::signal(true),
-            there: signals::signal(""),
-            had: signals::signal(("", "")),
-            name_field: ui::Field::new(),
-            named: signals::ref_new(false),
-            suggested: signals::signal(""),
-            invited: signals::signal([]),
-            chosen: signals::ref_new(false),
-            members: signals::signal([]),
-            reading: signals::signal(false),
-            asked: signals::ref_new(0),
-            known: signals::ref_new(true),
-            me: signals::signal(Option::None),
-            before: signals::ref_new(Option::None),
-            fault: signals::signal(TobFault::Unfaulted),
-          },
           patrol: signals::signal(true),
           joining: signals::signal(false),
           join_error: signals::signal(""),
@@ -241,7 +223,7 @@ fn team_onboarding_cold(ws_id : String, mode : TobColdMode) -> Option[TeamOnboar
         }
         let now = fn() { team_onboarding_step(src, core, w, st) }
         let on = TobPage::{
-          src, core, w, st, step: signals::signal(signals::untracked(now)),
+          src, core, w, st, step: signals::signal(signals::untracked(now)), before: signals::ref_new(None),
           page: v, invite: ui::Field::new(), redeeming: signals::signal(false), unlocked: signals::signal(false), invite_seq: signals::ref_new(0), invite_error: signals::signal(("", false)),
         }
         on.follows(v, now)
@@ -283,7 +265,6 @@ fn tob_let_go(st : TeamOnboardingWs) -> Unit {
     st.channels_left.set([])
     st.channels_more.set(false)
     st.channels_truncated.set(false)
-    st.report.let_go()
   })
 }
 
@@ -310,7 +291,6 @@ fn tob_renew(st : TeamOnboardingWs) -> Unit {
     st.find_field.set("")
     st.selected_ids.set([])
     st.limit_hit.set(false)
-    st.report.renew()
     st.patrol.set(true)
     st.join_error.set("")
   })
@@ -360,9 +340,9 @@ fn team_onboarding_forget() -> Unit {
 
 ///|
 /// Seeds deterministic onboarding preview state for offscreen rendering (`sffilm`), the colleague's name `name`: the bots
-/// there are, no shared app to be had (`bots`); `waiting` for Slack; picking channels (`b`; `many`: with five let into the one
-/// it reports in; `more`: not all there are were read; `none`: there are none to pick; `off`: reporting in one there is, and
-/// not looking for itself); any other, not begun.
+/// there are, no shared app to be had (`bots`); `waiting` for Slack; picking channels (`b`; `many`: eight selected;
+/// `more`: not all there are were read; `none`: there are none to pick; `off`: patrol off);
+/// any other, not begun.
 pub fn team_onboarding_preview_seed(ws_id : String, stage : String, name : String = "Amu") -> Unit {
   team_onboarding_forget()
   let st = team_onboarding_state(ws_id)
@@ -383,21 +363,11 @@ pub fn team_onboarding_preview_seed(ws_id : String, stage : String, name : Strin
         channels.push(TeamOnboardingChannel::{ id: "C0" + (i + 1).to_string(), name: ch })
       }
       st.channels.set(channels)
-      st.selected_ids.set(["C01", "C02", "C03"])
+      let count = if stage == "many" { tob_channels_most } else { 3 }
+      st.selected_ids.set(collections::arr_map(collections::array_slice_clamp(channels, 0, count), fn(ch) { ch.id }))
     }
     st.channels_left.set(if stage == "more" { ["next"] } else { [] })
-    let report = st.report
-    report.members.set(collections::arr_map([("U1", "Lin"), ("U2", "Maya"), ("U3", "Kenji"), ("U4", "Noor"), ("U5", "Alexandra"), ("U6", "Ravi")], fn(one) { TobMember::{ id: one.0, name: one.1, handle: "" } }))
-    report.invited.set(if stage == "many" { ["U2", "U3", "U4", "U5", "U6"] } else { ["U2", "U3"] })
-    // (as if both were the person's own: a film's core is asked for nothing)
-    report.named.v = true
-    report.chosen.v = true
-    report.name_field.set(tob_channel_name(name))
-    if stage == "off" {
-      report.made.set(false)
-      report.there.set("C05")
-      st.patrol.set(false)
-    }
+    st.patrol.set(stage != "off")
   }
 }
 
@@ -724,6 +694,8 @@ struct TobPage {
   st : TeamOnboardingWs
   /// The step shown (a moment behind Slack's coming, so its tick is seen).
   step : signals::Signal[Int]
+  /// The first connector snapshot on step two, including the absence of a delivered brief.
+  before : signals::Ref[Option[(String, Option[(String, Int64)])]]
   // The code never outlives this page or passes through workspace preferences.
   page : view::View
   invite : ui::Field
@@ -747,13 +719,13 @@ enum TobAct {
   Token
   /// On to the channels, Slack connected.
   Next
-  /// None: what is to be picked first, by its words' key.
-  Unpicked(String)
+  /// Pick at least one channel before starting.
+  Unpicked
   /// The channels read again.
   Reload
-  /// Set to work, a channel made for its reports (true) or none.
-  Join(Bool)
-  Joining(Bool)
+  /// Join the selected channels and start onboarding.
+  Join
+  Joining
   /// Back to the app, nothing to do here.
   Leave
 }
@@ -850,21 +822,16 @@ fn TobPage::act(self : TobPage) -> TobAct {
       _ => if st.oauth_not_configured.get() { Token } else { TobAct::Connect }
     }
     2 => {
-      let made = st.report.made.get()
       if st.joining.get() {
-        Joining(made)
+        Joining
       } else if self.reads() {
-        Unpicked("web-main.onboarding.pickFirst")
+        Unpicked
       } else if st.channels.get().length() == 0 {
         Reload
       } else if st.selected_ids.get().length() == 0 {
-        Unpicked("web-main.onboarding.pickFirst")
-      } else if !made && self.report_channel() == "" {
-        Unpicked("web-main.onboarding.report.pickFirst")
-      } else if st.report.me.get() == Some("") {
-        Unpicked("web-main.onboarding.report.meFirst")
+        Unpicked
       } else {
-        Join(made)
+        Join
       }
     }
     _ => Leave
@@ -880,10 +847,10 @@ fn tob_act_words(act : TobAct) -> String {
     Later => "web-main.onboarding.later"
     Token => "web-main.onboarding.customBotAction"
     Next => "web-main.onboarding.next"
-    Unpicked(first) => first
+    Unpicked => "web-main.onboarding.pickFirst"
     Reload => "web-main.onboarding.channelsReload"
-    Join(made) => if made { "web-main.onboarding.makeAndStart" } else { "web-main.onboarding.joinAndStart" }
-    Joining(made) => if made { "web-main.onboarding.making" } else { "web-main.onboarding.joining" }
+    Join => "web-main.onboarding.joinAndStart"
+    Joining => "web-main.onboarding.joining"
     Leave => return sf::t("web-main.onboarding.backTo", args=[("app", sf::product())])
   })
 }
@@ -940,9 +907,9 @@ fn TobPage::press(self : TobPage) -> Unit {
     Token => self.own_bot()
     Next => self.step.set(2)
     Reload => self.reload()
-    Join(_) => self.join()
+    Join => self.join()
     Leave => self.close()
-    Unpicked(_) | Joining(_) => ()
+    Unpicked | Joining => ()
   }
 }
 
@@ -1161,8 +1128,17 @@ fn TobPage::pick(self : TobPage, id : String) -> Unit {
   }
 }
 
-/// Set to work, in the channels picked and the one it reports in. Done, the app is on at its connector's page. Kept so though
-/// the page was left meanwhile: what it was set to is under way, and is not asked for again.
+/// Only restart a brief that had already arrived when this step opened. A newer one can
+/// belong to a different tab, or to an earlier request whose reply was lost.
+fn TobPage::did_before(self : TobPage, id : String) -> Bool {
+  guard self.before.v is Some((seen, Some(stamp))) && seen == id else { return false }
+  let current = signals::untracked(fn() { settings::connect_read(self.core, self.here(), "hub", id).value })
+  guard sfbase::connect_view_of(current) is Some(v) && v.onboarding is Some(work) else { return false }
+  work.status == "delivered" && (work.report_id, work.triggered_at) == stamp
+}
+
+/// The Hub asks the creator by DM where to send the brief. It can resolve the Slack user from the
+/// email or the installation. Remember acceptance even when the creator has already left this page.
 fn TobPage::join(self : TobPage) -> Unit {
   let st = self.st
   let picked = st.selected_ids.untracked()
@@ -1172,20 +1148,15 @@ fn TobPage::join(self : TobPage) -> Unit {
   signals::batch(fn() {
     st.joining.set(true)
     st.join_error.set("")
-    self.report_settled()
   })
   let fields : Array[(String, codec::Json)] = [
     ("channelIds", codec::Json::Array(collections::arr_map(picked, fn(x) { settings::str(x) }))),
     ("startOnboarding", codec::Json::True),
     ("proactiveLoop", hub_bool(st.patrol.untracked())),
-    ("reportChannel", signals::untracked(fn() { self.report_asked() })),
   ]
+  if self.did_before(connect) { fields.push(("forceOnboarding", codec::Json::True)) }
   let email = utf16::trim(self.w.email, chars=" \t\n")
   if email != "" { fields.push(("recipientEmail", settings::str(email))) }
-  let me = st.report.me.untracked().unwrap_or("")
-  if me != "" { fields.push(("recipientUserId", settings::str(me))) }
-  // (put to just this before, and pressed to be so again: the Hub would take it for the same work and begin none)
-  if self.did_before(connect) { fields.push(("forceOnboarding", codec::Json::True)) }
   (self.core.call)("connect.hubAdmin", hub_params(self.w.id, connect, [
     ("kind", settings::str("slack")),
     ("action", settings::str("joinChannels")),
@@ -1193,7 +1164,7 @@ fn TobPage::join(self : TobPage) -> Unit {
   ]), fn(r) {
     let said = match r { Ok(v) => Some(v); Err(_) => None }
     // (or under way since an earlier press, whose answer never came)
-    let works = settings::flag(said, "onboardingTriggered") || settings::text(said, "reason") == "already_queued"
+    let works = settings::flag(said, "onboardingTriggered") || settings::text(said, "status") == "choosing" || settings::text(said, "reason") == "already_queued"
     if works && signals::untracked(fn() { team_onboarding_kept(self.core, self.w.id) }) == Some("asked:" + connect) {
       team_onboarding_keep(self.core, self.w.id, "done:" + connect)
     }
@@ -1205,23 +1176,17 @@ fn TobPage::join(self : TobPage) -> Unit {
     }
     st.joining.set(false)
     match r {
-      Ok(_) => self.report_refused(said)
+      Ok(_) => st.join_error.set(sf::t("web-main.onboarding.stationFailed"))
       Err(e) => self.join_refused(e)
     }
   })
 }
 
-/// Why it could not be set to work at all. `invalid` says no more than that something of it was not taken: who it is for,
-/// where Slack could not be told, so that is asked first; else one of the channels.
+/// Why the Hub could not start the colleague.
 fn TobPage::join_refused(self : TobPage, e : codec::Json) -> Unit {
-  let (st, report) = (self.st, self.st.report)
+  let st = self.st
   match settings::text(Some(e), "code") {
-    "invalid" =>
-    if !report.known.v && report.me.untracked() is Option::None && report.members.untracked().length() > 0 {
-      report.me.set(Some(""))
-    } else {
-      st.join_error.set(sf::t("web-main.onboarding.notTaken"))
-    }
+    "invalid" => st.join_error.set(sf::t("web-main.onboarding.notTaken"))
     "unavailable" => st.join_error.set(sf::t("web-main.onboarding.stationFailed"))
     _ => st.join_error.set(settings::error_text(e))
   }
@@ -1268,6 +1233,21 @@ let tob_tick_ms : Double = 700.0
 /// next of that till its channels are there.
 fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
   let st = self.st
+  v.reacts(fn() -> Option[(String, Option[(String, Int64)])] {
+    if self.step.get() != 2 { return None }
+    let id = st.channels_connect_id.get()
+    if id == "" { return None }
+    let current = settings::connect_read(self.core, self.here(), "hub", id).value
+    guard sfbase::connect_view_of(current) is Some(row) else { return None }
+    Some((id, match row.onboarding {
+      Some(work) if work.status == "delivered" => Some((work.report_id, work.triggered_at))
+      _ => None
+    }))
+  }, fn(read) {
+    guard read is Some((id, _)) else { return }
+    if self.before.v is Some((seen, _)) && seen == id { return }
+    self.before.v = read
+  })
   v.reacts(now, fn(to) {
     let was = self.step.untracked()
     if to == 0 || to == was { return }
@@ -1316,7 +1296,6 @@ fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
     if said.0 { st.own_made.set(false) }
     if said.1 { st.renamed.set("") }
   })
-  self.follows_report(v)
 }
 
 ///|

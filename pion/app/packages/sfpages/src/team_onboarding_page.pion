@@ -12,7 +12,7 @@ import "view"
 // asks for and one button, beside the colleague as it is met in Slack (team_onboarding_cards.pion). On a narrow window the
 // first step's card goes on under the words, the second step says in words what its cards show, and the button stands at
 // the foot. The button keeps its place and its width through all a step says: what is said of it comes under it, or, at the
-// foot, over it. The second step's report channel and its patrol are in team_onboarding_report_node.pion.
+// foot, over it. The second step asks only for channels and the patrol switch.
 
 /// From this wide on, the column and the card stand side by side.
 let tob_wide_from : Double = 860.0
@@ -65,7 +65,7 @@ fn TobFrame::apart(self : TobFrame) -> Double {
 /// How far under the head a wide page's title stands: the higher the window, the nearer its middle the step is. The second
 /// step asks for more, so its title stands near the head till its list is as high as it gets.
 fn TobFrame::under_head(self : TobFrame, step : Int) -> Double {
-  if step == 2 { return tob_between(24.0 + ((self.h)() - 888.0) * 0.5, 24.0, 120.0) }
+  if step == 2 { return tob_between(24.0 + ((self.h)() - 820.0) * 0.5, 24.0, 120.0) }
   tob_between(tob_between((self.h)() * 0.24, 104.0, 240.0) - self.head_top() - self.head_h(), 24.0, 400.0)
 }
 
@@ -251,8 +251,6 @@ fn TobPage::card(self : TobPage) -> TobCard {
     name: fn() { if self.step.get() <= 0 { self.typed_name() } else { self.name() } },
     slack: fn() { if self.step.get() <= 0 { 0 } else { self.slack() } },
     channels: fn() { self.channels() },
-    report: fn() { self.report_channel() },
-    people: fn() { if self.st.report.made.get() { collections::arr_map(self.invitees(), fn(one) { one.name }) } else { [] } },
     patrol: fn() { self.st.patrol.get() },
   }
 }
@@ -325,9 +323,9 @@ fn TobPage::button_node(self : TobPage, col : view::View) -> Unit {
   col.pick(fn() { self.act() == TobAct::Later }, at_once=true, fn(b, later) {
     b.shrink(.Is(0.0)) |> ignore
     sf::button_node(b, fn() { tob_act_words(self.act()) }, fn() { self.press() }, tone=if later { .Plain } else { .Primary }, across=true, busy=fn() {
-      self.act() is Joining(_) || self.act() == Redeeming || (!later && self.st.oauth_busy.get())
+      self.act() == Joining || self.act() == Redeeming || (!later && self.st.oauth_busy.get())
     }, busy_words=true, done=fn() { self.act() == Unlocked }, disabled=fn() {
-      self.act() is Unpicked(_) || (self.act() == Redeem && utf16::trim(self.invite.text(), chars=" \t\r\n") == "")
+      self.act() == Unpicked || (self.act() == Redeem && utf16::trim(self.invite.text(), chars=" \t\r\n") == "")
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
@@ -377,7 +375,6 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
       asks.reacts(set, fn(on) { dim.go_ms(asks, if on { 1.0 } else { 0.5 }, sf::dur_ms, loc="src/sfpages/team_onboarding_page.pion@stillfail") }, at_start=false)
       asks.shrink(.Is(0.0)).presses(.By(set)).group_alpha(.By(fn() { dim.shown(asks) })) |> ignore
       self.channels_node(asks, f)
-      self.report_node(asks, f)
       self.patrol_node(asks, f)
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     |> ignore
@@ -583,14 +580,12 @@ fn tob_row_h() -> Double {
   if sf::touch_input() { 44.0 } else { 36.0 }
 }
 
-/// How high a wide page's box of `n` rows is: as high as they are, three at least. Where the page has less for it than that
-/// (with two lines of people under it, all of the step is still in sight), its last row is cut through its words: it is
-/// seen to go on. The channels are what the step is for: four of them are whole however low the window is, and what is over
-/// the button scrolls then.
+/// Leave room for the heading, search, patrol switch and button. Show at least four whole rows
+/// when available and part of the next row if the list scrolls.
 fn TobFrame::list_h(self : TobFrame, n : Int) -> Double {
   let row = tob_row_h() + sf::rule_w
   let all = (if n < 3 { 3 } else { n }).to_double() * row - sf::rule_w + 8.0
-  let room = tob_between((self.h)() - 623.0, 8.0, 264.0)
+  let room = tob_between((self.h)() - 493.0, 8.0, 394.0)
   if all <= room { return all }
   let whole = ((room - 8.0) / row - 0.6).floor()
   let cut = 8.0 + ((if whole < 4.0 { 4.0 } else { whole }) + 0.6) * row
@@ -801,5 +796,49 @@ fn TobPage::channel_node(self : TobPage, r : view::View, id_fn : () -> String, l
     tob_row_box_now(b, id_fn, lit, name, tob_row_words)
     sf::check_mark_node(b, picked, small=16.0, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   }, check=fn() { if picked() { .On } else { .Off } }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  |> ignore
+}
+
+/// What stands beside a switch on a phone, or would be one line but for the switch: its lines come out even, no letter of it
+/// alone on one.
+let tob_even_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, w=ui::Len::Full, balance=true)
+
+/// 2: whether it looks for itself at what is new, on till it is turned off, and what comes of that either way. What it says
+/// on keeps its room as the other stands over it: nothing under it moves with the switch. The one said no more is gone at
+/// once, the other comes in after it: never one over the other.
+fn TobPage::patrol_node(self : TobPage, b : view::View, f : TobFrame) -> Unit {
+  let on = self.st.patrol
+  let what = fn() { sf::t("web-main.onboarding.patrol.title") }
+  b.box(fn(r) {
+    r.row(.Is(true)).shrink(.Is(0.0)).margin(.Is((0.0, f.apart(), 0.0, 0.0))).gap(.Is(16.0)).lines_up(.Is(Some(.Start))) |> ignore
+    r.box(fn(t) {
+      t.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).gap(.Is(2.0)) |> ignore
+      sf::words_node(t, what, fn() { tob_label_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+      t.box(fn(both) {
+        for of in [(true, "web-main.onboarding.patrol.on"), (false, "web-main.onboarding.patrol.off")] {
+          let (way, says) = of
+          both.box(fn(w) {
+            if !way { w.over_at(.Is((Some(0.0), Some(0.0), Some(0.0), Option::None))) |> ignore }
+            let here = fn() { on.get() == way }
+            let seen = motion::NodeWay::new(if signals::untracked(here) { 1.0 } else { 0.0 })
+            w.reacts(here, fn(now) {
+              if now { seen.go_ms(w, 1.0, sf::dur_ms, loc="src/sfpages/team_onboarding_page.pion@stillfail") } else { seen.put(0.0, loc="src/sfpages/team_onboarding_page.pion@stillfail") }
+            }, at_start=false)
+            w.alpha(.By(fn() { seen.shown(w) })).hides(.By(fn() { !here() })) |> ignore
+            sf::words_node(w, fn() { sf::t(says) }, fn() { if f.near || !way { tob_even_words } else { tob_note_words } }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+          }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+    |> ignore
+    // (the switch in the middle of the title's line, however high the room of its press is)
+    r.box(fn(s) {
+      s.row(.Is(true)).shrink(.Is(0.0)).height(.By(fn() { Some(sf::node_line(s, (ui::tree_theme().text_size(.Ui).0, 20.0))) })).lines_up(.Is(Some(.Middle))) |> ignore
+      sf::switch_node(s, fn() { on.get() }, fn(to) { on.set(to) }, what, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   |> ignore
 }
