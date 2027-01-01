@@ -36,6 +36,7 @@ struct WaitingClose {
   err : String
   deadline : Int64
   pre_write : Bool
+  closed_err : Bool
 }
 
 struct PooledConn {
@@ -679,6 +680,14 @@ fn Plane::pool_front_conn_closed(self : Plane, conn : Int64, ok : base_codec::Js
   }
 }
 
+fn Plane::pool_mark_closed_queued(self : Plane, conn : Int64, serial : Int64) -> Unit {
+  if serial == 0L { return }
+  match self.pool_find_conn(conn) {
+    Some(pc) if pc.closed_call_id == serial => pc.front_closed_queued = true
+    _ => ()
+  }
+}
+
 fn Plane::pool_release_outbound(self : Plane, q : Exchange, now : Int64) -> Unit {
   if !q.pooled || q.connection < 0L { return }
   if q.stream >= 0L && q.frame.head.is_some() && !q.frame.eof {
@@ -788,14 +797,14 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
   if pc.in_flight > 0 { pc.in_flight -= 1 }
   if pc.in_flight == 0 { pc.idle_since = now }
   q.connection = -1L
-  if !pc.stopping && (pc.closed_heard || is_closed_open_error(err)) && q.stage is Open && q.reused && !q.redialed {
+  if !pc.stopping && (pc.closed_heard || (!pc.front_closed_queued && is_closed_open_error(err))) && q.stage is Open && q.reused && !q.redialed {
     if !pc.closed_heard && !pc.gone { self.pool_evict_conn(pc.conn, POOL_CLOSED_REASON, now=now, secs=secs) }
     if self.pool_redial_closed(q, false, now, secs) { return }
     // (not dialed anew, given up or out of time: ended now, never left waiting on the connection let go)
     if host_runtime::cancelled(q.cancel) {
       self.end_exchange(q, Err(if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }), now)
     } else {
-      self.end_unreached(q, if pc.closed_heard || (is_closed_open_error(err) && q.deadline > now) { PEER_GONE_ERR } else { err }, now, stopped=false)
+      self.end_unreached(q, if pc.closed_heard { PEER_GONE_ERR } else { err }, now, stopped=false)
     }
     return
   }
@@ -811,8 +820,8 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
     self.end_unreached(q, err, now, stopped=!pre_write)
     return
   }
-  pc.waiting_close.push(WaitingClose::{ exchange: q, err: err, deadline: now + POOL_HEARD_MS, pre_write: pre_write })
-  self.pool_probe_now(pc)
+  pc.waiting_close.push(WaitingClose::{ exchange: q, err: err, deadline: now + POOL_HEARD_MS, pre_write: pre_write, closed_err: closed_err })
+  if !pc.front_closed_queued { self.pool_probe_now(pc) }
 }
 
 // Whether the other end is there now: asked at once, or again after a probe asked before this.
@@ -863,13 +872,14 @@ fn Plane::pool_tick_dials(self : Plane, now : Int64) -> Unit {
   }
 }
 
-fn Plane::pool_tick_waiting_close(self : Plane, pc : PooledConn, now : Int64) -> Unit {
+fn Plane::pool_tick_waiting_close(self : Plane, pc : PooledConn, now : Int64, secs : Int64 = 0L) -> Unit {
   if pc.waiting_close.length() == 0 { return }
   let kept : Array[WaitingClose] = []
   for w in pc.waiting_close {
     if w.deadline <= now {
       w.exchange.connection = -1L
-      let why = if pc.stopping { PEER_STOPPING_ERR } else { w.err }
+      if pc.gone && !pc.stopping && w.closed_err && self.pool_redial_closed(w.exchange, false, now, secs) { continue }
+      let why = if pc.stopping { PEER_STOPPING_ERR } else if pc.gone && w.closed_err { PEER_GONE_ERR } else { w.err }
       self.end_unreached(w.exchange, why, now, stopped=(pc.stopping || !w.pre_write), stopping=pc.stopping)
     } else {
       kept.push(w)
@@ -961,12 +971,12 @@ fn PeerPool::has_foreground_work(self : PeerPool, bg_by_conn : Map[Int64, Int]) 
   false
 }
 
-fn Plane::pool_tick(self : Plane, now : Int64) -> Unit {
+fn Plane::pool_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
   self.pool_tick_dials(now)
   self.pool_drain_tick(now)
   for key in self.net.pool.conns.keys() {
     let pc = match self.net.pool.conns.get(key) { Some(v) => v; None => continue }
-    self.pool_tick_waiting_close(pc, now)
+    self.pool_tick_waiting_close(pc, now, secs=secs)
     self.pool_tick_pending_probe(pc, now)
     if pc.in_flight == 0 && pc.waiting_close.length() == 0 && pc.pending_probe.length() == 0 {
       if now - pc.idle_since >= POOL_IDLE_MS {
@@ -990,7 +1000,7 @@ fn Plane::pool_tick(self : Plane, now : Int64) -> Unit {
   }
   for conn in self.net.pool.closing_by_conn.keys() {
     let pc = match self.net.pool.closing_by_conn.get(conn) { Some(v) => v; None => continue }
-    self.pool_tick_waiting_close(pc, now)
+    self.pool_tick_waiting_close(pc, now, secs=secs)
     if pc.waiting_close.length() == 0 {
       let _ = self.net.pool.closing_by_conn.remove(conn)
       self.pool_clear_calls(pc)

@@ -167,6 +167,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     return true
   }
   if self.pool_completed(d,now,secs=secs) { return true }
+  let handoff_err = self.take_handoff_error(d.id)
   let q=match n.active.get(d.id) { Some(q) => q; None => return false }
   let _=n.active.remove(d.id)
   let is_duplex_read = q.read_call_id == d.id
@@ -284,12 +285,12 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.pool_accept_stream(q, handle, now, secs)
     return true
   }
-  let handoff_err = q.stage is Open && d.error != "" && self.take_handoff_error(d.id)
-  if handoff_err && !is_closed_open_error(d.error) && d.error != "stream reset" {
+  let handoff_open = q.stage is Open && d.error != "" && handoff_err
+  if handoff_open && !is_closed_open_error(d.error) && d.error != "stream reset" {
     self.end_unreached(q, "local stream handoff: " + d.error, now, stopped=false)
     return true
   }
-  let handoff_reset = handoff_err && d.error == "stream reset"
+  let handoff_reset = handoff_open && d.error == "stream reset"
   // (the path of the connection of a request that goes only on the local network, said: on it, the head is written;
   // else asked again till LAN_WAIT_MS on (a new connection's turns direct a moment after its handshake), then nothing
   // goes and its connection stays as it is; with no path chosen by then (a connection gone or dead: the shell says a

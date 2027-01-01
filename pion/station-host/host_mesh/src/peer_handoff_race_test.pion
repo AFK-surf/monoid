@@ -1,6 +1,9 @@
 // Deterministic zero-sleep regression tests for `Open`-stage handoff/close races during peer handover:
 // - `streamNotHanded("stream reset")` waits for `conn.closed` instead of failing as non-gone local handoff error.
 // - `streamNotHanded("no handle <id>")` redials once or resolves with `PEER_GONE_ERR` (`gone() == true`, `unheard() == false`).
+// - Dead-probe `waiting_close` expiry (`pc.gone && w.closed_err`) redials once or returns `PEER_GONE_ERR`.
+// - Same-batch `streamNotHanded("no handle <id>")` followed by `conn.closed` honors `STOPPING` and avoids probing/redialing before close.
+// - Early-exit completions still clear `handoff_failed_serials`.
 // - Non-pooled `Open` close / handoff-reset errors resolve with `PEER_GONE_ERR` (`stopped = false`, `gone() == true`).
 // - Genuine local Unix socket handoff OS errors and non-close `Open` errors keep their existing semantics.
 
@@ -13,15 +16,36 @@ fn hr_err_text(r : PeerReply) -> String {
   }
 }
 
-fn hr_reply_of(rq : ReplyQueue, tok : Int64) -> PeerReply {
-  for _ in 0..<8 {
+fn hr_drain_replies(rq : ReplyQueue) -> Array[PeerReply] {
+  let out : Array[PeerReply] = []
+  while true {
     match rq.try_recv() {
-      Ok(Some(r)) if r.token == tok => return r
-      Ok(Some(_)) => ()
-      _ => panic("missing reply for token " + tok.to_string())
+      Ok(Some(r)) => out.push(r)
+      Ok(None) => panic("reply queue closed")
+      Err(_) => return out
     }
   }
-  panic("missing reply for token " + tok.to_string())
+  out
+}
+
+fn hr_take_reply(replies : Array[PeerReply], tok : Int64) -> PeerReply {
+  let mut found : Option[PeerReply] = None
+  for r in replies {
+    if r.token == tok {
+      debug_assert(found.is_none(), "duplicate reply for token " + tok.to_string())
+      found = Some(r)
+    }
+  }
+  match found {
+    Some(r) => r
+    None => panic("missing reply for token " + tok.to_string())
+  }
+}
+
+fn hr_single_reply(rq : ReplyQueue, tok : Int64) -> PeerReply {
+  let rs = hr_drain_replies(rq)
+  debug_assert(rs.length() == 1, "expected 1 reply for token " + tok.to_string() + ", got " + rs.length().to_string())
+  hr_take_reply(rs, tok)
 }
 
 fn hr_non_pooled_open(tag : String, conn : Int64, rq : ReplyQueue) -> PpHarness {
@@ -59,7 +83,11 @@ test "handoff-race: pooled streamNotHanded stream reset waits for STOPPING conn.
   debug_assert(watch >= 0L, "setup: 501 watched")
   p.front_line("{\"id\":" + watch.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"station stopping\",\"text\":\"closed by peer: station stopping (code 0)\"}}")
   zz_drain(p, 1003L)
-  let r2 = hr_reply_of(rq, 2L)
+  let rs = hr_drain_replies(rq)
+  debug_assert(rs.length() == 2, "expected replies for req 1 and req 2, got " + rs.length().to_string())
+  let r1 = hr_take_reply(rs, 1L)
+  debug_assert(r1.stopping && r1.stopped && r1.unreached && r1.gone() && hr_err_text(r1) == PEER_STOPPING_ERR, "req 1 stopping")
+  let r2 = hr_take_reply(rs, 2L)
   debug_assert(r2.stopping && r2.stopped && r2.unreached && r2.gone(), "stopping reply flags")
   debug_assert(hr_err_text(r2) == PEER_STOPPING_ERR, "stopping err text: " + hr_err_text(r2))
   debug_assert(!p.net.pool.can_mux(PP_PEER), "STOPPING invalidates mux_capable")
@@ -78,9 +106,8 @@ test "handoff-race: pooled streamNotHanded stream reset redials once on non-stop
   let watch1 = d276_closed_watch(h.front, 501L)
   p.front_line("{\"id\":" + watch1.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"\",\"text\":\"closed by peer (code 0)\"}}")
   zz_drain(p, 1003L)
-  let r1 = hr_reply_of(rq, 1L)
+  let r1 = hr_single_reply(rq, 1L)
   debug_assert(r1.unreached && r1.stopped && hr_err_text(r1) == PEER_GONE_ERR, "req 1 ends PEER_GONE_ERR")
-  d276_no_reply(rq, "req 2 must redial on non-stopping conn.closed")
   let dial = zz_front_id(h.front, "connect")
   debug_assert(dial >= 0L, "req 2 redialed")
   match p.net.active.get(pp_active_call_for_token(p, 2L)) {
@@ -98,7 +125,7 @@ test "handoff-race: pooled streamNotHanded stream reset redials once on non-stop
   let watch2 = d276_closed_watch(h.front, 502L)
   p.front_line("{\"id\":" + watch2.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"\",\"text\":\"closed (code 0)\"}}")
   zz_drain(p, 1006L)
-  let r2 = hr_reply_of(rq, 2L)
+  let r2 = hr_single_reply(rq, 2L)
   debug_assert(r2.unreached && !r2.stopped && !r2.stopping, "req 2 pre-write gone flags")
   debug_assert(r2.gone() && !r2.unheard(), "req 2 gone()=true and unheard()=false")
   debug_assert(hr_err_text(r2) == PEER_GONE_ERR, "req 2 PEER_GONE_ERR: " + hr_err_text(r2))
@@ -117,7 +144,7 @@ test "handoff-race: pooled streamNotHanded stream reset on live conn preserves s
   debug_assert(probe >= 0L, "probe started")
   p.front_line("{\"id\":" + probe.to_string() + ",\"ok\":true}")
   zz_drain(p, 1003L)
-  let r2 = hr_reply_of(rq, 2L)
+  let r2 = hr_single_reply(rq, 2L)
   debug_assert(r2.unreached && !r2.stopped && !r2.gone(), "live conn stream reset is not gone")
   debug_assert(hr_err_text(r2) == "the other station could not open stream before write: stream reset", "got: " + hr_err_text(r2))
   debug_assert(p.net.pool.connected(PP_PEER), "live pooled connection kept")
@@ -133,9 +160,8 @@ test "handoff-race: pooled streamNotHanded no handle redials once, and missing p
   p.front_line("{\"event\":\"streamNotHanded\",\"stream\":602,\"conn\":501,\"error\":\"no handle 784\"}")
   zz_drain(p, 1002L)
   debug_assert(!h.front.handoff_failed_serials.contains(open_serial), "handoff_failed_serials cleared")
-  let r1 = hr_reply_of(rq, 1L)
+  let r1 = hr_single_reply(rq, 1L)
   debug_assert(r1.unreached && r1.stopped && hr_err_text(r1) == PEER_GONE_ERR, "req 1 ends PEER_GONE_ERR")
-  d276_no_reply(rq, "reused req 2 must redial instead of failing local stream handoff")
   let dial = zz_front_id(h.front, "connect")
   debug_assert(dial >= 0L, "redial issued for no handle 784")
 
@@ -148,7 +174,7 @@ test "handoff-race: pooled streamNotHanded no handle redials once, and missing p
   p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"ok\":{\"stream\":603}}")
   p.front_line("{\"event\":\"streamNotHanded\",\"stream\":603,\"conn\":502,\"error\":\"no handle 784\"}")
   zz_drain(p, 1004L)
-  let r2 = hr_reply_of(rq, 2L)
+  let r2 = hr_single_reply(rq, 2L)
   debug_assert(r2.unreached && !r2.stopped && r2.gone() && !r2.unheard(), "missing pool conn returns gone()=true, unheard()=false")
   debug_assert(hr_err_text(r2) == PEER_GONE_ERR, "expected PEER_GONE_ERR, got: " + hr_err_text(r2))
   debug_assert(zz_front_id(h.front, "connect") < 0L, "no third dial")
@@ -178,8 +204,7 @@ test "handoff-race: pool_evict_conn aligns waiting_close with active exchanges f
   zz_drain(p1, 1002L)
   p1.pool_evict_conn(501L, POOL_CLOSED_REASON, now=1003L, secs=PP_SECS)
   zz_drain(p1, 1003L)
-  debug_assert(hr_err_text(hr_reply_of(rq1, 1L)) == PEER_GONE_ERR, "req 1 ends PEER_GONE_ERR")
-  d276_no_reply(rq1, "waiting_close reused Open redials on POOL_CLOSED_REASON")
+  debug_assert(hr_err_text(hr_single_reply(rq1, 1L)) == PEER_GONE_ERR, "req 1 ends PEER_GONE_ERR")
   debug_assert(zz_front_id(h1.front, "connect") >= 0L, "redial issued for waiting_close req 2")
 
   // Non-reused/already-redialed Open in waiting_close + POOL_CLOSED_REASON -> PEER_GONE_ERR.
@@ -195,7 +220,11 @@ test "handoff-race: pool_evict_conn aligns waiting_close with active exchanges f
   zz_drain(p2, 1002L)
   p2.pool_evict_conn(501L, POOL_CLOSED_REASON, now=1003L, secs=PP_SECS)
   zz_drain(p2, 1003L)
-  let r2 = hr_reply_of(rq2, 2L)
+  let rs2 = hr_drain_replies(rq2)
+  debug_assert(rs2.length() == 2, "expected 2 replies in hr-evict-gone, got " + rs2.length().to_string())
+  let r2_1 = hr_take_reply(rs2, 1L)
+  debug_assert(r2_1.unreached && r2_1.stopped && hr_err_text(r2_1) == PEER_GONE_ERR, "req 1 PEER_GONE_ERR")
+  let r2 = hr_take_reply(rs2, 2L)
   debug_assert(r2.unreached && !r2.stopped && r2.gone() && !r2.unheard() && hr_err_text(r2) == PEER_GONE_ERR, "waiting_close redialed Open gets PEER_GONE_ERR")
 
   // Hard-fail eviction ends waiting_close with exact reason and unreached=false.
@@ -207,7 +236,11 @@ test "handoff-race: pool_evict_conn aligns waiting_close with active exchanges f
   zz_drain(p3, 1002L)
   p3.pool_evict_conn(501L, "peer membership changed", now=1003L, secs=PP_SECS)
   zz_drain(p3, 1003L)
-  let r3 = hr_reply_of(rq3, 2L)
+  let rs3 = hr_drain_replies(rq3)
+  debug_assert(rs3.length() == 2, "expected 2 replies in hr-evict-hard, got " + rs3.length().to_string())
+  let r3_1 = hr_take_reply(rs3, 1L)
+  debug_assert(!r3_1.unreached && hr_err_text(r3_1) == "peer membership changed", "hard-fail active req 1")
+  let r3 = hr_take_reply(rs3, 2L)
   debug_assert(!r3.unreached && hr_err_text(r3) == "peer membership changed", "hard-fail waiting_close ends with exact reason")
 }
 
@@ -218,7 +251,7 @@ test "handoff-race: non-pooled Open close and handoff reset return PEER_GONE_ERR
   let h1 = hr_non_pooled_open("closed", 701L, rq1)
   h1.plane.front_line("{\"id\":" + zz_front_id(h1.front, "openBi").to_string() + ",\"error\":\"the connection is closed\"}")
   zz_drain(h1.plane, 1001L)
-  let r1 = hr_reply_of(rq1, 1L)
+  let r1 = hr_single_reply(rq1, 1L)
   debug_assert(r1.unreached && !r1.stopped && !r1.stopping && r1.gone() && !r1.unheard() && hr_err_text(r1) == PEER_GONE_ERR, "non-pooled closed: " + hr_err_text(r1))
 
   // 2) streamNotHanded("stream reset")
@@ -229,7 +262,7 @@ test "handoff-race: non-pooled Open close and handoff reset return PEER_GONE_ERR
   h2.plane.front_line("{\"event\":\"streamNotHanded\",\"stream\":802,\"conn\":702,\"error\":\"stream reset\"}")
   zz_drain(h2.plane, 1001L)
   debug_assert(!h2.front.handoff_failed_serials.contains(s2), "non-pooled handoff_failed_serials cleared")
-  let r2 = hr_reply_of(rq2, 1L)
+  let r2 = hr_single_reply(rq2, 1L)
   debug_assert(r2.unreached && !r2.stopped && !r2.stopping && r2.gone() && !r2.unheard() && hr_err_text(r2) == PEER_GONE_ERR, "non-pooled handoff reset: " + hr_err_text(r2))
 
   // 3) streamNotHanded("no handle 784")
@@ -240,7 +273,7 @@ test "handoff-race: non-pooled Open close and handoff reset return PEER_GONE_ERR
   h3.plane.front_line("{\"event\":\"streamNotHanded\",\"stream\":803,\"conn\":703,\"error\":\"no handle 784\"}")
   zz_drain(h3.plane, 1001L)
   debug_assert(!h3.front.handoff_failed_serials.contains(s3), "non-pooled no handle serial cleared")
-  let r3 = hr_reply_of(rq3, 1L)
+  let r3 = hr_single_reply(rq3, 1L)
   debug_assert(r3.unreached && !r3.stopped && !r3.stopping && r3.gone() && !r3.unheard() && hr_err_text(r3) == PEER_GONE_ERR, "non-pooled no handle: " + hr_err_text(r3))
 
   // 4) Non-close openBi error ("stream limit") stays intact and not gone.
@@ -248,7 +281,7 @@ test "handoff-race: non-pooled Open close and handoff reset return PEER_GONE_ERR
   let h4 = hr_non_pooled_open("limit", 704L, rq4)
   h4.plane.front_line("{\"id\":" + zz_front_id(h4.front, "openBi").to_string() + ",\"error\":\"stream limit\"}")
   zz_drain(h4.plane, 1001L)
-  let r4 = hr_reply_of(rq4, 1L)
+  let r4 = hr_single_reply(rq4, 1L)
   debug_assert(r4.unreached && !r4.stopped && !r4.gone() && hr_err_text(r4) == "the other station could not open stream before write: stream limit", "stream limit preserved: " + hr_err_text(r4))
 
   // 5) Direct openBi "stream reset" (not streamNotHanded) stays intact and not gone.
@@ -256,7 +289,7 @@ test "handoff-race: non-pooled Open close and handoff reset return PEER_GONE_ERR
   let h5 = hr_non_pooled_open("dreset", 705L, rq5)
   h5.plane.front_line("{\"id\":" + zz_front_id(h5.front, "openBi").to_string() + ",\"error\":\"stream reset\"}")
   zz_drain(h5.plane, 1001L)
-  let r5 = hr_reply_of(rq5, 1L)
+  let r5 = hr_single_reply(rq5, 1L)
   debug_assert(r5.unreached && !r5.stopped && !r5.gone() && hr_err_text(r5) == "the other station could not open stream before write: stream reset", "direct stream reset preserved: " + hr_err_text(r5))
 
   // 6) Non-close streamNotHanded OS error stays "local stream handoff: ...".
@@ -265,7 +298,7 @@ test "handoff-race: non-pooled Open close and handoff reset return PEER_GONE_ERR
   h6.plane.front_line("{\"id\":" + zz_front_id(h6.front, "openBi").to_string() + ",\"ok\":{\"stream\":806}}")
   h6.plane.front_line("{\"event\":\"streamNotHanded\",\"stream\":806,\"conn\":706,\"error\":\"Connection refused (os error 61)\"}")
   zz_drain(h6.plane, 1001L)
-  let r6 = hr_reply_of(rq6, 1L)
+  let r6 = hr_single_reply(rq6, 1L)
   debug_assert(r6.unreached && !r6.stopped && !r6.gone() && hr_err_text(r6) == "local stream handoff: Connection refused (os error 61)", "local OS error preserved: " + hr_err_text(r6))
 }
 
@@ -279,7 +312,136 @@ test "handoff-race: pooled deadline-expired closed Open error returns PEER_GONE_
   p1.front_line("{\"id\":" + zz_front_id(h1.front, "openBi").to_string() + ",\"ok\":{\"stream\":602}}")
   p1.front_line("{\"event\":\"streamNotHanded\",\"stream\":602,\"conn\":501,\"error\":\"no handle 784\"}")
   zz_drain(p1, dl)
-  let r1 = hr_reply_of(rq1, 2L)
+  let rs = hr_drain_replies(rq1)
+  debug_assert(rs.length() == 2, "expected replies for req 1 and req 2, got " + rs.length().to_string())
+  let r0 = hr_take_reply(rs, 1L)
+  debug_assert(r0.unreached && r0.stopped && hr_err_text(r0) == PEER_GONE_ERR, "req 1 evicted as PEER_GONE_ERR")
+  let r1 = hr_take_reply(rs, 2L)
   debug_assert(r1.unreached && !r1.stopped && r1.gone() && !r1.unheard() && hr_err_text(r1) == PEER_GONE_ERR, "deadline-expired pooled closed Open returns PEER_GONE_ERR: " + hr_err_text(r1))
   debug_assert(!p1.net.pool.connected(PP_PEER), "evicted on deadline-expired closed Open")
+}
+
+test "handoff-race: P1 #1a dead-probe waiting_close expiry redials reused Open once without conn.closed" (w : World) {
+  station_sys::set_world(w)
+  let rq = ReplyQueue::new(8)
+  let h = d276_reused("hr-p1-1a", rq)
+  let p = h.plane
+  p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"ok\":{\"stream\":602}}")
+  p.front_line("{\"event\":\"streamNotHanded\",\"stream\":602,\"conn\":501,\"error\":\"stream reset\"}")
+  zz_drain(p, 1002L)
+  let probe = zz_front_id(h.front, "conn.answers")
+  debug_assert(probe >= 0L, "probe issued")
+  p.front_line("{\"id\":" + probe.to_string() + ",\"ok\":false}")
+  zz_drain(p, 1003L)
+  let r1 = hr_single_reply(rq, 1L)
+  debug_assert(r1.unreached && r1.stopped && hr_err_text(r1) == PEER_GONE_ERR, "req 1 ends PEER_GONE_ERR on probe false")
+  debug_assert(p.net.pool.closing_by_conn.contains(501L), "conn 501 held in closing_by_conn for req 2")
+  debug_assert(zz_front_id(h.front, "connect") < 0L, "no redial before waiting_close deadline")
+
+  p.pool_tick(1002L + POOL_HEARD_MS, secs=PP_SECS)
+  d276_no_reply(rq, "dead-probe waiting_close expiry must redial reused Open with no reply")
+  debug_assert(zz_front_id(h.front, "connect") >= 0L, "one redial issued on waiting_close expiry")
+  debug_assert(!p.net.pool.closing_by_conn.contains(501L), "conn 501 released from closing_by_conn")
+  debug_assert(pp_count_op(h.front, "conn.close") >= 1, "conn 501 closed after waiting_close drained")
+  match p.net.active.get(pp_active_call_for_token(p, 2L)) {
+    Some(q) => debug_assert(q.stage is Connect && q.redialed && !q.reused, "req 2 marked redialed")
+    None => panic("req 2 missing from active")
+  }
+}
+
+test "handoff-race: P1 #1b dead-probe waiting_close expiry returns PEER_GONE_ERR for redialed or non-reused Open" (w : World) {
+  station_sys::set_world(w)
+  for case_idx in 0..<3 {
+    let err_word = if case_idx == 1 { "no handle 784" } else { "stream reset" }
+    let rq = ReplyQueue::new(8)
+    let h = d276_reused("hr-p1-1b-" + case_idx.to_string(), rq)
+    let p = h.plane
+    match p.net.active.get(pp_active_call_for_token(p, 2L)) {
+      Some(q) => {
+        if case_idx == 2 { q.reused = false } else { q.redialed = true }
+      }
+      None => panic("req 2 missing")
+    }
+    p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"ok\":{\"stream\":602}}")
+    p.front_line("{\"event\":\"streamNotHanded\",\"stream\":602,\"conn\":501,\"error\":\"" + err_word + "\"}")
+    zz_drain(p, 1002L)
+    let probe = zz_front_id(h.front, "conn.answers")
+    debug_assert(probe >= 0L, "probe issued for case " + case_idx.to_string())
+    p.front_line("{\"id\":" + probe.to_string() + ",\"ok\":false}")
+    zz_drain(p, 1003L)
+    let r1 = hr_single_reply(rq, 1L)
+    debug_assert(r1.unreached && r1.stopped && hr_err_text(r1) == PEER_GONE_ERR, "req 1 ends PEER_GONE_ERR")
+    debug_assert(p.net.pool.closing_by_conn.contains(501L), "conn 501 held in closing_by_conn")
+
+    p.pool_tick(1002L + POOL_HEARD_MS, secs=PP_SECS)
+    let r2 = hr_single_reply(rq, 2L)
+    debug_assert(r2.unreached && !r2.stopped && !r2.stopping, "case " + case_idx.to_string() + " pre-write flags")
+    debug_assert(r2.gone() && !r2.unheard() && hr_err_text(r2) == PEER_GONE_ERR, "case " + case_idx.to_string() + " PEER_GONE_ERR: " + hr_err_text(r2))
+    debug_assert(zz_front_id(h.front, "connect") < 0L, "case " + case_idx.to_string() + " must not redial")
+  }
+}
+
+test "handoff-race: P1 #2a same-batch no handle before STOPPING conn.closed surfaces STOPPING without probe or redial" (w : World) {
+  station_sys::set_world(w)
+  for use_watch in [true, false] {
+    let tag = if use_watch { "hr-p1-2a-watch" } else { "hr-p1-2a-ask" }
+    let rq = ReplyQueue::new(8)
+    let h = d276_reused(tag, rq)
+    let p = h.plane
+    let open_serial = pp_active_call_for_token(p, 2L)
+    let close_id = if use_watch { zz_front_watch_id(h.front) } else { d276_closed_watch(h.front, 501L) }
+    debug_assert(close_id >= 0L, "close id present for " + tag)
+    p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"ok\":{\"stream\":602}}")
+    p.front_line("{\"event\":\"streamNotHanded\",\"stream\":602,\"conn\":501,\"error\":\"no handle 784\"}")
+    p.front_line("{\"id\":" + close_id.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"station stopping\",\"text\":\"closed by peer: station stopping (code 0)\"}}")
+    zz_drain(p, 1002L)
+    debug_assert(!h.front.handoff_failed_serials.contains(open_serial), "handoff_failed_serials cleared")
+    let rs = hr_drain_replies(rq)
+    debug_assert(rs.length() == 2, tag + " expected 2 replies, got " + rs.length().to_string())
+    let r1 = hr_take_reply(rs, 1L)
+    let r2 = hr_take_reply(rs, 2L)
+    debug_assert(r1.stopping && r1.stopped && r1.unreached && r1.gone() && hr_err_text(r1) == PEER_STOPPING_ERR, tag + " req 1 STOPPING")
+    debug_assert(r2.stopping && r2.stopped && r2.unreached && r2.gone() && hr_err_text(r2) == PEER_STOPPING_ERR, tag + " req 2 STOPPING")
+    debug_assert(!p.net.pool.can_mux(PP_PEER), tag + " STOPPING clears mux_capable")
+    debug_assert(zz_front_id(h.front, "connect") < 0L, tag + " zero connect redial")
+    debug_assert(zz_front_id(h.front, "conn.answers") < 0L, tag + " zero conn.answers probe")
+  }
+}
+
+test "handoff-race: P1 #2b same-batch no handle before non-stopping conn.closed fails req 1 gone and redials req 2 without probe" (w : World) {
+  station_sys::set_world(w)
+  for use_watch in [true, false] {
+    let tag = if use_watch { "hr-p1-2b-watch" } else { "hr-p1-2b-ask" }
+    let rq = ReplyQueue::new(8)
+    let h = d276_reused(tag, rq)
+    let p = h.plane
+    let close_id = if use_watch { zz_front_watch_id(h.front) } else { d276_closed_watch(h.front, 501L) }
+    debug_assert(close_id >= 0L, "close id present for " + tag)
+    p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"ok\":{\"stream\":602}}")
+    p.front_line("{\"event\":\"streamNotHanded\",\"stream\":602,\"conn\":501,\"error\":\"no handle 784\"}")
+    p.front_line("{\"id\":" + close_id.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"\",\"text\":\"closed by peer (code 0)\"}}")
+    zz_drain(p, 1002L)
+    let r1 = hr_single_reply(rq, 1L)
+    debug_assert(r1.unreached && r1.stopped && !r1.stopping && hr_err_text(r1) == PEER_GONE_ERR, tag + " req 1 PEER_GONE_ERR")
+    debug_assert(zz_front_id(h.front, "connect") >= 0L, tag + " req 2 redialed once")
+    debug_assert(zz_front_id(h.front, "conn.answers") < 0L, tag + " zero conn.answers probe")
+    match p.net.active.get(pp_active_call_for_token(p, 2L)) {
+      Some(q) => debug_assert(q.stage is Connect && q.redialed && !q.reused, tag + " req 2 marked redialed")
+      None => panic(tag + " req 2 missing from active")
+    }
+  }
+}
+
+test "handoff-race: early exit after exchange removed from active still clears handoff_failed_serials" (w : World) {
+  station_sys::set_world(w)
+  let rq = ReplyQueue::new(8)
+  let h = d276_reused("hr-early-clear", rq)
+  let p = h.plane
+  let open_serial = pp_active_call_for_token(p, 2L)
+  let _ = p.net.active.remove(open_serial)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"ok\":{\"stream\":602}}")
+  p.front_line("{\"event\":\"streamNotHanded\",\"stream\":602,\"conn\":501,\"error\":\"no handle 784\"}")
+  debug_assert(h.front.handoff_failed_serials.contains(open_serial), "setup: serial marked before drain")
+  zz_drain(p, 1002L)
+  debug_assert(h.front.handoff_failed_serials.length() == 0, "handoff_failed_serials empty after drain")
 }

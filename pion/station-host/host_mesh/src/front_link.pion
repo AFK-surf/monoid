@@ -608,8 +608,16 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   if asked.serial==0L { return }
   match station_common::json_str_field(said,"error") {
     // (asked as the front let go of the connection: why it closed was said to the watch of it)
-    Some(_) if asked.op=="conn.closed" && f.closed_whys.contains(asked.conn) => { self.deliver(asked.serial,"",f.closed_whys[asked.conn],None); return }
-    Some(e) => { self.deliver(asked.serial,e,base_codec::json_obj([]),None); return }
+    Some(_) if asked.op=="conn.closed" && f.closed_whys.contains(asked.conn) => {
+      self.pool_mark_closed_queued(asked.conn, asked.serial)
+      self.deliver(asked.serial,"",f.closed_whys[asked.conn],None)
+      return
+    }
+    Some(e) => {
+      if asked.op=="conn.closed" { self.pool_mark_closed_queued(asked.conn, asked.serial) }
+      self.deliver(asked.serial,e,base_codec::json_obj([]),None)
+      return
+    }
     None => ()
   }
   let ok=base_codec::json_get(said,"ok").unwrap_or(base_codec::json_null())
@@ -645,7 +653,10 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
         }
       }
     }
-    _ => self.deliver(asked.serial,"",match ok { Obj(_) => ok; _ => base_codec::json_obj([]) },None)
+    _ => {
+      if asked.op=="conn.closed" { self.pool_mark_closed_queued(asked.conn, asked.serial) }
+      self.deliver(asked.serial,"",match ok { Obj(_) => ok; _ => base_codec::json_obj([]) },None)
+    }
   }
 }
 

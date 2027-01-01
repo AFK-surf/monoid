@@ -788,7 +788,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
   self.relay_sample_tick(now, Some(w))
   self.relay_watch_tick(now, clock_now_ms(w)/1000L, Some(w))
   self.active_tick(now, secs=clock_now_ms(w)/1000L)
-  self.pool_tick(now)
+  self.pool_tick(now, secs=clock_now_ms(w)/1000L)
   self.forwards_tick(now)
   self.peer_relays_tick(now, secs=clock_now_ms(w)/1000L)
   self.members_tick(now,clock_now_ms(w)/1000L)
