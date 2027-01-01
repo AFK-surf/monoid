@@ -1,7 +1,9 @@
 // PR-C1 core_runtime tests: fg_detail prefs_keys marker, sync/deferred/fallback prefs push steps, and slow core.fg attribution.
 import "base_codec"
 import "sql"
+import "sqlite_shell"
 import "store"
+import "sync"
 
 fn pst_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -176,4 +178,210 @@ test "prefs steps: multi-slot workspace prefs.set records shadow_release, reconc
   }
   let _ = h.rt.run_ready()
   set_current_session(None)
+}
+
+fn pst_wal_dir() -> String {
+  let tmp = unsafe { wc_getenv("TMPDIR".as_cstr()) }
+  let root = if ptr_is_null(tmp) || (unsafe { wc_strlen(tmp) }) == 0L { "/tmp" } else { unsafe { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()) }.to_string() }
+  let template = (root + "/core-pst-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { wc_mkdtemp(bytes_data_ptr(template)) }) {
+    panic("prefs_steps_test: mkdtemp failed")
+  }
+  unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
+}
+
+fn pst_wal_cleanup(dir : String) -> Unit {
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let p = dir + "/account.db" + suffix
+    let _ = unsafe { wc_unlink(p.as_cstr()) }
+    let _ = p.length()
+  }
+  let _ = unsafe { wc_rmdir(dir.as_cstr()) }
+}
+
+fn pst_wal_session(name : String, dir : String, n_threads : Int) -> (Harness, sqlite_shell::SqliteShell, RuntimeSession) {
+  let path = dir + "/account.db"
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let db_name = "account-" + name
+  sqlite_shell::seed_empty_account_file(path)
+  sqlite.keep_wal_file(db_name, path)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  let db = match open_checked_account_db(h.sh, db_name) {
+    Ok((d, false)) => d
+    Ok((_, true)) => panic("unexpected rebuilt db")
+    Err(e) => panic("open_checked_account_db failed: " + e)
+  }
+  let _ = db.exec("PRAGMA mmap_size = 0; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 0")
+  match db.all("PRAGMA page_size") {
+    sql::SqlResult::Ok(rs) => pst_must(rs.length() > 0 && sql::col_int(rs[0], 0) == 4096, "page_size must be 4096")
+    sql::SqlResult::Err(e) => panic("page_size check failed: " + e.to_string())
+  }
+  match db.all("PRAGMA mmap_size") {
+    sql::SqlResult::Ok(rs) => pst_must(rs.length() > 0 && sql::col_int(rs[0], 0) == 0, "mmap_size must be 0")
+    sql::SqlResult::Err(e) => panic("mmap_size check failed: " + e.to_string())
+  }
+  let sess = signed_in_db(h, db, false)
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let st2 = IT_WS2 + "/" + IT_ST2
+  let _ = store::upsert_workspace(db, IT_WS1, workspace_json(IT_WS1, [IT_ST1]), confirmed=Some(1000L))
+  let _ = store::upsert_workspace(db, IT_WS2, workspace_json(IT_WS2, [IT_ST2]), confirmed=Some(1000L))
+  let me_raw = "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"workspaces\":[{\"id\":\"" + IT_WS1 + "\",\"name\":\"WS1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1},{\"id\":\"" + IT_WS2 + "\",\"name\":\"WS2\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1}]}"
+  match base_codec::json_parse(me_raw) {
+    Ok(mj) => match sync::parse_cloud_me_strict(mj) {
+      Ok(me) => pst_must(sess.core.commit_cloud_me(me, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "commit_cloud_me must succeed")
+      Err(e) => panic("parse me: " + e)
+    }
+    Err(e) => panic("parse me json: " + e)
+  }
+  let _ = sess.core.membership.bind_station(IT_WS1, st1)
+  let _ = sess.core.membership.bind_station(IT_WS2, st2)
+  sess.core.attach_station_transport(st1, rh_station().transport(), workspace=IT_WS1)
+  sess.core.attach_station_transport(st2, rh_station().transport(), workspace=IT_WS2)
+  sess.core.note_station_link(st1, sync::ConnectionState::Connected)
+  sess.core.note_station_link(st2, sync::ConnectionState::Connected)
+  sess.station_online.set(st1, true)
+  sess.station_online.set(st2, true)
+  if n_threads > 0 {
+    let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for i in 1..=n_threads {
+        let _ = store::put_thread_json_soon(b, st1, i, "{\"id\":" + i.to_string() + ",\"last\":2,\"read\":2,\"unread\":0}")
+      }
+      sql::SqlResult::Ok(())
+    })
+  }
+  let _ = db.flush_soon()
+  let _ = db.all("PRAGMA wal_checkpoint(TRUNCATE)")
+  set_current_session(Some(sess))
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let _ = unsafe { pion_core_runtime_on_wake() }
+  (h, sqlite, sess)
+}
+
+fn pst_timed_send(h : Harness, sess : RuntimeSession, json : String, t0 : Int64) -> Unit {
+  let steps = sess.telemetry.steps
+  steps.turn_begin()
+  unsafe { pion_rt_test_set_mono_us(t0) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, sess, json)
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+}
+
+test "prefs steps: real 4KiB WAL dispatch skips unchanged reconcile_ws, runs real switches, and stays safe after savepoint rollback" {
+  let dir = pst_wal_dir()
+  let (h, _sq, sess) = pst_wal_session("pst-idem", dir, 0)
+  // Real change 1: set workspace=IT_WS1 and otherWorkspaces=off -> reconcile_ws MUST run.
+  pst_timed_send(h, sess, "{\"id\":601,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":\"off\"}}", 10_000L)
+  pst_must(emitted("\"id\":601,") == 1 && emitted("\"id\":601,\"error\":") == 0, "prefs 601 ok")
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "601 real otherWorkspaces=off must run prefs:reconcile_ws")
+  pst_must(!sess.core.other_workspaces_on(), "601 turned otherWorkspaces off")
+  pst_must(sess.core.linked_workspaces() == [IT_WS1], "601 linked only WS1")
+
+  // Unchanged workspace repeat -> reconcile_ws MUST skip (-1L).
+  pst_timed_send(h, sess, "{\"id\":602,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}", 20_000L)
+  pst_must(emitted("\"id\":602,") == 1 && emitted("\"id\":602,\"error\":") == 0, "prefs 602 ok")
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") == -1L, "602 unchanged workspace must skip prefs:reconcile_ws")
+
+  // Unchanged otherWorkspaces=off repeat -> reconcile_ws MUST skip (-1L).
+  pst_timed_send(h, sess, "{\"id\":603,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}", 30_000L)
+  pst_must(emitted("\"id\":603,") == 1 && emitted("\"id\":603,\"error\":") == 0, "prefs 603 ok")
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") == -1L, "603 unchanged otherWorkspaces=off must skip prefs:reconcile_ws")
+
+  // Real change 2: workspace=IT_WS2 while otherWorkspaces=off -> reconcile_ws MUST run.
+  pst_timed_send(h, sess, "{\"id\":604,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}", 40_000L)
+  pst_must(emitted("\"id\":604,") == 1 && emitted("\"id\":604,\"error\":") == 0, "prefs 604 ok")
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "604 real workspace switch must run prefs:reconcile_ws")
+  pst_must(sess.core.linked_workspaces() == [IT_WS2], "604 linked only WS2")
+
+  // Real change 3: otherWorkspaces=null (back to on) -> reconcile_ws MUST run and link both workspaces.
+  pst_timed_send(h, sess, "{\"id\":605,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 50_000L)
+  pst_must(emitted("\"id\":605,") == 1 && emitted("\"id\":605,\"error\":") == 0, "prefs 605 ok")
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "605 real otherWorkspaces=null must run prefs:reconcile_ws")
+  pst_must(sess.core.other_workspaces_on(), "605 turned otherWorkspaces on")
+  pst_must(sess.core.linked_workspaces() == [IT_WS1, IT_WS2], "605 linked both workspaces")
+
+  // Unchanged otherWorkspaces=null repeat -> reconcile_ws MUST skip (-1L).
+  pst_timed_send(h, sess, "{\"id\":606,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 60_000L)
+  pst_must(emitted("\"id\":606,") == 1 && emitted("\"id\":606,\"error\":") == 0, "prefs 606 ok")
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") == -1L, "606 unchanged otherWorkspaces=null must skip prefs:reconcile_ws")
+
+  // Savepoint rollback safety: mutate prefs inside savepoint, roll back, confirm subsequent prefs.set reads committed state.
+  let _ = sess.db.flush_soon()
+  pst_must(sess.db.exec("SAVEPOINT sp_pst_rb") is sql::SqlResult::Ok(_), "begin savepoint")
+  pst_must(store::put_account_doc(sess.db, "prefs", "{\"workspace\":\"" + IT_WS2 + "\",\"otherWorkspaces\":\"off\"}") is sql::SqlResult::Ok(_), "mutate in savepoint")
+  pst_must(sess.db.exec("ROLLBACK TO sp_pst_rb; RELEASE sp_pst_rb") is sql::SqlResult::Ok(_), "rollback savepoint")
+  // Committed state is still otherWorkspaces=on, so setting null skips, setting off MUST run!
+  pst_timed_send(h, sess, "{\"id\":607,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 70_000L)
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") == -1L, "607 post-rollback unchanged null skips reconcile_ws")
+  pst_timed_send(h, sess, "{\"id\":608,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}", 80_000L)
+  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "608 post-rollback real change on->off must run reconcile_ws")
+  pst_must(!sess.core.other_workspaces_on() && sess.core.linked_workspaces() == [IT_WS2], "608 state updated after rollback")
+
+  stop_runtime_session(sess)
+  set_current_session(None)
+  pst_wal_cleanup(dir)
+}
+
+test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss and shown=true focus scales 300->900 <=10%" {
+  let dir1 = pst_wal_dir()
+  let (h1, sq1, s1) = pst_wal_session("pst-f300", dir1, 300)
+  let st1 = IT_WS1 + "/" + IT_ST1
+  // Establish shown=true in WS1.
+  pst_timed_send(h1, s1, "{\"id\":701,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 100_000L)
+  let _ = s1.db.flush_soon()
+  // Clean hide: 0 commits!
+  let clean_from = sq1.ran.length()
+  pst_timed_send(h1, s1, "{\"id\":702,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 110_000L)
+  pst_must(psh_commits_since(sq1, clean_from) == 0, "clean hide must issue 0 WAL COMMIT, got " + psh_commits_since(sq1, clean_from).to_string())
+  // Show back in WS1.
+  pst_timed_send(h1, s1, "{\"id\":703,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 120_000L)
+  // Measure repeated shown=true other + chat_switch at 300 threads.
+  let sql_from1 = sq1.ran.length()
+  pst_timed_send(h1, s1, "{\"id\":704,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 130_000L)
+  pst_must(fcst_step_us(s1.telemetry.steps, "focus", "autodial") == -1L, "300 other must skip focus:autodial")
+  pst_timed_send(h1, s1, "{\"id\":705,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":2}}}", 140_000L)
+  pst_must(fcst_step_us(s1.telemetry.steps, "focus", "autodial") == -1L, "300 chat_switch must skip focus:autodial")
+  let sql_n1 = sq1.ran.length() - sql_from1
+  // Dirty prefs.set -> hide must issue <=1 WAL COMMIT and survive DB reopen with 0 data loss!
+  pst_timed_send(h1, s1, "{\"id\":706,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\"}}", 150_000L)
+  pst_must(s1.db.has_soon_open(), "dirty soon_tx open before hide")
+  let dirty_from = sq1.ran.length()
+  pst_timed_send(h1, s1, "{\"id\":707,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 160_000L)
+  let dirty_commits = psh_commits_since(sq1, dirty_from)
+  pst_must(dirty_commits >= 1 && dirty_commits <= 1, "dirty hide must issue exactly 1 WAL COMMIT, got " + dirty_commits.to_string())
+  pst_must(!s1.db.has_soon_open(), "dirty hide flushed soon_tx")
+  stop_runtime_session(s1)
+  set_current_session(None)
+  // Reopen the real WAL DB file and verify zero data loss.
+  let rt_re = effect::Runtime::new()
+  let sq_re = sqlite_shell::SqliteShell::new(rt_re)
+  sq_re.keep_wal_file("pst-reopen", dir1 + "/account.db")
+  let db_re = match store::open_account_db(sq_re.sh, "pst-reopen") {
+    sql::SqlResult::Ok(o) => o.db
+    sql::SqlResult::Err(e) => panic("reopen failed: " + e.to_string())
+  }
+  match store::get_device_prefs(db_re) {
+    sql::SqlResult::Ok(p) => pst_must(opt_str_param(p, "appearance") == Some("dark"), "reopened WAL DB preserved appearance=dark")
+    sql::SqlResult::Err(e) => panic("reopen prefs read failed: " + e.to_string())
+  }
+  db_re.close()
+  sq_re.dispose()
+  pst_wal_cleanup(dir1)
+
+  // Scale check: 900 threads.
+  let dir3 = pst_wal_dir()
+  let (h3, sq3, s3) = pst_wal_session("pst-f900", dir3, 900)
+  pst_timed_send(h3, s3, "{\"id\":801,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 200_000L)
+  let _ = s3.db.flush_soon()
+  let sql_from3 = sq3.ran.length()
+  pst_timed_send(h3, s3, "{\"id\":804,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 210_000L)
+  pst_must(fcst_step_us(s3.telemetry.steps, "focus", "autodial") == -1L, "900 other must skip focus:autodial")
+  pst_timed_send(h3, s3, "{\"id\":805,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":2}}}", 220_000L)
+  pst_must(fcst_step_us(s3.telemetry.steps, "focus", "autodial") == -1L, "900 chat_switch must skip focus:autodial")
+  let sql_n3 = sq3.ran.length() - sql_from3
+  pst_must(sql_n3 * 10 <= (if sql_n1 == 0 { 1 } else { sql_n1 * 11 }), "300->900 sql_n grew >10%: n1=" + sql_n1.to_string() + " n3=" + sql_n3.to_string())
+  stop_runtime_session(s3)
+  set_current_session(None)
+  pst_wal_cleanup(dir3)
 }

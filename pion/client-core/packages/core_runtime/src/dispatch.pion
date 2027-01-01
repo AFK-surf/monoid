@@ -246,11 +246,53 @@ fn prefs_follower_needed(
   }
 }
 
-/// These keys trigger `reconcile_workspace_prefs_change` after the drain.
+/// These keys trigger `reconcile_workspace_prefs_change` after the drain when the effective state moves.
 fn prefs_moves_view_after_drain(req : protocol::CoreRequest) -> Bool {
   match req {
     protocol::CoreRequest::Call(_, "prefs.set", patch, _) => json_has_any_key(patch, WORKSPACE_PREF_KEYS)
     _ => false
+  }
+}
+
+struct PrefsWsSnapshot {
+  epoch : Int64
+  other_on : Bool
+  pref_ws : String
+  core_ws : String
+  linked : Array[String]
+}
+
+fn capture_prefs_ws_snapshot(sess : RuntimeSession) -> Option[PrefsWsSnapshot] {
+  let prefs = match sess.core.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(_) => return None
+  }
+  let other_on = match base_codec::json_get(prefs, "otherWorkspaces") {
+    Some(base_codec::Json::Str("off")) => false
+    _ => true
+  }
+  let pref_ws = match base_codec::json_get(prefs, "workspace") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  Some(PrefsWsSnapshot::{
+    epoch: sess.core.account_epoch,
+    other_on,
+    pref_ws,
+    core_ws: sess.core.workspace,
+    linked: sess.core.linked_workspaces(),
+  })
+}
+
+fn prefs_ws_snapshot_changed(before : Option[PrefsWsSnapshot], after : Option[PrefsWsSnapshot]) -> Bool {
+  match (before, after) {
+    (Some(b), Some(a)) =>
+    b.epoch != a.epoch ||
+    b.other_on != a.other_on ||
+    b.pref_ws != a.pref_ws ||
+    b.core_ws != a.core_ws ||
+    b.linked != a.linked
+    _ => true
   }
 }
 
@@ -338,6 +380,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => None
   }
   let is_focus_call = req is protocol::CoreRequest::Call(_, "client.focus", _, _)
+  let track_focus_stations = is_focus_call && !sess.core.other_workspaces_on()
   let classify_focus = is_focus_call && !quiet && slot_dev(sess).held.focus_turn_kind == ""
   let was_shown = classify_focus && match focus_was_shown {
     Some(w) => w
@@ -345,7 +388,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   }
   let was_hidden = is_focus_call && !sess.core.attend_shown_now()
   let prev_focus_ws : Array[String] = if is_focus_call { sess.core.focus_workspaces() } else { [] }
-  let prev_focus_stations : Array[String] = if is_focus_call { sess.core.focus_stations() } else { [] }
+  let prev_focus_stations : Array[String] = if track_focus_stations { sess.core.focus_stations() } else { [] }
+  let check_prefs_ws = prefs_moves_view_after_drain(req)
+  let before_prefs_ws : Option[PrefsWsSnapshot] = if check_prefs_ws { capture_prefs_ws_snapshot(sess) } else { None }
   let focus_win = match req {
     protocol::CoreRequest::Call(_, "client.focus", params, _) if classify_focus => sync::focus_window_id(params)
     _ => 0L
@@ -467,7 +512,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   // `core/execute.ts` `prefsSet` -> `stations.reconcile`)
   match req {
     protocol::CoreRequest::Call(_, call_name, _, _) => if call_name == "prefs.set" && call_ok {
-      if prefs_moves_view_after_drain(req) {
+      if check_prefs_ws && prefs_ws_snapshot_changed(before_prefs_ws, capture_prefs_ws_snapshot(sess)) {
         let rw_from = unsafe { pion_core_mono_us() }
         reconcile_workspace_prefs_change(sess)
         sess.telemetry.steps.note_part("prefs", "reconcile_ws", rw_from, unsafe { pion_core_mono_us() })
@@ -477,15 +522,17 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         follow_mesh_lookup(sess)
         sess.telemetry.steps.note_part("prefs", "mesh_lookup", ml_from, unsafe { pion_core_mono_us() })
       }
-    } else if call_name == "client.focus" {
+    } else if call_name == "client.focus" && call_ok {
       let focus_ws_changed = sess.core.focus_workspaces() != prev_focus_ws
-      if (focus_ws_changed || sess.core.focus_stations() != prev_focus_stations) && !sess.core.other_workspaces_on() {
+      let focus_stations_changed = track_focus_stations && !focus_ws_changed && sess.core.focus_stations() != prev_focus_stations
+      let waking_from_hidden = was_hidden && sess.core.attend_shown_now()
+      if (focus_ws_changed || focus_stations_changed) && track_focus_stations {
         let autodial_from = unsafe { pion_core_mono_us() }
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)
         sess.core.feedback_sync_linked()
         sess.telemetry.steps.note_part("focus", "autodial", autodial_from, unsafe { pion_core_mono_us() })
-      } else if was_hidden && sess.core.attend_shown_now() && sess.autodial_paused_hidden {
+      } else if waking_from_hidden && sess.autodial_paused_hidden {
         let autodial_from = unsafe { pion_core_mono_us() }
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         sess.telemetry.steps.note_part("focus", "autodial", autodial_from, unsafe { pion_core_mono_us() })
@@ -493,9 +540,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       flush_unseen_runtime_topics(sess)
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`; what their links set
       // going, as what the one above dialed, left to the wake after the message)
-      let autodial_moved_from = unsafe { pion_core_mono_us() }
-      autodial_focus_moved(sess, frame_alone=true)
-      sess.telemetry.steps.note_part("focus", "autodial", autodial_moved_from, unsafe { pion_core_mono_us() })
+      if focus_ws_changed || waking_from_hidden {
+        let autodial_moved_from = unsafe { pion_core_mono_us() }
+        autodial_focus_moved(sess, frame_alone=true)
+        sess.telemetry.steps.note_part("focus", "autodial", autodial_moved_from, unsafe { pion_core_mono_us() })
+      }
       // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)
       let shown = sess.core.attend_shown()
       if classify_focus {

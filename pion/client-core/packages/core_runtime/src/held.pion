@@ -116,6 +116,7 @@ struct HeldTurns {
   mut focus_over_100 : Int
   focus_buckets : Array[Int]
   focus_by_kind : Map[String, Int]
+  focus_over16_by_kind : Map[String, Int]
   focus_over100_by_kind : Map[String, Int]
   mut focus_max_us : Int64
   mut focus_max_kind : String
@@ -139,7 +140,7 @@ fn HeldTurns::new() -> HeldTurns {
     sent_at: None, window_from: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), worst_seen: "", process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: -1L, fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
     fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None,
-    focus_seq: 0, focus_n: 0, focus_over_16: 0, focus_over_100: 0, focus_buckets: Array::make(FG_BUCKETS, 0), focus_by_kind: Map::new(), focus_over100_by_kind: Map::new(),
+    focus_seq: 0, focus_n: 0, focus_over_16: 0, focus_over_100: 0, focus_buckets: Array::make(FG_BUCKETS, 0), focus_by_kind: Map::new(), focus_over16_by_kind: Map::new(), focus_over100_by_kind: Map::new(),
     focus_max_us: 0L, focus_max_kind: "", focus_max_shown: false, focus_max_cpu_us: None, focus_max_sql_us: 0L, focus_max_sql_n: 0L,
     focus_max_steps: base_codec::json_arr([]), focus_max_sql_top: None, focus_max_wal: None, focus_sent_at: None, focus_turn_kind: "", unreported: false,
   }
