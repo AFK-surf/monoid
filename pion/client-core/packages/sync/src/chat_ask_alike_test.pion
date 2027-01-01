@@ -73,16 +73,18 @@ test "a request admins alone answer, in a chat nobody is known to have begun, wa
   }
 }
 
-/// What a record of chat 7 says it asks at its message 3, with `card` or in words, of `decider`; `gone`: let go of.
-fn cal_asks(card : String, decider~ : String = "", gone~ : Bool = false) -> String {
+/// What a record of chat 7 says it asks at its message `at`, with `card` or in words, of `decider`; `gone`: let go of.
+fn cal_asks(card : String, decider~ : String = "", gone~ : Bool = false, at~ : Int = 3) -> String {
   let mark = if gone { "\"dismissed\":true," } else { "" }
+  let n = at.to_string()
   (if card == "" { "\"need\":{" + mark + "\"decider\":\"" + decider + "\"" } else { "\"card\":{" + mark + "\"card\":" + card }) +
-  ",\"seq\":3,\"message\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Is the new list right?\"}},"
+  ",\"seq\":" + n + ",\"message\":{\"seq\":" + n + ",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Is the new list right?\"}},"
 }
 
 /// A record of chat 7 with something new to read, its agent at work or not: what it `asks` (`cal_asks`; "": nothing), its
-/// message `last` the latest; `names`: the one that names Lin, if any.
-fn cal_heard(at_work : Bool, asks : String, last : Int, names~ : Int = 0) -> String {
+/// message `last` the latest; `names`: the latest that names Lin, if any, heard of before it is shown where it is later;
+/// `read`: the one they read up to.
+fn cal_heard(at_work : Bool, asks : String, last : Int, names~ : Int = 0, read~ : Int = 0) -> String {
   let agent = if at_work {
     "{\"key\":\"a\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"lastTurn\":{\"startedAt\":2}}"
   } else if asks == "" {
@@ -91,7 +93,8 @@ fn cal_heard(at_work : Bool, asks : String, last : Int, names~ : Int = 0) -> Str
     cal_agent("a", "Try the new list", 3)
   }
   "{\"id\":\"c\",\"session\":\"c\",\"thread\":7,\"title\":\"Example\",\"mine\":true,\"unread\":true,\"lastActiveAt\":3,\"agents\":[" + agent + "]," + asks +
-  (if names > 0 { "\"mentionedSeq\":" + names.to_string() + "," } else { "" }) + "\"last\":{\"seq\":" + last.to_string() + ",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Message " + last.to_string() + "\"}}"
+  (if names > 0 { "\"mentionedSeq\":" + names.to_string() + "," } else { "" }) + (if read > 0 { "\"readSeq\":" + read.to_string() + "," } else { "" }) +
+  "\"last\":{\"seq\":" + last.to_string() + ",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Message " + last.to_string() + "\"}}"
 }
 
 /// What Lin, whose part in the workspace is `role` and whose address there is `email`, is told as the records `rows` of
@@ -107,7 +110,7 @@ fn cal_told(role : String, rows : Array[String], email~ : String = "lin@example.
   told
 }
 
-test "what a chat asks is told once, to whom it asks alone, as it comes: the message it asks with is told to nobody as a message too, what is said after it to everyone as any is, however its station's words come" {
+test "what a chat asks is told once, to whom it asks alone: the message it asks with is told to nobody as a message too but who is named by then, what is said after it to everyone as any is, however its station's words come" {
   let card_of = fn(who : String) -> String { "{\"type\":\"options\",\"assignee\":\"" + who + "\",\"options\":[{\"label\":\"Yes\"}]}" }
   // (a card, whether Lin is asked with it, as whom and under which address)
   for c in [
@@ -133,10 +136,19 @@ test "what a chat asks is told once, to whom it asks alone, as it comes: the mes
     told("after something else was said", [cal_heard(true, "", 2), cal_heard(true, asks, 3), cal_heard(false, asks, 3)], one)
     told("after something else was said, and taken back", [cal_heard(true, "", 2), cal_heard(true, asks, 3), cal_heard(true, "", 3), cal_heard(false, "", 3)], one)
     told("let go of before it was heard of", [cal_heard(false, cal_asks(card, gone=true), 3)], "")
-    let named = if asked { one } else { "message:3;" }
+    told("and shown again once a request that came over it is done", [cal_heard(false, asks, 3), cal_heard(false, cal_asks(card, at=4), 4), cal_heard(false, asks, 4)], if asked { one + "wait:4;" } else { "" })
+    let named = if asked { one } else { "done:3;" }
     told("naming them as well", [cal_heard(true, asks, 3, names=3), cal_heard(false, asks, 3, names=3), cal_heard(false, asks, 4, names=3)], named + "done:4;")
     told("naming them as well, all at once", [cal_heard(false, asks, 3, names=3), cal_heard(false, asks, 3, names=3)], named)
-    told("after a message that names them", [cal_heard(true, "", 2, names=2), cal_heard(true, asks, 3, names=2), cal_heard(false, asks, 3, names=2)], if asked { one } else { "message:2;" })
+    told("naming them as well, and taken back", [cal_heard(true, asks, 3, names=3), cal_heard(true, "", 3, names=3), cal_heard(false, "", 3, names=3)], named)
+    told("after a message that names them", [cal_heard(true, "", 2, names=2), cal_heard(true, asks, 3, names=2), cal_heard(false, asks, 3, names=2)], named)
+    told("after a message that names them, and that they read", [cal_heard(false, asks, 3, names=2, read=2)], one)
+    told("before a message that names them, its mark heard of first", [cal_heard(false, asks, 3), cal_heard(false, asks, 3, names=4), cal_heard(false, asks, 4, names=4)], one + "done:4;")
+    told("with the mark of a message that names them, still to come", [cal_heard(false, asks, 3, names=4), cal_heard(false, asks, 4, names=4)], one + "done:4;")
+    if asked {
+      told("naming them, and let go of before it was heard of", [cal_heard(false, cal_asks(card, gone=true), 3, names=3)], "")
+      told("shown again once a request of somebody else that names them is done", [cal_heard(true, asks, 3), cal_heard(true, cal_asks(card_of("wu@example.com"), at=4), 4, names=4), cal_heard(false, asks, 4, names=4)], one + "done:4;")
+    }
   }
   for c in [("wu@example.com", false), ("lin@example.com", true)] {
     let (who, asked) = c
@@ -149,7 +161,8 @@ test "what a chat asks is told once, to whom it asks alone, as it comes: the mes
     told("and once more is said", [cal_heard(false, asks, 3), cal_heard(false, asks, 4)], if asked { "block:3;done:4;" } else { "done:4;" })
     told("with what is said after it, all at once", [cal_heard(false, asks, 4), cal_heard(false, asks, 4)], if asked { "block:4;" } else { "done:4;" })
     told("let go of before it was heard of", [cal_heard(false, cal_asks("", decider=who, gone=true), 3)], "")
-    told("naming them as well", [cal_heard(true, "", 3, names=3), cal_heard(false, asks, 3, names=3), cal_heard(false, asks, 3, names=3)], if asked { "block:3;" } else { "message:3;" })
+    told("asked no more as the turn ends", [cal_heard(true, asks, 3), cal_heard(true, "", 3), cal_heard(false, "", 3)], "done:3;")
+    told("naming them as well", [cal_heard(true, asks, 3, names=3), cal_heard(false, asks, 3, names=3), cal_heard(false, asks, 3, names=3)], if asked { "block:3;" } else { "done:3;" })
   }
 }
 

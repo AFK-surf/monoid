@@ -438,20 +438,26 @@ test "notices: mentioned watermark fires once for muted/non-participating, handl
   ch_must(core.notices_items(None).length() == 6, "late chat-shared for already-notified mentionedSeq=6 must not duplicate")
 }
 
-test "notices: who is named in what a chat asks of somebody else hears of it once, at once, as of any message of a chat of theirs; of a connect's they hear in its platform" {
+test "notices: who is named in what a chat asks of somebody else hears of it once, as its turn ends, and once of the next message that names them; of a connect's they hear in its platform" {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   let _ = ch_ok(core, 2, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
-  let asks = fn(id : String, thread : Int, state : String) -> String {
-    let row = nr_mention_row(id, thread, state, 3, true, "agent", "ping", true, false, 3)
+  let asks = fn(id : String, thread : Int, state : String, last : Int, by : String) -> String {
+    let row = nr_mention_row(id, thread, state, last, true, by, "ping " + last.to_string(), true, false, last)
     row.slice(0, row.length() - 1) + ",\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"bob@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":3,\"text\":\"ping\"}}}"
   }
+  let slack = fn(state : String) -> String { asks("c-slack", 17, state, 3, "agent").replace("\"connect\":null", "\"connect\":\"slack\"") }
   nr_listed(core, [nr_row("c-asks", 16, "run", 2, false, "agent", "old"), nr_row("c-slack", 17, "run", 2, false, "agent", "old")])
-  nr_told(core, [("chat-shared", asks("c-asks", 16, "run")), ("chat-shared", asks("c-slack", 17, "run").replace("\"connect\":null", "\"connect\":\"slack\""))])
+  nr_told(core, [("mentioned", "{\"thread\":16,\"n\":3}")])
+  nr_told(core, [("chat-shared", asks("c-asks", 16, "run", 3, "agent")), ("chat-shared", slack("run"))])
+  ch_must(nr_kinds(core) == "" && !nr_inbox_has(core, "c-asks"), "at work: " + nr_kinds(core))
+  nr_told(core, [("chat-shared", asks("c-asks", 16, "block", 3, "agent")), ("chat-shared", slack("block"))])
   let told = core.notices_items(None)
-  ch_must(told.length() == 1 && told[0].session == "c-asks" && told[0].kind == "message" && told[0].seq == Some(3L) && told[0].body.contains("ping"), "named in it: " + nr_kinds(core))
+  ch_must(told.length() == 1 && told[0].session == "c-asks" && told[0].kind == "done" && told[0].seq == Some(3L) && told[0].body.contains("ping 3"), "named in it: " + nr_kinds(core))
   ch_must(nr_inbox_has(core, "c-asks") && !nr_inbox_has(core, "c-slack"), "in the inbox")
-  nr_told(core, [("chat-shared", asks("c-asks", 16, "block"))])
-  ch_must(nr_kinds(core) == "message;", "once: " + nr_kinds(core))
+  nr_told(core, [("mentioned", "{\"thread\":16,\"n\":4}")])
+  ch_must(nr_kinds(core) == "done;", "its mark first: " + nr_kinds(core))
+  nr_told(core, [("chat-shared", asks("c-asks", 16, "block", 4, "alice@example.com"))])
+  ch_must(nr_kinds(core) == "done;message;" && core.notices_items(None)[1].seq == Some(4L), "named in the next: " + nr_kinds(core))
 }
 
 test "sync: shared row mentionedSeq watermark projection on cold start, SSE-before-row, same-burst, and read clear" {

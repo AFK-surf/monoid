@@ -18,7 +18,8 @@ pub fn notice_body_chars() -> Int { 140 }
 
 /// How a row stood when last looked at (`Seen`). `told`: the message its agent's need without a card asks with (its
 /// `need`) that was last told, or there when first looked at: one that still waits is not told again. `let_go`: the one
-/// the viewer let go of last: asked again (`undismiss`), it is no news.
+/// the viewer let go of last: asked again (`undismiss`), it is no news. `cards`: the messages seen to be cards, answered
+/// or taken back since or not: one that shows again (a request that came over it is done) is not told again either.
 pub struct NoticeSeen {
   state : Option[String]
   seq : Int64
@@ -27,6 +28,7 @@ pub struct NoticeSeen {
   mut told : Option[Double]
   mut let_go : Option[Double]
   mut mentioned_seq : Int64
+  cards : Array[Int64]
 }
 
 /// A row that changed (`Changed`): as it was and as it is (none: not there).
@@ -290,10 +292,9 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
       }
     }
     let next = notice_seen_of(row)
-    let asks_last = nh_asks_last(next)
     if next.state == Some("run") {
       next.pending = match old {
-        Some(o) => !asks_last && (o.pending || next.seq > o.seq)
+        Some(o) => o.pending || next.seq > o.seq
         None => false
       }
     }
@@ -302,6 +303,7 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
         next.told = o.told
         if next.let_go.is_none() { next.let_go = o.let_go }
         next.mentioned_seq = o.mentioned_seq
+        for c in o.cards { if next.decision != Some(c) { next.cards.push(c) } }
       }
       None => next.mentioned_seq = 0L
     }
@@ -349,15 +351,13 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
     }
     // Mention-only alerts: only for muted or non-participating chats when the monotonic mention watermark
     // strictly advances past both the viewer's read watermark and the last notified mention seq.
-    // Participating unmuted chats stay solely on the normal path (preserving `run` deferral and preventing duplicates),
-    // but for one whose last message asks somebody else: that path tells them nothing of it.
+    // Participating unmuted chats stay solely on the normal path (preserving `run` deferral and preventing duplicates).
     if mseq > next.mentioned_seq {
       let already_read = mseq <= rseq
       if already_read {
         next.mentioned_seq = mseq
-      } else if !fired_normal && (muted || !mine_row || asks_last && !nh_connected(row)) && !views::is_led_subchat(row) {
+      } else if !fired_normal && (muted || !mine_row) && !views::is_led_subchat(row) {
         next.mentioned_seq = mseq
-        let into = if muted || !mine_row { mention_only } else { normal }
         if next.seq == mseq {
           let by = nh_last_by(row, me, env.slack_users, env.members, env.lang)
           let (by_name, mine) = match by {
@@ -376,13 +376,13 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
               text = i18n::tr(env.lang, "core-misc.notice.file")
             }
             let body = notice_body("message", by_name, text, env.lang)
-            into.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
+            mention_only.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
           }
         } else {
           // `last` is not the mentioning message; do not impersonate another message's preview or author.
           let text = i18n::tr(env.lang, "core-misc.notice.mentioned")
           let body = notice_body("message", "", text, env.lang)
-          into.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
+          mention_only.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
         }
       }
     }
@@ -452,7 +452,7 @@ pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
     }
     None => None
   }
-  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_opt_seq(base_codec::json_get(row, "mentionedSeq")) }
+  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_opt_seq(base_codec::json_get(row, "mentionedSeq")), cards: match decision { Some(d) => [d]; None => [] } }
 }
 
 fn nh_opt_seq(v : Option[base_codec::Json]) -> Int64 {
@@ -488,13 +488,10 @@ fn nh_asks_last(seen : NoticeSeen) -> Bool {
   seen.decision == Some(seen.seq) || seen.told == last || seen.let_go == last
 }
 
-/// Whether a chat is a connect's thread (Slack, Feishu, Comma), told in its platform as it goes: here only what waits on
-/// its person or went wrong for them (notices.ts `connected`).
-fn nh_connected(row : base_codec::Json) -> Bool {
-  match base_codec::json_get(row, "connect") {
-    None | Some(base_codec::Json::Null) => false
-    _ => true
-  }
+/// Whether a message the row shows names the viewer, who has not read it nor been told of it.
+fn nh_named(row : base_codec::Json, now : NoticeSeen, then : NoticeSeen) -> Bool {
+  let named = now.mentioned_seq
+  named > then.mentioned_seq && named <= now.seq && named > nh_opt_seq(base_codec::json_get(row, "readSeq"))
 }
 
 /// Whether the viewer let go of what `ask` (a row's card or its need) asks of them.
@@ -697,6 +694,12 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
+  let connected = match base_codec::json_get(row, "connect") {
+    None | Some(base_codec::Json::Null) => false
+    _ => true
+  }
+  // (a chat of a connect's thread (Slack, Feishu, Comma) is told in its platform as it goes: here only what waits on
+  // its person or went wrong for them, notices.ts `connected`)
   let watching = !mine_row && session_state::has_active_watch(session_state::raw_sessions_of_row(row))
   // (a chat an agent leads tells its leader, not its people: decisions.led)
   if views::is_led_subchat(row) {
@@ -705,7 +708,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   let now = notice_seen_of(row)
   let then = match then_seen {
     Some(s) => s
-    None => NoticeSeen::{ state: None, seq: 0L, decision: None, pending: false, told: None, let_go: None, mentioned_seq: 0L }
+    None => NoticeSeen::{ state: None, seq: 0L, decision: None, pending: false, told: None, let_go: None, mentioned_seq: 0L, cards: [] }
   }
   let by = nh_last_by(row, me, slack_users, members, lang)
   let (by_kind, by_name, mine) = match by {
@@ -747,7 +750,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     }
   }
   match card {
-    Some(c) => if asks_me && now.decision.is_some() && now.decision != then.decision && !nh_let_go(card) {
+    Some(c) => if asks_me && now.decision is Some(asked) && !then.cards.contains(asked) && !nh_let_go(card) {
       let text = match base_codec::json_get(c, "message") {
         Some(m) => match nh_str(base_codec::json_get(m, "text")) { Some(t) => t; None => "" }
         None => ""
@@ -815,12 +818,14 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     let rest = if first.length() >= "⚠️".length() { first.slice("⚠️".length(), first.length()) } else { "" }
     return Some(("failed", notice_body("failed", "", nh_js_trim(rest), lang)))
   }
-  if nh_connected(row) || !mine_row {
+  if connected || !mine_row {
     return None
   }
-  // (what it asks is told above, once, to whom it asks alone: the message it asks with is told to nobody as a message
-  // too, unlike notices.ts, and what is said after it to everyone as any is)
-  if nh_asks_last(now) {
+  // (what it asks is told above, once, to whom it asks alone: the message it asks with, or asked with by a card that is
+  // over, is told to nobody as a message too, unlike notices.ts, but to somebody else who is named by then; what is said
+  // after it to everyone as any is)
+  let asks_last = nh_asks_last(now)
+  if (asks_last || then.cards.contains(now.seq)) && (asks_last && asks_me || !nh_named(row, now, then)) {
     return None
   }
   let unread = match base_codec::json_get(row, "unread") {
