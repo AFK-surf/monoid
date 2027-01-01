@@ -4,36 +4,45 @@ import "station_drivers"
 
 // Chats that the station puts on an account billed per use by itself, as its workspace's managers are told of it.
 
-// Account `profile` of `runtime` in `cfg`, where it is one, be it turned off since.
-fn billed_account(cfg : base_codec::Json, data : String, profile : String, runtime : String) -> Option[station_drivers::Profile] {
-  match parse_profile_config(cfg, data, profile, runtime, allow_disabled=true) { Ok(p) if station_drivers::billed_per_use(p) => Some(p); _ => None }
+// Whether account `id` is billed by what it uses, as config.json `cfg` says it: one that was turned off since, or that runs
+// less than it did, still is. Of one that is gone from there it is not known.
+fn is_billed(cfg : base_codec::Json, id : String) -> Bool {
+  match profile_entry_of(cfg, id) { Some(p) => entry_metered(p); None => false }
 }
 
-// A chat taken from account `left` of `left_runtime` to the one its `row` has now (accounts.ts `billedFallback`): told
-// where that one is billed per use and `left` is not. Nobody is told of a chat kept to accounts that are all billed per
-// use: it is on one by its person's word.
-fn told_billed_switch(w_opt : Option[World], db : sql_db::Db, cfg : base_codec::Json, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], left_runtime : String, left : String, now_ms : Int64) -> Unit {
-  let runtime = text_column(row, "runtime")
-  let on = match billed_account(cfg, owner.data, text_column(row, "profile"), runtime) { Some(p) => p; None => return }
-  let listed = parse_session_profiles(row)
-  let mut paid = listed.length() == 0
-  for id in listed { if is_profile_paid_in_cfg(w_opt, cfg, owner.data, id, runtime) { paid = true } }
-  if paid { cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, optional(text_column(row, "ws")), left_runtime, left, runtime, on, now_ms) }
+// A chat taken from account `left` ("": one of another station, no such account) to the one its `row` has now (accounts.ts
+// `billedFallback`): told where that one is billed per use and `left` is not. Nobody is told of a chat kept to accounts that
+// are all billed per use: it is on one by its person's word.
+fn told_billed_switch(w_opt : Option[World], db : sql_db::Db, cfg : base_codec::Json, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], left : String, now_ms : Int64) -> Unit {
+  let on = text_column(row, "profile")
+  let kept = parse_session_profiles(row)
+  let mut by_person = kept.length() > 0
+  for id in kept { if !is_billed(cfg, id) { by_person = false } }
+  if by_person || is_billed(cfg, left) || !is_billed(cfg, on) { return }
+  cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, optional(text_column(row, "ws")), text_column(row, "runtime"), on, now_ms)
 }
 
-// `ask`, which hands a chat of account `left` of `runtime` to another station for `reason`, with what that one is to know of its
-// account there: that only a subscription will do (`subscriptionOnly`), else, where it goes by itself, that it leaves one
-// (`leftSubscription`): put on an account billed per use there, its managers hear of it from that station.
-fn handoff_billing_said(ask : base_codec::Json, data : String, reason : String, subscription_only : Bool, runtime : String, left : String) -> base_codec::Json {
+// What a station says of a chat that it hands on, and the next one keeps with what it staged, of one that leaves a subscription
+// by itself.
+let LEFT_SUBSCRIPTION : String = "leftSubscription"
+
+// `ask`, which hands a chat of account `left` to another station for `reason`, with what that one is to know of its account
+// there: that only a subscription will do (`subscriptionOnly`), else `LEFT_SUBSCRIPTION`, where that is so.
+fn handoff_billing_said(ask : base_codec::Json, data : String, reason : String, subscription_only : Bool, left : String) -> base_codec::Json {
   if subscription_only { return with_key(ask, "subscriptionOnly", base_codec::json_bool(true)) }
   let by_person = reason == "manual" || reason == "model_change"
-  if by_person || left == "" || billed_account(base_codec::json_obj(read_config_fields_local(data)), data, left, runtime) is Some(_) { return ask }
-  with_key(ask, "leftSubscription", base_codec::json_bool(true))
+  if by_person || left == "" || is_billed(base_codec::json_obj(read_config_fields_local(data)), left) { return ask }
+  with_key(ask, LEFT_SUBSCRIPTION, base_codec::json_bool(true))
 }
 
-// A chat that `ask` handed here (`handoff_billing_said`), which goes on with account `on` of `runtime`.
-fn told_billed_handoff(w_opt : Option[World], cfg : base_codec::Json, owner : TurnOwner, ask : base_codec::Json, ws : String, runtime : String, on : station_drivers::Profile, now_ms : Int64) -> Unit {
-  if prop(ask, "leftSubscription") is Bool(true) && station_drivers::billed_per_use(on) { cloud_notify_billed(w_opt, cfg, owner, Some(ws), runtime, on, now_ms) }
+// Chat `key` begins here by the hand-over of record `came`: told as of one that the station took from an account itself.
+fn told_billed_arrival(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, came : base_codec::Json, now_ms : Int64) -> Unit {
+  if !(prop(came, LEFT_SUBSCRIPTION) is Bool(true)) { return }
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => return }
+  match db.first("SELECT runtime,profile,profiles,ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(row)) => told_billed_switch(w_opt, db, cfg, owner, key, row, "", now_ms)
+    _ => ()
+  }
 }
 
 // A new chat begun on one while a subscription it could have run on is there but cannot take it (hub.ts `createSession`,
@@ -45,13 +54,13 @@ fn told_billed_start(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
   if listed.length() == 1 { return }
   let (runtime, profile) = (text_column(row, "runtime"), text_column(row, "profile"))
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => return }
-  let on = match billed_account(cfg, owner.data, profile, runtime) { Some(p) => p; None => return }
+  if !is_billed(cfg, profile) { return }
   let ws = optional(text_column(row, "ws"))
   let model = optional(text_column(row, "model"))
   for p in workspace_runtime_candidates(w_opt, db, cfg, owner.data, runtime, ws, failover_home_ws(w_opt, owner.data), console_only=is_console_only_mode(owner.borrow.share)) {
     if station_drivers::billed_per_use(p) || !station_drivers::profile_serves_model(p, model) { continue }
     if listed.length() > 0 && !has_name(listed, p.id) { continue }
-    cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, runtime, p.id, runtime, on, now_ms)
+    cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, runtime, profile, now_ms)
     return
   }
 }

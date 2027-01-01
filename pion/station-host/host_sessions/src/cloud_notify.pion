@@ -11,7 +11,6 @@ import "readops_core"
 import "sql_db"
 import "station_cloud"
 import "station_common"
-import "station_drivers"
 import "station_ops"
 
 let NOTIFY_GATHER_MS : Int64 = 1000L
@@ -789,7 +788,7 @@ fn cloud_notify_station_warning(
   cloud_notify_said_entries(w_opt, db, eff_data, owner, thread_id, [entry], at)
 }
 
-/// A chat the station put on an account billed per use by itself, off one that is not (`billed_start.pion`).
+/// A chat the station put on account `profile`, billed per use, by itself (`billed_start.pion`).
 /// Aligns with Node `hub.onBilledFallback` (`station/src/sessions/agents.ts`): enforces the 4h per-(workspace,
 /// runtime) cooldown once, sends the cloud push only on the `stillfail` control plane, and emits the live
 /// `billed-fallback` SSE event to workspace managers on every plane (including Comma).
@@ -800,37 +799,30 @@ fn cloud_notify_billed_fallback_for(
   owner : TurnOwner,
   key : String,
   ws : Option[String],
-  prev_rt : String,
-  prev_prof_id : String,
-  next_rt : String,
-  next_prof : station_drivers::Profile,
+  runtime : String,
+  profile : String,
   now_ms : Int64,
 ) -> Unit {
-  if owner.data == "" || billed_account(cfg, owner.data, prev_prof_id, prev_rt) is Some(_) { return }
+  if owner.data == "" { return }
   match db.first("SELECT 1 AS x FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => return
     _ => ()
   }
-  cloud_notify_billed(w_opt, cfg, owner, ws, next_rt, next_prof, now_ms)
-}
-
-/// The same of a chat of workspace `ws` that is known to come off one that is not.
-fn cloud_notify_billed(w_opt : Option[World], cfg : base_codec::Json, owner : TurnOwner, ws : Option[String], next_rt : String, next_prof : station_drivers::Profile, now_ms : Int64) -> Unit {
   let cloud = match failover_disk_json(w_opt, owner.data + "/mesh/cloud.json") { Ok(j) => j; Err(_) => return }
   let eff_ws = match ws {
     Some(w) if w != "" => w
     _ => field(cloud, "workspace")
   }
   if eff_ws == "" || !cloud_has_membership(cloud, eff_ws) { return }
-  if !owner.failover.cloud_notifier.billed_cooldown.take(eff_ws, next_rt, now_ms) { return }
-  let rt_title = runtime_title_of(next_rt)
-  let prof_label = cloud_notify_profile_display_name(cfg, next_prof.id)
+  if !owner.failover.cloud_notifier.billed_cooldown.take(eff_ws, runtime, now_ms) { return }
+  let rt_title = runtime_title_of(runtime)
+  let prof_label = cloud_notify_profile_display_name(cfg, profile)
   let station_name = cloud_notifier_membership_name(cloud, eff_ws)
   if cloud_is_stillfail_plane(cloud) {
-    let _ = owner.failover.cloud_notifier.notify_billed_fallback(cloud, ws, next_rt, rt_title, prof_label, now_ms, now_ms, cooled=true)
+    let _ = owner.failover.cloud_notifier.notify_billed_fallback(cloud, ws, runtime, rt_title, prof_label, now_ms, now_ms, cooled=true)
   }
   let payload = base_codec::json_obj([
-    ("runtime", base_codec::json_str(next_rt)),
+    ("runtime", base_codec::json_str(runtime)),
     ("runtimeTitle", base_codec::json_str(rt_title)),
     ("profile", base_codec::json_str(prof_label)),
     ("stationName", base_codec::json_str(station_name)),

@@ -173,7 +173,7 @@ fn maybe_return_to_pool(
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           owner.release_slot(key)
           told_session(owner, key)
-          told_billed_switch(w_opt, db, cfg, owner, key, row, rt, prof_id, now_ms)
+          told_billed_switch(w_opt, db, cfg, owner, key, row, prof_id, now_ms)
           Some(back.id)
         }
         _ => None

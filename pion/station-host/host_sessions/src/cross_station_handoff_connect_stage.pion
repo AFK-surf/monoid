@@ -48,7 +48,6 @@ fn handoff_connect_stage_page_in_tx(
   is_delta~ : Bool = false,
 ) -> Result[Unit, String] {
   if handoff_id == "" { return Ok(()) }
-  if !ix(t.has_schema("table", "handed_in"))? { return Err("connect handoff staging requires handed_in table") }
   let mkey = handoff_connect_stage_meta_key(handoff_id)
   let meta = match ix(station_store::handed_in(t, mkey))? {
     Some(h) if h.state == HANDOFF_CONNECT_STAGE_META_STATE => h.record

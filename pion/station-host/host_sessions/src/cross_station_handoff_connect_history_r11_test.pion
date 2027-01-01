@@ -320,12 +320,12 @@ test "cross_station_handoff_connect_history: (r11-p0-4,p1-5) connect_done reconc
   // then completes replay before writing `in-*.json` on retry.
   chh_must(handoff_step(db_c, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1", handoff_id=hid_bc)?; Ok(()) }).is_ok(), "activate C ws")
   chh_must(db_c.exec("CREATE TRIGGER fail_r11_replay BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'replay boom'); END;").is_ok(), "install replay fail trigger")
-  let fail_fin = handoff_connect_finish_hop_done(db_c, owner_c, dir_c, key, Some(rec_c), None, Map::new(), Map::new())
+  let fail_fin = handoff_connect_finish_hop_done(db_c, owner_c, dir_c, key, rec_c, Some(rec_c), None, Map::new(), Map::new(), now + 30L)
   chh_must(match fail_fin { Err(e) => e.contains("replay boom"); _ => false }, "P1 #5: replay failure aborts finish_hop_done")
   let still_stale = match handoff_record(handoff_in_path(dir_c, key)) { Ok(Some(m)) => m; _ => panic("still_stale") }
   chh_must(!handoff_connect_history_confirmed(still_stale), "P1 #5: in-*.json NOT written when replay failed")
   chh_must(db_c.exec("DROP TRIGGER fail_r11_replay;").is_ok(), "drop replay fail trigger")
-  chh_must(handoff_connect_finish_hop_done(db_c, owner_c, dir_c, key, Some(rec_c), None, Map::new(), Map::new()).is_ok(), "P1 #5: retry finish_hop_done ok")
+  chh_must(handoff_connect_finish_hop_done(db_c, owner_c, dir_c, key, rec_c, Some(rec_c), None, Map::new(), Map::new(), now + 30L).is_ok(), "P1 #5: retry finish_hop_done ok")
   let after_ok = match handoff_record(handoff_in_path(dir_c, key)) { Ok(Some(m)) => m; _ => panic("after_ok") }
   chh_must(handoff_connect_history_confirmed(after_ok), "P1 #5: in-*.json written after replay succeeded")
   chh_must(handoff_connect_merge_cids_and_reply(db_c, owner_c, dir_c, key, rec_c, []).is_ok(), "P1 #5: merge_cids_and_reply ok")

@@ -485,6 +485,7 @@ fn handoff_handle_chat_prepare(
       (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
       ("leftJobs", left_jobs),
       ("leftJobSources", prop(request, "leftJobSources")),
+      (LEFT_SUBSCRIPTION, prop(request, LEFT_SUBSCRIPTION)),
     ])
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record=in_meta))?
     Ok(in_meta)
@@ -505,7 +506,6 @@ fn handoff_handle_chat_prepare(
     ("createdAt", sql_db::int64_to_json(now_ms)),
   ]))?
   refused_keep(owner, session_key, refused, now_ms)
-  told_billed_handoff(w_opt, cfg, owner, request, ws, admit_rt, admit_prof, now_ms)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
     ("session", base_codec::json_str(session_key)),
