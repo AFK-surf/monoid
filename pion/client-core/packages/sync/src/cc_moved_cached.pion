@@ -188,6 +188,7 @@ fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session
 fn MovedStationsCache::thread_never_moved(self : MovedStationsCache, station : String, thread : Int) -> Bool {
   match self.stations.get(station) {
     Some(Some(of)) => {
+      self.touch_station(station)
       for s in of.keys() {
         match of.get(s) {
           Some(h) if h.thread == Some(thread) => return false
@@ -195,6 +196,10 @@ fn MovedStationsCache::thread_never_moved(self : MovedStationsCache, station : S
         }
       }
       true
+    }
+    Some(None) => {
+      self.touch_station(station)
+      false
     }
     _ => false
   }
@@ -315,11 +320,15 @@ fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, St
 
 /// The stations of `stations` not held yet read whole where they hold at most `store::MOVED_STATION_MOST`, bounded
 /// overall by `MOVED_STATIONS_HELD` stations and `MOVED_SNAPSHOT_ROWS_MAX` rows.
-fn ClientCore::moved_snapshots_read_stations(self : ClientCore, stations : Array[String], extra_stations~ : Array[String] = [], sql_stats : Option[Array[Int]] = None) -> Bool {
+fn ClientCore::moved_snapshots_read_stations(self : ClientCore, stations : Array[String], extra_stations~ : Array[String] = [], extra_protected~ : Array[String] = [], sql_stats : Option[Array[Int]] = None) -> Bool {
   let cache = self.moved_cache
   let req : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   let protected : Map[String, Bool] = Map::new()
+  for st in extra_protected {
+    protected.set(st, true)
+    if cache.stations.contains(st) { cache.touch_station(st) }
+  }
   for st in stations {
     protected.set(st, true)
     if cache.stations.contains(st) {
@@ -396,7 +405,7 @@ fn ClientCore::moved_rows_if_held(self : ClientCore, db : sql::Sql, stations : A
     uniq.push(st)
     match cache.stations.get(st) {
       Some(Some(_)) => cache.touch_station(st)
-      Some(None) => return None
+      Some(None) => { cache.touch_station(st); return None }
       None => missing.push(st)
     }
   }
@@ -405,7 +414,7 @@ fn ClientCore::moved_rows_if_held(self : ClientCore, db : sql::Sql, stations : A
   }
   if missing.length() > 0 {
     if !store::row_cache_trusted(db) || uniq.length() > MOVED_STATIONS_HELD { return None }
-    if !self.moved_snapshots_read_stations(missing) { return None }
+    if !self.moved_snapshots_read_stations(missing, extra_protected=uniq) { return None }
     if !cache.guard_.same_epoch(db) || !cache.guard_.is_current(db) { return None }
   }
   uniq.sort()

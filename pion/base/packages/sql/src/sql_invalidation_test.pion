@@ -398,3 +398,48 @@ test "all_within auto-rollback settles pending soon batch via note_within_error"
   }
   db.close()
 }
+
+test "non_exempt_write_generation exempts prefix+exact table, tracks ROLLBACK/ROLLBACK TO via all/query_each, and bumps side_gen" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "non_exempt"))
+  db.set_write_exempt("entry", "log_use")
+  if !db.write_exempt_matches("entry", "log_use") {
+    panic("write_exempt_matches must reflect configured prefix and exact table")
+  }
+  let g0 = db.non_exempt_write_generation()
+  let _ = unwrap_sql(db.run("INSERT INTO entry VALUES (1)"))
+  let _ = unwrap_sql(db.run("INSERT INTO entry_media VALUES (1)"))
+  let _ = unwrap_sql(db.run("INSERT INTO log_use VALUES (1)"))
+  if db.non_exempt_write_generation() != g0 {
+    panic("exempt entry* and log_use writes must not bump non_exempt_write_generation")
+  }
+  let _ = unwrap_sql(db.run("INSERT INTO chat VALUES (1)"))
+  if db.non_exempt_write_generation() != g0 + 1L {
+    panic("non-exempt chat write must bump non_exempt_write_generation")
+  }
+  // Changing exempt config bumps non_exempt_gen without disturbing any_table_gen / table_generation.
+  let t0 = db.table_generation("chat")
+  db.set_write_exempt("entry", "other_lru")
+  if db.non_exempt_write_generation() != g0 + 2L || db.table_generation("chat") != t0 {
+    panic("set_write_exempt change must bump non_exempt_gen alone")
+  }
+  // Bare `db.all("ROLLBACK")` and `query_each("ROLLBACK TO s")` must bump any_table_gen & non_exempt_write_generation.
+  let g1 = db.non_exempt_write_generation()
+  let tg1 = db.table_generation("chat")
+  let _ = unwrap_sql(db.all("ROLLBACK"))
+  if db.non_exempt_write_generation() != g1 + 1L || db.table_generation("chat") != tg1 + 1L {
+    panic("db.all(ROLLBACK) must bump any_table_gen and non_exempt_write_generation")
+  }
+  let g2 = db.non_exempt_write_generation()
+  let tg2 = db.table_generation("chat")
+  let _ = unwrap_sql(db.query_each("ROLLBACK TO sp1", [], fn(_r : SqlRow) -> Bool { false }))
+  if db.non_exempt_write_generation() != g2 + 1L || db.table_generation("chat") != tg2 + 1L {
+    panic("query_each(ROLLBACK TO) must bump any_table_gen and non_exempt_write_generation")
+  }
+  let s0 = db.side_generation()
+  db.bump_side_gen()
+  if db.side_generation() != s0 + 1L {
+    panic("bump_side_gen must advance side_generation")
+  }
+  db.close()
+}

@@ -870,18 +870,29 @@ test "gate: older_frame uses O(1) non-entry write generation, zero extra SQL, an
   let sub_topic = core.router.active_subs_snapshot()[0].1
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
 
-  // Normal refresh (no `chat.older`) MUST emit zero `chat.older.*` telemetry and run zero extra SQL.
+  // Normal refresh (no `chat.older`) MUST emit zero `chat.older.*` telemetry and run zero guard/snapshot SQL.
   let cr0 = core.spent_counts()
+  tp.logs.clear(); tp.enabled = true; tp.phase = "refresh"
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  tp.enabled = false
   let cr1 = core.spent_counts()
+  let mut refresh_qs = ""
+  for e in tp.logs {
+    refresh_qs = refresh_qs + " [" + e.sql + "]"
+    if e.sql.contains("account_doc") || e.sql.contains("FROM workspace ") || e.sql.contains("chat_opened") || e.sql.contains("changing") || e.sql.contains("outbox") || e.sql.contains("FROM moved") {
+      core.stop(); tp.ps.close(); phys_test_gone(dir); panic("unexpected guard/snapshot SQL on normal refresh: " + e.sql)
+    }
+  }
   for k in cr1.keys() {
     if k.starts_with("chat.older.") && cp_count_delta(cr0, cr1, k) != 0L {
       core.stop(); tp.ps.close(); phys_test_gone(dir); panic("unexpected telemetry on normal refresh: " + k)
     }
   }
 
-  // Writes to `entry` on ANOTHER thread MUST NOT bump `non_exempt_write_generation` and MUST hit fast path (<=1 SQL).
+  // Writes to `entry` on another thread AND `log_use` (LRU timestamp table) MUST NOT bump
+  // `non_exempt_write_generation` and MUST hit fast path (md_kept/file_kept only, 0 guard SQL).
   cp_must_run(core.db, "INSERT OR REPLACE INTO entry(station,thread,n,json) VALUES ('ws/s0',2001,1,'{\"n\":1,\"thread\":2001,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"other\",\"at\":1790000000000}')", dir, core, tp.ps)
+  cp_must_run(core.db, "INSERT OR REPLACE INTO log_use(kind,station,id,opened,evicted) VALUES ('md','ws/s0','k-noise',1790000000000,0)", dir, core, tp.ps)
   cp_must_flush(core.db, dir, core, tp.ps)
   let c0 = core.spent_counts()
   let _ = rt_wire_must(core, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older0")
@@ -931,15 +942,15 @@ test "gate: older_frame uses O(1) non-entry write generation, zero extra SQL, an
     core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_write=1 and fresh letters count")
   }
 
-  // Case 3: account_doc update invalidates with miss.db_write and renders fresh prefs-backed state.
+  // Case 3: account_doc update invalidates with miss.db_write and renders fresh chatTabs (`jobs`).
   cp_must_run(core.db, "INSERT OR REPLACE INTO account_doc(name,json) VALUES ('prefs','{\"theme\":\"dark\",\"chatTabs\":{\"ws/s0:1001\":{\"tabs\":[\"jobs\"]}}}')", dir, core, tp.ps)
   cp_must_flush(core.db, dir, core, tp.ps)
   let c6 = core.spent_counts()
   let _ = rt_wire_must(core, "{\"id\":13,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older3")
   let v_tabs = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
   let c7 = core.spent_counts()
-  if cp_count_delta(c6, c7, "chat.older.miss.db_write") != 1L || !v_tabs.contains("\"Renamed Active\"") {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_write=1 on account_doc update")
+  if cp_count_delta(c6, c7, "chat.older.miss.db_write") != 1L || !v_tabs.contains("\"tabs\"") || !v_tabs.contains("\"jobs\"") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_write=1 and rendered tabs/jobs on account_doc update")
   }
 
   // Case 4: opaque multi-statement db.exec invalidates with miss.db_write and renders fresh title.
@@ -953,25 +964,96 @@ test "gate: older_frame uses O(1) non-entry write generation, zero extra SQL, an
     core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.db_write=1 and fresh title after opaque db.exec")
   }
 
-  // Case 5: reset to latest tail (<=400), call chat.older once so older_frame is live while tail stays at 400,
-  // then append entry 401 and edit 402->400 via log_put + on_entry_written and verify rendered view refreshes.
+  // Case 5a: live entry append (401) refreshes the rendered view (verified independently of edits).
   let _ = rt_wire_must(core, "{\"id\":15,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "latest5")
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
   let _ = rt_wire_must(core, "{\"id\":16,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older5")
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
   match store::log_put(core.db, "entry", primary, 1001, [
     (401, "{\"n\":401,\"thread\":1001,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"LIVE_ENTRY_401\",\"at\":1790000999000,\"ts\":\"1790000999000\"}"),
-    (402, "{\"n\":402,\"thread\":1001,\"kind\":\"edit\",\"target\":400,\"text\":\"EDITED_LIVE_400\",\"at\":1790000999500,\"ts\":\"1790000999500\"}"),
   ]) {
     sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("log_put failed: " + e.message) }
+    sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("log_put 401 failed: " + e.message) }
   }
   cp_must_flush(core.db, dir, core, tp.ps)
   (core.events.on_entry_written)(1001, 401, Some(0))
+  let v_append = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+  if !v_append.contains("LIVE_ENTRY_401") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected fresh LIVE_ENTRY_401 in rendered view")
+  }
+
+  // Case 5b: independent edit (402 -> 400) followed by chat.older must render EDITED_LIVE_400.
+  match store::log_put(core.db, "entry", primary, 1001, [
+    (402, "{\"n\":402,\"thread\":1001,\"kind\":\"edit\",\"target\":400,\"text\":\"EDITED_LIVE_400\",\"at\":1790000999500,\"ts\":\"1790000999500\"}"),
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("log_put 402 failed: " + e.message) }
+  }
+  cp_must_flush(core.db, dir, core, tp.ps)
   (core.events.on_entry_written)(1001, 402, Some(400))
-  let v_entry = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
-  if !v_entry.contains("LIVE_ENTRY_401") || !v_entry.contains("EDITED_LIVE_400") {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected fresh entries: has401=" + v_entry.contains("LIVE_ENTRY_401").to_string() + " has400edit=" + v_entry.contains("EDITED_LIVE_400").to_string())
+  let _ = rt_wire_must(core, "{\"id\":17,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older5b")
+  let v_edit = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+  if !v_edit.contains("EDITED_LIVE_400") {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected fresh EDITED_LIVE_400 after chat.older")
+  }
+
+  // Case 6 (Item #1): in-memory `session_volatile_put` bumps side_generation -> miss.volatile.
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let cv0 = core.spent_counts()
+  let _ = store::session_volatile_put(core.db, primary, "ag-1", true, "{\"key\":\"ag-1\",\"lastTurn\":{\"detail\":\"VOL_NEW\"}}")
+  let _ = rt_wire_must(core, "{\"id\":18,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older6")
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let cv1 = core.spent_counts()
+  if cp_count_delta(cv0, cv1, "chat.older.miss.volatile") != 1L {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.volatile=1 on session_volatile_put")
+  }
+
+  // Case 7 (Item #3): in-memory `puts.overlay_gen` bump -> miss.overlay.
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let co0 = core.spent_counts()
+  core.puts.overlay_gen += 1L
+  let _ = rt_wire_must(core, "{\"id\":19,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older7")
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let co1 = core.spent_counts()
+  if cp_count_delta(co0, co1, "chat.older.miss.overlay") != 1L {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.overlay=1 on overlay_gen change")
+  }
+
+  // Case 8 (Item #4): tail-trimmed delete row pointing into kept range forces miss.boundary.
+  // Load a full window (rows=150) at the tail including 403 (delete -> 300), then call chat.older once so 403 is
+  // trimmed off the tail while target 300 remains in [new_first..=new_last].
+  match store::log_put(core.db, "entry", primary, 1001, [
+    (403, "{\"n\":403,\"thread\":1001,\"kind\":\"delete\",\"target\":300,\"at\":1790000999900,\"ts\":\"1790000999900\"}"),
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("log_put 403 failed: " + e.message) }
+  }
+  cp_must_flush(core.db, dir, core, tp.ps)
+  let _ = rt_wire_must(core, "{\"id\":20,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "latest8")
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  // Fill window up to CHAT_WINDOW=150 ([254..403], 403 still at tail), then one more chat.older trims 403 off.
+  let _ = rt_wire_must(core, "{\"id\":21,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older8a")
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let _ = rt_wire_must(core, "{\"id\":22,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older8b")
+  let v_pre8 = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+  let cb0 = core.spent_counts()
+  let _ = rt_wire_must(core, "{\"id\":30,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older8d")
+  let v_del = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+  let cb1 = core.spent_counts()
+  if cp_count_delta(cb0, cb1, "chat.older.miss.boundary") != 1L {
+    let mut ds = ""
+    for k in cb1.keys() {
+      let d = cp_count_delta(cb0, cb1, k)
+      if d != 0L && k.starts_with("chat.older.") { ds = ds + " " + k + "=" + d.to_string() }
+    }
+    let gf = fn(s : String, k : String) -> String { match base_codec::json_parse(s) { Ok(j) => match base_codec::json_get(j, k) { Some(v) => base_codec::json_stringify(v); None => "?" }; _ => "?" } }
+    let f1 = gf(v_pre8, "firstEntry"); let l1 = gf(v_pre8, "lastEntry")
+    let f2 = gf(v_del, "firstEntry"); let l2 = gf(v_del, "lastEntry")
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected miss.boundary=1 for tail-trimmed delete 403->300, got:" + ds + " pre=[" + f1 + ".." + l1 + "] post=[" + f2 + ".." + l2 + "] preHas300=" + v_pre8.contains("\"seq\":300,").to_string() + " postHas300=" + v_del.contains("\"seq\":300,").to_string())
+  }
+  let v_del_full = cp_view_json(core.answer_chat_topic(2L, sub_topic, core.own_topic_host()))
+  if v_del != v_del_full {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("fallback render after tail-trimmed delete 403->300 must match full render byte-for-byte")
   }
 
   core.stop()

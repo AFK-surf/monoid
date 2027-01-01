@@ -398,5 +398,23 @@ test "moved lazy cache: LRU evicts only the oldest station at MOVED_SNAPSHOT_ROW
     if ord[i] == "ws/h2" { idx_h2 = i }
   }
   mlz_must(idx_l0 >= 0 && idx_h1 > idx_l0 && idx_h2 > idx_l0, "multi-hop walk touched h1 and h2 past l0")
+
+  // #8: `moved_rows_if_held([l0, l1, l2, l3])` must protect already-hit stations l0..l2 when fetching l3,
+  // so fetching l3 evicts non-batch ws/l4 instead of evicting oldest ws/l0 and dropping back to None.
+  let core4 = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core4.membership.set_unauthenticated(false)
+  let _ = core4.moved_stations_cached([("ws/l0", "m-0")]) // oldest, will be in batch -> MUST be protected!
+  let _ = core4.moved_stations_cached([("ws/l1", "m-0")]) // 1800
+  let _ = core4.moved_stations_cached([("ws/l2", "m-0")]) // 1800
+  let _ = core4.moved_stations_cached([("ws/l4", "m-0")]) // 1800 (7200 rows; l0 oldest, l4 newest)
+  // `moved_rows_if_held([l0, l1, l2, l3])` with l0..l2 warm and l3 missing (1800 rows):
+  // l4 (1800 rows, NOT in batch!) MUST be evicted instead of l0 (oldest, IN batch!), returning Some(...)!
+  let held_batch = core4.moved_rows_if_held(h.db, ["ws/l0", "ws/l1", "ws/l2", "ws/l3"])
+  mlz_must(held_batch is Some(_), "moved_rows_if_held protected already-hit ws/l0..ws/l2 while fetching ws/l3")
+  mlz_must(!core4.moved_cache.stations.contains("ws/l4") && core4.moved_cache.stations.contains("ws/l0"), "evicted non-batch ws/l4 instead of protected ws/l0")
+  // #10: `thread_never_moved` hit touches station in LRU order.
+  let _ = core4.moved_cache.thread_never_moved("ws/l0", 999)
+  let o4 = core4.moved_cache.station_order
+  mlz_must(o4[o4.length() - 1] == "ws/l0", "thread_never_moved hit touched ws/l0 to MRU")
   s.dispose()
 }
