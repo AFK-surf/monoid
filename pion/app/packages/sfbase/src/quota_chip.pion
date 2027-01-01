@@ -21,6 +21,13 @@ pub fn has_quota(q : Option[core_bus::TypedProfileQuota]) -> Bool {
   quota_is_now(q) || quota_last(q) is Some(_)
 }
 
+///|
+/// Whether the line of an allowance's chips says anything: its chips (has_quota), or, of an account at its limit with
+/// nothing read of it to show, that it is at it (quota_limit_compact_label), alone.
+pub fn quota_says(q : Option[core_bus::TypedProfileQuota]) -> Bool {
+  has_quota(q) || quota_is_limit_hit(q)
+}
+
 fn quota_last(q : Option[core_bus::TypedProfileQuota]) -> Option[core_bus::TypedQuotaLast] {
   match q {
     Some(x) if !quota_is_now(q) => match x.last { Some(l) if l.windows.length() > 0 => Some(l), _ => Option::None }
@@ -190,13 +197,13 @@ pub fn quota_level(w : Option[core_bus::TypedPickQuotaWindow]) -> String {
 
 ///|
 /// An allowance's chips (quota_chips', marked) in words, as a screen reader is told them where they are part of what is
-/// pressed (a chat's agent's row of its account): each window's mark and what is left in it, `5H 62% W 18%`; "" where
-/// it shows none (has_quota).
+/// pressed (a chat's agent's row of its account): each window's mark and what is left in it, `5H 62% W 18%`, then what
+/// stands after them (quota_age_node), alone where there are none; "" where the line says nothing (quota_says).
 pub fn quota_chips_said(q : Option[core_bus::TypedProfileQuota]) -> String {
-  guard has_quota(q) else { return "" }
+  guard quota_says(q) else { return "" }
   let said = collections::arr_map(quota_windows(q), fn(w) { quota_mark(Some(w)) + " " + quota_figure(Some(w)) }).join(" ")
   let label = quota_limit_compact_label(q)
-  if label != "" { said + " · " + label } else { said }
+  if said != "" && label != "" { said + " · " + label } else { said + label }
 }
 
 ///|

@@ -280,6 +280,47 @@ test "an agent's account in its sheet: what it is on first on its allowance's li
 }
 
 ///|
+test "an agent's account at its limit, nothing read of it left to show: that it is, after what it is on in its sheet, among its chat's agents and in its history's details, at any width and size of words; nothing of one that only cannot be read" {
+  let faults : Array[String] = []
+  let none = ("windows", codec::Json::Array([]))
+  let hit = settings::obj([("state", settings::str("limited")), none, ("limitHitAt", codec::Json::Number(1700000720000.0, Option::None))])
+  let unread = settings::obj([("state", settings::str("unavailable")), none])
+  let limit = "已触及限额"
+  for c in [("Max 20x", hit, true), ("", hit, true), ("Max 20x", unread, false), ("", unread, false)] {
+    let (plan, quota, at_limit) = c
+    for w in [320.0, 390.0] {
+      for mode in ["chat-agent", "chat-info", "history-details"] {
+        let t = ast_sheet(mode, (w, 860.0, 2), over=ast_over(fn(agent) {
+          let account = [("name", settings::str("林的 Max")), ("quota", quota)]
+          if plan != "" { account.push(("planText", settings::str(plan))) }
+          agent.set("account", settings::obj(account))
+          agent.set("profile", codec::Json::Null)
+        }, Some(settings::obj([("latest", codec::Json::Array([])), ("attention", codec::Json::Array([]))]))))
+        for scale in [1.0, sfapptest::words_large_scale] {
+          t.set_font_scale(scale)
+          t.run_for(ui::move_most_ms)
+          let what = "\{mode}, \{w} wide, words at \{scale}, \{if plan == "" { "on nothing known" } else { plan }}, \{if at_limit { "at its limit" } else { "not read" }}"
+          let words = if mode == "history-details" {
+            collections::arr_map(collections::arr_filter(t.words(), fn(x) { x.5 > 0.5 && x.3 > 0.0 }), fn(x) { x.0 })
+          } else {
+            collections::arr_map(ast_words(t), fn(x) { x.0 })
+          }
+          if words.contains(limit) != at_limit { faults.push("\{what}: \{words.join(" | ")}") }
+          if mode == "chat-agent" {
+            let read = collections::arr_filter(["账号 林的 Max · 自动", plan, if at_limit { limit } else { "" }], fn(s) { s != "" }).join(" ")
+            if t.query(.Button, label=read) is None { faults.push("\{what}: not read out \{read}") }
+          }
+          if t.squeeze_faults() != [] { faults.push("\{what}: \{t.squeeze_faults().join("; ")}") }
+        }
+        t.dispose()
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if !faults.is_empty() { panic("\{faults.length()} of them:\n" + faults.join("\n")) }
+}
+
+///|
 test "an agent's model in its sheet: the first of its rows, there for one on the default model too, and its name over them says the same; the one pool left of its account is named for that one alone" {
   for c in [("Gemini 4 Neon", "gemini-4-neon", "high", "Gemini 4 Neon · high"), ("", "new-model-1", "", "New Model 1"), ("", "", "", "默认模型"), ("", "", "high", "默认模型 · high")] {
     let (name, id, effort, called) = c

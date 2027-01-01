@@ -947,7 +947,7 @@ test "agent card account note shows check detail under its title, while quota no
 }
 
 ///|
-test "what is left of an agent's account stands whole in its card's head, however many windows it has and whenever they were read: on as many lines as it takes, its model's one pool not named again, the one that is left of several named where it was given no model" {
+test "what is left of an agent's account stands whole in its card's head, however many windows it has and whenever they were read: on as many lines as it takes, its model's one pool not named again, the one that is left of several named where it was given no model; that it is at its limit where nothing read of it is left" {
   let window = fn(label : String, mark : String, pool : String, left : Double) {
     settings::obj([("label", settings::str(label)), ("mark", settings::str(mark)), ("scope", settings::str(pool)), ("left", codec::Json::Number(left, Option::None)), ("level", settings::str("ok")), ("refills", settings::str("3 小时后刷新"))])
   }
@@ -964,6 +964,7 @@ test "what is left of an agent's account stands whole in its card's head, howeve
     (unsaid, before(collections::arr_concat(gemini, others), []), ["Gemini 5h", "100%", "Gemini W", "79%", "Claude / GPT 5h", "64%", "Claude / GPT W", "41%", "12 分钟前"]),
     // (of both pools as they were read before, the windows of one alone not filled again since)
     (unsaid, before(gemini, []), ["Gemini 5h", "100%", "Gemini W", "79%", "12 分钟前"]),
+    (opus, settings::obj([("state", settings::str("limited")), ("windows", codec::Json::Array([])), ("limitHitAt", codec::Json::Number(1.0, Option::None))]), ["已触及限额"]),
   ] {
     let (name, quota, wanted) = case
     let src = agent_src(fn(a) {

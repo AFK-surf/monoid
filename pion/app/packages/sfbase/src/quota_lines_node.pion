@@ -11,13 +11,13 @@ import "view"
 /// wide as what holds it (under a row's words: a station's account), a chip per window, what is left in it, filled as
 /// far as that, its mark before it, `gap` apart, `small` a lower line; where the line has not the room for all of them
 /// (View::drops), a line for each of quota_parts' (the account's own, each of its models' pools, what single models have
-/// to themselves), each by its mark, any going on in lines where it must. Nothing while the core cannot say or there is
-/// no window. Each says what is left of it and when it fills again over it while it is pointed at, in the tips of the
-/// panel it is in (panel_tips_lent; none outside a panel). `in_row`: what holds it lays what it holds in a row (its
-/// width what that leaves it). `model_said`: whether the model it is for is named beside it, what it holds then being
-/// that model's alone (the core's, of now and as last read), so where all of them are of its one pool their marks leave
-/// the pool's name out (`5h`, not `Gemini 5h`). `lead`: what stands before the first of them on its line (what the
-/// account is on).
+/// to themselves), each by its mark, any going on in lines where it must. A limit the account is at stands alone where
+/// there is no window; nothing where there is not that either (quota_says). Each says what is left of it and when it
+/// fills again over it while it is pointed at, in the tips of the panel it is in (panel_tips_lent; none outside a
+/// panel). `in_row`: what holds it lays what it holds in a row (its width what that leaves it). `model_said`: whether
+/// the model it is for is named beside it, what it holds then being that model's alone (the core's, of now and as last
+/// read), so where all of them are of its one pool their marks leave the pool's name out (`5h`, not `Gemini 5h`).
+/// `lead`: what stands before the first of them on its line (what the account is on).
 
 pub fn quota_lines_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], small? : Bool, gap? : Double, in_row? : Bool, model_said? : () -> Bool, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let small = match small { Some(v) => v, None => false }
@@ -37,7 +37,7 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[core_bus::TypedPro
       |> ignore
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
   }
-  parent.show(loc=loc, fn() { has_quota(q()) }, fn(b) {
+  parent.show(loc=loc, fn() { quota_says(q()) }, fn(b) {
     sf::style_node(b, fn() { quota_chips_line() }, in_row=in_row, loc="src/sfbase/quota_lines_node.pion@stillfail")
     b.fits(.Is(true), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
     // (all of them in a line where it has the room: left out of its row where it has not, View::drops)
@@ -56,7 +56,11 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[core_bus::TypedPro
     b.box(fn(r) {
       sf::style_node(r, fn() { quota_chips_parts() }, in_row=true, loc="src/sfbase/quota_lines_node.pion@stillfail")
       r.drops(.Is(-1), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
-      let parts = fn() { quota_parts(windows()) }
+      // (with none of them, what stands before them still has a line)
+      let parts = fn() {
+        let of = quota_parts(windows())
+        if of.length() == 0 && lead is Some(_) { [("", [])] } else { of }
+      }
       r.each(fn() { collections::arr_makei(parts().length(), fn(i) { i }) }, fn(i) { i }, fn(p, i) {
         let k = i.untracked()
         let part = fn() {

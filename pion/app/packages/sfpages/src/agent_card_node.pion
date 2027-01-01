@@ -231,7 +231,6 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
   let plan = fn() { match account() { Some((_, p)) => p; Option::None => "" } }
   let quota_c = signals::computed(fn(_) { sfbase::chat_agent_raw_quota(a()) }, loc="src/sfpages/agent_card_node.pion@stillfail")
   let quota = fn() { quota_c.get() }
-  let windows = fn() { if sfbase::has_quota(quota()) { sfbase::quota_windows(quota()) } else { [] } }
   sf::panel_content_row_node(p, fn() { agent_name_said(a()) }, fn(_) { runs() }, fn(h) {
     // (its corners concentric with the card's, its ground the small panel's row's: agent_card_head's Inner)
     sf::style_node(h, fn() { agent_card_head().then(agent_card_head_round()) }, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -248,7 +247,7 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
       .allow_ellipsis(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail")
       .cut_middle(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail")
       |> ignore
-      w.show(fn() { account() is Some(_) || windows().length() > 0 }, fn(ways) {
+      w.show(fn() { account() is Some(_) || sfbase::quota_says(quota()) }, fn(ways) {
         // (beside its account's name where the line has the room for both whole; else under it, at the line's end)
         sf::style_node(ways, fn() { agent_card_account_ways() }, loc="src/sfpages/agent_card_node.pion@stillfail")
         ways.one_of(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore

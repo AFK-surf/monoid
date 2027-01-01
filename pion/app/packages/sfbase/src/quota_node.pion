@@ -13,11 +13,11 @@ import "view"
 ///|
 /// An allowance's windows as chips in a line (quota_chips', not worded, as a node) in `parent`, `q` as the core says it
 /// now: a chip per window, what is left in it, filled as far as that, its mark before it where `marked`; `small` a lower
-/// line; `gap` apart; nothing while the core cannot say or there is no window. Each says what is left of it and when it
-/// fills again over it while it is pointed at, in `tips` (`tips_within`: while the pointer is within it, fill_chip_node's).
-/// Use `localized_marks` to translate short period marks such as `W`. `model_said`: quota_lines_node's. `lines`: as wide
-/// as what holds it, each line at its end, going on in lines where one has not the room for all of them; else never
-/// narrower than they are in one.
+/// line; `gap` apart. A limit the account is at stands alone where there is no window; nothing where there is not that
+/// either (quota_says). Each says what is left of it and when it fills again over it while it is pointed at, in `tips`
+/// (`tips_within`: while the pointer is within it, fill_chip_node's). Use `localized_marks` to translate short period
+/// marks such as `W`. `model_said`: quota_lines_node's. `lines`: as wide as what holds it, each line at its end, going
+/// on in lines where one has not the room for all of them; else never narrower than they are in one.
 pub fn quota_chips_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], small? : Bool, marked? : Bool, gap? : Double, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool, model_said? : () -> Bool, lines? : Bool) -> Unit {
   let small = match small { Some(v) => v, None => false }
   let marked = match marked { Some(v) => v, None => true }
@@ -29,7 +29,7 @@ pub fn quota_chips_node(parent : view::View, q : () -> Option[core_bus::TypedPro
 
   let windows = fn() { quota_windows(q()) }
   let pool = fn() { if model_said() { quota_one_pool(windows()) } else { "" } }
-  parent.show(fn() { has_quota(q()) }, fn(r) {
+  parent.show(fn() { quota_says(q()) }, fn(r) {
     sf::style_node(r, fn() { if lines { quota_chips_part() } else { quota_chips_row() } }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
     r.gap(.Is(gap), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
     if lines {

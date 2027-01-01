@@ -710,7 +710,7 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[co
 ///|
 /// An account's allowance (allowance_line's, as a node) in `v`, as agent `a` says it now: its chips under what names it,
 /// 4 under it, in a line where it has the room for them all, else in lines, each whole; nothing where it says none.
-/// `tier`: what the account is on, muted before them on their line, there alone where nothing is known of its allowance.
+/// `tier`: what the account is on, muted before them on their line, there alone where nothing is said of its allowance.
 fn allowance_node(v : view::View, a : () -> Option[core_bus::TypedChatAgent], fallback_profile? : Bool, tier? : () -> String) -> Unit {
   let fb = fallback_profile.unwrap_or(false)
   let tier = tier.unwrap_or(fn() { "" })
@@ -719,7 +719,7 @@ fn allowance_node(v : view::View, a : () -> Option[core_bus::TypedChatAgent], fa
   let named = fn(b : view::View) {
     b.show(at_once=true, fn() { tier() != "" }, fn(t) { sf::words_node(t, tier, fn() { info_meta }, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
   }
-  v.pick(fn() { if sfbase::has_quota(quota()) { 2 } else if tier() != "" { 1 } else { 0 } }, fn(b, what) {
+  v.pick(fn() { if sfbase::quota_says(quota()) { 2 } else if tier() != "" { 1 } else { 0 } }, fn(b, what) {
     guard what > 0 else { return }
     sf::style_node(b, fn() { allowance_box() }, loc="src/sfapp/sheets.pion@stillfail")
     if what == 2 {
