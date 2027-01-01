@@ -200,6 +200,19 @@ fn Plane::deliver(self : Plane, serial : Int64, error : String, json : base_code
   match self.front { Some(f) => f.ready.push(host_shim::ShellDone::{id:serial,error:error,json:base_codec::json_stringify(json),bytes:bytes}); None => () }
 }
 
+fn Plane::front_has_ready(self : Plane, call_id : Int64) -> Bool {
+  if call_id == 0L { return false }
+  match self.front {
+    Some(f) => {
+      for d in f.ready {
+        if d.id == call_id { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
 // The answers the link made, given as the shell's are.
 fn Plane::front_drain_with(self : Plane, on_done : (host_shim::ShellDone, Int64, Int64) -> Unit) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
@@ -430,12 +443,28 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
       let _ = self.pool_front_conn_closed_err(conn, why)
     }
   }
-  for a in f.asks.keys() { let asked=f.asks[a]; if asked.serial!=0L { self.deliver(asked.serial,why,base_codec::json_obj([]),None) } }
+  for a in f.asks.keys() {
+    let asked = f.asks[a]
+    if asked.serial != 0L {
+      if asked.op == "conn.closed" {
+        if !self.pool_front_conn_closed_err(asked.conn, why) {
+          self.deliver(asked.serial, why, base_codec::json_obj([]), None)
+        }
+      } else {
+        self.deliver(asked.serial, why, base_codec::json_obj([]), None)
+      }
+    }
+  }
   f.asks.clear()
   f.watched_conns.clear()
   f.closed_asks.clear()
   f.closed_whys.clear()
+  let keep_handoff : Map[Int64, Bool] = Map::new()
+  for d in f.ready {
+    if f.handoff_failed_serials.contains(d.id) { keep_handoff.set(d.id, true) }
+  }
   f.handoff_failed_serials.clear()
+  for sid in keep_handoff.keys() { f.handoff_failed_serials.set(sid, true) }
   for conn in f.takers.keys() { for serial in f.takers[conn].to_array() { self.deliver(serial,why,base_codec::json_obj([]),None) } }
   f.takers.clear()
   for sid in f.wanted.keys() { self.deliver(f.wanted[sid].1,why,base_codec::json_obj([]),None) }
@@ -691,7 +720,6 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
     }
     "conn.closed" => {
       let payload = match ok { Obj(_) => ok; _ => base_codec::json_obj([]) }
-      if !f.closed_whys.contains(asked.conn) { f.closed_whys.set(asked.conn, payload) }
       if !self.pool_front_conn_closed(asked.conn, payload) {
         self.deliver(asked.serial,"",payload,None)
       }

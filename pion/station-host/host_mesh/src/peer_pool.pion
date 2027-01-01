@@ -214,7 +214,7 @@ fn Plane::pool_open_on(self : Plane, pc : PooledConn, q : Exchange, now : Int64)
 fn Plane::pool_ask_closing(self : Plane, q : Exchange, now : Int64) -> Result[Unit,(String,Bool)] {
   if q.close_stopped(now) { return Err((CLOSE_ASK_STOPPED,true)) }
   match self.net.pool.conns.get(pool_key(q.workspace,q.peer,false)) {
-    Some(pc) if !pc.gone && !pc.closed_heard && !pc.stopping && pc.check_call_id == 0L => {
+    Some(pc) if !pc.gone && !pc.closed_heard && !pc.stopping && pc.check_call_id == 0L && !pc.front_closed_queued => {
       self.pool_open_on(pc,q,now)
       Ok(())
     }
@@ -238,17 +238,17 @@ fn Plane::pool_needs_dial(self : Plane, q : Exchange) -> Bool {
 
 fn Plane::pool_ask(self : Plane, q : Exchange, relays : Array[String], ips : Array[String], now : Int64, secs : Int64) -> Unit {
   if self.sync_cooled(q, now) { return }
+  q.reused = false
   if !self.net.pool.can_mux(q.peer) {
     q.pooled = false
     self.dial_peer_exchange(q, relays, ips, secs, now=now)
     return
   }
   let key = pool_key(q.workspace, q.peer, q.outside)
-  q.reused = false
   match self.net.pool.conns.get(key) {
     Some(pc) if !pc.gone && !pc.closed_heard => {
       q.reused = true
-      if pc.check_call_id != 0L {
+      if pc.check_call_id != 0L || pc.front_closed_queued {
         // Connection is under an active liveness probe (e.g. peer restarted and opened a new
         // inbound connection): hold brand-new requests pre-write until the probe finishes so
         // they either reuse the proven-live conn or redial cleanly with zero PEER_GONE_ERR.
@@ -322,7 +322,7 @@ fn Plane::pool_dial_connect(self : Plane, q : Exchange, relays : Array[String], 
 }
 
 fn Plane::pool_start_probe(self : Plane, pc : PooledConn) -> Unit {
-  if pc.check_call_id != 0L || pc.gone || pc.closed_heard { return }
+  if pc.check_call_id != 0L || pc.gone || pc.closed_heard || pc.front_closed_queued { return }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int64(pc.conn)),
     ("within", base_codec::json_int64(POOL_HEARD_MS)),
@@ -891,7 +891,7 @@ fn Plane::pool_tick_dials(self : Plane, now : Int64) -> Unit {
 }
 
 fn Plane::pool_tick_waiting_close(self : Plane, pc : PooledConn, now : Int64, secs : Int64 = 0L) -> Unit {
-  if pc.front_closed_queued && !pc.closed_heard { return }
+  if (pc.front_closed_queued && !pc.closed_heard) || self.front_has_ready(pc.check_call_id) { return }
   if pc.waiting_close.length() == 0 { return }
   let kept : Array[WaitingClose] = []
   for w in pc.waiting_close {
