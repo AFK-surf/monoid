@@ -854,11 +854,41 @@ fn submit_tell_fixed(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
   }
 }
 
-fn submit_desk_alert_notice(box : Option[host_runtime::Mailbox[Request]], target_chat : String, notice_text : String) -> Unit {
-  if target_chat == "" { return }
+let DESK_ALERT_DELIVER_MAX_RETRIES : Int = 5
+let DESK_ALERT_DELIVER_MAX_PENDING : Int = 64
+
+/// Sends a desk alert notice to the sessions actor without silently dropping on a full or stopped mailbox.
+/// Returns `true` when delivered or fallen back to the bounded inbox; returns `false` when full and retryable.
+fn submit_desk_alert_notice(
+  box : Option[host_runtime::Mailbox[Request]],
+  data : String,
+  alert : host_mesh::DeskAlertDelivery,
+  attempts : Int,
+  now_wall_ms : Int64,
+) -> Bool {
+  if alert.target_chat == "" { return true }
   match box {
-    Some(b) => if b.try_send(Request::StationNotice(target_chat, notice_text)) { wake() }
-    None => ()
+    Some(b) => {
+      match b.try_send_checked(fn() -> Request { Request::StationNotice(alert.target_chat, alert.notice_text) }) {
+        host_runtime::MailboxTrySend::Sent => { wake(); true }
+        host_runtime::MailboxTrySend::Full => {
+          if attempts + 1 >= DESK_ALERT_DELIVER_MAX_RETRIES {
+            host_mesh::record_desk_alert_raw(data, alert.raw_json, now_wall_ms)
+            true
+          } else {
+            false
+          }
+        }
+        host_runtime::MailboxTrySend::Stopped => {
+          host_mesh::record_desk_alert_raw(data, alert.raw_json, now_wall_ms)
+          true
+        }
+      }
+    }
+    None => {
+      host_mesh::record_desk_alert_raw(data, alert.raw_json, now_wall_ms)
+      true
+    }
   }
 }
 
@@ -947,6 +977,7 @@ fn run_catalog_and_feed_watcher(
   }
   let mut pending_back : Array[String] = []
   let mut pending_left : Array[String] = []
+  let mut pending_desk_alerts : Array[(host_mesh::DeskAlertDelivery, Int)] = []
   let gardens = GardenTell::new(parse_cloud_state_opt(init_cloud))
   while !host_runtime::cancelled(stop) {
     let batch = match plane_said {
@@ -967,9 +998,26 @@ fn run_catalog_and_feed_watcher(
       Some(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, stop, want_etag=etag_opt, on_new_models=Some(notify_new_models), on_repriced=Some(notify_repriced)) }
       None => ()
     }
+    let wall_now_ms = clock_now_ms(w)
     for alert in batch.desk_alerts {
-      let (target_chat, notice_text) = alert
-      submit_desk_alert_notice(box, target_chat, notice_text)
+      pending_desk_alerts.push((alert, 0))
+    }
+    while pending_desk_alerts.length() > DESK_ALERT_DELIVER_MAX_PENDING {
+      let (evicted, _) = pending_desk_alerts[0]
+      let rest : Array[(host_mesh::DeskAlertDelivery, Int)] = []
+      for i in 1..<pending_desk_alerts.length() { rest.push(pending_desk_alerts[i]) }
+      pending_desk_alerts = rest
+      host_mesh::record_desk_alert_raw(data, evicted.raw_json, wall_now_ms)
+    }
+    if pending_desk_alerts.length() > 0 {
+      let kept_alerts : Array[(host_mesh::DeskAlertDelivery, Int)] = []
+      for entry in pending_desk_alerts {
+        let (alert, attempts) = entry
+        if !submit_desk_alert_notice(box, data, alert, attempts, wall_now_ms) {
+          kept_alerts.push((alert, attempts + 1))
+        }
+      }
+      pending_desk_alerts = kept_alerts
     }
     let now_ms = clock_monotonic_us() / 1000L
     if feedback_startup_due_ms >= 0L && now_ms >= feedback_startup_due_ms {

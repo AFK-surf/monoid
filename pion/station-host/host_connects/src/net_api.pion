@@ -380,25 +380,20 @@ pub fn http_request_head_cancel(
   Ok((status, text, head))
 }
 
-/// Like `http_request_head_cancel`, but surfaces the underlying transport error string from `hc_http_request_head_most_err`.
-pub fn http_request_head_cancel_err(
-  w : World,
-  stop : host_runtime::CancelToken,
+fn http_request_head_most_err_fd(
   method : String,
   url : String,
   headers : Array[(String, String)],
   body : String,
   timeout_ms : Int,
-  max_bytes~ : Int = 16777216,
+  cancel_fd : Int,
+  max_bytes : Int,
 ) -> Result[(Int, String, String), String] {
-  if host_runtime::cancelled(stop) { return Err("cancelled") }
   let sb = StringBuilder()
   for h in headers {
     if h.0.contains("\r") || h.0.contains("\n") || h.1.contains("\r") || h.1.contains("\n") { return Err("invalid HTTP header") }
     sb.write_string(h.0 + ": " + h.1 + "\n")
   }
-  let cancel_fd = host_runtime::subscribe(stop)
-  if cancel_fd < 0 { return Err("HTTP request cancel subscribe failed") }
   let st_ptr = unsafe { ptr_alloc(4L) }
   let len_ptr = unsafe { ptr_alloc(4L) }
   let head_cap = 16384
@@ -427,7 +422,6 @@ pub fn http_request_head_cancel_err(
     err_ptr,
     err_cap,
   ) }
-  host_runtime::unsubscribe(w, stop, cancel_fd)
   let status = unsafe { ptr_read_i32(st_ptr, 0L) }
   let rlen = unsafe { ptr_read_i32(len_ptr, 0L) }
   let head = unsafe { cstr_to_string_cap(head_ptr, head_cap) }
@@ -442,6 +436,25 @@ pub fn http_request_head_cancel_err(
   let text = if rlen > 0 { unsafe { bytes_from_ptr(raw, rlen) }.to_string() } else { "" }
   unsafe { ptr_free(raw) }
   Ok((status, text, head))
+}
+
+/// Like `http_request_head_cancel`, but surfaces the underlying transport error string from `hc_http_request_head_most_err`.
+pub fn http_request_head_cancel_err(
+  w : World,
+  stop : host_runtime::CancelToken,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  max_bytes~ : Int = 16777216,
+) -> Result[(Int, String, String), String] {
+  if host_runtime::cancelled(stop) { return Err("cancelled") }
+  let cancel_fd = host_runtime::subscribe(stop)
+  if cancel_fd < 0 { return Err("HTTP request cancel subscribe failed") }
+  let res = http_request_head_most_err_fd(method, url, headers, body, timeout_ms, cancel_fd, max_bytes)
+  host_runtime::unsubscribe(w, stop, cancel_fd)
+  res
 }
 
 pub fn http_request(
@@ -1310,53 +1323,7 @@ pub fn http_request_head_most_err(
   timeout_ms : Int,
   max_bytes : Int,
 ) -> Result[(Int, String, String), String] {
-  let sb = StringBuilder()
-  for h in headers {
-    if h.0.contains("\r") || h.0.contains("\n") || h.1.contains("\r") || h.1.contains("\n") { return Err("invalid HTTP header") }
-    sb.write_string(h.0 + ": " + h.1 + "\n")
-  }
-  let st_ptr = unsafe { ptr_alloc(4L) }
-  let len_ptr = unsafe { ptr_alloc(4L) }
-  let head_cap = 16384
-  let head_ptr = unsafe { ptr_alloc(head_cap.to_int64()) }
-  let err_cap = 512
-  let err_ptr = unsafe { ptr_alloc(err_cap.to_int64()) }
-  unsafe { ptr_write_i32(st_ptr, 0L, 0) }
-  unsafe { ptr_write_i32(len_ptr, 0L, 0) }
-  unsafe { ptr_write_u8(head_ptr, 0L, 0) }
-  unsafe { ptr_write_u8(err_ptr, 0L, 0) }
-  let hdrs_str = sb.to_string()
-  let body_len = body.to_bytes().length()
-  let raw = unsafe { hc_http_request_head_most_err(
-    method.as_cstr(),
-    url.as_cstr(),
-    hdrs_str.as_cstr(),
-    body.as_cstr(),
-    body_len,
-    timeout_ms,
-    -1,
-    max_bytes,
-    st_ptr,
-    len_ptr,
-    head_ptr,
-    head_cap,
-    err_ptr,
-    err_cap,
-  ) }
-  let status = unsafe { ptr_read_i32(st_ptr, 0L) }
-  let rlen = unsafe { ptr_read_i32(len_ptr, 0L) }
-  let head = unsafe { cstr_to_string_cap(head_ptr, head_cap) }
-  let raw_err = unsafe { cstr_to_string_cap(err_ptr, err_cap) }
-  unsafe { ptr_free(st_ptr) }
-  unsafe { ptr_free(len_ptr) }
-  unsafe { ptr_free(head_ptr) }
-  unsafe { ptr_free(err_ptr) }
-  if ptr_is_null(raw) {
-    return Err(format_http_error(raw_err, max_bytes, timeout_ms))
-  }
-  let text = if rlen > 0 { unsafe { bytes_from_ptr(raw, rlen) }.to_string() } else { "" }
-  unsafe { ptr_free(raw) }
-  Ok((status, text, head))
+  http_request_head_most_err_fd(method, url, headers, body, timeout_ms, -1, max_bytes)
 }
 
 pub fn http_request_head(

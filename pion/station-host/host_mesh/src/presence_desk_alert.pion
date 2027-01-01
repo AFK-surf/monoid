@@ -1,30 +1,25 @@
 // Customer-service desk anomaly alert reporting (desk station) and receiving inbox (monitor station).
 // Desk station samples local loopback `monoid-desk` `/healthz`, `/metrics`, and
-// `/v1/sessions?status=escalated&limit=1`, reporting transitions/spikes via Ed25519-signed POST
-// (scope `"stillfail-station-desk-alert-v1"`) to `<cloud_origin>/v1/stations/desk/alert`.
-// Monitor station wakes `target_chat`/`alert_chat` once via `PlaneSaidLatch` -> `StationNotice`
-// (wrapped in anti-injection markers) or buffers unaddressed alerts in a bounded inbox for
-// `org_desk(action="list_alerts")`.
+// `/v1/sessions?status=escalated&limit=1` (persisting scan cursor across rounds for >81 legacy rows),
+// reporting transitions/spikes via Ed25519-signed POST (scope `"stillfail-station-desk-alert-v1"`)
+// to `<cloud_origin>/v1/stations/desk/alert`.
+// Monitor station wakes `target_chat`/`alert_chat` (or local binding in `desk-alert-chats.json` /
+// `MONOID_DESK_ALERT_CHAT`) once via `PlaneSaidLatch` -> `StationNotice` (wrapped in anti-injection
+// markers), falling back to a bounded inbox for `org_desk(action="list_alerts")`.
 import "base_codec"
 import "crypto"
 import "host_runtime"
 import "station_cloud"
 import "station_common"
+import "station_sys"
 
 let DESK_ALERT_PATH : String = "/v1/stations/desk/alert"
 let DESK_ALERT_TAG : String = "stillfail-station-desk-alert-v1"
-let DESK_ALERT_SAMPLE_MS : Int64 = 30000L
-let DESK_ALERT_COOLDOWN_MS : Int64 = 300000L
-let DESK_ALERT_RETRY_BASE_MS : Int64 = 30000L
-let DESK_ALERT_RETRY_MAX_MS : Int64 = 300000L
-let DESK_ALERT_ESCALATION_WAIT_MS : Int64 = 300000L
 let DESK_ALERT_PROBE_TIMEOUT_MS : Int64 = 5000L
 let DESK_ALERT_ESCALATION_MAX_PAGES : Int = 5
-let DESK_ALERT_MAX_PENDING : Int = 16
-let DESK_ALERT_SUMMARY_MAX_BYTES : Int = 512
-let DESK_ALERT_MAX_BYTES : Int = 8192
 let DESK_ALERT_INBOX_MAX : Int = 100
 let DESK_ALERT_INBOX_MAX_BYTES : Int = 262144
+let DESK_ALERT_CHATS_FILE : String = "/desk-alert-chats.json"
 
 // ── Shared anti-injection label sanitizer and desk boundary wrapper ──
 
@@ -118,10 +113,34 @@ fn desk_alert_bounded_payload(frame : base_codec::Json) -> String {
   if shrunk.to_bytes().length() <= DESK_ALERT_MAX_BYTES { shrunk } else { station_common::json_str_field(frame, "kind").unwrap_or("truncated") }
 }
 
-pub fn desk_alert_target_chat(frame : base_codec::Json) -> String {
+/// Resolves the target monitor chat for a desk alert frame:
+/// 1) frame `target_chat`, 2) frame `alert_chat`,
+/// 3) `<data>/desk-alert-chats.json[desk_workspace]` or `["*"]`,
+/// 4) `env_chat` (`MONOID_DESK_ALERT_CHAT`).
+pub fn desk_alert_resolve_chat(data : String, frame : base_codec::Json, env_chat~ : String = "") -> String {
   let t1 = station_common::json_str_field(frame, "target_chat").unwrap_or("").trim()
   if t1 != "" { return t1 }
-  station_common::json_str_field(frame, "alert_chat").unwrap_or("").trim()
+  let t2 = station_common::json_str_field(frame, "alert_chat").unwrap_or("").trim()
+  if t2 != "" { return t2 }
+  if data != "" {
+    match station_sys::read_file_strict(data + DESK_ALERT_CHATS_FILE) {
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+        Ok(obj) => {
+          let ws = station_common::json_str_field(frame, "desk_workspace")
+          .unwrap_or(station_common::json_str_field(frame, "workspace").unwrap_or(""))
+          if ws != "" {
+            let mapped = station_common::json_str_field(obj, ws).unwrap_or("").trim()
+            if mapped != "" { return mapped }
+          }
+          let wildcard = station_common::json_str_field(obj, "*").unwrap_or("").trim()
+          if wildcard != "" { return wildcard }
+        }
+        Err(_) => ()
+      }
+      Err(_) => ()
+    }
+  }
+  env_chat.trim()
 }
 
 pub fn record_desk_alert(data : String, frame : base_codec::Json, now_ms : Int64) -> DeskAlertRecord {
@@ -161,6 +180,14 @@ pub fn record_desk_alert(data : String, frame : base_codec::Json, now_ms : Int64
   rec
 }
 
+pub fn record_desk_alert_raw(data : String, raw_json : String, now_ms : Int64) -> Unit {
+  if raw_json == "" { return }
+  match base_codec::json_parse(raw_json) {
+    Ok(j) => { let _ = record_desk_alert(data, j, now_ms) }
+    Err(_) => ()
+  }
+}
+
 pub fn desk_alerts_list(data : String, ws_filter~ : String = "", limit~ : Int = 50) -> Array[DeskAlertRecord] {
   let cap = if limit < 1 { 1 } else if limit > DESK_ALERT_INBOX_MAX { DESK_ALERT_INBOX_MAX } else { limit }
   let q = station_common::ascii_lower(ws_filter.trim())
@@ -183,486 +210,54 @@ pub fn desk_alerts_list(data : String, ws_filter~ : String = "", limit~ : Int = 
   out
 }
 
-// ── Anomaly detector (pure, deterministic, ACK-confirmed baselines) ──
+// ── Escalation scan (cross-round cursor persistence for >81 legacy zero rows) & local sampler ──
 
-pub struct DeskAlertSample {
-  pub healthy : Option[Bool]
-  pub health_reason : String
-  pub escalation_count : Option[Int]
-  pub oldest_escalation_ms : Option[Int64]
-  pub oldest_escalation_session_id : String
-  pub turn_errors : Option[Int64]
-  pub webhook_failures : Option[Int64]
-}
-
-pub struct DeskAlertEvent {
-  pub kind : String
-  pub severity : String
-  pub summary : String
-  pub counts_json : String
-  pub session_id : String
-  pub target_healthy : Option[Bool]
-  pub target_escalations : Option[Int]
-  pub target_turn_errors : Option[Int64]
-  pub target_webhook_failures : Option[Int64]
-  pub sig : String
-}
-
-struct PendingDeskAlert {
-  ev : DeskAlertEvent
-  attempts : Int
-  retry_after_ms : Int64
-}
-
-pub struct DeskAlertDetector {
-  // Confirmed baselines advance ONLY when Cloud returns 2xx (or initial observation establishes baseline).
-  mut confirmed_healthy : Option[Bool]
-  mut confirmed_escalations : Option[Int]
-  mut confirmed_turn_errors : Option[Int64]
-  mut confirmed_webhook_failures : Option[Int64]
-  // Last valid sampled values (missing `None` samples never overwrite these with 0).
-  mut last_healthy : Option[Bool]
-  mut last_escalations : Option[Int]
-  mut last_turn_errors : Option[Int64]
-  mut last_webhook_failures : Option[Int64]
-  // Cooldown timestamps started ONLY on 2xx delivery.
-  last_sent : Map[String, (Int64, String)]
-  // Bounded pending alerts awaiting delivery/retry keyed by `kind`.
-  pending : Map[String, PendingDeskAlert]
-}
-
-pub fn DeskAlertDetector::new() -> DeskAlertDetector {
-  DeskAlertDetector::{
-    confirmed_healthy: None,
-    confirmed_escalations: None,
-    confirmed_turn_errors: None,
-    confirmed_webhook_failures: None,
-    last_healthy: None,
-    last_escalations: None,
-    last_turn_errors: None,
-    last_webhook_failures: None,
-    last_sent: Map::new(),
-    pending: Map::new(),
+/// Scans `/v1/sessions?status=escalated&limit=1` (always reading top-level `escalated`),
+/// then continues from `start_cursor` (when saved from the previous round) or page 0's `next_cursor`
+/// for up to `DESK_ALERT_ESCALATION_MAX_PAGES - 1` pages. Returns `(count, oldest_ms, oldest_sid, next_saved_cursor)`.
+fn desk_sample_escalations_with(
+  start_cursor : Option[String],
+  fetch_fn : (String) -> (Int, String),
+) -> (Option[Int], Option[Int64], String, Option[String]) {
+  let (st0, body0) = fetch_fn("/v1/sessions?status=escalated&limit=1")
+  if st0 < 200 || st0 >= 300 {
+    return (None, None, "", start_cursor)
   }
-}
-
-fn DeskAlertDetector::cooldown_active(self : DeskAlertDetector, kind : String, sig : String, now_ms : Int64) -> Bool {
-  match self.last_sent.get(kind) {
-    Some((last_ms, last_sig)) => last_sig == sig && now_ms - last_ms < DESK_ALERT_COOLDOWN_MS
-    None => false
-  }
-}
-
-fn DeskAlertDetector::enqueue(self : DeskAlertDetector, ev : DeskAlertEvent) -> Unit {
-  if !self.pending.contains(ev.kind) && self.pending.length() >= DESK_ALERT_MAX_PENDING {
-    return
-  }
-  match self.pending.get(ev.kind) {
-    Some(existing) => {
-      // Preserve retry schedule while coalescing the newest merged event payload.
-      self.pending.set(ev.kind, PendingDeskAlert::{
-        ev: ev,
-        attempts: existing.attempts,
-        retry_after_ms: existing.retry_after_ms,
-      })
-    }
-    None => {
-      self.pending.set(ev.kind, PendingDeskAlert::{
-        ev: ev,
-        attempts: 0,
-        retry_after_ms: 0L,
-      })
-    }
-  }
-}
-
-/// Observe a new sample without advancing confirmed baselines or cooldowns (commit happens only on 2xx ACK).
-pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSample, now_ms : Int64) -> Unit {
-  // 1. Health transitions (only when `/healthz` produced an observation).
-  match sample.healthy {
-    Some(h) => {
-      self.last_healthy = Some(h)
-      if !h {
-        let _ = self.pending.remove("health_recovered")
-        let reason = station_common::truncate_utf8(sample.health_reason, 128)
-        let sig = "down:" + reason
-        let transition_down = self.confirmed_healthy == Some(true) || self.confirmed_healthy.is_none()
-        if transition_down || !self.cooldown_active("health_down", sig, now_ms) {
-          self.enqueue(DeskAlertEvent::{
-            kind: "health_down",
-            severity: "critical",
-            summary: if reason != "" { "desk health check failed: " + reason } else { "desk health check failed" },
-            counts_json: base_codec::json_stringify(base_codec::json_obj([("healthy", base_codec::json_int(0))])),
-            session_id: "",
-            target_healthy: Some(false),
-            target_escalations: None,
-            target_turn_errors: None,
-            target_webhook_failures: None,
-            sig: sig,
-          })
-        }
-      } else {
-        match self.confirmed_healthy {
-          Some(false) => {
-            let _ = self.pending.remove("health_down")
-            self.enqueue(DeskAlertEvent::{
-              kind: "health_recovered",
-              severity: "info",
-              summary: "desk health check recovered",
-              counts_json: base_codec::json_stringify(base_codec::json_obj([("healthy", base_codec::json_int(1))])),
-              session_id: "",
-              target_healthy: Some(true),
-              target_escalations: None,
-              target_turn_errors: None,
-              target_webhook_failures: None,
-              sig: "up",
-            })
-          }
-          None => {
-            // Healthy initial baseline: record immediately without emitting an alert.
-            self.confirmed_healthy = Some(true)
-            let _ = self.pending.remove("health_down")
-          }
-          Some(true) => {
-            // Clear unsent transient down alert if desk recovered before delivery.
-            let _ = self.pending.remove("health_down")
-          }
-        }
-      }
-    }
+  let (top_count, pg0_oldest, pg0_next) = desk_escalated_pick(body0)
+  match pg0_oldest {
+    Some((ems, sid)) => return (top_count, Some(ems), sid, None)
     None => ()
   }
-
-  // 2. Escalation count increase & stale wait using real `escalated_ms`.
-  match sample.escalation_count {
-    Some(cnt) if cnt >= 0 => {
-      self.last_escalations = Some(cnt)
-      match self.confirmed_escalations {
-        None => {
-          if cnt > 0 {
-            self.confirmed_escalations = Some(0)
-            self.enqueue(DeskAlertEvent::{
-              kind: "escalation_new",
-              severity: "warning",
-              summary: "escalations active: " + cnt.to_string(),
-              counts_json: base_codec::json_stringify(base_codec::json_obj([("previous_count", base_codec::json_int(0)), ("count", base_codec::json_int(cnt))])),
-              session_id: sample.oldest_escalation_session_id,
-              target_healthy: None,
-              target_escalations: Some(cnt),
-              target_turn_errors: None,
-              target_webhook_failures: None,
-              sig: "esc:" + cnt.to_string(),
-            })
-          } else {
-            self.confirmed_escalations = Some(0)
-          }
-        }
-        Some(prev) => {
-          if cnt > prev {
-            self.enqueue(DeskAlertEvent::{
-              kind: "escalation_new",
-              severity: "warning",
-              summary: "escalations increased from " + prev.to_string() + " to " + cnt.to_string(),
-              counts_json: base_codec::json_stringify(base_codec::json_obj([("previous_count", base_codec::json_int(prev)), ("count", base_codec::json_int(cnt))])),
-              session_id: sample.oldest_escalation_session_id,
-              target_healthy: None,
-              target_escalations: Some(cnt),
-              target_turn_errors: None,
-              target_webhook_failures: None,
-              sig: "esc:" + cnt.to_string(),
-            })
-          } else if cnt < prev {
-            // Escalations resolved; move baseline down without alerting.
-            self.confirmed_escalations = Some(cnt)
-            let _ = self.pending.remove("escalation_new")
-          }
-        }
-      }
-      if cnt > 0 {
-        match sample.oldest_escalation_ms {
-          Some(ems) if ems > 0L && now_ms > ems && (now_ms - ems) >= DESK_ALERT_ESCALATION_WAIT_MS => {
-            let wait_ms = now_ms - ems
-            let sig = "stale:" + cnt.to_string() + ":" + sample.oldest_escalation_session_id
-            if !self.cooldown_active("escalation_stale", sig, now_ms) {
-              self.enqueue(DeskAlertEvent::{
-                kind: "escalation_stale",
-                severity: "warning",
-                summary: "oldest escalation waiting " + (wait_ms / 1000L).to_string() + "s",
-                counts_json: base_codec::json_stringify(base_codec::json_obj([
-                  ("count", base_codec::json_int(cnt)),
-                  ("oldest_wait_ms", base_codec::json_int64(wait_ms)),
-                ])),
-                session_id: sample.oldest_escalation_session_id,
-                target_healthy: None,
-                target_escalations: None,
-                target_turn_errors: None,
-                target_webhook_failures: None,
-                sig: sig,
-              })
-            }
-          }
-          _ => {
-            let _ = self.pending.remove("escalation_stale")
-          }
-        }
-      } else {
-        let _ = self.pending.remove("escalation_stale")
-      }
+  let mut cursor : Option[String] = match start_cursor {
+    Some(c) if c != "" => Some(c)
+    _ => pg0_next
+  }
+  for _ in 1..<DESK_ALERT_ESCALATION_MAX_PAGES {
+    let cur = match cursor {
+      Some(c) if c != "" => c
+      _ => return (top_count, None, "", None)
     }
-    _ => ()
-  }
-
-  // 3. Turn error counter delta (missing `None` never resets; counter drop = restart resets baseline).
-  match sample.turn_errors {
-    Some(te) if te >= 0L => {
-      self.last_turn_errors = Some(te)
-      match self.confirmed_turn_errors {
-        None => self.confirmed_turn_errors = Some(te),
-        Some(prev) => {
-          if te > prev {
-            let delta = te - prev
-            self.enqueue(DeskAlertEvent::{
-              kind: "turn_errors_spike",
-              severity: "warning",
-              summary: "turn errors increased by " + delta.to_string(),
-              counts_json: base_codec::json_stringify(base_codec::json_obj([
-                ("delta", base_codec::json_int64(delta)),
-                ("total", base_codec::json_int64(te)),
-              ])),
-              session_id: "",
-              target_healthy: None,
-              target_escalations: None,
-              target_turn_errors: Some(te),
-              target_webhook_failures: None,
-              sig: "te:" + te.to_string(),
-            })
-          } else if te < prev {
-            // Process restart / counter reset.
-            self.confirmed_turn_errors = Some(te)
-            let _ = self.pending.remove("turn_errors_spike")
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-
-  // 4. Webhook failure counter delta (missing `None` never resets; counter drop = restart resets baseline).
-  match sample.webhook_failures {
-    Some(wf) if wf >= 0L => {
-      self.last_webhook_failures = Some(wf)
-      match self.confirmed_webhook_failures {
-        None => self.confirmed_webhook_failures = Some(wf),
-        Some(prev) => {
-          if wf > prev {
-            let delta = wf - prev
-            self.enqueue(DeskAlertEvent::{
-              kind: "webhook_failures_spike",
-              severity: "warning",
-              summary: "webhook failures increased by " + delta.to_string(),
-              counts_json: base_codec::json_stringify(base_codec::json_obj([
-                ("delta", base_codec::json_int64(delta)),
-                ("total", base_codec::json_int64(wf)),
-              ])),
-              session_id: "",
-              target_healthy: None,
-              target_escalations: None,
-              target_turn_errors: None,
-              target_webhook_failures: Some(wf),
-              sig: "wf:" + wf.to_string(),
-            })
-          } else if wf < prev {
-            self.confirmed_webhook_failures = Some(wf)
-            let _ = self.pending.remove("webhook_failures_spike")
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-}
-
-pub fn DeskAlertDetector::due_pending(self : DeskAlertDetector, now_ms : Int64) -> Array[DeskAlertEvent] {
-  let out : Array[DeskAlertEvent] = []
-  let keys = self.pending.keys()
-  keys.sort()
-  for k in keys {
-    match self.pending.get(k) {
-      Some(item) if now_ms >= item.retry_after_ms => out.push(item.ev)
-      _ => ()
-    }
-  }
-  out
-}
-
-pub fn DeskAlertDetector::mark_sent(self : DeskAlertDetector, kind : String, now_ms : Int64) -> Unit {
-  let item = match self.pending.get(kind) {
-    Some(x) => x
-    None => return
-  }
-  let ev = item.ev
-  let _ = self.pending.remove(kind)
-  self.last_sent.set(kind, (now_ms, ev.sig))
-  if kind == "health_recovered" {
-    let _ = self.last_sent.remove("health_down")
-  }
-  match ev.target_healthy {
-    Some(h) => self.confirmed_healthy = Some(h)
-    None => ()
-  }
-  match ev.target_escalations {
-    Some(c) => self.confirmed_escalations = Some(c)
-    None => ()
-  }
-  match ev.target_turn_errors {
-    Some(te) => self.confirmed_turn_errors = Some(te)
-    None => ()
-  }
-  match ev.target_webhook_failures {
-    Some(wf) => self.confirmed_webhook_failures = Some(wf)
-    None => ()
-  }
-}
-
-pub fn DeskAlertDetector::mark_failed(self : DeskAlertDetector, kind : String, now_ms : Int64) -> Int64 {
-  let item = match self.pending.get(kind) {
-    Some(x) => x
-    None => return DESK_ALERT_RETRY_BASE_MS
-  }
-  let mut delay = DESK_ALERT_RETRY_BASE_MS
-  let mut i = 0
-  while i < item.attempts && delay < DESK_ALERT_RETRY_MAX_MS {
-    delay = delay * 2L
-    i = i + 1
-  }
-  if delay > DESK_ALERT_RETRY_MAX_MS { delay = DESK_ALERT_RETRY_MAX_MS }
-  self.pending.set(kind, PendingDeskAlert::{
-    ev: item.ev,
-    attempts: item.attempts + 1,
-    retry_after_ms: now_ms + delay,
-  })
-  delay
-}
-
-// ── Metric & escalation parsers ──
-
-/// Sum counters matching any needle; returns `None` when NO matching counter series is present (never fabricates 0).
-fn desk_sum_counters_opt(counters : base_codec::Json, needles : ImmArray[String]) -> Option[Int64] {
-  let mut matched = false
-  let mut total = 0L
-  match counters {
-    base_codec::Json::Obj(fs) => {
-      for kv in fs {
-        let lower = station_common::ascii_lower(kv.0)
-        let mut hit = false
-        for needle in needles {
-          if lower.contains(needle) {
-            hit = true
-            break
-          }
-        }
-        if hit {
-          match kv.1 {
-            base_codec::Json::Num(n, _) if n >= 0.0 && n == n => {
-              matched = true
-              total = total + n.to_int64()
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-  if matched { Some(total) } else { None }
-}
-
-fn desk_json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(n, _)) if n == n && n >= 0.0 => Some(n.to_int64())
-    _ => None
-  }
-}
-
-/// Parses a `/v1/sessions?status=escalated&limit=1` response (matching `desk_db.c` ascending `escalated_ms`).
-/// Returns `(top_escalated_count, oldest_positive_escalated_ms_and_session_id, next_cursor)`.
-fn desk_escalated_pick(body : String) -> (Option[Int], Option[(Int64, String)], Option[String]) {
-  let parsed = match base_codec::json_parse(body) {
-    Ok(j) => j
-    Err(_) => return (None, None, None)
-  }
-  let top_count = station_common::json_int_field(parsed, "escalated")
-  let next_cursor = match station_common::json_str_field(parsed, "next_cursor") {
-    Some(c) if c.trim() != "" => Some(c.trim())
-    _ => match station_common::json_str_field(parsed, "cursor") {
-      Some(c) if c.trim() != "" => Some(c.trim())
-      _ => None
-    }
-  }
-  let sessions = match base_codec::json_get(parsed, "sessions") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => match base_codec::json_get(parsed, "items") {
-      Some(base_codec::Json::Arr(xs)) => xs
-      _ => []
-    }
-  }
-  let mut best : Option[(Int64, String)] = None
-  for item in sessions {
-    let ems = desk_json_int64_field(item, "escalated_ms").unwrap_or(0L)
-    if ems <= 0L { continue }
-    let sid = station_common::json_str_field(item, "session_id")
-    .unwrap_or(station_common::json_str_field(item, "id").unwrap_or(""))
-    match best {
-      None => best = Some((ems, sid))
-      Some((cur, _)) if ems < cur => best = Some((ems, sid))
-      _ => ()
-    }
-  }
-  (top_count, best, next_cursor)
-}
-
-fn desk_sample_escalations(ep : DeskEndpoint, bearer : String, stop : host_runtime::CancelToken) -> (Option[Int], Option[Int64], String) {
-  let mut count : Option[Int] = None
-  let mut oldest : Option[(Int64, String)] = None
-  let mut cursor : Option[String] = None
-  for page in 0..<DESK_ALERT_ESCALATION_MAX_PAGES {
-    if host_runtime::cancelled(stop) { break }
-    let target = match cursor {
-      None => "/v1/sessions?status=escalated&limit=1"
-      Some(c) => "/v1/sessions?status=escalated&limit=20&cursor=" + pt_url_encode_segment(c)
-    }
-    let (st, body) = desk_forward_http(ep, bearer, "GET", target, "", timeout_ms=DESK_ALERT_PROBE_TIMEOUT_MS, stop=stop)
+    let target = "/v1/sessions?status=escalated&limit=20&cursor=" + pt_url_encode_segment(cur)
+    let (st, body) = fetch_fn(target)
     if st < 200 || st >= 300 {
-      break
+      // Preserve cursor across transient HTTP errors so we neither restart nor drop pending alerts.
+      return (top_count, None, "", Some(cur))
     }
-    let (pg_count, pg_oldest, pg_next) = desk_escalated_pick(body)
-    if page == 0 {
-      count = pg_count
-    }
+    let (_, pg_oldest, pg_next) = desk_escalated_pick(body)
     match pg_oldest {
-      Some((ems, sid)) => {
-        match oldest {
-          None => oldest = Some((ems, sid))
-          Some((cur, _)) if ems < cur => oldest = Some((ems, sid))
-          _ => ()
-        }
-        // First valid positive `escalated_ms` in ascending order settles the oldest wait.
-        break
-      }
-      None => ()
-    }
-    match pg_next {
-      Some(c) => cursor = Some(c)
-      None => break
+      Some((ems, sid)) => return (top_count, Some(ems), sid, None)
+      None => cursor = pg_next
     }
   }
-  match oldest {
-    Some((ems, sid)) => (count, Some(ems), sid)
-    None => (count, None, "")
-  }
+  (top_count, None, "", cursor)
 }
 
-fn desk_sample_local(ep : DeskEndpoint, bearer : String, stop : host_runtime::CancelToken) -> DeskAlertSample {
+fn desk_sample_local(
+  ep : DeskEndpoint,
+  bearer : String,
+  stop : host_runtime::CancelToken,
+  start_esc_cursor : Option[String],
+) -> (DeskAlertSample, Option[String]) {
   let (h_st, h_body) = desk_forward_http(ep, bearer, "GET", "/healthz", "", timeout_ms=DESK_ALERT_PROBE_TIMEOUT_MS, stop=stop)
   let (healthy, health_reason) = if host_runtime::cancelled(stop) {
     (None, "")
@@ -689,8 +284,8 @@ fn desk_sample_local(ep : DeskEndpoint, bearer : String, stop : host_runtime::Ca
       match base_codec::json_parse(m_body) {
         Ok(j) => match base_codec::json_get(j, "counters") {
           Some(counters) => {
-            turn_errors = desk_sum_counters_opt(counters, ["turn_error", "turn_errors"])
-            webhook_failures = desk_sum_counters_opt(counters, ["webhook_fail", "webhook_failure", "webhook_failed"])
+            turn_errors = desk_sum_counter_exact_opt(counters, DESK_METRIC_TURN_ERRORS)
+            webhook_failures = desk_sum_counter_exact_opt(counters, DESK_METRIC_WEBHOOK_FAILED)
           }
           None => ()
         }
@@ -698,21 +293,33 @@ fn desk_sample_local(ep : DeskEndpoint, bearer : String, stop : host_runtime::Ca
       }
     }
   }
-  let (esc_count, oldest_ms, oldest_sid) = desk_sample_escalations(ep, bearer, stop)
-  DeskAlertSample::{
-    healthy: healthy,
-    health_reason: health_reason,
-    escalation_count: esc_count,
-    oldest_escalation_ms: oldest_ms,
-    oldest_escalation_session_id: oldest_sid,
-    turn_errors: turn_errors,
-    webhook_failures: webhook_failures,
+  let (esc_count, oldest_ms, oldest_sid, next_cursor) = if host_runtime::cancelled(stop) {
+    (None, None, "", start_esc_cursor)
+  } else {
+    desk_sample_escalations_with(start_esc_cursor, fn(target : String) -> (Int, String) {
+      desk_forward_http(ep, bearer, "GET", target, "", timeout_ms=DESK_ALERT_PROBE_TIMEOUT_MS, stop=stop)
+    })
   }
+  (
+    DeskAlertSample::{
+      healthy: healthy,
+      health_reason: health_reason,
+      escalation_count: esc_count,
+      oldest_escalation_ms: oldest_ms,
+      oldest_escalation_session_id: oldest_sid,
+      turn_errors: turn_errors,
+      webhook_failures: webhook_failures,
+    },
+    next_cursor,
+  )
 }
+
+// ── Signed POST with response body & Plane integration ──
 
 struct DeskAlertState {
   mut next_ms : Int64
   inflight : AtomicInt
+  escalation_cursor : Mutex[Option[String]]
   detector : Mutex[DeskAlertDetector]
 }
 
@@ -720,33 +327,33 @@ fn DeskAlertState::new() -> DeskAlertState {
   DeskAlertState::{
     next_ms: 0L,
     inflight: AtomicInt::new(0),
+    escalation_cursor: Mutex::new(None),
     detector: Mutex::new(DeskAlertDetector::new()),
   }
 }
 
-/// Builds the Enterprise-aligned alert JSON body: `{"kind","severity","summary","counts","session_id"?,"at"}`.
-/// Enforces `summary <= 512` bytes and total serialized payload `<= 8192` bytes.
-pub fn desk_alert_build_body(ev : DeskAlertEvent, at_secs : Int64) -> Result[String, String] {
-  let summary = station_common::truncate_utf8(ev.summary, DESK_ALERT_SUMMARY_MAX_BYTES)
-  let counts_j = match base_codec::json_parse(ev.counts_json) {
-    Ok(j) => j
-    Err(_) => base_codec::json_obj([])
+fn desk_post_alert_http(url : String, headers : String, body : String, wake : Int) -> Result[(Int, String), String] {
+  let payload = body.to_bytes()
+  let out = unsafe { ptr_alloc(12L) }
+  let err_cap = 512
+  let err_buf = unsafe { ptr_alloc(err_cap.to_int64()) }
+  let raw = unsafe { hn_http_full_err("POST".as_cstr(), url.as_cstr(), headers.as_cstr(), bytes_data_ptr(payload), payload.length(), wake, 5000, 16384, out, ptr_offset(out, 4L), ptr_offset(out, 8L), err_buf, err_cap) }
+  let _ = payload.length()
+  if ptr_is_null(raw) {
+    let detail = unsafe { trace_err_cstr(err_buf, err_cap) }
+    unsafe { ptr_free(err_buf) }
+    unsafe { ptr_free(out) }
+    if detail != "" { return Err("cloud unreachable: " + detail) }
+    return Err("cloud unreachable")
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("kind", base_codec::json_str(ev.kind)),
-    ("severity", base_codec::json_str(ev.severity)),
-    ("summary", base_codec::json_str(summary)),
-    ("counts", counts_j),
-  ]
-  if ev.session_id != "" {
-    fields.push(("session_id", base_codec::json_str(station_common::truncate_utf8(ev.session_id, 128))))
-  }
-  fields.push(("at", base_codec::json_int64(at_secs)))
-  let body = base_codec::json_stringify(base_codec::json_obj(fields))
-  if body.to_bytes().length() > DESK_ALERT_MAX_BYTES {
-    return Err("desk alert payload exceeds 8 KiB limit")
-  }
-  Ok(body)
+  let status = unsafe { ptr_read_i32(out, 0L) }
+  let head_len = unsafe { ptr_read_i32(out, 4L) }
+  let body_len = unsafe { ptr_read_i32(out, 8L) }
+  let resp_body = if body_len > 0 { unsafe { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len) }.to_string() } else { "" }
+  unsafe { ptr_free(err_buf) }
+  unsafe { ptr_free(out) }
+  unsafe { ptr_free(raw) }
+  Ok((status, resp_body))
 }
 
 fn desk_post_alert_body_signed(
@@ -756,19 +363,20 @@ fn desk_post_alert_body_signed(
   secs : Int64,
   body : String,
   stop : host_runtime::CancelToken,
-) -> Result[Int, String] {
+) -> Result[(Int, String), String] {
   let hdrs = station_cloud::signed_post_headers(origin, station, DESK_ALERT_TAG, body, secs, key)?
   let sb = StringBuilder()
   for kv in hdrs { sb.write_string(kv.0 + ": " + kv.1 + "\n") }
   let url = origin + DESK_ALERT_PATH
-  host_runtime::with_wake(stop, fn(wake : Int) -> Result[Int, String] {
-    post_cloud_traces_send_http(url, sb.to_string(), body, wake)
+  host_runtime::with_wake(stop, fn(wake : Int) -> Result[(Int, String), String] {
+    desk_post_alert_http(url, sb.to_string(), body, wake)
   })
 }
 
 fn Plane::handle_desk_alert_frame(self : Plane, w : World, alert_j : base_codec::Json, secs : Int64) -> Unit {
-  let target_chat = desk_alert_target_chat(alert_j)
-  if target_chat != "" {
+  let env_chat = station_sys::env_get("MONOID_DESK_ALERT_CHAT").unwrap_or("")
+  let target_chat = desk_alert_resolve_chat(self.tools.data_dir, alert_j, env_chat=env_chat)
+  if target_chat != "" && self.said_watchers.length() > 0 {
     let ws_id = station_common::json_str_field(alert_j, "desk_workspace").unwrap_or(station_common::json_str_field(alert_j, "workspace").unwrap_or(""))
     let ws_name = station_common::json_str_field(alert_j, "desk_workspace_name").unwrap_or(station_common::json_str_field(alert_j, "workspace_name").unwrap_or(""))
     let st_id = station_common::json_str_field(alert_j, "station").unwrap_or("")
@@ -776,7 +384,7 @@ fn Plane::handle_desk_alert_frame(self : Plane, w : World, alert_j : base_codec:
     let bounded = desk_alert_bounded_payload(alert_j)
     let wrapped = org_desk_wrap(ws_name, ws_id, st_name, st_id, bounded)
     for latch in self.said_watchers {
-      latch.notify_desk_alert(target_chat, wrapped)
+      latch.notify_desk_alert(target_chat, wrapped, raw_json=bounded)
     }
     self.emit_mesh_log("WARN", "desk alert routed to monitor chat", [
       ("deskWorkspace", base_codec::json_str(ws_id)),
@@ -836,19 +444,26 @@ fn Plane::desk_alert_tick(self : Plane, now : Int64, secs : Int64, proc_scope : 
   let seed_hex = crypto::bytes_to_hex(self.client.key.seed)
   let station = self.client.key.id
   let inflight = da.inflight
+  let esc_cursor_box = da.escalation_cursor
   let detector = da.detector
   let stop = self.tools.stop_token
   let wall_ms = secs * 1000L
   spawn(sc, fn() -> Unit { owner_thread(sc, "desk_alert", fn(_ : Scope) -> Unit {
-    let sample = desk_sample_local(ep, bearer, stop)
+    let prev_cursor = esc_cursor_box.lock()
+    esc_cursor_box.unlock()
+    let (sample, next_cursor) = desk_sample_local(ep, bearer, stop, prev_cursor)
     if !host_runtime::cancelled(stop) {
-      let due : ImmArray[(String, String)] = detector.with_lock(fn(d) {
-        d.observe(sample, wall_ms)
-        let built : Array[(String, String)] = []
-        for ev in d.due_pending(wall_ms) {
+      let _ = esc_cursor_box.lock()
+      esc_cursor_box.set(next_cursor)
+      esc_cursor_box.unlock()
+      let sample_mono_ms = desk_now_ms()
+      let due : ImmArray[(String, String, String)] = detector.with_lock(fn(d) {
+        d.observe(sample, sample_mono_ms, wall_ms)
+        let built : Array[(String, String, String)] = []
+        for ev in d.due_pending(sample_mono_ms) {
           match desk_alert_build_body(ev, secs) {
-            Ok(body) => built.push((ev.kind, body))
-            Err(_) => { let _ = d.mark_failed(ev.kind, wall_ms) }
+            Ok(body) => built.push((ev.kind, ev.event_id, body))
+            Err(_) => { let _ = d.mark_failed(ev.kind, sample_mono_ms) }
           }
         }
         built.to_imm()
@@ -857,13 +472,17 @@ fn Plane::desk_alert_tick(self : Plane, now : Int64, secs : Int64, proc_scope : 
         match base_codec::hex_decode(seed_hex) {
           Some(seed) => match station_cloud::StationKey::from_seed(seed) {
             Ok(key) => {
-              // Attempt every due pending alert independently so one failure never drops the rest.
+              // Attempt every due pending alert independently; confirm only when Cloud reports all targets delivered.
               for item in due {
-                let (kind, body) = item
+                let (kind, event_id, body) = item
                 if host_runtime::cancelled(stop) { break }
-                match desk_post_alert_body_signed(origin, station, key, secs, body, stop) {
-                  Ok(st) if st >= 200 && st < 300 => detector.with_lock(fn(d) { d.mark_sent(kind, wall_ms) })
-                  _ => { let _ = detector.with_lock(fn(d) { d.mark_failed(kind, wall_ms) }) }
+                let sent = desk_post_alert_body_signed(origin, station, key, secs, body, stop)
+                let done_mono_ms = desk_now_ms()
+                match sent {
+                  Ok((st, resp_body)) if desk_alert_delivery_acked(st, resp_body) => {
+                    detector.with_lock(fn(d) { d.mark_sent(kind, event_id, done_mono_ms) })
+                  }
+                  _ => { let _ = detector.with_lock(fn(d) { d.mark_failed(kind, done_mono_ms) }) }
                 }
               }
             }

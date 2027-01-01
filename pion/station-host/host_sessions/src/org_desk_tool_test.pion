@@ -128,12 +128,33 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
     Ok(_) => panic("unreachable")
   }
 
-  let res_ro_audit = org_desk_tool_with_post(
+  let res_ro_audit_bad = org_desk_tool_with_post(
     root,
     base_codec::json_obj([
       ("action", base_codec::json_str("sessions_audit")),
       ("session_id", base_codec::json_str("s1")),
       ("query", base_codec::json_obj([("limit", base_codec::json_int(10))])),
+    ]),
+    fn(_, _, _, _) { called = called + 1; Ok((200, "{}")) },
+  )
+  debug_assert(called == 0 && res_ro_audit_bad.is_err(), "sessions_audit rejects query.limit with zero POST")
+
+  let res_ro_audit_bad2 = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([
+      ("action", base_codec::json_str("sessions_audit")),
+      ("session_id", base_codec::json_str("s1")),
+      ("query", base_codec::json_obj([("after_seq", base_codec::json_int(5))])),
+    ]),
+    fn(_, _, _, _) { called = called + 1; Ok((200, "{}")) },
+  )
+  debug_assert(called == 0 && res_ro_audit_bad2.is_err(), "sessions_audit rejects query.after_seq with zero POST")
+
+  let res_ro_audit = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([
+      ("action", base_codec::json_str("sessions_audit")),
+      ("session_id", base_codec::json_str("s1")),
     ]),
     fn(_, target, method, params) {
       called = called + 1
@@ -146,7 +167,6 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
   )
   debug_assert(called == 1 && last_ws == "ws_d1" && last_st == "st_d1" && last_method == "desk.audit", "auto-selected single desk and mapped sessions_audit -> desk.audit")
   debug_assert(station_common::json_str_field(last_params, "session_id") == Some("s1"), "session_id passed")
-  debug_assert(station_common::json_int_field(last_params, "limit") == Some(10), "query.limit passed")
   match res_ro_audit {
     Ok(text) => debug_assert(text.starts_with("[BEGIN EXTERNAL DESK DATA:") && text.contains("{\"events\":[]}"), "wrapped reply")
     Err(e) => panic("expected ok audit, got: " + e)
@@ -195,9 +215,20 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
   }
 
   // Targeted wake sends exactly one StationNotice to the target chat, none to others.
-  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
-  submit_desk_alert_notice(Some(box), "s_mon_only", wrapped)
+  let alert_deliv = host_mesh::DeskAlertDelivery::{
+    target_chat: "s_mon_only",
+    notice_text: wrapped,
+    raw_json: "{\"desk_workspace\":\"ws_d1\",\"kind\":\"health_down\",\"severity\":\"critical\"}",
+  }
+  debug_assert(submit_desk_alert_notice(Some(box), root, alert_deliv, 0, 1700000001000L), "delivered to non-full mailbox")
+  // Full mailbox returns false (retryable) on attempt 0, then falls back to inbox on final retry attempt.
+  let full_dir = root + "-full-fallback"
+  debug_assert(!submit_desk_alert_notice(Some(box), full_dir, alert_deliv, 0, 1700000002000L), "full mailbox asks to retry")
+  debug_assert(host_mesh::desk_alerts_list(full_dir, limit=10).length() == 0, "not fallen back before final attempt")
+  debug_assert(submit_desk_alert_notice(Some(box), full_dir, alert_deliv, DESK_ALERT_DELIVER_MAX_RETRIES - 1, 1700000003000L), "final retry falls back to inbox")
+  debug_assert(host_mesh::desk_alerts_list(full_dir, limit=10).length() == 1, "fallback recorded in inbox")
   match box.try_recv() {
     Ok(Some(Request::StationNotice(chat, text))) => {
       debug_assert(chat == "s_mon_only", "routed only to target chat")
@@ -207,10 +238,18 @@ test "org_desk: wrap, disk gate, open query/body schema, read-only narrowing, si
   }
   debug_assert(match box.try_recv() { Ok(Some(_)) => false; _ => true }, "no extra notices broadcast")
 
-  // 8. Error code translations.
+  // Stopped mailbox immediately falls back to the inbox without silent drop.
+  box.stop()
+  let stopped_dir = root + "-stopped-fallback"
+  debug_assert(submit_desk_alert_notice(Some(box), stopped_dir, alert_deliv, 0, 1700000004000L), "stopped mailbox handled via fallback")
+  debug_assert(host_mesh::desk_alerts_list(stopped_dir, limit=10).length() == 1, "stopped mailbox recorded in inbox")
+
+  // 8. Error code translations (including 503 station_disconnected on write -> outcome_unknown).
+  debug_assert(org_desk_error_message(503, "{\"error\":\"station_disconnected\"}", is_write=true).contains("outcome_unknown"), "write 503 station_disconnected -> outcome_unknown")
+  debug_assert(!org_desk_error_message(503, "{\"error\":\"station_disconnected\"}", is_write=false).contains("outcome_unknown"), "read 503 station_disconnected stays plain")
   debug_assert(org_desk_error_message(403, "{\"error\":\"org_desk_disabled\"}").contains("disabled for this organization"), "403 org_desk_disabled")
   debug_assert(org_desk_error_message(403, "{\"error\":\"desk_access_denied\"}").contains("not authorized"), "403 desk_access_denied")
   debug_assert(org_desk_error_message(403, "{\"error\":\"desk_read_only\"}").contains("operate permission"), "403 desk_read_only")
   debug_assert(org_desk_error_message(503, "{\"error\":\"desk_unreachable\"}").contains("unreachable"), "503 desk_unreachable")
-  debug_assert(org_desk_error_message(504, "{\"error\":\"outcome_unknown\"}").contains("timed out"), "504 outcome_unknown")
+  debug_assert(org_desk_error_message(504, "{\"error\":\"outcome_unknown\"}", is_write=true).contains("outcome_unknown"), "504 outcome_unknown")
 }

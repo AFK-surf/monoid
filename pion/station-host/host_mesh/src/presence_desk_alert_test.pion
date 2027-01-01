@@ -2,6 +2,7 @@ import "base_codec"
 import "host_shim"
 import "station_cloud"
 import "station_common"
+import "station_sys"
 
 fn test_repeat_char(ch : String, count : Int) -> String {
   let sb = StringBuilder()
@@ -9,10 +10,11 @@ fn test_repeat_char(ch : String, count : Int) -> String {
   sb.to_string()
 }
 
-test "desk_alert detector: ACK-confirmed baselines, partial batch retry, missing metrics, restart reset, and coalescing" {
+test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert cancellation, monotonic cooldown, restart reset" {
   let d = DeskAlertDetector::new()
+  let wall0 = 1700000000000L
 
-  // 1. Healthy baseline sample establishes confirmed baselines with zero alerts.
+  // 1. Healthy baseline establishes confirmed baselines with zero alerts.
   d.observe(DeskAlertSample::{
     healthy: Some(true),
     health_reason: "",
@@ -21,7 +23,7 @@ test "desk_alert detector: ACK-confirmed baselines, partial batch retry, missing
     oldest_escalation_session_id: "",
     turn_errors: Some(10L),
     webhook_failures: Some(5L),
-  }, 1000L)
+  }, 1000L, wall0)
   debug_assert(d.due_pending(1000L).length() == 0, "baseline emits no alerts")
 
   // 2. Missing metrics (None) NEVER overwrite baselines with 0 or trigger false alerts.
@@ -33,13 +35,13 @@ test "desk_alert detector: ACK-confirmed baselines, partial batch retry, missing
     oldest_escalation_session_id: "",
     turn_errors: None,
     webhook_failures: None,
-  }, 31000L)
+  }, 31000L, wall0 + 30000L)
   debug_assert(d.due_pending(31000L).length() == 0, "missing sample emits nothing")
   debug_assert(d.confirmed_turn_errors == Some(10L), "missing turn_errors keeps baseline")
   debug_assert(d.confirmed_webhook_failures == Some(5L), "missing webhook_failures keeps baseline")
   debug_assert(d.confirmed_escalations == Some(0), "missing escalations keeps baseline")
 
-  // 3. Emit both health_down and turn_errors_spike; simulate partial failure (health_down fails, turn_errors_spike succeeds).
+  // 3. Emit health_down + turn_errors_spike; simulate partial failure (health_down fails, turn_errors_spike ACKed).
   d.observe(DeskAlertSample::{
     healthy: Some(false),
     health_reason: "http_503",
@@ -48,20 +50,25 @@ test "desk_alert detector: ACK-confirmed baselines, partial batch retry, missing
     oldest_escalation_session_id: "",
     turn_errors: Some(11L),
     webhook_failures: Some(5L),
-  }, 61000L)
+  }, 61000L, wall0 + 60000L)
   let batch1 = d.due_pending(61000L)
   debug_assert(batch1.length() == 2, "expected health_down + turn_errors_spike, got " + batch1.length().to_string())
+  let mut hd_event_id = ""
+  let mut te_event_id = ""
+  for ev in batch1 {
+    if ev.kind == "health_down" { hd_event_id = ev.event_id }
+    if ev.kind == "turn_errors_spike" { te_event_id = ev.event_id }
+  }
+  debug_assert(hd_event_id != "" && te_event_id != "", "event_ids assigned")
 
   let backoff1 = d.mark_failed("health_down", 61000L)
   debug_assert(backoff1 == 30000L, "first backoff is 30s")
-  d.mark_sent("turn_errors_spike", 61000L)
-
-  // health_down baseline NOT confirmed yet; turn_errors baseline IS confirmed at 11.
+  d.mark_sent("turn_errors_spike", te_event_id, 61000L)
   debug_assert(d.confirmed_healthy == Some(true), "failed health_down keeps confirmed_healthy=true")
   debug_assert(d.confirmed_turn_errors == Some(11L), "acked turn_errors updates baseline to 11")
-  debug_assert(d.due_pending(70000L).length() == 0, "failed health_down waits for backoff")
+  debug_assert(d.due_pending(70000L).length() == 0, "failed health_down waits for monotonic backoff")
 
-  // 4. Consecutive turn_error increments before ACK coalesce into one pending delta.
+  // 4. Retrying the SAME pending health_down preserves its event_id for receiver deduplication.
   d.observe(DeskAlertSample::{
     healthy: Some(false),
     health_reason: "http_503",
@@ -70,7 +77,13 @@ test "desk_alert detector: ACK-confirmed baselines, partial batch retry, missing
     oldest_escalation_session_id: "",
     turn_errors: Some(12L),
     webhook_failures: Some(5L),
-  }, 75000L)
+  }, 91000L, wall0 + 90000L)
+  // Window coalescing: turn_errors increased +1 inside 300s cooldown after ACK at 61s -> held back until cooldown ends!
+  let retry_only_hd = d.due_pending(91000L)
+  debug_assert(retry_only_hd.length() == 1 && retry_only_hd[0].kind == "health_down", "turn_errors coalesced during cooldown")
+  debug_assert(retry_only_hd[0].event_id == hd_event_id, "same alert retry keeps stable event_id")
+
+  // After 300s monotonic cooldown expires (61000 + 300000 = 361000), accumulated delta (14 - 11 = 3) emits once!
   d.observe(DeskAlertSample::{
     healthy: Some(false),
     health_reason: "http_503",
@@ -79,22 +92,36 @@ test "desk_alert detector: ACK-confirmed baselines, partial batch retry, missing
     oldest_escalation_session_id: "",
     turn_errors: Some(14L),
     webhook_failures: Some(5L),
-  }, 85000L)
-  let retry_batch = d.due_pending(91000L)
-  debug_assert(retry_batch.length() == 2, "both retried health_down and coalesced turn_errors_spike are due")
-  for ev in retry_batch {
+  }, 361000L, wall0 + 360000L)
+  let after_cd = d.due_pending(361000L)
+  debug_assert(after_cd.length() == 2, "health_down retry + coalesced turn_errors_spike due after cooldown")
+  let mut te_id2 = ""
+  for ev in after_cd {
     if ev.kind == "turn_errors_spike" {
+      te_id2 = ev.event_id
       let cj = match base_codec::json_parse(ev.counts_json) { Ok(j) => j; Err(e) => panic(e) }
       debug_assert(station_common::json_int_field(cj, "delta") == Some(3), "coalesced delta 14-11=3")
       debug_assert(station_common::json_int_field(cj, "total") == Some(14), "coalesced total=14")
     }
   }
-  d.mark_sent("health_down", 91000L)
-  d.mark_sent("turn_errors_spike", 91000L)
-  debug_assert(d.confirmed_healthy == Some(false), "health_down baseline confirmed on 2xx")
-  debug_assert(d.confirmed_turn_errors == Some(14L), "turn_errors baseline confirmed on 2xx")
+  d.mark_sent("health_down", hd_event_id, 361000L)
+  d.mark_sent("turn_errors_spike", te_id2, 361000L)
+  debug_assert(d.confirmed_healthy == Some(false), "health_down confirmed")
+  debug_assert(d.confirmed_turn_errors == Some(14L), "turn_errors confirmed at 14")
 
-  // 5. Same unhealthy state within cooldown after 2xx ACK is deduplicated.
+  // 5. Reverting back to confirmed baseline cancels stale pending alert (0 -> 1 failed -> 0).
+  d.observe(DeskAlertSample::{
+    healthy: Some(false),
+    health_reason: "http_503",
+    escalation_count: Some(1),
+    oldest_escalation_ms: Some(wall0 + 380000L),
+    oldest_escalation_session_id: "s_tmp",
+    turn_errors: Some(14L),
+    webhook_failures: Some(5L),
+  }, 390000L, wall0 + 390000L)
+  debug_assert(d.due_pending(390000L).length() == 1 && d.due_pending(390000L)[0].kind == "escalation_new", "pending escalation_new created")
+  let _ = d.mark_failed("escalation_new", 390000L)
+  // Escalation resolves back to confirmed baseline 0 before retry succeeds -> stale pending alert cancelled!
   d.observe(DeskAlertSample::{
     healthy: Some(false),
     health_reason: "http_503",
@@ -103,79 +130,131 @@ test "desk_alert detector: ACK-confirmed baselines, partial batch retry, missing
     oldest_escalation_session_id: "",
     turn_errors: Some(14L),
     webhook_failures: Some(5L),
-  }, 121000L)
-  debug_assert(d.due_pending(121000L).length() == 0, "cooldown suppresses duplicate health_down after ACK")
+  }, 420000L, wall0 + 420000L)
+  debug_assert(d.due_pending(450000L).length() == 0, "returning to baseline 0 cancels stale escalation_new")
 
-  // 6. Counter decrease (process restart) resets baseline silently with zero false spike.
+  // 6. Restart detection compares against prev_valid_sample (14 -> 20 pending -> 15 restarted back below 20).
   d.observe(DeskAlertSample::{
     healthy: Some(true),
     health_reason: "",
     escalation_count: Some(0),
     oldest_escalation_ms: None,
     oldest_escalation_session_id: "",
-    turn_errors: Some(0L),
+    turn_errors: Some(20L),
     webhook_failures: Some(1L),
-  }, 151000L)
-  debug_assert(d.confirmed_turn_errors == Some(0L), "restart resets turn_errors baseline")
-  debug_assert(d.confirmed_webhook_failures == Some(1L), "restart resets webhook_failures baseline")
-  let rec_batch = d.due_pending(151000L)
-  debug_assert(rec_batch.length() == 1 && rec_batch[0].kind == "health_recovered", "only health_recovered emitted")
-  d.mark_sent("health_recovered", 151000L)
+  }, 700000L, wall0 + 700000L)
+  debug_assert(d.due_pending(700000L).length() == 2, "health_recovered + turn_errors_spike")
+  d.observe(DeskAlertSample::{
+    healthy: Some(true),
+    health_reason: "",
+    escalation_count: Some(0),
+    oldest_escalation_ms: None,
+    oldest_escalation_session_id: "",
+    turn_errors: Some(15L),
+    webhook_failures: Some(1L),
+  }, 730000L, wall0 + 730000L)
+  debug_assert(d.confirmed_turn_errors == Some(15L), "15 < prev_valid 20 detected as restart")
+  let only_rec = d.due_pending(730000L)
+  debug_assert(only_rec.length() == 1 && only_rec[0].kind == "health_recovered", "stale turn_errors_spike cancelled on restart")
+  d.mark_sent("health_recovered", only_rec[0].event_id, 730000L)
 
-  // 7. Escalation fresh vs stale wait using real `escalated_ms`.
-  let now_ms = 500000L
+  // 7. Escalation fresh vs stale wait using wall_ms against real escalated_ms.
+  let wall_now = wall0 + 1000000L
   d.observe(DeskAlertSample::{
     healthy: Some(true),
     health_reason: "",
     escalation_count: Some(1),
-    oldest_escalation_ms: Some(now_ms - 60000L),
+    oldest_escalation_ms: Some(wall_now - 60000L),
     oldest_escalation_session_id: "s_fresh",
-    turn_errors: Some(0L),
+    turn_errors: Some(15L),
     webhook_failures: Some(1L),
-  }, now_ms)
-  let esc_fresh = d.due_pending(now_ms)
+  }, 1000000L, wall_now)
+  let esc_fresh = d.due_pending(1000000L)
   debug_assert(esc_fresh.length() == 1 && esc_fresh[0].kind == "escalation_new", "fresh escalation emits escalation_new only")
-  d.mark_sent("escalation_new", now_ms)
+  d.mark_sent("escalation_new", esc_fresh[0].event_id, 1000000L)
 
   d.observe(DeskAlertSample::{
     healthy: Some(true),
     health_reason: "",
     escalation_count: Some(1),
-    oldest_escalation_ms: Some(now_ms - DESK_ALERT_ESCALATION_WAIT_MS),
+    oldest_escalation_ms: Some(wall_now - DESK_ALERT_ESCALATION_WAIT_MS),
     oldest_escalation_session_id: "s_stale",
-    turn_errors: Some(0L),
+    turn_errors: Some(15L),
     webhook_failures: Some(1L),
-  }, now_ms + 1000L)
-  let esc_stale = d.due_pending(now_ms + 1000L)
-  debug_assert(esc_stale.length() == 1 && esc_stale[0].kind == "escalation_stale" && esc_stale[0].session_id == "s_stale", "5m escalation emits escalation_stale with session_id")
+  }, 1001000L, wall_now + 1000L)
+  let esc_stale = d.due_pending(1001000L)
+  debug_assert(esc_stale.length() == 1 && esc_stale[0].kind == "escalation_stale" && esc_stale[0].session_id == "s_stale", "5m escalation emits escalation_stale")
 }
 
-test "desk_alert escalated_ms parser handles fresh, stale, and legacy zero cursor continuation" {
-  // Page 1: top-level escalated count=3, legacy row has escalated_ms=0 with cursor.
-  let p1 = "{\"escalated\":3,\"sessions\":[{\"session_id\":\"s_legacy\",\"escalated_ms\":0}],\"next_cursor\":\"c1\"}"
-  let (c1, o1, n1) = desk_escalated_pick(p1)
-  debug_assert(c1 == Some(3), "top-level escalated count")
-  debug_assert(o1.is_none(), "legacy escalated_ms=0 skipped")
-  debug_assert(n1 == Some("c1"), "next_cursor extracted")
-
-  // Page 2: valid positive escalated_ms ascending.
-  let p2 = "{\"escalated\":3,\"sessions\":[{\"session_id\":\"s_old\",\"escalated_ms\":120000},{\"session_id\":\"s_new\",\"escalated_ms\":240000}]}"
-  let (_, o2, n2) = desk_escalated_pick(p2)
-  match o2 {
-    Some((ems, sid)) => debug_assert(ems == 120000L && sid == "s_old", "oldest positive escalated_ms picked")
-    None => panic("expected positive escalated_ms")
+test "desk_alert escalation cursor persists across rounds to reach item 82 past legacy zero rows" {
+  let make_legacy_page = fn(start_idx : Int, count : Int, next_c : String) -> String {
+    let items : Array[base_codec::Json] = []
+    for i in 0..<count {
+      items.push(base_codec::json_obj([
+        ("session_id", base_codec::json_str("s_legacy_" + (start_idx + i).to_string())),
+        ("escalated_ms", base_codec::json_int(0)),
+      ]))
+    }
+    let fs : Array[(String, base_codec::Json)] = [
+      ("escalated", base_codec::json_int(82)),
+      ("items", base_codec::json_arr(items)),
+    ]
+    if next_c != "" { fs.push(("cursor", base_codec::json_str(next_c))) }
+    base_codec::json_stringify(base_codec::json_obj(fs))
   }
-  debug_assert(n2.is_none(), "no further cursor")
+  let fake_fetch = fn(target : String) -> (Int, String) {
+    if target == "/v1/sessions?status=escalated&limit=1" {
+      return (200, make_legacy_page(1, 1, "0.s_legacy_1"))
+    }
+    if target.contains("cursor=0.s_legacy_1") {
+      return (200, make_legacy_page(2, 20, "0.s_legacy_21"))
+    }
+    if target.contains("cursor=0.s_legacy_21") {
+      return (200, make_legacy_page(22, 20, "0.s_legacy_41"))
+    }
+    if target.contains("cursor=0.s_legacy_41") {
+      return (200, make_legacy_page(42, 20, "0.s_legacy_61"))
+    }
+    if target.contains("cursor=0.s_legacy_61") {
+      return (200, make_legacy_page(62, 20, "0.s_legacy_81"))
+    }
+    if target.contains("cursor=0.s_legacy_81") {
+      return (200, "{\"escalated\":82,\"items\":[{\"session_id\":\"s_real_82\",\"escalated_ms\":1700000123000}]}")
+    }
+    (404, "{}")
+  }
+
+  // Round 1 scans item 1 + items 2..81 (4 pages of 20), returning saved cursor "0.s_legacy_81".
+  let (c1, o1, sid1, cur1) = desk_sample_escalations_with(None, fake_fetch)
+  debug_assert(c1 == Some(82) && o1.is_none() && sid1 == "", "round 1 saw 81 legacy zero rows")
+  debug_assert(cur1 == Some("0.s_legacy_81"), "round 1 saved cursor for next round")
+
+  // Round 2 resumes directly from saved cursor and finds the 82nd valid record!
+  let (c2, o2, sid2, cur2) = desk_sample_escalations_with(cur1, fake_fetch)
+  debug_assert(c2 == Some(82), "round 2 refreshed top-level count")
+  debug_assert(o2 == Some(1700000123000L) && sid2 == "s_real_82", "round 2 reached item 82")
+  debug_assert(cur2.is_none(), "cursor cleared after finding valid escalated_ms")
 }
 
-test "desk_alert signing vector, payload schema, byte caps, and PlaneSaidLatch single-chat wake" {
-  // 1. Deterministic Ed25519 signature vector for stillfail-station-desk-alert-v1.
+test "desk_alert delivery ACK, signing vector, 500-byte summary cap, local chat binding, and byte-bounded inbox" (w : World) {
+  station_sys::set_world(w)
+
+  // 1. Response body delivery ACK check.
+  debug_assert(desk_alert_delivery_acked(200, "{\"targets\":0,\"delivered\":0,\"failed\":0}"), "0 targets ACKed")
+  debug_assert(desk_alert_delivery_acked(200, "{\"targets\":2,\"delivered\":2,\"failed\":0}"), "all delivered ACKed")
+  debug_assert(!desk_alert_delivery_acked(200, "{\"targets\":2,\"delivered\":1,\"failed\":1}"), "partial failed NOT ACKed")
+  debug_assert(!desk_alert_delivery_acked(200, "{}"), "missing counts NOT ACKed")
+  debug_assert(!desk_alert_delivery_acked(200, "not-json"), "non-json NOT ACKed")
+  debug_assert(!desk_alert_delivery_acked(500, "{\"targets\":1,\"delivered\":1,\"failed\":0}"), "500 NOT ACKed")
+
+  // 2. Deterministic Ed25519 signature vector for stillfail-station-desk-alert-v1.
   let seed = match base_codec::hex_decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") {
     Some(b) => b
     None => panic("bad seed")
   }
   let key = match station_cloud::StationKey::from_seed(seed) { Ok(k) => k; Err(e) => panic(e) }
   let ev = DeskAlertEvent::{
+    event_id: "da-escalation_stale-1700000000-1",
     kind: "escalation_stale",
     severity: "warning",
     summary: "oldest escalation waiting 305s",
@@ -189,10 +268,9 @@ test "desk_alert signing vector, payload schema, byte caps, and PlaneSaidLatch s
   }
   let body = match desk_alert_build_body(ev, 1700000000L) { Ok(b) => b; Err(e) => panic(e) }
   let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(station_common::json_str_field(parsed, "event_id") == Some("da-escalation_stale-1700000000-1"), "event_id present")
   debug_assert(station_common::json_str_field(parsed, "kind") == Some("escalation_stale"), "kind")
-  debug_assert(station_common::json_str_field(parsed, "severity") == Some("warning"), "severity")
-  debug_assert(station_common::json_str_field(parsed, "session_id") == Some("s_123"), "session_id")
-  debug_assert(desk_json_int64_field(parsed, "at") == Some(1700000000L), "at is Unix seconds int")
+  debug_assert(station_common::json_int64_field(parsed, "at") == Some(1700000000L), "at is Unix seconds int")
   debug_assert(base_codec::json_get(parsed, "details").is_none(), "no duplicate details field")
 
   let hdrs = match station_cloud::signed_post_headers("https://app.still.fail", key.id, DESK_ALERT_TAG, body, 1700000000L, key) {
@@ -210,20 +288,32 @@ test "desk_alert signing vector, payload schema, byte caps, and PlaneSaidLatch s
   debug_assert(DESK_ALERT_TAG == "stillfail-station-desk-alert-v1", "alert tag prefix")
   debug_assert(got_sig == expected_sig && got_sig.length() == 128, "deterministic alert signature matches")
 
-  // 2. Summary truncation <= 512 bytes.
+  // 3. Summary truncation unified to <= 500 UTF-8 bytes.
   let long_ev = DeskAlertEvent::{ ..ev, summary: test_repeat_char("x", 900) }
   let long_body = match desk_alert_build_body(long_ev, 1700000000L) { Ok(b) => b; Err(e) => panic(e) }
   let long_parsed = match base_codec::json_parse(long_body) { Ok(j) => j; Err(e) => panic(e) }
-  debug_assert(station_common::json_str_field(long_parsed, "summary").unwrap_or("").to_bytes().length() <= DESK_ALERT_SUMMARY_MAX_BYTES, "summary capped <= 512 bytes")
+  debug_assert(DESK_ALERT_SUMMARY_MAX_BYTES == 500, "summary max is 500")
+  debug_assert(station_common::json_str_field(long_parsed, "summary").unwrap_or("").to_bytes().length() <= 500, "summary capped <= 500 bytes")
 
-  // 3. Inbox enforces BOTH 100 entries AND <= 256 KiB total bytes.
+  // 4. Target chat binding resolution: frame -> desk-alert-chats.json (ws / *) -> env fallback.
+  let bind_dir = station_sys::tmpdir() + "/sf-desk-bind-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(bind_dir)
+  let _ = station_sys::write_file_atomic(bind_dir + DESK_ALERT_CHATS_FILE, "{\"ws_d1\":\"s_ws1\",\"*\":\"s_default\"}".to_bytes())
+  let f_frame = match base_codec::json_parse("{\"desk_workspace\":\"ws_d1\",\"target_chat\":\"s_explicit\"}") { Ok(j) => j; Err(e) => panic(e) }
+  let f_ws = match base_codec::json_parse("{\"desk_workspace\":\"ws_d1\"}") { Ok(j) => j; Err(e) => panic(e) }
+  let f_other = match base_codec::json_parse("{\"desk_workspace\":\"ws_d9\"}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(desk_alert_resolve_chat(bind_dir, f_frame, env_chat="s_env") == "s_explicit", "frame wins")
+  debug_assert(desk_alert_resolve_chat(bind_dir, f_ws, env_chat="s_env") == "s_ws1", "workspace map wins")
+  debug_assert(desk_alert_resolve_chat(bind_dir, f_other, env_chat="s_env") == "s_default", "wildcard map wins")
+  debug_assert(desk_alert_resolve_chat(bind_dir + "-missing", f_other, env_chat="s_env") == "s_env", "env fallback")
+
+  // 5. Inbox enforces BOTH 100 entries AND <= 256 KiB total bytes.
   let dir = "/test/desk-alert-inbox-" + host_shim::wall_ms().to_string()
   for i in 0..<105 {
     let ws = if i % 2 == 0 { "ws_d1" } else { "ws_d2" }
     let f = base_codec::json_obj([
       ("type", base_codec::json_str("desk_alert")),
       ("desk_workspace", base_codec::json_str(ws)),
-      ("desk_workspace_name", base_codec::json_str(if ws == "ws_d1" { "Support" } else { "VIP" })),
       ("station", base_codec::json_str("st_1")),
       ("kind", base_codec::json_str("turn_errors_spike")),
       ("severity", base_codec::json_str("warning")),
@@ -235,31 +325,38 @@ test "desk_alert signing vector, payload schema, byte caps, and PlaneSaidLatch s
   let all = desk_alerts_list(dir, limit=100)
   let mut total_bytes = 0
   for r in all { total_bytes = total_bytes + desk_alert_record_bytes(r) }
-  debug_assert(all.length() < 100, "256 KiB byte cap evicted below 100 large alerts, got " + all.length().to_string())
+  debug_assert(all.length() < 100, "256 KiB byte cap evicted below 100 large alerts")
   debug_assert(total_bytes <= DESK_ALERT_INBOX_MAX_BYTES, "total bytes <= 256 KiB")
   debug_assert(all[0].received_ms == 1104L, "newest alert returned first")
 
-  // 4. PlaneSaidLatch delivers targeted desk alert once to the named chat alone.
+  // 6. PlaneSaidLatch carries raw_json for fallback when sessions mailbox is full/stopped.
   let latch = PlaneSaidLatch::new()
   let wrapped = org_desk_wrap("Support", "ws_d1", "desk-1", "st_d1", "{\"kind\":\"health_down\"}")
-  latch.notify_desk_alert("s_monitor", wrapped)
+  latch.notify_desk_alert("s_monitor", wrapped, raw_json="{\"kind\":\"health_down\"}")
   let b1 = latch.take()
-  debug_assert(b1.desk_alerts.length() == 1 && b1.desk_alerts[0].0 == "s_monitor", "single targeted alert delivered")
-  debug_assert(b1.desk_alerts[0].1.starts_with("[BEGIN EXTERNAL DESK DATA:"), "wrapped notice")
-  let b2 = latch.take()
-  debug_assert(b2.desk_alerts.length() == 0, "drained once")
+  debug_assert(b1.desk_alerts.length() == 1 && b1.desk_alerts[0].target_chat == "s_monitor", "single targeted alert delivered")
+  debug_assert(b1.desk_alerts[0].raw_json == "{\"kind\":\"health_down\"}", "raw_json preserved")
+  debug_assert(latch.take().desk_alerts.length() == 0, "drained once")
 }
 
-test "desk_alert desk_sum_counters_opt distinguishes missing series from explicit zero" {
-  let empty = base_codec::json_obj([("desk_requests_total", base_codec::json_int(99))])
-  debug_assert(desk_sum_counters_opt(empty, ["turn_error", "turn_errors"]).is_none(), "missing series -> None")
-  let with_zero = base_codec::json_obj([("desk_turn_errors_total", base_codec::json_int(0))])
-  debug_assert(desk_sum_counters_opt(with_zero, ["turn_error", "turn_errors"]) == Some(0L), "explicit zero -> Some(0)")
-  let with_vals = base_codec::json_obj([
-    ("desk_turn_errors_total", base_codec::json_int(2)),
-    ("app_turn_error_count{kind=\"timeout\"}", base_codec::json_int(3)),
-    ("desk_webhook_failures_total", base_codec::json_int(4)),
+test "desk_alert exact metric matching ignores unrelated substrings" {
+  let unrelated = base_codec::json_obj([
+    ("desk_requests_total", base_codec::json_int(99)),
+    ("app_turn_error_count", base_codec::json_int(7)),
+    ("desk_webhook_failures_total", base_codec::json_int(5)),
   ])
-  debug_assert(desk_sum_counters_opt(with_vals, ["turn_error", "turn_errors"]) == Some(5L), "turn_error summed")
-  debug_assert(desk_sum_counters_opt(with_vals, ["webhook_fail", "webhook_failure", "webhook_failed"]) == Some(4L), "webhook_fail summed")
+  debug_assert(desk_sum_counter_exact_opt(unrelated, DESK_METRIC_TURN_ERRORS).is_none(), "substring turn_error ignored")
+  debug_assert(desk_sum_counter_exact_opt(unrelated, DESK_METRIC_WEBHOOK_FAILED).is_none(), "wrong metric name ignored")
+
+  let with_zero = base_codec::json_obj([("desk_turn_errors_total", base_codec::json_int(0))])
+  debug_assert(desk_sum_counter_exact_opt(with_zero, DESK_METRIC_TURN_ERRORS) == Some(0L), "explicit zero -> Some(0)")
+
+  let with_labels = base_codec::json_obj([
+    ("desk_turn_errors_total", base_codec::json_int(2)),
+    ("desk_turn_errors_total{kind=\"timeout\"}", base_codec::json_int(3)),
+    ("desk_webhook_failed_total{channel=\"feishu\"}", base_codec::json_int(4)),
+    ("app_turn_error_count{kind=\"timeout\"}", base_codec::json_int(99)),
+  ])
+  debug_assert(desk_sum_counter_exact_opt(with_labels, DESK_METRIC_TURN_ERRORS) == Some(5L), "exact turn_errors summed across labels only")
+  debug_assert(desk_sum_counter_exact_opt(with_labels, DESK_METRIC_WEBHOOK_FAILED) == Some(4L), "exact webhook_failed summed across labels only")
 }

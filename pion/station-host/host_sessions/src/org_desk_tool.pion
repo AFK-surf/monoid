@@ -250,10 +250,13 @@ fn org_desk_transport_error(err : String, is_write : Bool) -> String {
   "outcome_unknown: the write request was interrupted before a reply arrived (" + err + "); inspect desk state before retrying"
 }
 
-fn org_desk_error_message(status : Int, raw : String) -> String {
+fn org_desk_error_message(status : Int, raw : String, is_write~ : Bool = false) -> String {
   let err_code = match base_codec::json_parse(raw) {
     Ok(j) => station_common::json_str_field(j, "error").unwrap_or("")
     Err(_) => ""
+  }
+  if is_write && ((status == 503 && err_code == "station_disconnected") || (status == 504 && err_code == "outcome_unknown")) {
+    return "outcome_unknown (HTTP " + status.to_string() + ", " + err_code + "): the write request was interrupted in flight before a reply arrived; inspect desk state before retrying"
   }
   if status == 403 && err_code == "org_desk_disabled" {
     return "org_desk_disabled (HTTP 403): customer-service desk monitoring is disabled for this organization; enable it in the Org console"
@@ -329,6 +332,16 @@ fn org_desk_tool_with_post(
     }
     return Ok(host_mesh::org_desk_wrap(if ws_filter != "" { ws_filter } else { "desk_alerts" }, if ws_filter != "" { ws_filter } else { "all" }, "org_console", "alerts", org_desk_alerts_json(data, ws_filter, limit)))
   }
+  if action == "sessions_audit" {
+    match base_codec::json_get(args, "query") {
+      Some(q) => {
+        if base_codec::json_get(q, "limit").is_some() || base_codec::json_get(q, "after_seq").is_some() {
+          return Err("sessions_audit does not support query.limit or query.after_seq")
+        }
+      }
+      None => ()
+    }
+  }
   let (rpc_method, is_write) = match org_desk_map_action(action) {
     Some(pair) => pair
     None => return Err("unknown org_desk action: " + action)
@@ -345,7 +358,7 @@ fn org_desk_tool_with_post(
   if status >= 200 && status < 300 {
     Ok(host_mesh::org_desk_wrap(target.workspace_name, target.workspace, target.station_name, target.station, text))
   } else {
-    Err(host_mesh::org_desk_wrap(target.workspace_name, target.workspace, target.station_name, target.station, org_desk_error_message(status, text)))
+    Err(host_mesh::org_desk_wrap(target.workspace_name, target.workspace, target.station_name, target.station, org_desk_error_message(status, text, is_write=is_write)))
   }
 }
 

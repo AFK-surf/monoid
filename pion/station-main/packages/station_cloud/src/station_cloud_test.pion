@@ -2601,22 +2601,21 @@ test "desk_workspaces: parse, persist, fail-closed access validation, revoke, an
   let rdesks = match reloaded.state { Some(s) => authorized_desk_workspaces(s); None => panic("missing reloaded state") }
   assert_true(rdesks.length() == 2 && rdesks[0].access == "read" && rdesks[1].access == "operate")
 
-  // Both direct desk_alert and cloud deliver-wrapped desk_alert frames are accepted only on org-managed agent stations.
+  // Raw desk_alert frames (matching Cloud station.ts frame delivery) are accepted only on org-managed agent stations.
   let alert_frame = match base_codec::json_parse("{\"type\":\"desk_alert\",\"kind\":\"health_down\",\"desk_workspace\":\"ws_d1\",\"station\":\"st_d1\",\"message\":\"unhealthy\"}") { Ok(j) => j; Err(e) => panic(e) }
   assert_true(apply_frame(reloaded, alert_frame, 1700000005L).desk_alert.is_some())
-  let deliver_frame = match base_codec::json_parse("{\"type\":\"deliver\",\"frames\":[{\"type\":\"desk_alert\",\"kind\":\"escalation_stale\",\"desk_workspace\":\"ws_d1\",\"station\":\"st_d1\",\"target_chat\":\"s_mon\"}]}") { Ok(j) => j; Err(e) => panic(e) }
-  match apply_frame(reloaded, deliver_frame, 1700000005L).desk_alert {
+  let targeted_frame = match base_codec::json_parse("{\"type\":\"desk_alert\",\"kind\":\"escalation_stale\",\"desk_workspace\":\"ws_d1\",\"station\":\"st_d1\",\"target_chat\":\"s_mon\"}") { Ok(j) => j; Err(e) => panic(e) }
+  match apply_frame(reloaded, targeted_frame, 1700000005L).desk_alert {
     Some(inner) => assert_true(station_common::json_str_field(inner, "target_chat") == Some("s_mon"))
-    None => panic("expected unwrapped deliver desk_alert")
+    None => panic("expected raw desk_alert frame")
   }
-
   // Mode != agent, unmanaged org, and removed station fail closed for both desk_workspaces and desk_alert.
   match reloaded.state {
     Some(s) => {
       s.org = Some(OrgPolicy::{ id: "org_acme", name: "Acme", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["ws_mon"] })
       assert_true(authorized_desk_workspaces(s).length() == 0)
       assert_true(apply_frame(reloaded, alert_frame, 1700000006L).desk_alert.is_none())
-      assert_true(apply_frame(reloaded, deliver_frame, 1700000006L).desk_alert.is_none())
+      assert_true(apply_frame(reloaded, targeted_frame, 1700000006L).desk_alert.is_none())
       s.org = None
       assert_true(authorized_desk_workspaces(s).length() == 0)
       assert_true(apply_frame(reloaded, alert_frame, 1700000007L).desk_alert.is_none())
