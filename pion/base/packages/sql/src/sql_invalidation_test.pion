@@ -637,8 +637,8 @@ test "all rollback and savepoint rollback entry points bump any_table_gen and ge
   expect_rb_bump("multi db.all ROLLBACK; SELECT 1", fn() -> Unit { let _ = unwrap_sql(db.all("ROLLBACK; SELECT 1")) }, false)
   if owner_is_active(db.tx_owner) || in_tx[0] { panic("multi db.all ROLLBACK; SELECT 1 must clear tx_owner to Idle") }
   // P0 regression: single-statement all("SAVEPOINT sp; ROLLBACK TO sp") executes first stmt (sqlite3_prepare_v2),
-  // enters Bare tx_owner via probe_tx_open(), so a subsequent INSERT OR ROLLBACK invalidates cached reads of `t`.
-  expect_rb_bump("multi db.all SAVEPOINT sp; ROLLBACK TO sp", fn() -> Unit { let _ = unwrap_sql(db.all("SAVEPOINT sp; ROLLBACK TO sp")) }, false)
+  // enters Bare tx_owner via classify_first_stmt (no spurious bump), so a subsequent INSERT OR ROLLBACK invalidates cached reads of `t`.
+  expect_no_bump("multi db.all SAVEPOINT sp; ROLLBACK TO sp", fn() -> Unit { let _ = unwrap_sql(db.all("SAVEPOINT sp; ROLLBACK TO sp")) }, true)
   if !in_tx[0] || !(db.tx_owner is TxOwner::Bare(_)) {
     panic("single-statement all(SAVEPOINT sp; ROLLBACK TO sp) must reconcile tx_owner to Bare")
   }
@@ -760,5 +760,243 @@ test "native query_each invalidates on ROLLBACK and ROLLBACK TO without bumping 
     panic("native query_each ROLLBACK must bump generations by +1, clear occupied, and reset tx_owner")
   }
   db.close()
+  register_native_driver(None)
+}
+
+test "R3 regressions: first-stmt multi-stmt safety, interrupted rollback, budget refusal, and quoted DML +2" {
+  let in_tx = [false]
+  let interrupt_rb = [false]
+  let interrupt_rb_drop_tx = [false]
+  let refuse_budget_in_tx = [false]
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let sql = match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(23))])) }
+      if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx[0])) }
+      if refuse_budget_in_tx[0] && in_tx[0] && base_codec::json_get(args, "budget").is_some() && !(classify_first_stmt(sql).0 is StmtKind::ReadOnly) {
+        return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + "in_transaction" })
+      }
+      if interrupt_rb[0] && (op == "sql.all" || op == "sql.run" || op == "sql.exec") {
+        if interrupt_rb_drop_tx[0] { in_tx[0] = false }
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_INTERRUPT: interrupted" })
+      }
+      if (op == "sql.all" || op == "sql.run" || op == "sql.exec") && sql.contains("OR ROLLBACK") {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_CONSTRAINT: rollback" })
+      }
+      if op == "sql.exec" || op == "sql.all" || op == "sql.run" {
+        let first_only = op != "sql.exec"
+        let n = sql.length()
+        let mut pos = 0
+        while pos < n {
+          let (s, e, next) = sql_scan_stmt_at(sql, pos, n)
+          if s < 0 { break }
+          match classify_span(sql, s, e) {
+            StmtKind::TxBegin | StmtKind::Savepoint => in_tx[0] = true
+            StmtKind::TxCommit | StmtKind::TxRollback => in_tx[0] = false
+            _ => ()
+          }
+          if first_only { break }
+          pos = next
+        }
+      }
+      if op == "sql.all" { return shell::AskResult::Ok(base_codec::json_arr([])) }
+      if op == "sql.run" { return shell::AskResult::Ok(base_codec::json_int(0)) }
+      shell::AskResult::Ok(base_codec::json_bool(true))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_sql(Sql::open(sh, "r3_reg"))
+  let b = budget(steps=Some(10000L))
+
+  // P0 #1: tainted Bare tx keeps owner and taint across all("SELECT 1; ROLLBACK"), so COMMIT is still rejected.
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let _ = unwrap_sql(db.run("UPDATE t SET x = 1"))
+  db.set_read_only(true)
+  db.set_read_only(false)
+  let tainted_owner = db.tx_owner
+  let _ = unwrap_sql(db.all("SELECT 1; ROLLBACK"))
+  if !owner_same(db.tx_owner, tainted_owner) || !db.is_tx_tainted() || !in_tx[0] {
+    panic("P0 #1: all(SELECT 1; ROLLBACK) must keep exact tainted Bare tx_owner")
+  }
+  match db.exec("COMMIT") {
+    SqlResult::Err(e) => if !e.message.contains("tainted") { panic("P0 #1: expected tainted commit error, got: " + e.message) }
+    SqlResult::Ok(_) => panic("P0 #1: tainted Bare COMMIT must be rejected")
+  }
+
+  // P1 #1: Bare INSERT OR ROLLBACK ...; ROLLBACK in run/all must probe tx state and reset tx_owner to Idle.
+  for is_all in [false, true] {
+    let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+    let err = if is_all {
+      match db.all("INSERT OR ROLLBACK INTO other(k) VALUES(NULL); ROLLBACK") { SqlResult::Err(_) => true; SqlResult::Ok(_) => false }
+    } else {
+      match db.run("INSERT OR ROLLBACK INTO other(k) VALUES(NULL); ROLLBACK") { SqlResult::Err(_) => true; SqlResult::Ok(_) => false }
+    }
+    if !err || owner_is_active(db.tx_owner) || in_tx[0] {
+      panic("P1 #1: INSERT OR ROLLBACK; ROLLBACK must reset Bare tx_owner to Idle (is_all=" + is_all.to_string() + ")")
+    }
+    let _ = unwrap_sql(Burst::new(db).in_tx(fn(pb : Burst) -> SqlResult[Unit] {
+      let _ = unwrap_sql(pb.all("SELECT 1"))
+      SqlResult::Ok(())
+    }))
+  }
+
+  // P1 #2: refuse_budget_in_tx=true -> run_within("ROLLBACK") and all_within("ROLLBACK; SELECT 1") refuse with +0 and keep occupied/Bare.
+  refuse_budget_in_tx[0] = true
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let a0 = db.table_generation("alpha")
+  let w0 = db.write_generation()
+  db.occupied = Some(4096L)
+  match db.run_within(b, "ROLLBACK") { Within::Refused(_) => (); _ => panic("P1 #2b: expected Within::Refused for run_within(ROLLBACK)") }
+  if db.table_generation("alpha") != a0 || db.write_generation() != w0 || db.occupied != Some(4096L) || !(db.tx_owner is TxOwner::Bare(_)) {
+    panic("P1 #2b: refused run_within(ROLLBACK) must not bump generations, clear occupied, or drop Bare owner")
+  }
+  match db.all_within(b, "ROLLBACK; SELECT 1") { Within::Refused(_) => (); _ => panic("P1 #2a: expected Within::Refused for all_within(ROLLBACK; SELECT 1)") }
+  if db.table_generation("alpha") != a0 || db.write_generation() != w0 || db.occupied != Some(4096L) || !(db.tx_owner is TxOwner::Bare(_)) {
+    panic("P1 #2a: refused all_within(ROLLBACK; SELECT 1) must not bump generations, clear occupied, or drop Bare owner")
+  }
+  refuse_budget_in_tx[0] = false
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+
+  // P0 #2: SQLITE_INTERRUPT on ROLLBACK (tx ends) and ROLLBACK TO sp (tx stays open) bumps +1, clears occupied, invalidates watches.
+  let assert_int_rb = fn(label : String, drop_tx : Bool, call : () -> Unit) -> Unit {
+    let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+    let _ = unwrap_sql(db.exec("SAVEPOINT sp"))
+    let ga = db.table_generation("alpha")
+    let gw = db.write_generation()
+    let _ = db.watch_table("alpha", "reader", false)
+    db.occupied = Some(8192L)
+    interrupt_rb[0] = true
+    interrupt_rb_drop_tx[0] = drop_tx
+    call()
+    interrupt_rb[0] = false
+    interrupt_rb_drop_tx[0] = false
+    if db.table_generation("alpha") != ga + 1L || db.write_generation() != gw + 1L || db.occupied.is_some() || db.watched_since("alpha", "reader", ga).is_some() {
+      panic("P0 #2 " + label + ": expected +1 alpha/write_gen, occupied=None, watch invalidated; got da=" + (db.table_generation("alpha") - ga).to_string() + " dw=" + (db.write_generation() - gw).to_string())
+    }
+    if drop_tx && owner_is_active(db.tx_owner) { panic("P0 #2 " + label + ": interrupted ROLLBACK must clear Bare tx_owner") }
+    if !drop_tx && !(db.tx_owner is TxOwner::Bare(_)) { panic("P0 #2 " + label + ": interrupted ROLLBACK TO must keep Bare tx_owner") }
+    if !drop_tx { let _ = unwrap_sql(db.exec("ROLLBACK")) }
+  }
+  assert_int_rb("all ROLLBACK", true, fn() -> Unit { let _ = db.all("ROLLBACK") })
+  assert_int_rb("all ROLLBACK TO sp", false, fn() -> Unit { let _ = db.all("ROLLBACK TO sp") })
+  assert_int_rb("all_within ROLLBACK", true, fn() -> Unit { let _ = db.all_within(b, "ROLLBACK") })
+  assert_int_rb("all_within ROLLBACK TO sp", false, fn() -> Unit { let _ = db.all_within(b, "ROLLBACK TO sp") })
+  assert_int_rb("run_within ROLLBACK", true, fn() -> Unit { let _ = db.run_within(b, "ROLLBACK") })
+  assert_int_rb("run_within ROLLBACK TO sp", false, fn() -> Unit { let _ = db.run_within(b, "ROLLBACK TO sp") })
+
+  // P1 #3: Quoted table name INSERT OR ROLLBACK INTO "other"(k) VALUES(NULL) keeps +2 write_generation (write + rollback).
+  for use_exec in [false, true] {
+    let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+    let gw = db.write_generation()
+    let ga = db.table_generation("alpha")
+    let res = if use_exec {
+      match db.exec("INSERT OR ROLLBACK INTO \"other\"(k) VALUES(NULL)") { SqlResult::Err(_) => true; SqlResult::Ok(_) => false }
+    } else {
+      match db.run("INSERT OR ROLLBACK INTO \"other\"(k) VALUES(NULL)") { SqlResult::Err(_) => true; SqlResult::Ok(_) => false }
+    }
+    if !res || owner_is_active(db.tx_owner) || db.write_generation() != gw + 2L || db.table_generation("alpha") != ga + 2L {
+      panic("P1 #3: quoted INSERT OR ROLLBACK must keep +2 write_gen/any_table_gen (use_exec=" + use_exec.to_string() + ", dw=" + (db.write_generation() - gw).to_string() + ")")
+    }
+  }
+  db.close()
+
+  // P0 #2 + P1 #1 on native query_each driver.
+  let n_in_tx = [false]
+  let n_int = [false]
+  let n_int_drop = [false]
+  let n_sh0 = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Err(shell::ShellError::{ message: "unexpected shell ask" })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let n_sh = shell::Shell::{ ..n_sh0, direct_sql_dir: Some("/tmp/unused-sql-r3-test") }
+  let drv = SqlDriver::{
+    open: fn(_dir : String, _name : String) -> Result[Int, shell::ShellError] { Ok(2) },
+    attach: fn(_path : String, _create : Bool, _wait : Int) -> Result[Int, shell::ShellError] { Ok(2) },
+    delete_db: fn(_dir : String, _name : String) -> Result[Unit, shell::ShellError] { Ok(()) },
+    close: fn(_id : Int) -> Unit {},
+    exec: fn(_id : Int, sql : String) -> Result[Unit, shell::ShellError] {
+      let low = sql_ascii_lower(sql.trim())
+      if low.starts_with("begin") || low.starts_with("savepoint ") { n_in_tx[0] = true }
+      if low == "rollback" || low == "commit" { n_in_tx[0] = false }
+      Ok(())
+    },
+    run: fn(_id : Int, _sql : String, _p : Array[SqlParam], _b : Option[Budget]) -> Result[Int, shell::ShellError] { Ok(0) },
+    all: fn(_id : Int, _sql : String, _p : Array[SqlParam], _b : Option[Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] { Ok([]) },
+    query_each: fn(_id : Int, sql : String, _p : Array[SqlParam], _on_row : (SqlRow) -> Bool, _b : Option[Budget]) -> Result[Unit, shell::ShellError] {
+      if n_int[0] {
+        if n_int_drop[0] { n_in_tx[0] = false }
+        return Err(shell::ShellError::{ message: "SQLITE_INTERRUPT: interrupted" })
+      }
+      if sql.contains("OR ROLLBACK") {
+        n_in_tx[0] = false
+        return Err(shell::ShellError::{ message: "SQLITE_CONSTRAINT: rollback" })
+      }
+      let (k, _) = classify_first_stmt(sql)
+      if k is StmtKind::TxBegin || k is StmtKind::Savepoint { n_in_tx[0] = true }
+      if k is StmtKind::TxCommit || k is StmtKind::TxRollback { n_in_tx[0] = false }
+      Ok(())
+    },
+    in_transaction: fn(_id : Int) -> Result[Bool, shell::ShellError] { Ok(n_in_tx[0]) },
+    begin: fn(_id : Int, _b : Budget) -> Result[Unit, shell::ShellError] { Ok(()) },
+    end: fn(_id : Int, _commit : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([])) },
+    meter: fn(_take : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([])) },
+    total: fn() -> (Int64, Int64) { (0L, 0L) },
+    cache_misses: fn() -> Int64 { 0L },
+    turn_top: fn(_ms : Int64) -> base_codec::Json { base_codec::json_obj([]) },
+    open_wal_bytes: fn(_id : Int) -> Int64 { 0L },
+    set_wal_fg: fn(_id : Int, _fg : Bool) -> Unit {},
+    wal_owed_frames: fn(_id : Int) -> Int { 0 },
+    wal_kick: fn(_id : Int) -> Unit {},
+  }
+  register_native_driver(Some(drv))
+  let ndb = unwrap_sql(Sql::open(n_sh, "native_r3"))
+  // query_each INSERT OR ROLLBACK ...; ROLLBACK resets Bare tx_owner.
+  let _ = unwrap_sql(ndb.exec("BEGIN IMMEDIATE"))
+  match ndb.query_each("INSERT OR ROLLBACK INTO other(k) VALUES(NULL); ROLLBACK", [], fn(_r : SqlRow) -> Bool { true }) {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => { register_native_driver(None); panic("expected query_each OR ROLLBACK err") }
+  }
+  if owner_is_active(ndb.tx_owner) || n_in_tx[0] {
+    register_native_driver(None)
+    panic("P1 #1 native query_each INSERT OR ROLLBACK; ROLLBACK must reset Bare tx_owner")
+  }
+  // query_each SQLITE_INTERRUPT on ROLLBACK and ROLLBACK TO sp.
+  let _ = unwrap_sql(ndb.exec("BEGIN IMMEDIATE"))
+  let ga1 = ndb.table_generation("alpha")
+  let gw1 = ndb.write_generation()
+  ndb.occupied = Some(1024L)
+  n_int[0] = true
+  n_int_drop[0] = true
+  let _ = ndb.query_each("ROLLBACK", [], fn(_r : SqlRow) -> Bool { true })
+  n_int[0] = false
+  n_int_drop[0] = false
+  if ndb.table_generation("alpha") != ga1 + 1L || ndb.write_generation() != gw1 + 1L || ndb.occupied.is_some() || owner_is_active(ndb.tx_owner) {
+    register_native_driver(None)
+    panic("P0 #2 native query_each interrupted ROLLBACK must bump +1, clear occupied, and clear tx_owner")
+  }
+  let _ = unwrap_sql(ndb.exec("BEGIN IMMEDIATE"))
+  let ga2 = ndb.table_generation("alpha")
+  let gw2 = ndb.write_generation()
+  ndb.occupied = Some(2048L)
+  n_int[0] = true
+  n_int_drop[0] = false
+  let _ = ndb.query_each("ROLLBACK TO sp", [], fn(_r : SqlRow) -> Bool { true })
+  n_int[0] = false
+  if ndb.table_generation("alpha") != ga2 + 1L || ndb.write_generation() != gw2 + 1L || ndb.occupied.is_some() || !(ndb.tx_owner is TxOwner::Bare(_)) {
+    register_native_driver(None)
+    panic("P0 #2 native query_each interrupted ROLLBACK TO must bump +1, clear occupied, and keep Bare tx_owner")
+  }
+  let _ = unwrap_sql(ndb.exec("ROLLBACK"))
+  ndb.close()
   register_native_driver(None)
 }
