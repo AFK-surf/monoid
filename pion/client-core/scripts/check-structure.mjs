@@ -422,7 +422,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/open_reads.pion": 21,
   "packages/store/src/ops.pion": 13,
   "packages/store/src/prefs.pion": 5,
-  "packages/store/src/row_cache.pion": 16,
+  "packages/store/src/row_cache.pion": 15,
   "packages/store/src/session_agent_reads.pion": 2,
   "packages/store/src/station_doc_vals.pion": 3,
   "packages/store/src/station_parts.pion": 15,

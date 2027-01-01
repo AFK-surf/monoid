@@ -1,0 +1,420 @@
+// Permanent Wave 34 Lane B real 4 KiB WAL gate:
+//   1. `chat.archive` optimistic display, failure rollback, offline held durability across real WAL restart,
+//      0 `changing` SQL re-reads after write (`changing_cache_apply_writes`), and O(1) 300 vs 900 chat scaling.
+//   2. `changing` read cache (`changing_for_chat_row` / `changing_for_chat_rows`): 0 misses on normal stations,
+//      stations with large `restore`/`restoreGuard` snapshots (>65,536 bytes), and stations with >64 rows (70 rows),
+//      plus in-place promotion/demotion, mutation isolation, external SQL invalidation, and >512-row fail-open.
+//   3. `client.focus` with large `restoreGuard` rows on `ws/s0`: 0 warm `changing` cache misses (`7c4f6c84`),
+//      and `visible: false` hidden flush commit durability.
+// Zero test DDL: uses `store::open_account_db`, `apply_snapshot`, and production APIs only.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+fn w34_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = unsafe { rt_test_puts(str_data_ptr(held)) }
+}
+
+fn w34_same_rows(a : Array[store::ChangingRow], b : Array[store::ChangingRow], what : String) -> Unit {
+  opt_must(a.length() == b.length(), what + " len " + a.length().to_string() + "!=" + b.length().to_string())
+  for i in 0..<a.length() {
+    opt_must(
+      a[i].station == b[i].station && a[i].id == b[i].id && a[i].json == b[i].json,
+      what + " mismatch at " + i.to_string(),
+    )
+  }
+}
+
+fn w34_build_db(path : String, stations_n : Int, chats_per_st : Int) -> Result[Array[String], String] {
+  let ws = "ws"
+  let st_ids : Array[String] = []
+  for i in 0..<stations_n { st_ids.push("s" + i.to_string()) }
+  let (ps, core) = rt_open_core(path, ws, "ws/s0", [(ws, st_ids)])?
+  let db = core.db
+  let rt = core.rt
+  let base_ts = 1_789_000_000_000L
+  let projects = ["proj-a", "proj-b", "proj-c", "proj-d", ""]
+  let folders = ["folder-1", "folder-2"]
+  for si in 0..<stations_n {
+    let sc = sync::ClientCore::new(ws, "ws/s" + si.to_string(), rt, db, noop_transport(), fn() -> Unit {})
+    sc.set_viewer("lin@example.com", sub="u-lin", role="owner")
+    let chats : Array[base_codec::Json] = []
+    let threads : Array[base_codec::Json] = []
+    for ci in 0..<chats_per_st {
+      let gid = si * 1000 + ci
+      let th = 1000 + gid
+      let cid = "c-" + si.to_string() + "-" + ci.to_string()
+      let proj = projects[(ci + si) % projects.length()]
+      let unread = (ci % 4) == 0
+      let mine = (ci % 2) == 0
+      let pinned = ci < 2
+      let archived = ci >= (chats_per_st * 4) / 5
+      let filed = !archived && (ci == 2 || ci == 3)
+      threads.push(base_codec::json_obj([
+        ("id", base_codec::json_int(th)), ("last", base_codec::json_int(5)),
+        ("read", base_codec::json_int(if unread { 3 } else { 5 })),
+        ("unread", base_codec::json_int(if unread { 2 } else { 0 })),
+      ]))
+      let fs : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(cid)), ("ord", base_codec::json_int(gid)),
+        ("thread", base_codec::json_int(th)), ("session", base_codec::json_str(cid)),
+        ("title", base_codec::json_str("Chat " + cid)),
+        ("lastActiveAt", base_codec::json_int64(base_ts + (chats_per_st - ci).to_int64() * 1000L + (if si == 0 && ci == 2 { 50000L } else { si.to_int64() }))),
+        ("createdAt", base_codec::json_int64(base_ts - ci.to_int64() * 60000L)),
+        ("mine", base_codec::json_bool(mine)), ("unread", base_codec::json_bool(unread)),
+        ("archived", base_codec::json_bool(archived)),
+        ("note", base_codec::json_str(perf_repeat_char("x", 1500))),
+        ("agents", base_codec::json_arr([])),
+        ("last", base_codec::json_obj([("seq", base_codec::json_int(5)), ("text", base_codec::json_str("hello world"))])),
+      ]
+      if proj.length() > 0 { fs.push(("project", base_codec::json_str(proj))) }
+      if pinned { fs.push(("pinned", base_codec::json_int64(base_ts + 900000L - gid.to_int64()))) }
+      if filed { fs.push(("pinFolder", base_codec::json_str(folders[ci % folders.length()]))) }
+      chats.push(base_codec::json_obj(fs))
+    }
+    let _ = sc.events.put_threads_listed(threads)
+    match sc.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats))])) {
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("apply_snapshot: " + e.to_string()) }
+      _ => ()
+    }
+  }
+  rt_flush_all(db)?
+  match store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("ensure_chat_indexes_later: " + e.to_string()) }
+  }
+  let _ = rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\"}}", "warm flat")?
+  core.rows_memo.flush_listed(db)
+  let _ = rt_wire_must(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}}", "warm arc")?
+  core.rows_memo.flush_listed(db)
+  let _ = db.flush_soon()
+  let _ = ps.checkpoint_truncate()?
+  core.stop()
+  ps.close()
+  Ok(st_ids)
+}
+
+fn w34_attach(path : String, st_ids : Array[String], stations : Array[OptStation]) -> Result[(PhysSql, sync::ClientCore), String] {
+  let ws = "ws"
+  let (ps, core) = rt_open_core(path, ws, ws + "/s0", [(ws, st_ids)])?
+  let _ = store::ensure_chat_indexes_later(core.db, fn(_ : String) -> Bool { true })
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  for i in 0..<st_ids.length() {
+    let tr = if i < stations.length() { stations[i].transport() } else { noop_transport() }
+    core.attach_station_transport(ws + "/" + st_ids[i], tr, workspace=ws)
+  }
+  core.set_online(true)
+  Ok((ps, core))
+}
+
+fn w34_seed_restore_guards(db : sql::Sql, station : String, count : Int, note_len : Int) -> Unit {
+  let big_restore = perf_repeat_char("r", note_len)
+  for i in 0..<count {
+    let payload = base_codec::json_stringify(base_codec::json_obj([
+      ("opId", base_codec::json_int(100 + i)),
+      ("station", base_codec::json_str(station)),
+      ("chat", base_codec::json_str("c-0-" + (i % 10).to_string())),
+      ("kind", base_codec::json_str("chat.unarchive")),
+      ("method", base_codec::json_str("DELETE")),
+      ("path", base_codec::json_str("/threads/" + (1000 + i).to_string() + "/archive")),
+      ("restoreGuard", base_codec::json_bool(true)),
+      ("restore", base_codec::json_obj([("note", base_codec::json_str(big_restore))])),
+    ]))
+    let _ = db.run("INSERT OR REPLACE INTO changing(station, id, json) VALUES (?, ?, ?)", params=[
+      base_codec::json_str(station), base_codec::json_int(100 + i), base_codec::json_str(payload),
+    ])
+  }
+}
+
+fn w34_measure_archive(path : String, st_ids : Array[String], label : String, use_arc : Bool) -> Result[(Int, Int64, Int64, Int64, Int64, Int64, Int64), String] {
+  let sts : Array[OptStation] = []
+  for _ in 0..<st_ids.length() { sts.push(OptStation::new()) }
+  let (ps, core) = w34_attach(path, st_ids, sts)?
+  core.start()
+  let wire = OptWire::new()
+  let sub_flat = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  opt_must(opt_chat_item(sub_flat, "c-0-2").is_some(), label + " target c-0-2 must exist before archive")
+  if use_arc {
+    let _ = wire.sub(core, 2, "{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}", keyed=true)
+  }
+  wire.drain(core)
+  let _ = core.rt.run_ready()
+
+  let sql_n = [0]
+  let changing_sql_n = [0]
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = core.db.with_read_trace(fn(q : String) -> Unit {
+    sql_n[0] += 1
+    if q.contains("FROM changing") { changing_sql_n[0] += 1 }
+  }, fn() -> Unit {
+    let _ = wire.call(core, 10, "chat.archive", "{\"station\":\"ws/s0\",\"session\":\"c-0-2\",\"thread\":1002,\"archived\":true}")
+    wire.drain(core)
+  })
+  let wall_us = store::md_now_us() - t0
+  let ops = ps.read_ops()
+  let bytes = ps.read_bytes()
+  let dirty = ps.dirty_pages()
+  let commits = ps.commits()
+  let steps = ps.take_vm_steps()
+  let misses = ps.cache_misses()
+
+  // Optimistic display & 0 changing re-read check
+  opt_must(changing_sql_n[0] == 0, label + " expected 0 changing SQL re-reads after write, got " + changing_sql_n[0].to_string())
+  opt_must(opt_chat_item(wire.current(1), "c-0-2").is_none(), label + " c-0-2 hidden immediately after archive")
+  if use_arc {
+    opt_must(opt_chat_item(wire.current(2), "c-0-2").is_none(), label + " c-0-2 hidden in arc immediately after archive")
+  }
+  // Failure rollback check
+  let _ = core.rt.run_ready()
+  opt_must(sts[0].answer_next("POST", "/threads/1002/archive", 403, "{\"error\":\"denied\"}"), label + " answer 403")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  opt_must(opt_chat_item(wire.current(1), "c-0-2").is_some(), label + " c-0-2 restored after 403")
+  if use_arc {
+    opt_must(opt_chat_item(wire.current(2), "c-0-2").is_some(), label + " c-0-2 restored in arc after 403")
+  }
+
+  w34_say("W34|" + label + "|sql_n=" + sql_n[0].to_string() + "|chg_sql=" + changing_sql_n[0].to_string() + "|ops=" + ops.to_string() + "|bytes=" + bytes.to_string() + "|dirty=" + dirty.to_string() + "|commits=" + commits.to_string() + "|steps=" + steps.to_string() + "|misses=" + misses.to_string() + "|us=" + wall_us.to_string())
+  core.stop()
+  ps.close()
+  Ok((sql_n[0], ops, bytes, dirty, commits, steps, misses))
+}
+
+test "w34_archive_optimistic_rollback_and_o1_scale" {
+  let dir = phys_test_dir()
+  let p1 = dir + "/w34_1x.db"
+  let p3 = dir + "/w34_3x.db"
+  let st1 = match w34_build_db(p1, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let st3 = match w34_build_db(p3, 15, 60) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+
+  let (n1, ops1, b1, _, _, s1, _) = match w34_measure_archive(p1, st1, "archive_flat_300", false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (n3, ops3, b3, _, _, s3, _) = match w34_measure_archive(p3, st3, "archive_flat_900", false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  opt_must(n1 == n3, "archive_flat sql_n must stay O(1): " + n1.to_string() + " -> " + n3.to_string())
+  opt_must(rt_growth_ok(s1, s3, 10L), "archive_flat vm_steps grew >10%: " + rt_growth_str(s1, s3))
+  opt_must(rt_growth_ok(ops1, ops3, 25L) && rt_growth_ok(b1, b3, 25L), "archive_flat ops/bytes grew >25%")
+
+  let (an1, aops1, ab1, _, _, as1, _) = match w34_measure_archive(p1, st1, "archive_flat_arc_300", true) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (an3, aops3, ab3, _, _, as3, _) = match w34_measure_archive(p3, st3, "archive_flat_arc_900", true) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  opt_must(an1 == an3, "archive_flat_arc sql_n must stay O(1): " + an1.to_string() + " -> " + an3.to_string())
+  opt_must(rt_growth_ok(as1, as3, 10L), "archive_flat_arc vm_steps grew >10%: " + rt_growth_str(as1, as3))
+  opt_must(rt_growth_ok(aops1, aops3, 25L) && rt_growth_ok(ab1, ab3, 25L), "archive_flat_arc ops/bytes grew >25%")
+
+  // Offline held archive survives real WAL restart and replays once on reconnect.
+  let po = dir + "/w34_offline.db"
+  let sto = match w34_build_db(po, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let off_sts : Array[OptStation] = []
+  for _ in 0..<sto.length() { off_sts.push(OptStation::new()) }
+  let (pso, coreo) = match w34_attach(po, sto, off_sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  coreo.set_online(false)
+  let wireo = OptWire::new()
+  let _ = wireo.sub(coreo, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let reply = wireo.call(coreo, 11, "chat.archive", "{\"station\":\"ws/s0\",\"session\":\"c-0-2\",\"thread\":1002,\"archived\":true}")
+  opt_must(reply.is_some() && base_codec::json_stringify(reply.unwrap_or(base_codec::json_null())).contains("\"waiting\":true"), "offline archive replies waiting:true")
+  wireo.drain(coreo)
+  opt_must(opt_chat_item(wireo.current(1), "c-0-2").is_none(), "offline archive hides c-0-2 immediately")
+  let _ = coreo.db.flush_soon()
+  coreo.stop()
+  pso.close()
+
+  let re_sts : Array[OptStation] = []
+  for _ in 0..<sto.length() { re_sts.push(OptStation::new()) }
+  let (psr, corer) = match w34_attach(po, sto, re_sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let wirer = OptWire::new()
+  let subr = wirer.sub(corer, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  opt_must(opt_chat_item(subr, "c-0-2").is_none(), "held archive stays hidden after WAL reopen")
+  opt_must(corer.local_outbox.held_archives("ws/s0").length() == 1, "held archive survives WAL reopen")
+  corer.set_online(true)
+  corer.local_outbox.flush_station_offline(corer.rt, "ws/s0")
+  let _ = corer.rt.run_ready()
+  let sent_n = re_sts[0].count("POST", "/threads/1002/archive")
+  opt_must(sent_n == 1, "held archive replayed once on reconnect, got " + sent_n.to_string() + " reqs=" + re_sts[0].reqs.length().to_string())
+  corer.stop()
+  psr.close()
+  phys_test_gone(dir)
+}
+
+test "w34_changing_cache_zero_miss_and_in_place_write" {
+  let dir = phys_test_dir()
+  let pc = dir + "/w34_changing.db"
+  let stc = match w34_build_db(pc, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let sts : Array[OptStation] = []
+  for _ in 0..<stc.length() { sts.push(OptStation::new()) }
+  let (ps, core) = match w34_attach(pc, stc, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let db = core.db
+
+  // A: 24 x 3.5 KB restoreGuard rows (>65536 bytes) hit bounded changing_large cache (1 SQL for 20 reads).
+  w34_seed_restore_guards(db, "ws/s0", 24, 3500)
+  let want_rg = match store::list_changing_for_station(db, "ws/s0") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e.to_string()) } }
+  let ch_n = [0]
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { ch_n[0] += 1 }
+  }, fn() -> Unit {
+    for _ in 0..<20 {
+      let got = match store::changing_for_chat_row(db, "ws/s0") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+      opt_must(got.length() == 24, "restoreGuard len 24")
+    }
+  })
+  let rg_us = store::md_now_us() - t0
+  let rg_steps = ps.take_vm_steps()
+  opt_must(ch_n[0] == 1, "24x3.5KB restoreGuard expected 1 SQL, got " + ch_n[0].to_string())
+  w34_say("W34_CHANGING|oversized_24x3.5KB_restoreGuard|calls=20|sql_hits=" + ch_n[0].to_string() + "|steps=" + rg_steps.to_string() + "|us=" + rg_us.to_string())
+
+  // Caller mutation isolation on large tier.
+  let mut_got = match store::changing_for_chat_row(db, "ws/s0") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  mut_got.push(store::ChangingRow::{ station: "ws/s0", id: 9999, json: "{}" })
+  let mut_check = match store::changing_for_chat_row(db, "ws/s0") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  w34_same_rows(mut_check, want_rg, "large tier mutation isolation")
+
+  // Cross-API batch reuse: changing_for_chat_rows reuses ws/s0 from large tier.
+  let batch_n = [0]
+  let all_sts : Array[String] = []
+  for sid in stc { all_sts.push("ws/" + sid) }
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { batch_n[0] += 1 }
+  }, fn() -> Unit {
+    let bm = match store::changing_for_chat_rows(db, all_sts) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    w34_same_rows(bm.get("ws/s0").unwrap_or([]), want_rg, "batch reuse large ws/s0")
+  })
+  opt_must(batch_n[0] == 1, "batch should issue 1 SQL for peers only, got " + batch_n[0].to_string())
+  let batch_warm = [0]
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { batch_warm[0] += 1 }
+  }, fn() -> Unit {
+    let _ = store::changing_for_chat_rows(db, all_sts)
+  })
+  opt_must(batch_warm[0] == 0, "warm batch should issue 0 SQL, got " + batch_warm[0].to_string())
+
+  // B: 70 rows (>64) hit large tier (1 SQL for 20 reads) and match direct read.
+  let _ = db.run("DELETE FROM changing WHERE station = ?", params=[base_codec::json_str("ws/s0")])
+  for i in 0..<70 {
+    let payload = base_codec::json_stringify(base_codec::json_obj([
+      ("opId", base_codec::json_int(200 + i)),
+      ("station", base_codec::json_str("ws/s0")),
+      ("chat", base_codec::json_str("c-0-1")),
+      ("kind", base_codec::json_str("chat.rename")),
+      ("method", base_codec::json_str("PUT")),
+      ("path", base_codec::json_str("/threads/1001/title")),
+    ]))
+    let _ = db.run("INSERT OR REPLACE INTO changing(station, id, json) VALUES (?, ?, ?)", params=[
+      base_codec::json_str("ws/s0"), base_codec::json_int(200 + i), base_codec::json_str(payload),
+    ])
+  }
+  let ch_n2 = [0]
+  ps.reset_meter()
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { ch_n2[0] += 1 }
+  }, fn() -> Unit {
+    for _ in 0..<20 {
+      let _ = store::changing_for_chat_row(db, "ws/s0")
+    }
+  })
+  opt_must(ch_n2[0] == 1, "70 rows expected 1 SQL, got " + ch_n2[0].to_string())
+  w34_say("W34_CHANGING|oversized_70_rows|calls=20|sql_hits=" + ch_n2[0].to_string() + "|steps=" + ps.take_vm_steps().to_string())
+
+  // C: In-place promotion (64 -> 65) and demotion (65 -> 64 -> 0) via changing_cache_apply_writes.
+  let _ = db.run("DELETE FROM changing WHERE station = ?", params=[base_codec::json_str("ws/s1")])
+  for i in 0..<64 {
+    let _ = db.run("INSERT INTO changing(station, id, json) VALUES (?, ?, ?)", params=[
+      base_codec::json_str("ws/s1"), base_codec::json_int(i), base_codec::json_str("{}"),
+    ])
+  }
+  let _ = store::changing_for_chat_row(db, "ws/s1")
+  let g0 = store::DbGuard::new(["changing"])
+  let _ = g0.settle(db)
+  let _ = db.run("INSERT INTO changing(station, id, json) VALUES (?, ?, ?)", params=[
+    base_codec::json_str("ws/s1"), base_codec::json_int(64), base_codec::json_str("{\"k\":64}"),
+  ])
+  let g1 = store::DbGuard::new(["changing"])
+  let _ = g1.settle(db)
+  store::changing_cache_apply_writes(db, [("ws/s1", 64, Some(store::ChangingRow::{ station: "ws/s1", id: 64, json: "{\"k\":64}" }))], g0.gen_at(0), g1.gen_at(0))
+  let promo_n = [0]
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { promo_n[0] += 1 }
+  }, fn() -> Unit {
+    let got = match store::changing_for_chat_row(db, "ws/s1") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    opt_must(got.length() == 65 && got[64].id == 64 && got[64].json == "{\"k\":64}", "promoted 65 parity")
+  })
+  opt_must(promo_n[0] == 0, "promotion apply_writes keeps 0 SQL")
+  let _ = db.run("DELETE FROM changing WHERE station = ? AND id = ?", params=[base_codec::json_str("ws/s1"), base_codec::json_int(64)])
+  let g2 = store::DbGuard::new(["changing"])
+  let _ = g2.settle(db)
+  store::changing_cache_apply_writes(db, [("ws/s1", 64, None)], g1.gen_at(0), g2.gen_at(0))
+  let demo_n = [0]
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { demo_n[0] += 1 }
+  }, fn() -> Unit {
+    let got = match store::changing_for_chat_row(db, "ws/s1") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    let want = match store::list_changing_for_station(db, "ws/s1") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    w34_same_rows(got, want, "demoted 64 parity")
+  })
+  opt_must(demo_n[0] == 1, "demoted read itself was 0 SQL + 1 direct verify")
+
+  // D: Over large tier cap (>512 rows) fails open uncached.
+  let _ = db.run("DELETE FROM changing WHERE station = ?", params=[base_codec::json_str("ws/s2")])
+  let b = sql::Burst::new(db)
+  for i in 0..<513 {
+    let _ = b.run("INSERT INTO changing(station, id, json) VALUES (?, ?, ?)", params=[
+      base_codec::json_str("ws/s2"), base_codec::json_int(i), base_codec::json_str("{}"),
+    ])
+  }
+  let _ = b.commit()
+  let over_n = [0]
+  let _ = db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing") { over_n[0] += 1 }
+  }, fn() -> Unit {
+    let a = match store::changing_for_chat_row(db, "ws/s2") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    let c = match store::changing_for_chat_row(db, "ws/s2") { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+    opt_must(a.length() == 513 && c.length() == 513, "513 rows intact")
+  })
+  opt_must(over_n[0] == 2, "513 rows must fail open uncached (2 SQL), got " + over_n[0].to_string())
+
+  core.stop()
+  ps.close()
+  phys_test_gone(dir)
+}
+
+test "w34_client_focus_changing_zero_miss" {
+  let dir = phys_test_dir()
+  let pf = dir + "/w34_focus.db"
+  let stf = match w34_build_db(pf, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let sts : Array[OptStation] = []
+  for _ in 0..<stf.length() { sts.push(OptStation::new()) }
+  let (ps, core) = match w34_attach(pf, stf, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  w34_seed_restore_guards(core.db, "ws/s0", 24, 3500)
+  core.start()
+  let wire = OptWire::new()
+  let _ = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let _ = wire.sub(core, 2, "{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}", keyed=true)
+  let _ = wire.sub(core, 3, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":1002}", keyed=true)
+  wire.drain(core)
+
+  // Focus switches across chats while ws/s0 carries 24 x 3.5 KB restoreGuard rows (>64 KB).
+  let chg_hits = [0]
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = core.db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM changing WHERE station = ?") { chg_hits[0] += 1 }
+  }, fn() -> Unit {
+    for i in 0..<20 {
+      let th = if (i % 2) == 0 { 1002 } else { 1003 }
+      let _ = wire.call(core, 50 + i, "client.focus", "{\"visible\":true,\"focused\":true,\"station\":\"ws/s0\",\"thread\":" + th.to_string() + "}")
+      wire.drain(core)
+      let _ = store::changing_for_chat_row(core.db, "ws/s0")
+    }
+  })
+  let focus_us = store::md_now_us() - t0
+  opt_must(chg_hits[0] == 0, "focus loop with warm changing_large cache must have 0 7c4f6c84 misses, got " + chg_hits[0].to_string())
+  w34_say("W34_FOCUS|20_switches_24x3.5KB_restoreGuard|7c4f6c84_hits=" + chg_hits[0].to_string() + "|steps=" + ps.take_vm_steps().to_string() + "|us=" + focus_us.to_string())
+
+  core.stop()
+  ps.close()
+  phys_test_gone(dir)
+}

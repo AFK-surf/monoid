@@ -10,6 +10,11 @@ let ROW_CACHE_MAX : Int = 1024
 let CACHE_CHANGING_STATION : String = "changing_station"
 let CHANGING_CACHE_MAX_ROWS : Int = 64
 let CHANGING_CACHE_MAX_BYTES : Int = 65536
+let CACHE_CHANGING_LARGE_PREFIX : String = "changing_large:"
+let CHANGING_LARGE_MAX_STATIONS : Int = 8
+let CHANGING_LARGE_MAX_ROWS : Int = 512
+let CHANGING_LARGE_MAX_BYTES : Int = 1048576
+let CHANGING_LARGE_TOTAL_BYTES : Int = 2097152
 let CACHE_ACCOUNT_DOC : String = "account_doc_row"
 // (`account_doc` rows as `put_account_doc` last wrote them, `confirmed` with them: what a write the same finds, so
 // nothing is written again; never a read's, which takes no `confirmed`)
@@ -687,22 +692,184 @@ fn changing_cache_decode(station : String, encoded : String) -> Option[Array[Cha
   Some(out)
 }
 
+fn changing_large_key(station : String) -> String {
+  CACHE_CHANGING_LARGE_PREFIX + station
+}
+
+fn changing_large_rows_bytes(rows : Array[ChangingRow]) -> Int {
+  let mut total = 0
+  for r in rows {
+    let jl = r.json.length()
+    if jl > CHANGING_LARGE_MAX_BYTES - total { return -1 }
+    total += jl
+  }
+  total
+}
+
+fn changing_large_drop(db : sql::Sql, station : String) -> Unit {
+  db.list_caches.remove(changing_large_key(station))
+}
+
+fn changing_large_lookup(db : sql::Sql, cur_gen : Int64, station : String) -> Option[Array[ChangingRow]] {
+  match db.list_caches.get(changing_large_key(station)) {
+    Some((cached_gen, items)) if cached_gen == cur_gen => {
+      let out : Array[ChangingRow] = []
+      for item in items {
+        let id_i64 = match item.1 { Some(v) => v; None => return None }
+        out.push(ChangingRow::{ station, id: id_i64.to_int(), json: item.2 })
+      }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+fn changing_large_pack(rows : Array[ChangingRow]) -> Option[Array[(String, Option[Int64], String)]] {
+  if rows.length() == 0 || rows.length() > CHANGING_LARGE_MAX_ROWS {
+    return None
+  }
+  if changing_large_rows_bytes(rows) < 0 {
+    return None
+  }
+  let out : Array[(String, Option[Int64], String)] = []
+  for r in rows {
+    out.push(("", Some(r.id.to_int64()), r.json))
+  }
+  Some(out)
+}
+
+fn changing_large_store(db : sql::Sql, read_gen : Int64, station : String, rows : Array[ChangingRow]) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || read_gen < 0L || !DbGuard::new(["changing"]).matches_gens(db, [read_gen]) {
+    return
+  }
+  let add_bytes = changing_large_rows_bytes(rows)
+  if rows.length() == 0 || rows.length() > CHANGING_LARGE_MAX_ROWS || add_bytes < 0 {
+    changing_large_drop(db, station)
+    return
+  }
+  let target_key = changing_large_key(station)
+  let mut live_count = 0
+  let mut live_bytes = 0
+  let stale : Array[String] = []
+  for k in db.list_caches.keys() {
+    if !k.starts_with(CACHE_CHANGING_LARGE_PREFIX) { continue }
+    match db.list_caches.get(k) {
+      Some((cached_gen, items)) if cached_gen == read_gen => {
+        if k == target_key { continue }
+        live_count += 1
+        for item in items { live_bytes += item.2.length() }
+      }
+      _ => stale.push(k)
+    }
+  }
+  for k in stale { db.list_caches.remove(k) }
+  if live_count >= CHANGING_LARGE_MAX_STATIONS || live_bytes > CHANGING_LARGE_TOTAL_BYTES - add_bytes {
+    let evict : Array[String] = []
+    for k in db.list_caches.keys() {
+      if k.starts_with(CACHE_CHANGING_LARGE_PREFIX) { evict.push(k) }
+    }
+    for k in evict { db.list_caches.remove(k) }
+  }
+  match changing_large_pack(rows) {
+    Some(items) => db.list_caches.set(target_key, (read_gen, items))
+    None => changing_large_drop(db, station)
+  }
+}
+
+fn changing_large_advance_all(
+  db : sql::Sql,
+  touched : Map[String, Bool],
+  before_gen : Int64,
+  after_gen : Int64,
+) -> Unit {
+  let keys : Array[String] = []
+  for k in db.list_caches.keys() {
+    if k.starts_with(CACHE_CHANGING_LARGE_PREFIX) { keys.push(k) }
+  }
+  let plen = CACHE_CHANGING_LARGE_PREFIX.length()
+  for k in keys {
+    match db.list_caches.get(k) {
+      Some((cached_gen, items)) if cached_gen == before_gen => {
+        let st = k.slice(plen, k.length())
+        if touched.contains(st) {
+          db.list_caches.remove(k)
+        } else {
+          db.list_caches.set(k, (after_gen, items))
+        }
+      }
+      _ => db.list_caches.remove(k)
+    }
+  }
+}
+
+fn changing_apply_station_writes(
+  base : Array[ChangingRow],
+  writes : Array[(Int, Option[ChangingRow])],
+) -> Array[ChangingRow] {
+  let rows = base.copy()
+  for w in writes {
+    let (id, opt_row) = w
+    match opt_row {
+      None => {
+        let mut idx = -1
+        for i in 0..<rows.length() {
+          if rows[i].id == id { idx = i; break }
+        }
+        if idx >= 0 {
+          for i in idx..<(rows.length() - 1) { rows[i] = rows[i + 1] }
+          let _ = rows.pop()
+        }
+      }
+      Some(nr) => {
+        let mut found = false
+        let mut ins = rows.length()
+        for i in 0..<rows.length() {
+          if rows[i].id == id {
+            rows[i] = nr
+            found = true
+            break
+          }
+          if rows[i].id > id && ins == rows.length() {
+            ins = i
+          }
+        }
+        if !found {
+          rows.push(nr)
+          let mut j = rows.length() - 1
+          while j > ins {
+            rows[j] = rows[j - 1]
+            j -= 1
+          }
+          rows[ins] = nr
+        }
+      }
+    }
+  }
+  rows
+}
+
 fn changing_cache_lookup(db : sql::Sql, station : String) -> Option[Array[ChangingRow]] {
+  let g = DbGuard::new(["changing"])
+  if g.settle(db) is DbSettle::Unusable { return None }
   match row_cache_get_opt_str(db, CACHE_CHANGING_STATION, "changing", station) {
     Some(None) => Some([])
     Some(Some(encoded)) => changing_cache_decode(station, encoded)
-    None => None
+    None => changing_large_lookup(db, g.gen_at(0), station)
   }
 }
 
 fn changing_cache_store(db : sql::Sql, read_gen : Int64, station : String, rows : Array[ChangingRow]) -> Unit {
   if rows.length() == 0 {
+    changing_large_drop(db, station)
     row_cache_put_opt_str_read(db, CACHE_CHANGING_STATION, "changing", read_gen, station, None)
     return
   }
   match changing_cache_encode(rows) {
-    Some(encoded) => row_cache_put_opt_str_read(db, CACHE_CHANGING_STATION, "changing", read_gen, station, Some(encoded))
-    None => ()
+    Some(encoded) => {
+      changing_large_drop(db, station)
+      row_cache_put_opt_str_read(db, CACHE_CHANGING_STATION, "changing", read_gen, station, Some(encoded))
+    }
+    None => changing_large_store(db, read_gen, station, rows)
   }
 }
 
@@ -720,11 +887,8 @@ fn changing_cache_store_batch(
   }
 }
 
-/// Advance `CACHE_CHANGING_STATION` across a committed `changing` write touching only
-/// `touched_stations`. Drops only those stations and moves the cached map's generation to
-/// `after_gen`. Any unexpected state (closed/read-only/untrusted handle, non-advancing or
-/// mismatched generation, missing cache entry, or empty `touched_stations`) returns without
-/// touching the cache so existing `cached_gen != gen` checks fail-open invalidate everything.
+/// Advance `CACHE_CHANGING_STATION` and bounded `changing_large:*` entries across a committed `changing` write
+/// touching only `touched_stations`. Drops only those stations and moves peer generations to `after_gen`.
 pub fn changing_cache_advance(
   db : sql::Sql,
   touched_stations : Array[String],
@@ -746,11 +910,156 @@ pub fn changing_cache_advance(
     }
     _ => ()
   }
+  let touched_map : Map[String, Bool] = Map::new()
+  for st in touched_stations { touched_map.set(st, true) }
+  changing_large_advance_all(db, touched_map, before_gen, after_gen)
 }
 
-/// Station-scoped `changing` read cache (empty as `None`, bounded non-empty rows as length-prefixed `Some`).
-/// A write to `changing`, raw SQL exec, rollback, `set_read_only`, or `close` invalidates every station.
-/// Oversized stations (>64 rows or >65536 encoded bytes) and frame decode errors fail open to SQLite.
+/// Patch already-cached stations in place across committed `changing` writes (`writes`), keeping both
+/// `CACHE_CHANGING_STATION` and `changing_large:*` warm at `after_gen` without a SQLite re-read.
+/// Inside a savepoint or on any unexpected guard/decode state, falls back to fail-open eviction.
+pub fn changing_cache_apply_writes(
+  db : sql::Sql,
+  writes : Array[(String, Int, Option[ChangingRow])],
+  before_gen : Int64,
+  after_gen : Int64,
+) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || after_gen <= before_gen || writes.length() == 0 {
+    return
+  }
+  if !DbGuard::new(["changing"]).matches_gens(db, [after_gen]) {
+    return
+  }
+  let by_st : Map[String, Array[(Int, Option[ChangingRow])]] = Map::new()
+  let touched : Array[String] = []
+  for w in writes {
+    let (st, id, row) = w
+    match by_st.get(st) {
+      Some(xs) => xs.push((id, row))
+      None => {
+        by_st.set(st, [(id, row)])
+        touched.push(st)
+      }
+    }
+  }
+  if db.in_savepoint() {
+    changing_cache_advance(db, touched, before_gen, after_gen)
+    return
+  }
+  let promoted : Array[(String, Array[ChangingRow])] = []
+  let small_updated : Array[(String, Option[String])] = []
+  let small_present = match db.row_caches.get(CACHE_CHANGING_STATION) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      for st in touched {
+        let ws = match by_st.get(st) { Some(xs) => xs; None => continue }
+        match map.get(st) {
+          None => ()
+          Some((None, _)) => {
+            let next = changing_apply_station_writes([], ws)
+            if next.length() == 0 {
+              map.set(st, (None, ""))
+            } else {
+              match changing_cache_encode(next) {
+                Some(enc) => map.set(st, (Some(row_cache_batch_tag(db)), enc))
+                None => {
+                  map.remove(st)
+                  promoted.push((st, next))
+                }
+              }
+            }
+          }
+          Some((Some(_), encoded)) => match changing_cache_decode(st, encoded) {
+            None => map.remove(st)
+            Some(prev) => {
+              let next = changing_apply_station_writes(prev, ws)
+              if next.length() == 0 {
+                map.set(st, (None, ""))
+              } else {
+                match changing_cache_encode(next) {
+                  Some(enc) => map.set(st, (Some(row_cache_batch_tag(db)), enc))
+                  None => {
+                    map.remove(st)
+                    promoted.push((st, next))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      db.row_caches.set(CACHE_CHANGING_STATION, (after_gen, map))
+      true
+    }
+    _ => false
+  }
+  let large_keys : Array[String] = []
+  for k in db.list_caches.keys() {
+    if k.starts_with(CACHE_CHANGING_LARGE_PREFIX) { large_keys.push(k) }
+  }
+  let plen = CACHE_CHANGING_LARGE_PREFIX.length()
+  for k in large_keys {
+    match db.list_caches.get(k) {
+      Some((cached_gen, items)) if cached_gen == before_gen => {
+        let st = k.slice(plen, k.length())
+        match by_st.get(st) {
+          None => db.list_caches.set(k, (after_gen, items))
+          Some(ws) => {
+            let prev : Array[ChangingRow] = []
+            let mut ok = true
+            for item in items {
+              match item.1 {
+                Some(id_i64) => prev.push(ChangingRow::{ station: st, id: id_i64.to_int(), json: item.2 })
+                None => { ok = false; break }
+              }
+            }
+            if !ok {
+              db.list_caches.remove(k)
+            } else {
+              let next = changing_apply_station_writes(prev, ws)
+              if next.length() == 0 {
+                db.list_caches.remove(k)
+                if small_present { small_updated.push((st, None)) }
+              } else {
+                match changing_cache_encode(next) {
+                  Some(enc) if small_present => {
+                    db.list_caches.remove(k)
+                    small_updated.push((st, Some(enc)))
+                  }
+                  _ => {
+                    db.list_caches.remove(k)
+                    promoted.push((st, next))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      _ => db.list_caches.remove(k)
+    }
+  }
+  if small_updated.length() > 0 {
+    match db.row_caches.get(CACHE_CHANGING_STATION) {
+      Some((cached_gen, map)) if cached_gen == after_gen => {
+        for pair in small_updated {
+          match pair.1 {
+            None => row_cache_bounded_set(map, pair.0, (None, ""))
+            Some(enc) => row_cache_bounded_set(map, pair.0, (Some(row_cache_batch_tag(db)), enc))
+          }
+        }
+        db.row_caches.set(CACHE_CHANGING_STATION, (after_gen, map))
+      }
+      _ => ()
+    }
+  }
+  for pair in promoted {
+    changing_large_store(db, after_gen, pair.0, pair.1)
+  }
+}
+
+/// Station-scoped `changing` read cache (small rows in `CACHE_CHANGING_STATION`; larger stations up to
+/// 512 rows / 1 MiB in bounded `db.list_caches`). Writes via `local_outbox` patch cached stations in place;
+/// external writes, raw SQL exec, rollback, `set_read_only`, `close`, and stations beyond the large cap fail open.
 pub fn changing_for_chat_row(db : sql::Sql, station : String) -> sql::SqlResult[Array[ChangingRow]] {
   if db.is_closed() || !row_cache_trusted(db) {
     return list_changing_for_station(db, station)
@@ -759,7 +1068,8 @@ pub fn changing_for_chat_row(db : sql::Sql, station : String) -> sql::SqlResult[
     Some(rows) => return sql::SqlResult::Ok(rows)
     None => ()
   }
-  let gen = db.table_generation("changing")
+  let g = DbGuard::new(["changing"])
+  let gen = if g.settle(db) is DbSettle::Unusable { -1L } else { g.gen_at(0) }
   let result = list_changing_for_station(db, station)
   match result {
     sql::SqlResult::Ok(rows) if !db.is_closed() => changing_cache_store(db, gen, station, rows)
@@ -806,6 +1116,16 @@ pub fn changing_for_chat_rows(db : sql::Sql, stations : Array[String]) -> sql::S
         None => ()
       }
       None => ()
+    }
+    if trusted {
+      match changing_large_lookup(db, gen, st) {
+        Some(rows) => {
+          out.set(st, rows)
+          hit_count += 1
+          continue
+        }
+        None => ()
+      }
     }
     out.set(st, [])
     asked.push(st)

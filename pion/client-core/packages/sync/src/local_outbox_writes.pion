@@ -50,16 +50,7 @@ fn LocalOutbox::changing_tx[T](self : LocalOutbox, f : (ChangingWrites) -> sql::
         let before = pre.gen_at(0)
         let after = post.gen_at(0)
         if before >= 0L && after == before + writes.rows.length().to_int64() {
-          let seen : Map[String, Bool] = Map::new()
-          let touched : Array[String] = []
-          for row in writes.rows {
-            let (st, _, _) = row
-            if !seen.contains(st) {
-              seen.set(st, true)
-              touched.push(st)
-            }
-          }
-          store::changing_cache_advance(db, touched, before, after)
+          store::changing_cache_apply_writes(db, writes.rows, before, after)
           match self.on_changing_db_changed {
             Some(cb) => cb(db.id, writes.rows, before, after)
             None => ()
