@@ -656,7 +656,7 @@ pub fn DevicesService::notify_rig_changed(
   self : DevicesService,
   workspace : String,
 ) -> Unit {
-  let _ = self.mailbox.send(DeviceCommand::NotifyRigChanged(workspace))
+  let _ = self.enqueue_rig_async(DeviceCommand::NotifyRigChanged(workspace))
 }
 
 pub fn DevicesService::ask_station_use_mcp_json(
@@ -745,11 +745,19 @@ pub fn DevicesService::check_rig_session_access(
 }
 
 pub fn DevicesService::record_rig_command(self : DevicesService, workspace : String, station : String, session : String, key : String, name : String, command : String, secret : Bool = false) -> Unit {
-  let _ = self.mailbox.send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret))
+  let _ = self.enqueue_rig_async(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret))
+}
+
+pub fn DevicesService::on_rig_heard_checked(self : DevicesService, workspace : String, rig_id : String, describe_json : String) -> Result[Unit, String] {
+  match self.enqueue_rig_async(DeviceCommand::RigHeard(workspace, rig_id, describe_json)) {
+    host_runtime::MailboxTrySend::Sent => Ok(())
+    host_runtime::MailboxTrySend::Full => Err(DEVICES_ACTOR_BUSY_ERR)
+    host_runtime::MailboxTrySend::Stopped => Err("devices actor stopped")
+  }
 }
 
 pub fn DevicesService::on_rig_heard(self : DevicesService, workspace : String, rig_id : String, describe_json : String) -> Unit {
-  let _ = self.mailbox.try_send(DeviceCommand::RigHeard(workspace, rig_id, describe_json))
+  let _ = self.on_rig_heard_checked(workspace, rig_id, describe_json)
 }
 
 pub fn DevicesService::rig_outbox_enqueue_and_flush(

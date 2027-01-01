@@ -941,7 +941,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     RigDelegate(j) => j.req.answer(Err("station stopping"))
     RigAdd(j) => j.req.answer(Err("station stopping"))
     RigRevokeCarry(j) => j.req.answer(Err("station stopping"))
-    RigPeerRpc(j) => j.req.answer(Err("station stopping"))
+    RigPeerRpc(j) => j.req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => {
       // (its platform's reader told at once that it was not taken, so it stops waiting: the message comes again)

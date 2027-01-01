@@ -7,7 +7,7 @@ fn reconcile_rig_jobs(
   allowed : (String, String, String) -> Bool,
   stop : (String) -> Unit,
 ) -> Unit {
-  let _ = reconcile_rig_jobs_budgeted(jobs, fn(ws, peer, session, _rem_ms) {
+  let _ = reconcile_rig_jobs_budgeted(jobs, fn(ws, peer, session, _for_running, _deadline_ms) {
     if allowed(ws, peer, session) { Ok(()) } else { Err("denied") }
   }, stop)
 }
@@ -81,8 +81,8 @@ test "job activity: rig checks one owner per pass, newest first, across synchron
   add("old", owner, running)
   add("other-workspace", "remote:v:p:s:one", running)
   add("other-peer", "remote:w:q:s:one", running)
-  add("ends", "remote:w:p:ends", running)
-  add("reuse", "remote:w:p:reuse", running)
+  add("ends", "remote:w:p:t:ends", running)
+  add("reuse", "remote:w:p:t:reuse", running)
   add("bad", "remote:", running)
   add("new", owner, station_jobs::JobState::Queued)
   debug_assert(jobs.active_remote_jobs().length() == 7 && running_jobs(jobs) == 9, "prefix even if malformed")
@@ -98,14 +98,14 @@ test "job activity: rig checks one owner per pass, newest first, across synchron
     if id == "new" {
       let _ = jobs.stop("ends", 10L)
       jobs.forget(["reuse"])
-      add("reuse", "remote:w:p:replacement", running)
+      add("reuse", "remote:w:p:u:replacement", running)
     }
   })
-  debug_assert(checks == ["w:p:s:one", "w:q:s:one", "v:p:s:one"], "one check per exact owner")
+  debug_assert(checks == ["v:p:s:one", "w:p:s:one", "w:q:s:one"], "one check per exact owner")
   debug_assert(stops == ["new", "old"] && running_jobs(jobs) == 6, "skip ended and replacement")
   checks.clear()
   reconcile_rig_jobs(jobs, allowed, fn(id : String) -> Unit { stops.push(id) })
-  debug_assert(checks == ["w:p:replacement", "w:q:s:one", "v:p:s:one"], "fresh checks on next pass")
+  debug_assert(checks == ["v:p:s:one", "w:p:u:replacement", "w:q:s:one"], "fresh checks on next pass")
   debug_assert(stops == ["new", "old", "reuse"], "replacement checked separately")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -144,7 +144,7 @@ test "job activity: rig_ grants distinguish sessions of one peer and the next pa
   debug_assert(grants.length() == 0 && stops.length() == 0, "full on the next pass")
   ds_write(path, "{}")
   pass()
-  debug_assert(grants.length() == 0 && stops == ["new", "keep", "old"], "missing workspace fails closed")
+  debug_assert(grants.length() == 0 && stops == ["new", "old", "keep"], "missing workspace fails closed")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 

@@ -1,7 +1,7 @@
 // Budgeted, resumable reconciliation helpers for running remote rig jobs.
-// Distinguishes already-started OS processes (`Running && !queued && pgid.is_some()`) from
-// unstarted queued jobs so transient `DevicesActor` busy/timeout errors keep live processes
-// alive while still failing closed for queued jobs and aborting remaining cross-actor queries.
+// Uses a stable lexicographically sorted owner cursor (`after_owner`), measures total wall-clock
+// budget before taking snapshots or reading workspace roles, checks unstarted jobs strictly with
+// `for_running=false`, and retains already-started OS processes only on transient busy/timeout.
 import "host_devices"
 import "station_jobs"
 
@@ -19,65 +19,95 @@ fn is_devices_transient_err(res : Result[Unit, String]) -> Bool {
   }
 }
 
-fn rig_running_grant_allows(res : Result[Unit, String], has_process : Bool) -> Bool {
-  match res {
-    Ok(_) => true
-    Err(e) if e == host_devices::DEVICES_ACTOR_BUSY_ERR || e == host_devices::DEVICES_ACTOR_TIMEOUT_ERR => has_process
-    Err(_) => false
-  }
-}
-
 fn reconcile_rig_jobs_budgeted(
   jobs : station_jobs::JobManager,
-  check : (String, String, String, Int64) -> Result[Unit, String],
+  check : (String, String, String, Bool, Int64) -> Result[Unit, String],
   stop : (String) -> Unit,
-  cursor~ : Int = 0,
+  after_owner~ : String = "",
   budget_ms~ : Int64 = 999999999L,
   now_ms~ : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
-) -> Int {
-  let list = jobs.active_remote_jobs()
-  let n = list.length()
-  if n == 0 { return 0 }
-  let start = ((cursor % n) + n) % n
+) -> String {
   let deadline_ms = now_ms() + budget_ms
-  let checked : Map[String, Result[Unit, String]] = Map::new()
-  let mut transient_stop = false
-  let mut next_cursor = 0
-  let mut cursor_set = false
-  for step in 0..<n {
-    let idx = (start + step) % n
-    let j = list[idx]
-    // Stopping the previous job may already have ended or replaced this one.
+  let list = jobs.active_remote_jobs()
+  let groups : Map[String, Array[station_jobs::JobRecord]] = Map::new()
+  for j in list {
     if !(j.state is Running || j.state is Queued) { continue }
     match jobs.get(j.id) { Some(current) if physical_equal(current, j) => (); _ => continue }
-    let (ws, peer, session) = match parse_remote_job_owner(j.session) {
+    match parse_remote_job_owner(j.session) {
+      Some(_) => ()
+      None => continue
+    }
+    match groups.get(j.session) {
+      Some(arr) => arr.push(j)
+      None => groups.set(j.session, [j])
+    }
+  }
+  let owners : Array[String] = []
+  for k in groups.keys() { owners.push(k) }
+  let n = owners.length()
+  if n == 0 { return "" }
+  owners.sort()
+  let mut start = 0
+  if after_owner != "" {
+    for i in 0..<n {
+      if owners[i] > after_owner {
+        start = i
+        break
+      }
+    }
+  }
+  let mut next_after = after_owner
+  let mut transient_stop = false
+  for step in 0..<n {
+    let rem = deadline_ms - now_ms()
+    if transient_stop || rem <= 0L { break }
+    let owner = owners[(start + step) % n]
+    let (ws, peer, session) = match parse_remote_job_owner(owner) {
       Some(t) => t
       None => continue
     }
-    let res = match checked.get(j.session) {
-      Some(v) => v
-      None => {
-        let rem = deadline_ms - now_ms()
-        if transient_stop || rem <= 0L {
-          if !cursor_set {
-            next_cursor = idx
-            cursor_set = true
+    let items = match groups.get(owner) { Some(arr) => arr; None => continue }
+    let started : Array[station_jobs::JobRecord] = []
+    let unstarted : Array[station_jobs::JobRecord] = []
+    for j in items {
+      // Re-check liveness because stopping an earlier owner may already have replaced this job.
+      if !(j.state is Running || j.state is Queued) { continue }
+      match jobs.get(j.id) { Some(current) if physical_equal(current, j) => (); _ => continue }
+      if rig_job_has_process(j) { started.push(j) } else { unstarted.push(j) }
+    }
+    if started.length() == 0 && unstarted.length() == 0 { continue }
+    next_after = owner
+    if unstarted.length() > 0 {
+      let strict_res = check(ws, peer, session, false, deadline_ms)
+      match strict_res {
+        Ok(()) => ()
+        Err(_) => {
+          for j in unstarted { stop(j.id) }
+          if is_devices_transient_err(strict_res) {
+            transient_stop = true
+          } else if started.length() > 0 {
+            let rem2 = deadline_ms - now_ms()
+            if rem2 <= 0L {
+              transient_stop = true
+            } else {
+              let run_res = check(ws, peer, session, true, deadline_ms)
+              if is_devices_transient_err(run_res) {
+                transient_stop = true
+              } else if run_res is Err(_) {
+                for j in started { stop(j.id) }
+              }
+            }
           }
-          continue
         }
-        let r = check(ws, peer, session, rem)
-        checked.set(j.session, r)
-        if is_devices_transient_err(r) {
-          transient_stop = true
-          if !cursor_set {
-            next_cursor = (idx + 1) % n
-            cursor_set = true
-          }
-        }
-        r
+      }
+    } else {
+      let run_res = check(ws, peer, session, true, deadline_ms)
+      if is_devices_transient_err(run_res) {
+        transient_stop = true
+      } else if run_res is Err(_) {
+        for j in started { stop(j.id) }
       }
     }
-    if !rig_running_grant_allows(res, rig_job_has_process(j)) { stop(j.id) }
   }
-  next_cursor
+  next_after
 }

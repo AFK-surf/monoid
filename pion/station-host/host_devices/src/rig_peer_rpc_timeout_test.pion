@@ -1,8 +1,12 @@
-// Zero-sleep deterministic unit tests for bounded, non-blocking rig cross-actor calls:
+// Zero-sleep deterministic unit tests for bounded, non-blocking rig cross-actor calls and FIFO overflow:
 // - full mailbox (unsent) returns DEVICES_ACTOR_BUSY_ERR immediately (< 500ms);
 // - queued-but-unanswered timeout returns DEVICES_ACTOR_TIMEOUT_ERR (and late reply.send does not block);
-// - start_rig_peer_rpc preserves FIFO order against subsequent CheckRigSessionAccess;
-// - recv_rig_reply_bounded exits promptly on should_stop();
+// - start_rig_peer_rpc preserves FIFO order ahead of subsequent CheckRigSessionAccess;
+// - kick_rig_outbox_peer (with peer registered in rig_outbox_peers), on_rig_heard_checked (including
+//   distinct `ended` payloads), record_rig_command, and notify_rig_changed never block on a full
+//   64-slot mailbox, preserve all distinct `ended` entries in FIFO order, and return BUSY when full
+//   of uncoalesceable `ended` entries;
+// - handle_rig_peer_rpc_bounded returns RIG_RPC_STOPPED_AFTER_QUEUE_ERR on post-queue stop;
 // - closed mailbox / dropped reply return "devices actor stopped";
 // - normal Ok/Err replies pass through verbatim.
 import "host_runtime"
@@ -18,6 +22,7 @@ fn rig_rpc_test_service(cap : Int) -> (DevicesService, host_runtime::Mailbox[Dev
     product: station_ops::stillfail_product(),
     rig_unsent: host_runtime::RigUnsent::new(),
     rig_outbox_peers: Mutex::new(Map::new()),
+    rig_overflow: Mutex::new([]),
   }
   (svc, mailbox)
 }
@@ -59,18 +64,21 @@ test "handle_rig_peer_rpc and check_rig_session_access return DEVICES_ACTOR_BUSY
   mailbox.release(w)
 }
 
-test "start_rig_peer_rpc preserves FIFO order ahead of subsequent CheckRigSessionAccess and fire-and-forget try_send never blocks" (w : World) {
+test "start_rig_peer_rpc preserves FIFO order ahead of subsequent CheckRigSessionAccess and registered kick_rig_outbox_peer never blocks" (w : World) {
   let (svc, mailbox) = rig_rpc_test_service(2)
+  svc.rig_outbox_peers.with_lock(fn(m) { m.set(rig_pair_key("ws-1", "peer-1"), true) })
   let reply = match svc.start_rig_peer_rpc("ws-1", "peer-1", "{\"method\":\"rig.revoke\"}") {
     Ok(ch) => ch
     Err(e) => panic("expected Ok reply channel: " + e)
   }
   let _ = svc.check_rig_session_access("ws-1", "rig-1", "peer-1", "sess-1", false, timeout_ms=10L)
-  // Now mailbox (cap=2) is full; fire-and-forget notifications must not block.
+  // Mailbox (cap=2) is now full and (ws-1, peer-1) IS tracked in rig_outbox_peers:
+  // reverting kick_rig_outbox_peer or record_rig_command to blocking send() would hang here.
   let t0_ms = clock_monotonic_us() / 1000L
-  svc.on_rig_heard("ws-1", "rig-1", "{}")
   svc.kick_rig_outbox_peer("ws-1", "peer-1")
-  debug_assert(clock_monotonic_us() / 1000L - t0_ms < 500L, "fire-and-forget notifications must not block on full mailbox")
+  svc.record_rig_command("ws-1", "peer-1", "sess-1", "k1", "build", "make")
+  svc.notify_rig_changed("ws-1")
+  debug_assert(clock_monotonic_us() / 1000L - t0_ms < 500L, "one-way rig notifications must not block on full mailbox")
   match mailbox.receive() {
     Some(DeviceCommand::HandleRigPeerRpc("ws-1", "peer-1", _, false, _)) => ()
     _ => panic("expected HandleRigPeerRpc first in FIFO order")
@@ -79,8 +87,62 @@ test "start_rig_peer_rpc preserves FIFO order ahead of subsequent CheckRigSessio
     Some(DeviceCommand::CheckRigSessionAccess("ws-1", "rig-1", "peer-1", "sess-1", false, 0L, false, _)) => ()
     _ => panic("expected CheckRigSessionAccess second in FIFO order")
   }
+  let ov = take_rig_overflow(svc.rig_overflow)
+  debug_assert(ov.length() == 3, "all three overflow notifications preserved: " + ov.length().to_string())
+  match ov[0] { DeviceCommand::RigHeard("ws-1", "peer-1", "") => (); _ => panic("expected kicked RigHeard first") }
+  match ov[1] { DeviceCommand::RecordRigCommand("ws-1", "peer-1", "sess-1", "k1", "build", "make", false) => (); _ => panic("expected RecordRigCommand second") }
+  match ov[2] { DeviceCommand::NotifyRigChanged("ws-1") => (); _ => panic("expected NotifyRigChanged third") }
   reply.close()
   mailbox.stop()
+  mailbox.release(w)
+}
+
+test "rig_overflow preserves all distinct ended rig.changed payloads on full 64-slot mailbox and refuses overflow past cap" (w : World) {
+  let (svc, mailbox) = rig_rpc_test_service(64)
+  for _ in 0..<64 {
+    debug_assert(mailbox.try_send(DeviceCommand::RigHeard("ws-fill", "rig-fill", "")), "fill 64-slot mailbox")
+  }
+  let e1 = "{\"method\":\"rig.changed\",\"ended\":{\"r1\":\"done\"}}"
+  let e2 = "{\"method\":\"rig.changed\",\"ended\":{\"r2\":\"revoked\"}}"
+  let t0_ms = clock_monotonic_us() / 1000L
+  debug_assert(svc.on_rig_heard_checked("ws-1", "rig-1", e1) == Ok(()), "ended e1 buffered")
+  debug_assert(svc.on_rig_heard_checked("ws-1", "rig-1", "{\"method\":\"rig.changed\",\"rev\":1}") == Ok(()), "non-ended buffered")
+  debug_assert(svc.on_rig_heard_checked("ws-1", "rig-1", e2) == Ok(()), "ended e2 buffered")
+  svc.record_rig_command("ws-1", "rig-1", "sess-1", "k1", "cmd", "echo ok")
+  debug_assert(clock_monotonic_us() / 1000L - t0_ms < 500L, "overflow enqueue must be non-blocking")
+  let drained = take_rig_overflow(svc.rig_overflow)
+  debug_assert(drained.length() == 4, "drained length must be 4: " + drained.length().to_string())
+  match drained[0] { DeviceCommand::RigHeard("ws-1", "rig-1", j) if j == e1 => (); _ => panic("missing e1 in FIFO slot 0") }
+  match drained[2] { DeviceCommand::RigHeard("ws-1", "rig-1", j) if j == e2 => (); _ => panic("missing e2 in FIFO slot 2") }
+  match drained[3] { DeviceCommand::RecordRigCommand("ws-1", "rig-1", "sess-1", "k1", "cmd", "echo ok", false) => (); _ => panic("missing RecordRigCommand in FIFO slot 3") }
+
+  // Fill overflow to RIG_OVERFLOW_MAX with uncoalesceable `ended` entries; the next `ended` returns BUSY
+  // instead of falsely answering ok.
+  for i in 0..<RIG_OVERFLOW_MAX {
+    let payload = "{\"method\":\"rig.changed\",\"ended\":{\"req\":\"" + i.to_string() + "\"}}"
+    debug_assert(svc.on_rig_heard_checked("ws-1", "rig-1", payload) == Ok(()), "fill ended slot " + i.to_string())
+  }
+  debug_assert(
+    svc.on_rig_heard_checked("ws-1", "rig-1", "{\"method\":\"rig.changed\",\"ended\":{\"req\":\"over\"}}") == Err(DEVICES_ACTOR_BUSY_ERR),
+    "ended overflow past cap must fail with DEVICES_ACTOR_BUSY_ERR",
+  )
+  // Non-ended update for a different key also cannot evict any `ended` entry.
+  debug_assert(
+    svc.on_rig_heard_checked("ws-2", "rig-2", "{\"method\":\"rig.changed\",\"rev\":2}") == Err(DEVICES_ACTOR_BUSY_ERR),
+    "non-ended must not evict ended entries",
+  )
+  let _ = take_rig_overflow(svc.rig_overflow)
+  // Non-empty rig_overflow followed by mailbox.stop() must return stopped and leave no orphan items.
+  debug_assert(svc.on_rig_heard_checked("ws-1", "rig-1", e1) == Ok(()), "seed non-empty rig_overflow before stop")
+  mailbox.stop()
+  debug_assert(
+    svc.on_rig_heard_checked("ws-1", "rig-1", e2) == Err("devices actor stopped"),
+    "non-empty rig_overflow after mailbox.stop must return devices actor stopped",
+  )
+  debug_assert(
+    take_rig_overflow(svc.rig_overflow).length() == 0,
+    "stopped enqueue must leave rig_overflow empty with no orphan items",
+  )
   mailbox.release(w)
 }
 
@@ -170,9 +232,11 @@ test "handle_rig_peer_rpc and check_rig_session_access pass through Ok and Err r
   let pending : Channel[Result[Unit, String]] = Channel::new(1)
   let stopped = AtomicInt::new(1)
   let t0_ms = clock_monotonic_us() / 1000L
-  let stop_res = recv_rig_reply_bounded(pending, 5000L, fn() { stopped.load() != 0 })
-  debug_assert(stop_res == Err("station stopping"), "should_stop exits immediately with station stopping")
+  let stop_res = recv_rig_reply_bounded(pending, 5000L, fn() { stopped.load() != 0 }, stop_err=RIG_RPC_STOPPED_AFTER_QUEUE_ERR)
+  debug_assert(stop_res == Err(RIG_RPC_STOPPED_AFTER_QUEUE_ERR), "should_stop exits immediately with post-queue error")
   debug_assert(clock_monotonic_us() / 1000L - t0_ms < 500L, "should_stop must not wait out timeout")
+  let bounded_res = svc.handle_rig_peer_rpc_bounded("ws-1", "peer-1", "{\"method\":\"rig.software\"}", timeout_ms=5000L, is_stopping=fn() { true })
+  debug_assert(bounded_res == Err(RIG_RPC_STOPPED_AFTER_QUEUE_ERR), "handle_rig_peer_rpc_bounded reports post-queue stop")
   mailbox.stop()
   mailbox.release(w)
 }

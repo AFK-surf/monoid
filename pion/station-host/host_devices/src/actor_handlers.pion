@@ -349,6 +349,7 @@ fn handle_command(
     DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
       handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(starts, actor_mailbox), event_subs=event_subs)
     }
+    DeviceCommand::DrainRigOverflow => ()
     DeviceCommand::RigOutboxEnqueue(ws, rig_id, kind, body_json, reply) => {
       handle_rig_outbox_enqueue_async_with(store, rig_reqs, ws, rig_id, kind, body_json, now_ms, reply, spawn_rig_outbox_dispatch(starts, actor_mailbox))
     }

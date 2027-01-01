@@ -1,7 +1,7 @@
 // Offloads inbound `rig.*` Peer RPC waits onto `WaitPool` while enqueuing into `DevicesActor`'s
 // FIFO mailbox non-blockingly on the caller thread so arrival order is preserved against subsequent
-// `CheckRigSessionAccess` / `rig.revoke` / `rig.release` messages and waits stop promptly on
-// shutdown or peer cancellation.
+// `CheckRigSessionAccess` / `rig.revoke` / `rig.release` messages, the timeout runs from enqueue
+// time (not worker dequeue), and waits stop promptly on shutdown or peer cancellation.
 import "base_codec"
 import "host_devices"
 import "host_mesh"
@@ -10,40 +10,26 @@ struct RigPeerRpcJob {
   reply : Channel[Result[String, String]]
   plane : Option[host_mesh::PlaneInbox]
   req : host_mesh::PeerRequest
+  deadline_ms : Int64
 }
 
-fn RigPeerRpcJob::run(self : RigPeerRpcJob, is_stopping : () -> Bool, timeout_ms~ : Int64 = host_devices::RIG_PEER_RPC_TIMEOUT_MS) -> Unit {
+fn RigPeerRpcJob::run(self : RigPeerRpcJob, is_stopping : () -> Bool) -> Unit {
   let req = self.req
-  let budget = if timeout_ms > 0L { timeout_ms } else { 0L }
-  let deadline_ms = clock_monotonic_us() / 1000L + budget
-  let mut answer : Option[Result[String, String]] = None
-  while true {
-    if is_stopping() { req.answer(Err("station stopping")); return }
-    if req.is_cancelled() { req.discard_spool(); return }
-    let rem = deadline_ms - clock_monotonic_us() / 1000L
-    let slice = if rem <= 0L {
-      0L
-    } else if rem < host_devices::RIG_PEER_RPC_SLICE_MS {
-      rem
-    } else {
-      host_devices::RIG_PEER_RPC_SLICE_MS
-    }
-    match self.reply.recv_timeout(slice) {
-      Ok(Some(res)) => { answer = Some(res); break }
-      Ok(None) => { answer = Some(Err("devices actor stopped")); break }
-      Err(_) => {
-        if is_stopping() { req.answer(Err("station stopping")); return }
-        if req.is_cancelled() { req.discard_spool(); return }
-        if clock_monotonic_us() / 1000L >= deadline_ms {
-          answer = Some(Err(host_devices::DEVICES_ACTOR_TIMEOUT_ERR))
-          break
-        }
-      }
-    }
+  if is_stopping() { req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR)); return }
+  if req.is_cancelled() { req.discard_spool(); return }
+  let res = host_devices::recv_rig_reply_until(
+    self.reply,
+    self.deadline_ms,
+    fn() { is_stopping() || req.is_cancelled() },
+    stop_err=host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR,
+  )
+  if req.is_cancelled() { req.discard_spool(); return }
+  if is_stopping() && res == Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR) {
+    req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR))
+    return
   }
-  match answer {
-    Some(Ok(raw)) => {
-      if req.is_cancelled() { req.discard_spool(); return }
+  match res {
+    Ok(raw) => {
       let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
       let is_desc = req.method() == "rig.describe"
       let load = if is_desc { match self.plane { Some(p) => p.host_load_said(); None => None } } else { None }
@@ -51,8 +37,7 @@ fn RigPeerRpcJob::run(self : RigPeerRpcJob, is_stopping : () -> Bool, timeout_ms
       let network = if is_desc { match self.plane { Some(p) => p.host_network_said(); None => None } } else { None }
       req.answer(Ok(host_mesh::PeerAnswer::of(rig_described_with_load(parsed, load, software=software, network=network), None)))
     }
-    Some(Err(e)) => req.answer(Err(e))
-    None => req.answer(Err(host_devices::DEVICES_ACTOR_TIMEOUT_ERR))
+    Err(e) => req.answer(Err(e))
   }
 }
 
@@ -61,6 +46,7 @@ fn handle_rig_rpc_request(
   plane : Option[host_mesh::PlaneInbox],
   req : host_mesh::PeerRequest,
   waits : WaitPool,
+  timeout_ms~ : Int64 = host_devices::RIG_PEER_RPC_TIMEOUT_MS,
 ) -> Unit {
   if req.is_cancelled() { req.discard_spool(); return }
   let svc = match devices {
@@ -77,9 +63,11 @@ fn handle_rig_rpc_request(
       req.answer(Err(e))
     }
     Ok(reply) => {
-      let job = RigPeerRpcJob::{ reply, plane, req }
+      let budget = if timeout_ms > 0L { timeout_ms } else { 0L }
+      let deadline_ms = clock_monotonic_us() / 1000L + budget
+      let job = RigPeerRpcJob::{ reply, plane, req, deadline_ms }
       if !waits.submit_reserved(Job::RigPeerRpc(job)) {
-        req.answer(Err("station stopping"))
+        req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR))
       }
     }
   }

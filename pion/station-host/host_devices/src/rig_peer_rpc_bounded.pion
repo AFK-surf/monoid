@@ -1,37 +1,55 @@
-// Bounded, non-blocking send and cancellable slice-wait helpers for cross-actor rig RPC calls.
-// Separates unsent saturation (`DEVICES_ACTOR_BUSY_ERR`, full mailbox) from sent-but-unanswered
-// timeouts (`DEVICES_ACTOR_TIMEOUT_ERR`, where a mutating RPC may already have been queued).
+// Bounded, non-blocking send, FIFO overflow buffering, and cancellable slice-wait helpers for
+// cross-actor rig calls. Separates unsent saturation (`DEVICES_ACTOR_BUSY_ERR`, full mailbox) from
+// sent-but-unanswered timeouts (`DEVICES_ACTOR_TIMEOUT_ERR`, where a mutating RPC may already have
+// been queued), and keeps one-way `rig.changed` / `record_rig_command` / `notify_rig_changed`
+// notifications non-blocking without dropping `ended` outcomes.
+import "base_codec"
 import "host_runtime"
 
 pub let DEVICES_ACTOR_BUSY_ERR : String = "devices actor busy"
 pub let DEVICES_ACTOR_TIMEOUT_ERR : String = "devices actor timed out"
+pub let RIG_RPC_STOPPED_AFTER_QUEUE_ERR : String = "station stopping; rig request was already queued and may have been applied"
 pub let RIG_PEER_RPC_TIMEOUT_MS : Int64 = 30000L
 pub let RIG_SESSION_ACCESS_TIMEOUT_MS : Int64 = 5000L
 pub let RIG_PEER_RPC_SLICE_MS : Int64 = 200L
+pub let RIG_OVERFLOW_MAX : Int = 512
+
+fn rig_rpc_now_ms() -> Int64 { clock_monotonic_us() / 1000L }
 
 pub fn[T] recv_rig_reply_bounded(
   reply : Channel[Result[T, String]],
   timeout_ms : Int64,
   should_stop : () -> Bool,
+  stop_err~ : String = "station stopping",
 ) -> Result[T, String] {
   let budget = if timeout_ms > 0L { timeout_ms } else { 0L }
-  let deadline_ms = clock_monotonic_us() / 1000L + budget
+  let deadline_ms = rig_rpc_now_ms() + budget
+  recv_rig_reply_until(reply, deadline_ms, should_stop, stop_err=stop_err)
+}
+
+pub fn[T] recv_rig_reply_until(
+  reply : Channel[Result[T, String]],
+  deadline_ms : Int64,
+  should_stop : () -> Bool,
+  stop_err~ : String = "station stopping",
+) -> Result[T, String] {
+  if should_stop() { return Err(stop_err) }
+  match reply.try_recv() {
+    Ok(Some(res)) => return res
+    Ok(None) => return Err("devices actor stopped")
+    Err(_) => ()
+  }
   while true {
-    if should_stop() { return Err("station stopping") }
-    let rem = deadline_ms - clock_monotonic_us() / 1000L
-    let slice = if rem <= 0L {
-      0L
-    } else if rem < RIG_PEER_RPC_SLICE_MS {
-      rem
-    } else {
-      RIG_PEER_RPC_SLICE_MS
-    }
+    if should_stop() { return Err(stop_err) }
+    let rem = deadline_ms - rig_rpc_now_ms()
+    if rem <= 0L { return Err(DEVICES_ACTOR_TIMEOUT_ERR) }
+    let slice = if rem < RIG_PEER_RPC_SLICE_MS { rem } else { RIG_PEER_RPC_SLICE_MS }
     match reply.recv_timeout(slice) {
       Ok(Some(res)) => return res
       Ok(None) => return Err("devices actor stopped")
       Err(_) => {
-        if should_stop() { return Err("station stopping") }
-        if clock_monotonic_us() / 1000L >= deadline_ms {
+        if should_stop() { return Err(stop_err) }
+        if rig_rpc_now_ms() >= deadline_ms {
           return Err(DEVICES_ACTOR_TIMEOUT_ERR)
         }
       }
@@ -52,7 +70,7 @@ fn[T] send_and_recv_rig_reply(
     host_runtime::MailboxTrySend::Full => return Err(DEVICES_ACTOR_BUSY_ERR)
     host_runtime::MailboxTrySend::Stopped => return Err("devices actor stopped")
   }
-  recv_rig_reply_bounded(reply, timeout_ms, should_stop)
+  recv_rig_reply_bounded(reply, timeout_ms, should_stop, stop_err=RIG_RPC_STOPPED_AFTER_QUEUE_ERR)
 }
 
 /// Non-blockingly enqueues a `rig.*` Peer RPC onto `DevicesActor`'s FIFO mailbox without waiting
@@ -73,4 +91,98 @@ pub fn DevicesService::start_rig_peer_rpc(
     host_runtime::MailboxTrySend::Full => Err(DEVICES_ACTOR_BUSY_ERR)
     host_runtime::MailboxTrySend::Stopped => Err("devices actor stopped")
   }
+}
+
+/// Bounded cross-actor `rig.*` RPC call honoring a caller stop predicate (e.g. station shutdown
+/// or peer cancellation). If stopped after the RPC was already enqueued, returns
+/// `RIG_RPC_STOPPED_AFTER_QUEUE_ERR` so callers know side effects may already have been applied.
+pub fn DevicesService::handle_rig_peer_rpc_bounded(
+  self : DevicesService,
+  workspace : String,
+  peer : String,
+  req_json : String,
+  require_person_trust : Bool = false,
+  timeout_ms~ : Int64 = RIG_PEER_RPC_TIMEOUT_MS,
+  is_stopping~ : () -> Bool = fn() { false },
+) -> Result[String, String] {
+  let reply = self.start_rig_peer_rpc(workspace, peer, req_json, require_person_trust=require_person_trust)?
+  recv_rig_reply_bounded(reply, timeout_ms, is_stopping, stop_err=RIG_RPC_STOPPED_AFTER_QUEUE_ERR)
+}
+
+fn rig_heard_has_ended(json : String) -> Bool {
+  if !json.contains("ended") { return false }
+  match base_codec::json_parse(json) {
+    Ok(v) => match base_codec::json_get(v, "ended") {
+      None | Some(Null) => false
+      Some(_) => true
+    }
+    Err(_) => true
+  }
+}
+
+fn take_rig_overflow(overflow : Mutex[Array[DeviceCommand]]) -> Array[DeviceCommand] {
+  let out : Array[DeviceCommand] = []
+  overflow.with_lock(fn(buf) {
+    if buf.length() > 0 {
+      for item in buf { out.push(item) }
+      buf.clear()
+    }
+  })
+  out
+}
+
+/// Non-blockingly delivers a one-way rig command in strict FIFO order without losing `ended`
+/// events when the 64-slot actor mailbox is temporarily full. Lock order is strictly
+/// `rig_overflow -> mailbox.ready` (never acquired in reverse by the actor consumer).
+fn DevicesService::enqueue_rig_async(self : DevicesService, cmd : DeviceCommand) -> host_runtime::MailboxTrySend {
+  if host_runtime::cancelled(self.token) { return host_runtime::MailboxTrySend::Stopped }
+  let mut need_wake = false
+  let mut status = host_runtime::MailboxTrySend::Sent
+  self.rig_overflow.with_lock(fn(buf) {
+    if buf.length() == 0 {
+      match self.mailbox.try_send_checked(fn() { cmd }) {
+        host_runtime::MailboxTrySend::Sent => { status = host_runtime::MailboxTrySend::Sent }
+        host_runtime::MailboxTrySend::Stopped => { status = host_runtime::MailboxTrySend::Stopped }
+        host_runtime::MailboxTrySend::Full => {
+          buf.push(cmd)
+          need_wake = true
+          status = host_runtime::MailboxTrySend::Sent
+        }
+      }
+      return
+    }
+    if buf.length() < RIG_OVERFLOW_MAX {
+      buf.push(cmd)
+      need_wake = true
+      status = host_runtime::MailboxTrySend::Sent
+      return
+    }
+    match cmd {
+      DeviceCommand::RigHeard(ws, rig_id, json) if !rig_heard_has_ended(json) => {
+        for i in 0..<buf.length() {
+          match buf[i] {
+            DeviceCommand::RigHeard(w2, r2, j2) if w2 == ws && r2 == rig_id && !rig_heard_has_ended(j2) => {
+              buf[i] = DeviceCommand::RigHeard(ws, rig_id, json)
+              need_wake = true
+              status = host_runtime::MailboxTrySend::Sent
+              return
+            }
+            _ => ()
+          }
+        }
+        status = host_runtime::MailboxTrySend::Full
+      }
+      _ => { status = host_runtime::MailboxTrySend::Full }
+    }
+  })
+  if need_wake {
+    match self.mailbox.try_send_checked(fn() { DeviceCommand::DrainRigOverflow }) {
+      host_runtime::MailboxTrySend::Stopped => {
+        let _ = take_rig_overflow(self.rig_overflow)
+        return host_runtime::MailboxTrySend::Stopped
+      }
+      _ => ()
+    }
+  }
+  status
 }
