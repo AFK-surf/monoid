@@ -277,11 +277,13 @@ pub fn compute_jobs_main_schema_sig_v3(main_db : sql_db::Db) -> Result[String, S
     ("table", "jobs"),
     ("table", "search_jobs_sidecar_epoch"),
     ("table", JOBS_SIDECAR_STARTED_AT_INSTALLED_TABLE),
+    ("table", JOBS_SIDECAR_AT_BUMPS_TABLE),
     ("trigger", "search_jobs_sidecar_epoch_jobs_delete"),
     ("trigger", "search_jobs_sidecar_epoch_jobs_update"),
     ("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER),
     ("view", "jobs"),
     ("view", "search_jobs_sidecar_epoch"),
+    ("view", JOBS_SIDECAR_AT_BUMPS_TABLE),
   ]
   let mut h1 = crc32_update_u32_le(0xFFFFFFFFL, 0x4A4F4231L)
   let mut h2 = crc32_update_u32_le(0xFFFFFFFFL, 0x4A4F4232L)
@@ -309,7 +311,7 @@ pub fn compute_jobs_main_schema_sig_v3(main_db : sql_db::Db) -> Result[String, S
   h2 = crc32_update_i64_le(h2, row_count)
   let f1 = (h1 ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
   let f2 = (h2 ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
-  Ok("jv3:" + token + ":" + f1.to_string() + ":" + f2.to_string())
+  Ok("jv4:" + token + ":" + f1.to_string() + ":" + f2.to_string())
 }
 
 pub fn compute_jobs_main_schema_sig(main_db : sql_db::Db) -> Result[String, String] {
@@ -3284,7 +3286,7 @@ pub fn with_jobs_sidecar_candidates[T](
         schema_sv_stale = true
       } else if jobs_sidecar_format_has_subchunk_max_at(p1.meta.format_version) {
         match read_jobs_started_at_installed_token(main_db) {
-          Ok(Some(tok)) if p1.meta.main_schema_sig.starts_with("jv3:" + tok + ":") => ()
+          Ok(Some(tok)) if p1.meta.main_schema_sig.starts_with("jv4:" + tok + ":") => ()
           Ok(_) => return Err("at_trigger_missing")
           Err(e) => return Err("schema_check_error:" + e.message)
         }
@@ -3386,6 +3388,74 @@ pub fn with_jobs_sidecar_candidates[T](
         let comb_titled = p1.may_be_titled.copy()
         let comb_state = p1.max_at_state.copy()
         let comb_max = p1.max_at.copy()
+        if p1.rowids.length() > 0 {
+          // Overlay per-subchunk `started_at` bumps recorded by the main DB trigger.
+          let mut has_sc = false
+          let mut min_sc = 0L
+          let mut max_sc = 0L
+          for rid in p1.rowids {
+            if rid >= 0L && rid <= JOBS_SIDECAR_MAX_ROWID {
+              let sc = rid >> JOBS_SUBCHUNK_SHIFT
+              if !has_sc {
+                has_sc = true
+                min_sc = sc
+                max_sc = sc
+              } else {
+                if sc < min_sc { min_sc = sc }
+                if sc > max_sc { max_sc = sc }
+              }
+            }
+          }
+          if has_sc {
+            let bumps : Map[Int64, (Int, Int64)] = Map::new()
+            let mut bump_count = 0
+            let mut bump_overflow = false
+            let mut bump_bad = false
+            match main_db.each_row_args_while(
+              "SELECT subchunk, max_at, unprunable FROM search_jobs_sidecar_at_bumps WHERE subchunk >= ?1 AND subchunk <= ?2 LIMIT 4097",
+              [sql_db::SqlArg::I64(min_sc), sql_db::SqlArg::I64(max_sc)],
+              fn(cur : sql_db::RowCursor) -> Bool {
+                bump_count = bump_count + 1
+                if bump_count > 4096 {
+                  bump_overflow = true
+                  return false
+                }
+                let sc = match cur.strict_i64(0) { Some(v) => v; None => { bump_bad = true; return false } }
+                let ma = match cur.strict_i64(1) { Some(v) => v; None => { bump_bad = true; return false } }
+                let unp = match cur.strict_i64(2) { Some(v) => v; None => { bump_bad = true; return false } }
+                if unp != 0L {
+                  bumps.set(sc, (JOBS_SUBCHUNK_UNPRUNABLE, 0L))
+                } else {
+                  bumps.set(sc, (JOBS_SUBCHUNK_BOUND, ma))
+                }
+                true
+              },
+            ) {
+              Ok(_) => ()
+              Err(e) => return Err("at_bumps_error:" + e.message)
+            }
+            if bump_overflow || bump_bad {
+              for i in 0..<p1.rowids.length() {
+                comb_state[i] = JOBS_SUBCHUNK_UNPRUNABLE
+                comb_max[i] = 0L
+              }
+            } else if bumps.length() > 0 {
+              for i in 0..<p1.rowids.length() {
+                let rid = comb_rids[i]
+                if rid >= 0L && rid <= JOBS_SIDECAR_MAX_ROWID {
+                  match bumps.get(rid >> JOBS_SUBCHUNK_SHIFT) {
+                    Some((bs, bm)) => {
+                      let (ns, nm) = merge_subchunk_bound(comb_state[i], comb_max[i], bs, bm)
+                      comb_state[i] = ns
+                      comb_max[i] = nm
+                    }
+                    None => ()
+                  }
+                }
+              }
+            }
+          }
+        }
         if delta_hits.length() > 0 {
           let seen_rids : Map[Int64, Bool] = Map::new()
           for rid in comb_rids { seen_rids.set(rid, true) }

@@ -2223,7 +2223,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "sandbox_name_dirty" | "sandbox_name_meta" | "sandbox_name_rows" => true
     "search_job_session_audit" | "search_scope_members" | "search_scope_members_dirty" | "search_scope_meta" => true
     "search_scope_orphans" | "search_scope_sessions_dirty" | "search_scope_threads" => true
-    "search_scope_threads_dirty" | "search_sidecar_epoch" | "search_sidecar_at_installed" | "search_jobs_sidecar_epoch" | "search_jobs_sidecar_started_at_installed" => true
+    "search_scope_threads_dirty" | "search_sidecar_epoch" | "search_sidecar_at_installed" | "search_jobs_sidecar_epoch" | "search_jobs_sidecar_started_at_installed" | "search_jobs_sidecar_at_bumps" => true
     "session_awake_deadlines" | "session_awake_wait_meta" | "session_binding_meta" => true
     "session_binding_replaced" | "session_binding_rows" | "session_chat_meta" | "session_chat_rows" => true
     "session_chat_scopes" | "session_compactions" | "session_count_groups" | "session_count_meta" => true
@@ -3313,10 +3313,11 @@ fn is_non_shared_ddl(sql : String) -> Bool {
   trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update_at AFTER UPDATE OF at ON entries WHEN OLD.at IS NOT NEW.at BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
   trimmed == "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)" ||
   trimmed == "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_started_at_installed (id INTEGER PRIMARY KEY CHECK(id = 1), token TEXT NOT NULL)" ||
+  trimmed == "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_at_bumps (subchunk INTEGER PRIMARY KEY, max_at INTEGER NOT NULL, unprunable INTEGER NOT NULL)" ||
   trimmed == "DROP TRIGGER IF EXISTS search_jobs_sidecar_epoch_jobs_update_started_at" ||
   trimmed == "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_delete AFTER DELETE ON jobs WHEN OLD.rowid >= (SELECT COALESCE(MAX(rowid), 0) FROM jobs) BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
   trimmed == "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update AFTER UPDATE OF rowid, _rowid_, oid, name, command, cwd, port ON jobs WHEN OLD.rowid IS NOT NEW.rowid OR OLD.name IS NOT NEW.name OR OLD.command IS NOT NEW.command OR OLD.cwd IS NOT NEW.cwd OR OLD.port IS NOT NEW.port BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
-  trimmed == "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
+  trimmed == "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at AND NEW.rowid >= 0 AND (typeof(NEW.started_at) = 'real' OR (typeof(NEW.started_at) = 'integer' AND (typeof(OLD.started_at) != 'integer' OR NEW.started_at > OLD.started_at))) BEGIN INSERT INTO search_jobs_sidecar_at_bumps(subchunk, max_at, unprunable) VALUES (NEW.rowid >> 8, CASE WHEN typeof(NEW.started_at) = 'integer' THEN NEW.started_at ELSE 0 END, CASE WHEN typeof(NEW.started_at) = 'integer' THEN 0 ELSE 1 END) ON CONFLICT(subchunk) DO UPDATE SET max_at = CASE WHEN excluded.unprunable = 0 AND excluded.max_at > search_jobs_sidecar_at_bumps.max_at THEN excluded.max_at ELSE search_jobs_sidecar_at_bumps.max_at END, unprunable = CASE WHEN excluded.unprunable != 0 THEN 1 ELSE search_jobs_sidecar_at_bumps.unprunable END; END" ||
   trimmed == "ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0" ||
   trimmed == "DROP TRIGGER workspace_up_copy_moved"
 }

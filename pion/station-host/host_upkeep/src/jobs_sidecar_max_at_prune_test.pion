@@ -33,6 +33,30 @@ fn jmp_crc32_len_str(crc : Int64, s : String) -> Int64 {
   c
 }
 
+fn jmp_rewrite_sig_to_jv3(sc_path : String, schema_ver : String) -> Unit {
+  let rw = match sql_db::Db::attach_isolated(sc_path, 250) { Ok(d) => d; Err(e) => panic("attach sc_pre: " + e.message) }
+  let m : Map[String, String] = Map::new()
+  debug_assert(rw.each_row_args("SELECT key, value FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit { m.set(cur.str(0), cur.str(1)) }).is_ok(), "read meta")
+  let old_sig = jlsm_meta_get(m, "main_schema_sig")
+  debug_assert(old_sig.starts_with("jv4:"), "expected jv4 sig, got " + old_sig)
+  let new_sig = "jv3:" + old_sig.slice(4, old_sig.length())
+  m.set("main_schema_sig", new_sig)
+  m.set("main_schema_version", schema_ver)
+  let mut c = 0xFFFFFFFFL
+  c = jmp_crc32_u32_le(c, 0x4A4D4554L)
+  for k in JMP_V2_META_KEYS {
+    c = jmp_crc32_len_str(c, jlsm_meta_get(m, k))
+  }
+  c = jmp_crc32_len_str(c, jlsm_meta_get(m, "subchunk_count"))
+  c = jmp_crc32_len_str(c, jlsm_meta_get(m, "subchunk_xor"))
+  let crc = ((c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL).to_string()
+  debug_assert(rw.run_args("UPDATE meta SET value = ?1 WHERE key = 'main_schema_sig'", [sql_db::SqlArg::Str(new_sig)]).is_ok(), "set jv3")
+  debug_assert(rw.run_args("UPDATE meta SET value = ?1 WHERE key = 'main_schema_version'", [sql_db::SqlArg::Str(schema_ver)]).is_ok(), "set sv")
+  debug_assert(rw.run_args("UPDATE meta SET value = ?1 WHERE key = 'meta_crc'", [sql_db::SqlArg::Str(crc)]).is_ok(), "set crc")
+  let _ = rw.wal_checkpoint_truncate()
+  rw.close()
+}
+
 fn jmp_compute_v2_meta_crc(m : Map[String, String]) -> Int64 {
   let mut c = 0xFFFFFFFFL
   c = jmp_crc32_u32_le(c, 0x4A4D4554L)
@@ -369,7 +393,7 @@ test "jobs_sidecar v3: 5000-job parity (name vs body, short words, types, ties, 
   jse_cleanup(dir)
 }
 
-test "jobs_sidecar v3: UPDATE started_at bumps epoch and prevents stale max_at prune" (w : World) {
+test "jobs_sidecar v3: UPDATE started_at records at_bumps without bumping epoch and preserves hit parity" (w : World) {
   station_sys::set_world(w)
   let dir = jse_tmp("v3-upd-at")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
@@ -381,8 +405,13 @@ test "jobs_sidecar v3: UPDATE started_at bumps epoch and prevents stale max_at p
   debug_assert(
     db.tx_err(
       fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        // Subchunk 0: low target row.
+        // Subchunk 0: low target row; subchunk 1: row for lower_int no-op check;
+        // subchunk 6: row for TEXT->int check; subchunk 7: rows for negative-int max check.
         let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(10,'j-low','s1','updattok','run updattok','/w',NULL,'tu-low','exited',10,'')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(260,'j-dec','s1','updattok','run updattok','/w',NULL,'tu-dec','exited',50,'')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(1540,'j-txt','s1','updattok','run updattok','/w',NULL,'tu-txt','exited','abc','')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(1800,'j-neg1','s1','other','run other','/w',NULL,'tu-neg1','exited',-100,'')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(1801,'j-neg2','s1','other','run other','/w',NULL,'tu-neg2','exited',-100,'')", [])?
         // Subchunk 2..5: 85 higher started_at rows (> 64 batch size) so j-low sits past batch 1 and gets pruned.
         for k in 0..<85 {
           let rid = 600 + k * 10
@@ -404,23 +433,191 @@ test "jobs_sidecar v3: UPDATE started_at bumps epoch and prevents stale max_at p
   debug_assert(b_telem.0 == "hit" && b_pruned > 0 && !before_raw.contains("j-low"), "before update prunes j-low")
 
   let ep0 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(db.run("UPDATE jobs SET started_at = 9999 WHERE id = 'j-low'", []).is_ok(), "promote j-low")
-  let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(ep1 == ep0 + 1L, "UPDATE started_at must bump epoch")
+  let read_bump = fn(sc : Int64) -> Option[(Int64, Int64)] {
+    let mut found : Option[(Int64, Int64)] = None
+    debug_assert(
+      db.each_row_args(
+        "SELECT max_at, unprunable FROM search_jobs_sidecar_at_bumps WHERE subchunk = ?1",
+        [sql_db::SqlArg::I64(sc)],
+        fn(cur : sql_db::RowCursor) -> Unit { found = Some((cur.raw_i64(0), cur.raw_i64(1))) },
+      ).is_ok(),
+      "read at_bumps",
+    )
+    found
+  }
 
-  let (stale_raw, _, s_telem, s_pruned) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr1), fid)
+  // (1) Higher int: no epoch bump, records (0, 9999, 0), stays hit with 3-way parity.
+  debug_assert(db.run("UPDATE jobs SET started_at = 9999 WHERE id = 'j-low'", []).is_ok(), "promote j-low")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep0), "higher int must not bump epoch")
+  debug_assert(read_bump(0L) == Some((9999L, 0L)), "at_bumps records max_at=9999 for subchunk 0")
+  let (stale_raw, _, s_telem, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr1), fid)
   let (full_raw, _, _, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, false, None, fid)
-  debug_assert(s_telem.0 == "fallback:epoch_changed" && s_pruned == 0, "stale sidecar falls back: " + s_telem.0)
-  debug_assert(stale_raw == full_raw && stale_raw.contains("j-low"), "stale fallback returns promoted j-low")
+  debug_assert(s_telem.0 == "hit", "higher int stays hit: " + s_telem.0)
+  debug_assert(stale_raw == full_raw && stale_raw.contains("j-low"), "hit returns promoted j-low")
   let ids = jmp_extract_job_ids(stale_raw)
   debug_assert(ids.length() > 0 && ids[0] == "j:j-low", "j-low promoted to #1, got " + stale_raw)
+
+  // (2) Lower int: no epoch bump, no at_bumps row written.
+  debug_assert(db.run("UPDATE jobs SET started_at = 5 WHERE id = 'j-dec'", []).is_ok(), "lower j-dec")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep0), "lower int must not bump epoch")
+  debug_assert(read_bump(1L).is_none(), "lower int must not write at_bumps row")
+
+  // (3) Negative int max semantics: -100 -> -50 writes -50; -100 -> -80 keeps -50.
+  debug_assert(db.run("UPDATE jobs SET started_at = -50 WHERE id = 'j-neg1'", []).is_ok(), "neg bump -50")
+  debug_assert(db.run("UPDATE jobs SET started_at = -80 WHERE id = 'j-neg2'", []).is_ok(), "neg bump -80")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep0), "neg int must not bump epoch")
+  debug_assert(read_bump(7L) == Some((-50L, 0L)), "neg int keeps max -50")
+
+  // (4) Non-integer TEXT -> int: no epoch bump, records new max_at, stays hit and unpruned.
+  debug_assert(db.run("UPDATE jobs SET started_at = 12345 WHERE id = 'j-txt'", []).is_ok(), "text to int j-txt")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep0), "text->int must not bump epoch")
+  debug_assert(read_bump(6L) == Some((12345L, 0L)), "text->int records 12345")
+  let (txt_raw, _, t_telem, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr1), fid)
+  let (full_txt, _, _, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, false, None, fid)
+  debug_assert(t_telem.0 == "hit" && txt_raw == full_txt && jmp_extract_job_ids(txt_raw)[0] == "j:j-txt", "text->int stays hit #1")
+
+  // (4b) REAL on previously untouched row (j-dec, indexed at 50, no bump row yet):
+  // must record (0, 1), stay hit, and return j-dec as #1 (fails if reader ignores unprunable).
+  debug_assert(read_bump(1L).is_none(), "j-dec has no bump row before REAL update")
+  debug_assert(db.run("UPDATE jobs SET started_at = 13000.5 WHERE id = 'j-dec'", []).is_ok(), "real j-dec")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep0), "REAL j-dec must not bump epoch")
+  debug_assert(read_bump(1L) == Some((0L, 1L)), "REAL j-dec records (0, 1)")
+  let (jdec_raw, _, jd_telem, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr1), fid)
+  let (full_jdec, _, _, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, false, None, fid)
+  debug_assert(jd_telem.0 == "hit" && jdec_raw == full_jdec && jmp_extract_job_ids(jdec_raw)[0] == "j:j-dec", "REAL j-dec stays hit #1")
+
+  // (5) REAL update: no epoch bump, sets unprunable=1 (sticky across subsequent int updates), stays hit #1.
+  debug_assert(db.run("UPDATE jobs SET started_at = 50000.5 WHERE id = 'j-low'", []).is_ok(), "real j-low")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep0), "REAL must not bump epoch")
+  debug_assert(read_bump(0L) == Some((9999L, 1L)), "REAL sets unprunable=1")
+  debug_assert(db.run("UPDATE jobs SET started_at = 60000 WHERE id = 'j-low'", []).is_ok(), "int after real")
+  debug_assert(read_bump(0L) == Some((60000L, 1L)), "unprunable=1 stays sticky after int update")
+  let (real_raw, _, r_telem, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr1), fid)
+  let (full_real, _, _, _) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, false, None, fid)
+  debug_assert(r_telem.0 == "hit" && real_raw == full_real && jmp_extract_job_ids(real_raw)[0] == "j:j-low", "REAL stays hit #1")
   sr1.close()
 
   let sc2 = jse_build_published(db, db_path, 2L)
   let sr2 = match builders_search::open_jobs_sidecar_reader(sc2, verify=true) { Ok(d) => d; Err(e) => panic(e) }
   let (new_raw, _, n_telem, n_pruned) = jmp_run_with_offset(db, dir, asker, "updattok", 5, 0, true, Some(sr2), fid)
-  debug_assert(n_telem.0 == "hit" && n_pruned > 0 && new_raw == full_raw, "rebuilt v3 hits promoted j-low and prunes")
+  debug_assert(n_telem.0 == "hit" && n_pruned > 0 && new_raw == full_real, "rebuilt v3 hits promoted j-low and prunes")
   sr2.close()
+  db.close()
+
+  // (6) NULL -> int on a nullable jobs table: no epoch bump, records (0, 42, 0).
+  let nul_db_path = dir + "/null-at.db"
+  let nul_db = match sql_db::Db::create(nul_db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(nul_db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, name TEXT, command TEXT, cwd TEXT, port INTEGER, started_at INTEGER)").is_ok(), "create nullable jobs")
+  debug_assert(nul_db.exec("INSERT INTO jobs(rowid,id,name,command,cwd,port,started_at) VALUES(5,'jn','n','c','/w',NULL,NULL)").is_ok(), "seed null started_at")
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(nul_db).is_ok(), "install on nullable db")
+  let nep0 = match builders_search::read_jobs_sidecar_epoch(nul_db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(nul_db.exec("UPDATE jobs SET started_at = 42 WHERE id = 'jn'").is_ok(), "null to 42")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(nul_db) == Ok(nep0), "null->int must not bump epoch")
+  let mut nul_bump : Option[(Int64, Int64)] = None
+  debug_assert(nul_db.each_row_args("SELECT max_at, unprunable FROM search_jobs_sidecar_at_bumps WHERE subchunk = 0", [], fn(cur : sql_db::RowCursor) -> Unit { nul_bump = Some((cur.raw_i64(0), cur.raw_i64(1))) }).is_ok(), "read nul bump")
+  debug_assert(nul_bump == Some((42L, 0L)), "null->int records (42, 0)")
+  nul_db.close()
+
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: legacy trigger migration, drop at_bumps schema_changed, and >4096 overflow degrade" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-at-mig-ovf")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(10,'j-m0','s1','migtok','run migtok','/w',NULL,'tm-low','exited',10,'')", [])?
+        for k in 0..<85 {
+          let rid = 600 + k * 10
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','migtok','run migtok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(rid), base_codec::json_str("jm-" + k.to_string()), base_codec::json_str("tm-" + k.to_string()), base_codec::json_int(200 + k)],
+          )?
+        }
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(1100000,'j-mhi','s1','migtok','run migtok','/w',NULL,'tm-hi','exited',1,'')", [])?
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed mig/ovf jobs",
+  )
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "install v3")
+  let tok0 = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("tok0") }
+  let ep0 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+
+  let sc_pre = jse_build_published(db, db_path, 9L)
+
+  // (a) Simulate legacy PR25B trigger (epoch = epoch + 1, no at_bumps table), re-stamp a copy as jv3:,
+  // verify reader rejects it as at_trigger_missing, then migrate online and verify it stays rejected.
+  debug_assert(
+    db.exec(
+      "DROP TRIGGER IF EXISTS search_jobs_sidecar_epoch_jobs_update_started_at;" +
+      "DROP TABLE IF EXISTS search_jobs_sidecar_at_bumps;" +
+      "CREATE TRIGGER search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END;",
+    ).is_ok(),
+    "install legacy PR25B trigger",
+  )
+  let legacy_sv = match db.schema_version_i64() { Ok(v) => v.to_string(); Err(e) => panic(e.message) }
+  jmp_rewrite_sig_to_jv3(sc_pre, legacy_sv)
+  let fid_pre = sql_db::file_id_of(db_path)
+  let sr_jv3 = match builders_search::open_jobs_sidecar_reader(sc_pre, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let (_, _, jv3_telem, jv3_pruned) = jmp_run_with_offset(db, dir, asker, "migtok", 5, 0, true, Some(sr_jv3), fid_pre)
+  debug_assert(jv3_telem.0 == "fallback:at_trigger_missing" && jv3_pruned == 0, "legacy jv3 rejected as at_trigger_missing: " + jv3_telem.0)
+  debug_assert(builders_search::has_jobs_sidecar_started_at_update_trigger(db) is Ok(false), "legacy trigger rejected")
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "migrate to at_bumps")
+  debug_assert(builders_search::has_jobs_sidecar_started_at_update_trigger(db) is Ok(true), "new trigger + at_bumps active")
+  let (_, _, post_mig_telem, post_mig_pruned) = jmp_run_with_offset(db, dir, asker, "migtok", 5, 0, true, Some(sr_jv3), fid_pre)
+  debug_assert(post_mig_telem.0 == "fallback:schema_changed" && post_mig_pruned == 0, "old jv3 stays rejected after migration: " + post_mig_telem.0)
+  sr_jv3.close()
+  let tok1 = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("tok1") }
+  let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(tok1 != tok0 && ep1 == ep0 + 1L, "migration rotates token once and bumps epoch once")
+  debug_assert(db.run("UPDATE jobs SET started_at = 20 WHERE id = 'j-m0'", []).is_ok(), "post-migration update")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep1), "post-migration update must not bump epoch")
+
+  // (b) Exact LIMIT 4097 boundary: subchunk 0 already exists from the post-migration update above,
+  // so subchunks 1..4095 give exactly 4096 rows inside [0, 4296] (must still prune).
+  let sc1 = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sr1 = match builders_search::open_jobs_sidecar_reader(sc1, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for s in 1..<4096 {
+          let _ = t.run_args(
+            "INSERT OR REPLACE INTO search_jobs_sidecar_at_bumps(subchunk, max_at, unprunable) VALUES(?1, 1, 0)",
+            [sql_db::SqlArg::I64(s.to_int64())],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed 4095 at_bumps rows (4096 total with subchunk 0)",
+  )
+  let (b4096_raw, _, b4096_telem, b4096_pruned) = jmp_run_with_offset(db, dir, asker, "migtok", 5, 0, true, Some(sr1), fid)
+  let (full_4096, _, _, _) = jmp_run_with_offset(db, dir, asker, "migtok", 5, 0, false, None, fid)
+  debug_assert(b4096_telem.0 == "hit" && b4096_pruned > 0 && b4096_raw == full_4096, "exactly 4096 rows still prunes: " + b4096_telem.0 + " pruned=" + b4096_pruned.to_string())
+  // Insert subchunk 4096 (4097th row inside [0, 4296]) and raise j-m0.
+  debug_assert(db.run("INSERT OR REPLACE INTO search_jobs_sidecar_at_bumps(subchunk, max_at, unprunable) VALUES(4096, 1, 0)", []).is_ok(), "insert 4097th row")
+  debug_assert(db.run("UPDATE jobs SET started_at = 88888 WHERE id = 'j-m0'", []).is_ok(), "raise j-m0 under overflow")
+  let (ovf_raw, _, ovf_telem, ovf_pruned) = jmp_run_with_offset(db, dir, asker, "migtok", 5, 0, true, Some(sr1), fid)
+  let (full_raw, _, _, _) = jmp_run_with_offset(db, dir, asker, "migtok", 5, 0, false, None, fid)
+  debug_assert(ovf_telem.0 == "hit" && ovf_pruned == 0 && ovf_raw == full_raw && jmp_extract_job_ids(ovf_raw)[0] == "j:j-m0", "4097th row degrades without pruning or lost recall: " + ovf_telem.0)
+
+  // (c) DROP TABLE search_jobs_sidecar_at_bumps is caught as schema_changed.
+  debug_assert(db.exec("DROP TABLE search_jobs_sidecar_at_bumps").is_ok(), "drop at_bumps")
+  let (_, _, drop_telem, drop_pruned) = jmp_run_with_offset(db, dir, asker, "migtok", 5, 0, true, Some(sr1), fid)
+  debug_assert(drop_telem.0 == "fallback:schema_changed" && drop_pruned == 0, "dropped at_bumps triggers schema_changed: " + drop_telem.0)
+  sr1.close()
   db.close()
   host_native::release_shell()
   jse_cleanup(dir)
