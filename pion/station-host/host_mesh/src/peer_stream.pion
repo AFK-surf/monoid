@@ -701,22 +701,23 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
 
 // Checks all in-flight peer exchanges against current membership/lock state; immediately cancels and tears down any
 // exchange whose peer was revoked or whose workspace was left, releasing temp files, fds, gate watches, and budgets.
-fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
+fn Plane::peer_exchanges_check(self : Plane, secs : Int64, cache~ : Option[RecheckCache] = None) -> Unit {
   let store = self.client.store
+  let snap = match cache { Some(c) => c; None => RecheckCache::new(store, self.client.key.id, secs) }
   // (kept by the very rule its connections are let in by: a second list of it here missed the admitted rigs, and each
   // change of the members cut them)
-  let still_any = fn(peer : String) -> Bool { !store.removed() && (!store.peers_current || self.peer_known(peer, secs)) }
+  let still_any = fn(peer : String) -> Bool { snap.still_any_peer(peer) }
   let revoked = fn(q : Exchange) -> Bool {
     // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
-    if q.outside { return !outside_still(store, self.inbox.reach, q, secs) }
-    if q.outsider && q.workspace == "" { return store.removed() }
+    if q.outside { return !outside_still(store, self.inbox.reach, q, secs, cache=Some(snap)) }
+    if q.outsider && q.workspace == "" { return snap.removed }
     if q.workspace != "" {
       if q.allow_lock_off {
-        store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none() && !(q.bootstrap_peer && bootstrap_waiting_peer(store, self.client.key.id, q.workspace, q.peer, secs)))
-      } else if !store.peers_current {
-        store.removed() || (!q.bootstrap_peer && store.membership(q.workspace, secs.to_double()).is_none())
+        snap.removed || (snap.peers_current && !peer_exchange_eligible_ok(store, self.client.key.id, q.workspace, q.peer, secs, true, cache=Some(snap)) && !(q.bootstrap_peer && bootstrap_waiting_peer(store, self.client.key.id, q.workspace, q.peer, secs)))
+      } else if !snap.peers_current {
+        snap.removed || (!q.bootstrap_peer && snap.membership_of(q.workspace).is_none())
       } else {
-        store.removed() || !exchange_admitted(store, self.client.key.id, q, secs)
+        snap.removed || !exchange_admitted(store, self.client.key.id, q, secs, cache=Some(snap))
       }
     } else {
       !still_any(q.peer)

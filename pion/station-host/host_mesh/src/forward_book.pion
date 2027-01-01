@@ -555,15 +555,18 @@ fn tunnel_timeout_why(t : Tunnel) -> String {
 // Admits a peer station on `stillfail/http/1` across BOTH full and rig workspaces
 // (unlike `eligible` in `peer_rpc.pion`, which filters to `full_memberships` only). As for requests, the roster kept
 // stands while the cloud's socket is lost: `reached` holds back an org one-way workspace alone.
-fn eligible_peer_http(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
+fn eligible_peer_http(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Option[base_codec::Json] {
   if !store.peers_current || store.removed() { return None }
-  for m in store.memberships(secs.to_double()) {
+  let ms = match cache { Some(rc) => rc.all_memberships(); None => store.memberships(secs.to_double()) }
+  for m in ms {
     if m.is_oneway() && (!store.reached || !store.managed_by_org() || m.rig.is_some() || !org_serves_oneway(store)) { continue }
-    if m.workspace != ws || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
+    if m.workspace != ws { continue }
+    let wait = match cache { Some(rc) => rc.waiting(ws); None => waiting_for_lock(store, ws, secs) }
+    if wait || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
     for peer in m.peers {
       if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }
     }
-    if !m.is_oneway() && (normal_rig_peer(store, ws, id, secs) || rig_self_forward_peer(store, ws, id, secs)) {
+    if !m.is_oneway() && (normal_rig_peer(store, ws, id, secs, cache=cache) || rig_self_forward_peer(store, ws, id, secs, cache=cache)) {
       return Some(base_codec::json_obj([("id", base_codec::json_str(id))]))
     }
   }
@@ -581,7 +584,11 @@ fn is_non_oneway_rig_ws(store : station_cloud::CloudStore, ws : String, secs : I
   }
 }
 
+fn forward_allowed_cached(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, served : Bool, cache : Option[RecheckCache]) -> Bool {
+  if peer_http_allowed(store, ws, peer, secs, cache=cache) || controller_forward(store, ws, peer, secs, served) { return true }
+  if served { org_oneway_forward_peer(store, ws, peer, secs, cache=cache) } else { org_forward_rig_peer(store, ws, peer, secs, cache=cache) }
+}
+
 fn forward_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, served : Bool) -> Bool {
-  if peer_http_allowed(store, ws, peer, secs) || controller_forward(store, ws, peer, secs, served) { return true }
-  if served { org_oneway_forward_peer(store, ws, peer, secs) } else { org_forward_rig_peer(store, ws, peer, secs) }
+  forward_allowed_cached(store, ws, peer, secs, served, None)
 }
