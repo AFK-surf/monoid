@@ -219,44 +219,9 @@ pub fn open_station_chats_batch_panel(core : settings::Core, address : String, i
 
 fn station_chats_batch_body(v : view::View, st : BatchChatsState) -> Unit {
   // (a panel a share of the window tall leaves what it holds to scroll: a station's chats may be more than it has room
-  // for. Out to the panel's sides, what it holds as far in as without)
+  // for. Out to the panel's sides, what it holds as far in as without; virtualized via scrolls_reused with header card
+  // and select bar in `head=`)
   let sides = sf::panel_sides_at_node(v)
-  v.box(fn(area) {
-    area
-    .grow(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    .shrink(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    .min_height(.Is(Some(0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    .margin(.Is((-sides, 0.0, -sides, 0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    |> ignore
-    area.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(held) {
-      held.padding(.Is((sides, 0.0, sides, 0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      station_chats_batch_rows(held, st)
-    })
-    |> ignore
-  }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// What the panel holds, in its scroller: the station and where its chats go, the keys that pick many, a row a chat.
-fn station_chats_batch_rows(v : view::View, st : BatchChatsState) -> Unit {
-  let peers = fn() { batch_peer_options(st.core, st.address) }
-  let chosen = fn() { batch_effective_target(st, peers()) }
-  let target_id = fn() {
-    match chosen() {
-      Some(p) => p.id
-      Option::None => ""
-    }
-  }
-  let target_name = fn() {
-    match chosen() {
-      Some(p) => p.name
-      Option::None => sf::t("web-main.station.batchChats.noTarget")
-    }
-  }
-  let choices = fn() -> Array[(String, String)] {
-    collections::arr_map(peers(), fn(p) { (p.id, p.name) })
-  }
   let actions_running = fn() { st.switching.get() || st.unlocking.get() }
   let select_by = fn(pred : (BatchChatRow) -> Bool) {
     let next : Array[String] = []
@@ -282,6 +247,74 @@ fn station_chats_batch_rows(v : view::View, st : BatchChatsState) -> Unit {
       next.push(key)
     }
     st.selected.set(next)
+  }
+  let item_keys = signals::computed(fn(_) { collections::arr_map(st.items.get(), fn(r) { r.key }) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  let items_by_key = signals::computed(fn(_) {
+    let m : collections::OrderedMap[String, BatchChatRow] = collections::ordered_map_new()
+    for r in st.items.get() {
+      m.set(r.key, r)
+    }
+    m
+  }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  v.box(fn(area) {
+    area
+    .grow(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .margin(.Is((-sides, 0.0, -sides, 0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    |> ignore
+    area.scrolls_reused(
+      view::Scroll::new(),
+      fn() { item_keys.get() },
+      fn(item_v, key_sig) {
+        item_v.padding(.Is((sides, 0.0, sides, 0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        let row_of = fn() -> Option[BatchChatRow] {
+          collections::ordered_map_get_mapkey(items_by_key.get(), key_sig())
+        }
+        sf::check_row_node(
+          item_v,
+          fn() { match row_of() { Some(r) => r.title, Option::None => key_sig() } },
+          fn() { batch_selected_has(st.selected.get(), key_sig()) },
+          fn(_) { toggle_key(signals::untracked(key_sig)) },
+          note=fn() { match row_of() { Some(r) => batch_status_text(r), Option::None => "" } },
+          disabled=fn() { actions_running() || match row_of() { Some(r) => r.running, Option::None => true } },
+          loc="src/sfpages/station_chats_batch_node.pion@stillfail",
+        )
+      },
+      head=fn(head_v) {
+        head_v.padding(.By(fn() { (sides, 0.0, sides, if st.items.get().length() > 0 { ui::Space::S3.px() } else { 0.0 }) }), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        station_chats_batch_head(head_v, st, actions_running, select_by)
+      },
+      est=60.0,
+      at_once=true,
+      slop=ui::touch_slop(),
+      bar=ui::tree_scroll_bar(),
+    )
+    |> ignore
+  }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What stands above the virtualized checklist in its scroller: the station summary card, the multi-select bar, and
+/// error / loading / empty notices.
+fn station_chats_batch_head(v : view::View, st : BatchChatsState, actions_running : () -> Bool, select_by : ((BatchChatRow) -> Bool) -> Unit) -> Unit {
+  let peers = fn() { batch_peer_options(st.core, st.address) }
+  let chosen = fn() { batch_effective_target(st, peers()) }
+  let target_id = fn() {
+    match chosen() {
+      Some(p) => p.id
+      Option::None => ""
+    }
+  }
+  let target_name = fn() {
+    match chosen() {
+      Some(p) => p.name
+      Option::None => sf::t("web-main.station.batchChats.noTarget")
+    }
+  }
+  let choices = fn() -> Array[(String, String)] {
+    collections::arr_map(peers(), fn(p) { (p.id, p.name) })
   }
   let source_name = fn() {
     let ws = settings::workspace_of(st.address)
@@ -370,27 +403,6 @@ fn station_chats_batch_rows(v : view::View, st : BatchChatsState) -> Unit {
     }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
     root.show(fn() { !st.loading.get() && st.error.get() == "" && st.items.get().length() == 0 }, at_once=true, fn(emp) {
       sf::words_node(emp, fn() { sf::t("web-main.station.batchChats.empty") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    root.show(fn() { st.items.get().length() > 0 }, at_once=true, fn(list_box) {
-      sf::style_node(list_box, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      list_box.each(fn() { collections::arr_map(st.items.get(), fn(r) { r.key }) }, fn(k) { k }, fn(item_v, key_sig) {
-        let row_of = fn() -> Option[BatchChatRow] {
-          let k = key_sig.get()
-          for r in st.items.get() {
-            if r.key == k { return Some(r) }
-          }
-          Option::None
-        }
-        sf::check_row_node(
-          item_v,
-          fn() { match row_of() { Some(r) => r.title, Option::None => key_sig.get() } },
-          fn() { batch_selected_has(st.selected.get(), key_sig.get()) },
-          fn(_) { toggle_key(signals::untracked(fn() { key_sig.get() })) },
-          note=fn() { match row_of() { Some(r) => batch_status_text(r), Option::None => "" } },
-          disabled=fn() { actions_running() || match row_of() { Some(r) => r.running, Option::None => true } },
-          loc="src/sfpages/station_chats_batch_node.pion@stillfail",
-        )
-      }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
     }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
   }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
 }
