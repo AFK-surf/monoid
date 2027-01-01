@@ -426,6 +426,7 @@ fn settle_handoff_rate_limit_failure(
 ) -> Unit {
   let settled = rate_limit_handoff_failed_settle(
     w, s, engine, db, owner, data, key, turn, parked, stopped, subscription_only, retain_in_flight, error_msg, now_ms,
+    prior_reason=if failure_reason != "" { failure_reason } else { handoff_err },
   )
   if settled {
     if stopped && !retain_in_flight {

@@ -374,7 +374,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   )
   hs_message(db, "s-fb", turn="turn-fb")
 
-  let owner = wt_test_owner(dir)
+  let owner = hcr_with_clock(wt_test_owner(dir), now, 10_000L)
   let pool = WaitPool::new(1, 16)
   owner.failover.handoff_pool = Some(pool)
   owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
@@ -399,7 +399,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   let out_skip = handle_open_failure_failover_outcome(Some(w), None, engine, db, owner, row, "s-fb", "turn-fb-skip", "hi", "unknown session profile", None, 201L, "1.15", now + 500L)
   debug_assert(out_skip is OpenFailoverOutcome::NotHandled, "skip mark must prevent re-submitting pre_turn_exhausted")
   debug_assert(!owner.failover.handoff_skip_preturn.contains("s-fb"), "P2-2: handle_open_failure_failover_outcome must consume handoff_skip_preturn one-shot")
-  owner.failover.handoff_failed_at.set("s-fb", now)
+  handoff_record_cooldown(owner, "s-fb", "no_target")
   let ok2 = handle_open_failure_failover(Some(w), None, engine, db, owner, row, "s-fb", "turn-fb2", "hi", "unknown session profile", None, 201L, "1.2", now + 1000L)
   debug_assert(!ok2, "cooldown must prevent re-submitting pre_turn_exhausted in a loop")
 
@@ -408,7 +408,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   //    - `settle_action=None` (manual non-Hub retry) returns `TerminalNotice` instead of silently `Waiting`
   //    - `settle_action=Some(...)` (Hub inbox retry) submits `pre_turn_exhausted` (`subscription_only=true`) and returns `Waiting`,
   //      and while handoff is in flight, replay returns `Waiting` (never premature `TerminalNotice`).
-  let _ = owner.failover.handoff_failed_at.remove("s-fb")
+  handoff_clear_cooldown(owner, "s-fb")
   let _ = owner.failover.handoff_skip_preturn.remove("s-fb")
   debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox")
   let hub_scope = station_store::HubInboxScope::{ hub_id: "hub-1", station_id: "st-a", workspace_id: "ws-1", seq: 1L, msg_id: "msg-1" }
