@@ -2228,8 +2228,8 @@ pub fn fixture_page(mode : String) -> String {
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     "settings-notify" | "settings-notify-denied" | "settings-notify-rest" => "notifications"
-    "settings-station" | "settings-station-pages" | "settings-station-many-profiles" | "settings-station-console-only" | "settings-station-own3" | "settings-station-unprotected" | "settings-station-unprotected-blocked" => "station:ws1/st1"
-    "settings-stations-unprotected" | "settings-stations-console-only" => "stations"
+    "settings-station" | "settings-station-labels" | "settings-station-pages" | "settings-station-many-profiles" | "settings-station-console-only" | "settings-station-own3" | "settings-station-unprotected" | "settings-station-unprotected-blocked" => "station:ws1/st1"
+    "settings-stations-unprotected" | "settings-stations-console-only" | "settings-stations-labels" => "stations"
     "settings-station-console-machine" => "station:ws1/st2"
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"

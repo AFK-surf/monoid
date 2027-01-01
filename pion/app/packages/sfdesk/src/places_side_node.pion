@@ -206,8 +206,18 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       if made_as == 1 || made_as == 2 || made_as == 5 || made_as == 9 || made_as == 10 {
         let id = fn() { sfbase::remote_bare_station(address()) }
+        let is_station = made_as != 2
         line.on_menu(fn(m) {
-          sf::menu(signals::untracked(fn() { sfpages::station_row_folder_menu_items(src, w.id, id(), origin=origin()) }), from=sf::at_point(m.wx, m.wy))
+          let items : Array[Option[sf::MenuItem]] = []
+          if is_station && signals::untracked(st_data) is Some(st) {
+            if sfpages::station_row_label_menu_item(core, here, st, sf::Anchor::At(m.wx, m.wy, 0.0, 0.0), direct=true) is Some(lbl_item) {
+              items.push(Some(lbl_item))
+            }
+          }
+          for it in signals::untracked(fn() { sfpages::station_row_folder_menu_items(src, w.id, id(), origin=origin()) }) {
+            items.push(it)
+          }
+          sf::menu(items, from=sf::at_point(m.wx, m.wy))
         }) |> ignore
       }
       let draw = fn(line : view::View) {
