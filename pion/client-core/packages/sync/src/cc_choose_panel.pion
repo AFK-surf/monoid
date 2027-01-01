@@ -1072,7 +1072,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     if common {
       match plain_text.get(signature) {
         Some((text, widest)) => {
-          annotated.push(profiles_cache.view(opt, Some((base_codec::Json::Null, text, widest, liked_set.contains(id_key)))))
+          let extra = Some((base_codec::Json::Null, text, widest, liked_set.contains(id_key)))
+          annotated.push(if memo { profiles_cache.view(opt, extra) } else { present::pick_option_view(opt, extra=extra) })
           continue
         }
         None => ()
@@ -1269,7 +1270,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         base_codec::json_obj(fs)
       }
     }
-    let view = profiles_cache.view(opt, Some((usual, usual_text, usual_most, liked_set.contains(id_key))))
+    let extra = Some((usual, usual_text, usual_most, liked_set.contains(id_key)))
+    let view = if memo { profiles_cache.view(opt, extra) } else { present::pick_option_view(opt, extra=extra) }
     annotated.push(view)
   }
   // The configurations new chats here started on most, and the starred models; then every model by its maker.

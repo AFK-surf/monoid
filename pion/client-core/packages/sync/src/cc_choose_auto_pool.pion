@@ -389,7 +389,7 @@ fn auto_option_key(o : base_codec::Json, key_cache : Option[Map[String, String]]
 
 // (a runtime installed on none of the stations comes after every one that is on some: a chat naming none starts on the
 // first, as each station's own options have it)
-fn auto_merge(group : Array[(AutoSource, base_codec::Json)], uninstalled_by_addr : Option[Map[String, Array[String]]] = None) -> base_codec::Json {
+fn auto_merge(group : Array[(AutoSource, base_codec::Json)], uninstalled_by_addr : Option[Map[String, present::UninstalledRuntimes]] = None) -> base_codec::Json {
   let empty_accounts = base_codec::json_obj([])
   if group.length() == 1 { return j_set_field(group[0].1, "accounts", empty_accounts) }
   let runs : Array[String] = []
@@ -405,7 +405,7 @@ fn auto_merge(group : Array[(AutoSource, base_codec::Json)], uninstalled_by_addr
   let rt_installed_on = fn(src : AutoSource, rt : String) -> Bool {
     match uninstalled_by_addr {
       Some(m) => match m.get(src.addr) {
-        Some(gone) => !present::ch_has(gone, rt)
+        Some(gone) => !gone.has(rt)
         None => true
       }
       None => present::runtime_installed(src.raw, Some(rt))
@@ -637,19 +637,14 @@ fn ClientCore::choose_auto_pool_options(self : ClientCore, ws : String, pool : A
   let mut first : Option[(AutoSource, Bool, String, base_codec::Json)] = None
   let keys : Array[String] = []
   let key_cache : Map[String, String] = Map::new()
-  let uninstalled_by_addr : Map[String, Array[String]] = Map::new()
+  let uninstalled_by_addr : Map[String, present::UninstalledRuntimes] = Map::new()
   let by_key : Map[String, Array[(AutoSource, base_codec::Json)]] = Map::new()
   for item in live {
     let (src, used_stations, models_key, models_raw) = self.choose_auto_source_for(ws, item.row, item.addr, item.joined, item.raw, minute, stations, first)
     if first.is_none() { first = Some((src, used_stations, models_key, models_raw)) }
     if used_stations { pool_used_stations = true }
-    let gone : Array[String] = []
-    for u in present::cj_arr(src.raw, "updates") {
-      if present::cj_false(u, "installed") {
-        if cj_string(u, "id") is Some(uid) && uid.length() > 0 { gone.push(uid) }
-      }
-    }
-    if gone.length() > 0 { uninstalled_by_addr.set(src.addr, gone) }
+    let gone = present::uninstalled_runtimes(src.raw)
+    if !gone.is_empty() { uninstalled_by_addr.set(src.addr, gone) }
     sources.push(src)
     raws.push(item.raw)
     models_keys.push(models_key)

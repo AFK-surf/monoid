@@ -299,7 +299,10 @@ fn pick_accounts_name_ptrs(opt : base_codec::Json) -> Option[Array[(String, Arra
             let ns : Array[base_codec::Json] = []
             for a in accts {
               match present::cj_get(a, "name") {
-                Some(n) => ns.push(n)
+                Some(n) => match n {
+                  base_codec::Json::Str(s) if s.length() > 0 => ns.push(n)
+                  _ => ()
+                }
                 None => ()
               }
             }
