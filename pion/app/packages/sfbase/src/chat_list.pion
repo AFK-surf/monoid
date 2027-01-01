@@ -1800,7 +1800,9 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, s
   // The main window can take the same reading back before this jump finishes.
   let was = settings::answer_process.v
   settings::answer_process.v = true
-  let params = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(chat_thread_station(r, v))), ("thread", codec::Json::Number(th, Option::None))]))
+  let lp = [("station", codec::Json::String(chat_thread_station(r, v))), ("thread", codec::Json::Number(th, Option::None))]
+  if v.newer { lp.push(("newer", codec::Json::True)) }
+  let params = codec::Json::Object(collections::ordered_map_from_array(lp))
   // Leaving the last reader cancels its pending page. A new reading can already be open.
   act(src, what, "", "chat.latest", params, quiet_cancel=fn() { !rd.is_current(chat) }, ok=fn(_) {
     rd.end_page(chat, latest, gen) |> ignore

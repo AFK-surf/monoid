@@ -91,10 +91,11 @@ fn bus_id(id : Int64) -> Bool {
 
 /// Subscription frame `ev` of `topic`, said by `core`: typed where its router hands it so (`install_bus_sinks`), else on
 /// the bus, else as JSON (`encode_sub_event`, a chat's previews moved beside it).
-fn emit_sub(core : sync::ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
+fn emit_sub(core : sync::ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent, page_seq~ : Option[Int64] = None) -> Unit {
   let gen = core.sub_wire_out_gen(topic)
   if core.try_sub_event_sink_with_gen(topic, ev, gen) { return }
-  if bus_said(ev, Some(gen), page_seq=core.topic_page_seq(topic)) {
+  let ps = match page_seq { Some(p) => p; None => core.topic_page_seq(topic, view=match ev { protocol::CoreEvent::View(_, v) => Some(v); _ => None }, sub_id=sync::ev_sub_id(ev)) }
+  if bus_said(ev, Some(gen), page_seq=ps) {
     return
   }
   let (j, b) = core.encode_sub_event(topic, ev)
@@ -300,7 +301,8 @@ fn emit_runtime_chat_view(
   }
   let bus = core_bus::active_gen()
   if typed_sub(sub) && bus > 0 {
-    let same = changed && sub.last_val.is_none() && !sub.wire_lazy && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false })
+    let ps = sess.core.topic_page_seq(sub.topic, view=Some(core_bus::TypedView::Chat(now_view)), sub_id=sub.id)
+    let same = changed && sub.last_val.is_none() && !sub.wire_lazy && ps <= sub.last_page_seq && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false })
     if same {
       sub.last_view = Some(core_bus::TypedView::Chat(now_view))
       return true
@@ -315,17 +317,21 @@ fn emit_runtime_chat_view(
       sub.kept_token = have
       if have.is_some() { sess.runtime_subs.note_token(sub.id, true) }
       if !changed && before_emit is Some(f) { f(true) }
-      bus_send(bus, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Same(sub.id), conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen, page_seq: 0L }, None)
+      sub.last_page_seq = ps
+      bus_send(bus, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Same(sub.id), conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen, page_seq: ps }, None)
       return true
     }
     sess.core.router.clear_active_kept_tokens(sub.topic)
     clear_runtime_kept_tokens(sess, sub.topic)
     if !changed && before_emit is Some(f) { f(false) }
-    bus_send(bus, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub.id, core_bus::TypedView::Chat(now_view)), conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen, page_seq: 0L }, None)
+    sub.last_page_seq = ps
+    bus_send(bus, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub.id, core_bus::TypedView::Chat(now_view)), conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen, page_seq: ps }, None)
     return true
   }
+  let bus_on = bus_id(sub.id) && bus > 0
+  let ps = if bus_on { sess.core.topic_page_seq(sub.topic, view=Some(core_bus::TypedView::Chat(now_view)), sub_id=sub.id) } else { 0L }
   let was_native = changed && sub.last_val.is_none() && !sub.wire_lazy && prev_view.is_some()
-  if changed && !was_native && (sub.wire_lazy || (sub.last_val.is_some() && sub.source.is_some())) && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false }) {
+  if changed && !was_native && (sub.wire_lazy || (sub.last_val.is_some() && sub.source.is_some())) && (!bus_on || ps <= sub.last_page_seq) && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false }) {
     sub.last_view = Some(core_bus::TypedView::Chat(now_view))
     return true
   }
@@ -370,7 +376,8 @@ fn emit_runtime_chat_view(
         None => protocol::CoreEvent::Value(sub.id, new_val, None)
       }
       if !changed && before_emit is Some(f) { f(fev is protocol::CoreEvent::Same(_)) }
-      emit_sub(sess.core, sub.topic, fev)
+      if bus_on { sub.last_page_seq = ps }
+      emit_sub(sess.core, sub.topic, fev, page_seq=if bus_on { Some(ps) } else { None })
     }
   }
   !was_native
@@ -393,6 +400,17 @@ fn emit_runtime_chat_view_timed(
 
 /// Runtime subscription `sub`'s event `ev` said (`emit_sub`). One made as a struct records `sub.last_view`.
 fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEvent) -> Unit {
+  let view_opt = match ev { protocol::CoreEvent::View(_, v) => Some(v); _ => sub.last_view }
   if ev is protocol::CoreEvent::View(_, view) { sub.last_view = Some(view) } else if ev is protocol::CoreEvent::Value(_, _, _) { sub.last_view = None }
-  emit_sub(sess.core, sub.topic, ev)
+  let on_bus = bus_id(sub.id) && core_bus::active_gen() > 0 && (match ev {
+    protocol::CoreEvent::View(_, _) => core_bus::typed_enabled()
+    protocol::CoreEvent::Value(_, _, _) | protocol::CoreEvent::Delta(_, _, _, _) | protocol::CoreEvent::Same(_) => true
+    _ => false
+  })
+  let ps = if on_bus {
+    let p = sess.core.topic_page_seq(sub.topic, view=view_opt, sub_id=sub.id)
+    sub.last_page_seq = p
+    Some(p)
+  } else { None }
+  emit_sub(sess.core, sub.topic, ev, page_seq=ps)
 }

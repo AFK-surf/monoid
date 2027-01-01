@@ -198,7 +198,7 @@ pub fn ClientCore::emit_sub_out(self : ClientCore, topic : protocol::Topic, ev :
   }
   match self.event_sink {
     Some(sink) => {
-      self.chats_windows.emitting_page_seq = self.topic_page_seq(topic)
+      self.chats_windows.emitting_page_seq = self.topic_page_seq(topic, view=match ev { protocol::CoreEvent::View(_, v) => Some(v); _ => None }, sub_id=ev_sub_id(ev))
       let taken = sink(ev, Some(gen))
       self.chats_windows.emitting_page_seq = 0L
       if taken { return }

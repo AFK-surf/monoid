@@ -350,23 +350,27 @@ fn ClientCore::forget_chat_held(self : ClientCore, station : String, thread : In
     self.transcripts.probing.remove(sk)
     self.transcripts.histories.remove(sk)
   }
-  let th = thread.to_int()
-  self.md_ahead_cancel_chat(station, th)
-  self.abort_publish_preview_for(Some(station), Some(th))
   self.md_stores.clear_station(station)
-  let tk = station + "\u{1}" + th.to_string()
-  self.chat_page_reads.wholes.remove(tk)
-  self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
-  self.page_thread_changed(station, th, whole=true)
-  match self.chat_pages.get(chat_page_key(station, th)) { Some(p) => { self.cancel_older_prefetch(p); self.flush_older_pending(p, "miss_unsub") }; None => () }
-  self.chat_pages.remove(chat_page_key(station, th))
-  self.close_chat_open_slot(station, th)
-  self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == station && !chat_page_topic_names().contains(t.name) })
-  // (its open slot let go of before the pages are said again: a page told now reads it from its station, never an
-  // empty frame first)
-  self.chat_open_forgotten(fn(s : String) -> Bool { s == station }, Some(th))
-  self.push_dirty_pages(false, source=Some(chat_thread_key(self.page_station(station), th)))
+  if thread >= -2147483648L && thread <= 2147483647L {
+    let th = thread.to_int()
+    self.md_ahead_cancel_chat(station, th)
+    self.abort_publish_preview_for(Some(station), Some(th))
+    let tk = station + "\u{1}" + th.to_string()
+    self.chat_page_reads.wholes.remove(tk)
+    self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
+    self.page_thread_changed(station, th, whole=true)
+    match self.chat_pages.get(chat_page_key(station, th)) { Some(p) => { self.cancel_older_prefetch(p); self.flush_older_pending(p, "miss_unsub") }; None => () }
+    self.remove_chat_page_key(chat_page_key(station, th))
+    self.close_chat_open_slot(station, th)
+    self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == station && !chat_page_topic_names().contains(t.name) })
+    // (its open slot let go of before the pages are said again: a page told now reads it from its station, never an
+    // empty frame first)
+    self.chat_open_forgotten(fn(s : String) -> Bool { s == station }, Some(th))
+    self.push_dirty_pages(false, source=Some(chat_thread_key(self.page_station(station), th)))
+  } else {
+    self.close_chat_open_slot_i64(station, thread)
+  }
   self.live_forgotten(fn(s : String) -> Bool { s == station }, Some(sessions))
   // (what its messages were found by searched again: `logs.ts` `tellLog` of `entry`, `#saidRev`)
   self.search_entries_changed([station])
@@ -469,6 +473,7 @@ fn ClientCore::clear_all_held(self : ClientCore) -> Unit {
   }
   self.cancel_all_older_prefetches()
   self.chat_pages.clear()
+  self.chats_windows.chat_page_seq.clear()
   for p in pages {
     self.page_thread_changed(p.0, p.1, whole=true)
     self.outbox.tell(CoreEvent::OverlayApplied(p.0, "thread:" + p.1.to_string(), "chat_window"))
