@@ -329,3 +329,133 @@ test "Comma session cleanup: same-account update interrupted during comma/sessio
   comma_test_must(rf.disk.get(COMMA_ACCOUNT_KEY).is_none() && rf.disk.get(COMMA_SESSION_KEY).is_none(), "fresh adopt rollback leaves neither comma/account nor comma/session")
   stop_runtime_session(rf.sess)
 }
+
+fn csc_snapshot_disk(r : CommaRig) -> Map[String, Bytes] {
+  let snap : Map[String, Bytes] = Map::new()
+  for k in r.disk.keys() {
+    match r.disk.get(k) { Some(v) => snap.set(k, v); None => () }
+  }
+  snap
+}
+
+fn csc_assert_no_offline_resurrection(snap : Map[String, Bytes], label : String) -> Unit {
+  let r_off = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    for k in snap.keys() {
+      match snap.get(k) { Some(v) => rig.disk.set(k, v); None => () }
+    }
+    rig.lease[0] = None
+  })
+  comma_test_must(r_off.sess.core.db_account_sub.is_none(), label + ": offline restart must not resurrect signed-out account")
+  stop_runtime_session(r_off.sess)
+}
+
+test "Comma unmounted sign-out: failed mount after fresh account write still purges disk on auth.signOut" {
+  let r = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    rig.h.fail_open.push(encode_account_db_name("usr_1"))
+  })
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  comma_test_must(r.sess.core.db_account_sub.is_none(), "mount failed so usr_1 is unmounted")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_some() && r.disk.get(COMMA_SESSION_KEY).is_some(), "comma/account and comma/session were persisted before mount failed")
+
+  // Explicit auth.signOut must read and purge the unmounted disk account instead of silently succeeding.
+  r.h.fail_open.clear()
+  send(r.h, r.sess, "{\"id\":81,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"id\":81,\"ok\":null") == 1, "auth.signOut replied ok")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_none() && r.disk.get(COMMA_SESSION_KEY).is_none(), "auth.signOut must remove unmounted comma/account and comma/session")
+  comma_test_must(r.h.deleted.contains(encode_account_db_name("usr_1")), "auth.signOut must purge unmounted account DB")
+  let snap = csc_snapshot_disk(r)
+  stop_runtime_session(r.sess)
+  csc_assert_no_offline_resurrection(snap, "failed mount")
+}
+
+test "Comma unmounted sign-out: failed mount after fresh account write preserves legacy credentials across deferred device/choice hydration" {
+  let cred_key = "credential/usr_1/ws1"
+  let r = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    // Mirrors real cold boot where device/choice hydrates after startup (`b6e3b_comma_runtime_test.pion:509`).
+    rig.sess.core.set_device_choice_unread()
+    rig.disk.set(cred_key, "kept".to_bytes())
+    rig.h.fail_open.push(encode_account_db_name("usr_1"))
+  })
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  comma_test_must(r.sess.core.db_account_sub.is_none(), "mount failed so usr_1 is unmounted")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_some(), "comma/account persisted before mount failed")
+
+  // Deferred device/choice hydration completes while usr_1 sits unmounted on disk:
+  // credential recovery must not purge its legacy credential.
+  r.sess.core.set_device_choice(comma_test_json("{\"credWorkspaces/usr_1\":[\"ws1\"]}"))
+  r.sess.core.set_on_device_choice_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  recover_account_credentials(r.sess)
+  r.storage()
+  comma_test_must(r.disk.get(cred_key).is_some() && !r.sess.core.queued_credential_keys().contains(cred_key), "legacy credential preserved while kept account is unmounted")
+  stop_runtime_session(r.sess)
+}
+
+test "Comma unmounted sign-out: identify_again preemption after comma/account write still purges disk on auth.signOut" {
+  let r = CommaRig::new()
+  let req = r.fetch("/v1/comma/stations/me")
+  r.h.reply(req, 200, TEST_COMMA_ME)
+  let acct_write = csc_drain_until_held_storage(r, "storage.set", COMMA_ACCOUNT_KEY)
+
+  // Preempt identify and queue auth.signOut while storage.set(comma/account) is in flight.
+  set_current_session(Some(r.sess))
+  refresh_comma_runtime()
+  send(r.h, r.sess, "{\"id\":82,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  let _ = r.h.rt.run_ready()
+
+  // Complete storage.set(comma/account): comma_save_and_mount_k hits `if comma.identify_again` and skips mount.
+  acct_write.taken = true
+  match acct_write.bytes { Some(b) => r.disk.set(COMMA_ACCOUNT_KEY, b); None => panic("storage.set bytes") }
+  r.h.sh.answer(acct_write.id, base_codec::json_obj([]))
+  r.storage()
+
+  comma_test_must(emitted("\"id\":82,\"ok\":null") == 1, "auth.signOut replied ok")
+  comma_test_must(r.sess.core.db_account_sub.is_none(), "usr_1 stays unmounted")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_none() && r.disk.get(COMMA_SESSION_KEY).is_none(), "auth.signOut must purge comma/account written before identify_again")
+  comma_test_must(r.h.deleted.contains(encode_account_db_name("usr_1")), "auth.signOut must delete DB for account written before identify_again")
+  let snap = csc_snapshot_disk(r)
+  stop_runtime_session(r.sess)
+  csc_assert_no_offline_resurrection(snap, "identify_again after account write")
+}
+
+test "Comma unmounted sign-out: account switch unmount followed by purge failure still purges old account on auth.signOut" {
+  let r = CommaRig::new(kept=true)
+  r.start()
+  r.faults.push(("storage.set", COMMA_PENDING_SIGNOUT_KEY))
+  set_current_session(Some(r.sess))
+  refresh_comma_runtime()
+  let _ = r.answer("/v1/comma/stations/me", "{\"user\":{\"id\":\"usr_2\",\"email\":\"b@example.com\",\"name\":\"Bob\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}")
+  comma_test_must(r.sess.core.db_account_sub.is_none(), "usr_1 was unmounted before purge failed")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_some(), "usr_1 remains on disk after purge failed")
+
+  r.faults.clear()
+  send(r.h, r.sess, "{\"id\":83,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"id\":83,\"ok\":null") == 1, "auth.signOut replied ok")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_none() && r.disk.get(COMMA_SESSION_KEY).is_none(), "auth.signOut must purge old usr_1 kept on disk after interrupted switch")
+  comma_test_must(r.h.deleted.contains(encode_account_db_name("usr_1")), "auth.signOut must delete old usr_1 DB")
+  let snap = csc_snapshot_disk(r)
+  stop_runtime_session(r.sess)
+  csc_assert_no_offline_resurrection(snap, "account switch unmount")
+}
+
+test "Comma unmounted sign-out: partial comma/account write with failed rollback delete still purges disk on auth.signOut" {
+  let r = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    rig.faults.push(("storage.delete", COMMA_ACCOUNT_KEY))
+  })
+  let req = r.fetch("/v1/comma/stations/me")
+  r.h.reply(req, 200, TEST_COMMA_ME)
+  csc_storage_with_partial_set(r, COMMA_ACCOUNT_KEY)
+  comma_test_must(r.sess.core.db_account_sub.is_none(), "partial write left usr_1 unmounted")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_some() && r.disk.get(COMMA_SESSION_KEY).is_some(), "failed rollback left both comma/account and comma/session on disk")
+
+  r.faults.clear()
+  send(r.h, r.sess, "{\"id\":84,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"id\":84,\"ok\":null") == 1, "auth.signOut replied ok")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_none() && r.disk.get(COMMA_SESSION_KEY).is_none(), "auth.signOut must purge unmounted partial-write comma/account and comma/session")
+  comma_test_must(r.h.deleted.contains(encode_account_db_name("usr_1")), "auth.signOut must delete unmounted DB after partial-write rollback failure")
+  let snap = csc_snapshot_disk(r)
+  stop_runtime_session(r.sess)
+  csc_assert_no_offline_resurrection(snap, "partial write failed rollback")
+}

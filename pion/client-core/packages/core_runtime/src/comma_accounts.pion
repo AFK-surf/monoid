@@ -152,9 +152,13 @@ fn comma_load_k(sess : RuntimeSession, k : (Result[Option[AccountInfo], String])
   })
 }
 
+fn comma_mark_unloaded_if_unmounted(sess : RuntimeSession, comma : CommaProvider) -> Unit {
+  if sess.core.db_account_sub.is_none() { comma.account_loaded = false }
+}
+
 fn comma_forget_k(sess : RuntimeSession, comma : CommaProvider, finish : (Result[Unit, String]) -> Unit, local : Bool = false) -> Unit {
   let done = fn(result : Result[Unit, String]) -> Unit {
-    if result.is_err() && sess.core.db_account_sub.is_none() { comma.account_loaded = false }
+    if result.is_err() { comma_mark_unloaded_if_unmounted(sess, comma) }
     finish(result)
   }
   match comma_account_now(sess) {
@@ -172,7 +176,10 @@ fn comma_forget_k(sess : RuntimeSession, comma : CommaProvider, finish : (Result
         match result {
           Ok(Some(acct)) => comma_purge_k(sess, acct, done)
           Ok(None) => storage_put_json_k(sess.sh, COMMA_SESSION_KEY, None, done)
-          Err(_) => storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, Some(base_codec::json_obj([("kind", base_codec::json_str("unknown"))])), done)
+          Err(_) => {
+            comma_mark_unloaded_if_unmounted(sess, comma)
+            storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, Some(base_codec::json_obj([("kind", base_codec::json_str("unknown"))])), done)
+          }
         }
       })
     })
@@ -199,11 +206,16 @@ fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : A
       storage_put_json_k(sess.sh, COMMA_ACCOUNT_KEY, None, fn(r : Result[Unit, String]) -> Unit {
         if sess.stopped { return }
         match r {
-          Err(e) => { comma_log(Err(e)); done() }
+          Err(e) => {
+            comma_mark_unloaded_if_unmounted(sess, comma)
+            comma_log(Err(e))
+            done()
+          }
           Ok(_) => rollback_session()
         }
       })
     } else {
+      comma_mark_unloaded_if_unmounted(sess, comma)
       done()
     }
   }
@@ -220,11 +232,18 @@ fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : A
         Err(e) => { comma_log(Err(e)); rollback_account_then_session(); return }
         Ok(_) => ()
       }
-      if comma.identify_again { done(); return }
+      if comma.identify_again {
+        comma_mark_unloaded_if_unmounted(sess, comma)
+        done()
+        return
+      }
       comma_mount_k(sess, acct, fn(mounted : Result[Unit, String]) -> Unit {
         if sess.stopped { return }
         match mounted {
-          Err(e) => comma_log(Err(e))
+          Err(e) => {
+            comma_mark_unloaded_if_unmounted(sess, comma)
+            comma_log(Err(e))
+          }
           Ok(_) => {
             comma_account_loaded(sess, comma)
             comma_counted_account(sess, comma, me)
@@ -244,7 +263,10 @@ fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudM
       done()
       return
     }
-    Some(acct) if acct.sub != me.sub => comma_unmount(sess, comma, acct.sub)
+    Some(acct) if acct.sub != me.sub => {
+      comma_unmount(sess, comma, acct.sub)
+      comma_mark_unloaded_if_unmounted(sess, comma)
+    }
     _ => ()
   }
   comma_load_k(sess, fn(loaded : Result[Option[AccountInfo], String]) -> Unit {
@@ -253,6 +275,7 @@ fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudM
       Err(e) => { comma_log(Err(e)); done(); return }
       Ok(a) => a
     }
+    if before.is_some() { comma_mark_unloaded_if_unmounted(sess, comma) }
     let sid = match before {
       Some(acct) if acct.sub == me.sub => acct.session
       _ => sync::generate_ulid(sess.sh.rt.now(), sess.sh.random(10))
