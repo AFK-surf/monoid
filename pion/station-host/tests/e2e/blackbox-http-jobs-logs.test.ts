@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, constants, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -158,7 +158,7 @@ test("blackbox HTTP: a running job's log past its cap is cut where it is and rea
       if (job.pgid) groups.push(job.pgid);
       return { id, log: job.log as string, pgid: job.pgid as number };
     };
-    const gate = () => { const f = join(fresh("gate"), "fifo"); execFileSync("mkfifo", [f]); return { wait: `read _ < '${f}'`, open: () => closeSync(openSync(f, "w")) }; };
+    const gate = () => { const f = join(fresh("gate"), "fifo"); execFileSync("mkfifo", [f]); return { path: f, wait: `read _ < '${f}'`, open: () => closeSync(openSync(f, "w")), release: () => { try { closeSync(openSync(f, constants.O_WRONLY | constants.O_NONBLOCK)); } catch {} } }; };
     const upkeep = async (now: number) => {
       const r = await http(station.door, "/parts/ask/upkeep", { body: [now] });
       assert.equal(r.status, 200, r.text);
@@ -230,10 +230,19 @@ test("blackbox HTTP: a running job's log past its cap is cut where it is and rea
     assert.equal(readFileSync(seen, "utf8").slice(before.length), "aside: 7\n", "not there until moved, and whole as it was");
 
     // 4. What a job left running in its group when its shell ended is made to end, a TERM ignored too.
-    const leaves = await start("leaves", `sh -c "trap '' TERM; echo up; while :; do sleep 1; done" & sleep 0.2; echo left`);
-    assert.ok(leaves.pgid, "its group is said while it runs");
-    await given("leaves' shell ended", () => row("SELECT state FROM jobs WHERE id = ?", leaves.id)?.state === "exited", station.err);
-    await given("nothing of its group left", () => !groupAlive(leaves.pgid), station.err, 15_000);
+    const lg = gate();
+    let lgOpened = false;
+    try {
+      const leaves = await start("leaves", `sh -c "trap '' TERM; echo up; while :; do sleep 1; done" & ${lg.wait}; echo left`);
+      assert.ok(leaves.pgid, "its group is said while it runs");
+      await given("leaves' child up", () => readFileSync(leaves.log, "utf8").includes("up"), station.err);
+      lg.open();
+      lgOpened = true;
+      await given("leaves' shell ended", () => row("SELECT state FROM jobs WHERE id = ?", leaves.id)?.state === "exited", station.err);
+      await given("nothing of its group left", () => !groupAlive(leaves.pgid), station.err, 15_000);
+    } finally {
+      if (!lgOpened) lg.release();
+    }
 
     hold.open();
     assert.equal((await ask("POST", `/jobs/${long.id}/stop`, {})).status, 200);
