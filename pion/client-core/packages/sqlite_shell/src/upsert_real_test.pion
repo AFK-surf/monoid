@@ -496,6 +496,14 @@ test "upsert real: 4 KiB WAL guarded upserts, trigger upgrades, NULL/typeof boun
       ur_must(!q.contains("RENAME TO"), "unexpected table rename on upgrade: " + q)
     }
   }
+  ur_must(ur_ok(store::get_meta(reopened, "chat_tag_rebuild")) is None, "chat_tag_rebuild meta stays unset")
+  ur_must(ur_ok(store::get_meta(reopened, "chat_counts_rebuild")) is None, "chat_counts_rebuild meta stays unset")
+  for pair in store::chat_tag_triggers() {
+    if pair.0 == "chat_tag_put" || pair.0 == "chat_tag_set" || pair.0 == "chat_made_set" {
+      let rows = ur_ok(reopened.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", params=[ur_s(pair.0)]))
+      ur_must(rows.length() == 1 && store::spaced(sql::col_text(rows[0], 0)) == store::spaced(pair.1), "trigger upgraded to current DDL: " + pair.0)
+    }
+  }
   ur_must(ur_count(reopened, "SELECT n FROM chat_tag_counts WHERE station = 's1' AND tag = 'alpha'") == tag_counts_before, "chat_tag_counts preserved")
   ur_must(ur_count(reopened, "SELECT coalesce(sum(n), 0) FROM chat_counts") == counts_before, "chat_counts preserved")
   reopened.close()
