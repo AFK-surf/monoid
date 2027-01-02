@@ -1087,6 +1087,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
     let exporter_ended : Channel[Result[Unit, String]] = Channel::new(1)
     let exporter_dl : Array[Int64] = [0L]
+    let s3_dl : Array[Int64] = [0L]
     let exporter_argv_box : Mutex[Array[String]] = Mutex::new([])
     let exporter_start : Channel[Bool] = Channel::new(1)
     let exporter_started = AtomicInt::new(0)
@@ -1279,7 +1280,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
               if parts {
                 register_memory_parts(w,routes,data,memory)
                 register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
-                register_memory(w,routes,exporter,upkeep.memory,data + "/run",memory_snap=fn() -> (Int, Int64) { memory.child_snapshot() })
+                register_memory(w,routes,exporter,upkeep.memory,data + "/run",memory_snap=fn() -> (Int, Int64) { memory.child_snapshot() },stop=Some(shutdown_started))
               }
             }
             if i == 1 {
@@ -1349,7 +1350,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
               exporter.enabled.store(1)
               exporter_started.store(1)
               let _ = exporter_start.send(true)
-              match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began=Some(shutdown_began),exporter_async_dl=Some(exporter_dl)) {
+              match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began=Some(shutdown_began),exporter_async_dl=Some(exporter_dl),s3_async_dl=Some(s3_dl)) {
                 Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
                 Ok(_) => ()
               }
@@ -1399,8 +1400,8 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         }
         tell_sessions_stop(shutdown_began, session_stop, startup_db_stop_id, at_us=stop_at[0])
         host_runtime::cancel(token)
-        // Wake these workers before the doors join. The outer shutdown also covers a failed sessions startup.
-        exports.close()
+        // Cold stop keeps `exports` open until `copies.finish_s3_close` completes (`exports_forward` runs on `owners`).
+        if should_close_exports_on_doors_exit(control.handover.load() != 0) { exports.close() }
         if let Some(bg) = read_indexes_bg { bg.stop() }
         host_sessions::stop_usage_maintenance()
       })
@@ -1440,12 +1441,13 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     memory.stop()
     plugins.stop()
     mesh_dir.stop()
-    copies.stop()
+    let s3_handover = control.handover.load() != 0
+    copies.stop(handover=s3_handover, wait_s3=false)
+    if !s3_handover && s3_dl[0] <= 0L { s3_dl[0] = clock_monotonic_us() + S3_CLOSE_CAP_MS * 1000L }
     drives.stop()
     resources.stop()
     updates.stop()
     release_said.close()
-    exports.close()
     moves.stop()
     xshare.stop()
     move_items.stop()
@@ -1455,6 +1457,13 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     if let Some(bg) = read_indexes_bg { bg.stop() }
     host_sessions::stop_usage_maintenance()
     handed.end()
+    // Settle S3 before closing `exports` and stopping the exporter so cold-stop drains keep live export access
+    // and a slow exporter cannot delay S3 cancellation past its budget.
+    let s3_wait_began = clock_monotonic_us()
+    let s3_rem_ms = if control.handover.load() != 0 { 0L } else { s3_close_remaining_ms(stop_at[0], s3_wait_began, s3_dl_us=s3_dl[0]) }
+    copies.finish_s3_close(wait_ms=s3_rem_ms)
+    let _ = host_upkeep::stop_step(w, "copies s3", s3_wait_began)
+    exports.close()
     exporter_start.close()
     if exporter_started.load() != 0 {
       let exp_wait_began = clock_monotonic_us()
