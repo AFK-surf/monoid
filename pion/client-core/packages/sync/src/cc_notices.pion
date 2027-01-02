@@ -23,8 +23,8 @@ let notice_show_for_ms : Int64 = 30000L
 /// (aligned with `PACE_KEEP_MS` = 60s; flushed immediately on app hide and `ClientCore::stop()`).
 pub let NOTICES_SAVE_COALESCE_MS : Int = 60000
 
-/// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when; and what it was noticed under, which says if it is
-/// over by now: how far its chat was read, which message of it asks, and the key of the failure it tells (0, "" for none).
+/// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when; and what says if it is over by now: how far its chat
+/// was read then, the message it asks with, and the key of the failure it tells (0, "" for none).
 pub struct NotifyShown {
   pub notice : views::NoticeItemInput
   pub at : Int64
@@ -38,8 +38,7 @@ pub struct NotifyShown {
 pub struct NoticesRun {
   heard : present::NoticesHeard
   pub show : Array[NotifyShown]
-  /// What a page of this device took to show under each tag, till it is taken off or something else may show there
-  /// (`focus_windows_summed`).
+  /// What a page of this device took to show under each tag, till it is taken off.
   given : Map[String, NotifyShown]
   windows : Map[Int64, FocusWindow]
   hydrated : Map[String, Bool]

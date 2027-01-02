@@ -135,10 +135,12 @@ test "marks_at: a card's post said or edited, a turn ended asking and a failure 
   let told = fn(key : String, at : Int, seq : String) -> String {
     "{\"key\":\"" + key + "\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":" + at.to_string() + ",\"about\":{\"thread\":7,\"seq\":" + seq + ",\"ts\":\"" + seq + ".0\"}}}"
   }
-  let two = mat_json("{\"id\":\"c\",\"thread\":7,\"agents\":[" + told("a", 5000, "4") + "," + told("b", 4321, "5") + "]}")
-  assert_eq(failure_key_told("ws/st-1", two, 4), "ws/st-1/c@5000")
-  assert_eq(failure_key_told("ws/st-1", two, 5), "ws/st-1/c@4321")
-  assert_eq(failure_key_told("ws/st-1", two, 6), "")
+  let two = fn(at : Int) -> base_codec::Json { mat_json("{\"id\":\"c\",\"thread\":7,\"agents\":[" + told("a", 5000, "4") + "," + told("b", at, "5") + "]}") }
+  assert_eq(failure_key_told("ws/st-1", two(4321), 4), "ws/st-1/c@5000")
+  assert_eq(failure_key_told("ws/st-1", two(4321), 5), "ws/st-1/c@4321")
+  assert_eq(failure_key_told("ws/st-1", two(4321), 6), "")
+  // (of two at the same time the key says neither)
+  assert_eq(failure_key_told("ws/st-1", two(5000), 4) + failure_key_told("ws/st-1", two(5000), 5), "")
   assert_eq(outbox_item_at(500L, mat_json("{\"createdAt\":800}")), 800L)
   assert_eq(outbox_item_at(900L, mat_json("{\"createdAt\":800}")), 900L)
   assert_eq(outbox_item_at(900L, mat_json("{}")), 900L)

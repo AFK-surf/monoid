@@ -546,11 +546,10 @@ test "notices: the mark of a name may come before its message: what was told bef
 
 /// What Maple tells of a chat (`/events`): a mark of the viewer's own at message `n` (`read`, `mentioned`, `mute`, `unmute`,
 /// `dismiss`, `undismiss`), or the chat's row as everyone is told it, its last message `n` by Bo (`bo`) or by its agent, at
-/// work (`run`), asking in words (`asks`; `asks2`, in message 2), or Lin with a card (`card`) or Bo (` bo`), or beside a card in
-/// the message before (`more`).
-/// `failed`, Maple says its agent failed, at `n` seconds (`failed more`, beside such a card); `failed too`, another agent of it
-/// has since, 2 s after; `failed both`, the first has again after that one, in the words it failed with before; `failed again`,
-/// it alone has so. `mine`: Lin takes part, else Bo alone.
+/// work (`run`), asking in words (`asks`; `asks2`, in message 2), or Lin with a card (`card`; `card3`, in message 3) or Bo (` bo`).
+/// `failed`, Maple says its agent failed, at `n` seconds; `failed too`, another agent of it has since, 2 s after; `failed same`,
+/// both at once; `failed both`, the first has again after the other, in the words it failed with before; `failed again`, it
+/// alone has so. `mine`: Lin takes part, else Bo alone.
 fn nr_event(id : String, thread : Int, mine : Bool, name : String, n : Int) -> (String, String) {
   let (th, seq) = (thread.to_string(), n.to_string())
   if name.ends_with("mute") { return ("muted", "{\"thread\":" + th + ",\"muted\":" + (name == "mute").to_string() + "}") }
@@ -558,15 +557,20 @@ fn nr_event(id : String, thread : Int, mine : Bool, name : String, n : Int) -> (
   let failed = name.starts_with("failed")
   let (kind, by) = if name == "bo" { ("person", "bo@example.com") } else if failed { ("station", "station") } else { ("agent", "agent") }
   let state = if name.starts_with("run") { "run" } else if name.starts_with("asks") { "block" } else if failed { "failed" } else { "" }
-  let mut row = nr_row(id, thread, state, n, false, by, (if failed { "⚠️ " } else { "" }) + "Words of " + seq, need_seq=if name.contains("asks2") { 2 } else if name.ends_with("asks") { n } else { 0 })
+  // (the message `word` of `name` is in: the one it numbers, else the last; 0 where `name` has none)
+  let at_of = fn(word : String) -> Int {
+    let end = name.index_of(word) + word.length()
+    if !name.contains(word) { 0 } else if end < name.length() && name.code_unit_at(end) >= 48 && name.code_unit_at(end) <= 57 { name.code_unit_at(end) - 48 } else { n }
+  }
+  let mut row = nr_row(id, thread, state, n, false, by, (if failed { "⚠️ " } else { "" }) + "Words of " + seq, need_seq=at_of("asks"))
   if failed {
     // (a turn that failed at `s` seconds, as message `m` says)
     let at = fn(s : Int, m : Int) -> String { "\"outcome\":\"failed\",\"endedAt\":" + (s * 1000).to_string() + ",\"about\":{\"thread\":" + th + ",\"seq\":" + m.to_string() + ",\"ts\":\"" + m.to_string() + ".0\"}}}" }
     let too = ",{\"key\":\"" + id + "-too\",\"runtime\":\"codex\",\"process\":\"warm\",\"pending\":0,\"lastTurn\":{\"declared\":null," + at(n, n)
-    row = row.replace("\"outcome\":\"failed\"}}", match name { "failed too" => at(n - 2, n - 2) + too; "failed both" => at(n + 1, n - 1) + too; "failed again" => at(n + 2, n); _ => at(n, n) })
+    row = row.replace("\"outcome\":\"failed\"}}", match name { "failed too" => at(n - 2, n - 2) + too; "failed same" => at(n, n - 1) + too; "failed both" => at(n + 1, n - 1) + too; "failed again" => at(n + 2, n); _ => at(n, n) })
   }
-  let asks = (if name.ends_with("more") { n - 1 } else { n }).to_string()
-  let card = if name == "card" || name.ends_with("more") || name.ends_with(" bo") { ",\"card\":{\"seq\":" + asks + ",\"card\":{\"type\":\"options\",\"assignee\":\"" + (if name.ends_with(" bo") { "bo" } else { "lin" }) + "@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + asks + ",\"text\":\"Words of " + asks + "\"}}" } else { "" }
+  let asks = (if name.ends_with(" bo") { n } else { at_of("card") }).to_string()
+  let card = if asks != "0" { ",\"card\":{\"seq\":" + asks + ",\"card\":{\"type\":\"options\",\"assignee\":\"" + (if name.ends_with(" bo") { "bo" } else { "lin" }) + "@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + asks + ",\"text\":\"Words of " + asks + "\"}}" } else { "" }
   let whose = ",\"named\":{},\"mineOf\":[{\"email\":\"" + (if mine { "lin@example.com" } else { "bo@example.com" }) + "\"}]"
   let said = ",\"said\":{\"n\":" + seq + ",\"other\":" + seq + ",\"authorKind\":\"" + kind + "\",\"author\":\"" + by + "\"}}"
   ("chat-shared", row.slice(0, row.length() - 1).replace("\"mine\":true", "\"mine\":false") + card + whose + said)
@@ -648,8 +652,7 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
   // (each: what comes a batch after another, and what this device shows and takes off of it, in order: `-chat`, all that shows
   // of the chat; `-asks`, what it asks or how it failed alone. `gone`, its failure at `n` seconds let go of in the inbox;
   // `beside`, another chat of Maple's; `unheard`, no page takes what comes with it; `unshown`, this device shows no ask and no
-  // failure meanwhile; `behind`, no page is in view from then on, and its pushes show what comes; `hidden`, the same of a
-  // desktop, whose app goes on)
+  // failure meanwhile; `hidden`, its window is, from then on; `phone`, it is one, whose pushes show things too)
   let ways : Array[(String, Array[Array[(String, Int)]], String)] = [
     ("read as far as its turn's end", [[("run", 2)], [("", 2)], [("read", 2)]], "+done:2 -chat "),
     ("read as this device was away", [[("run", 2)], [("", 2)], [("back", 2)]], "+done:2 -chat "),
@@ -657,35 +660,45 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     ("read, and more said then", [[("run", 2)], [("", 2)], [("read", 2)], [("", 3)]], "+done:2 -chat +done:3 "),
     ("more said, and read only so far", [[("run", 2)], [("", 2)], [("", 3), ("read", 2)]], "+done:2 -chat +done:3 "),
     ("read before a page takes it", [[("run", 2)], [("", 2), ("unheard", 0)], [("read", 2)]], ""),
-    ("its card read, then what it said since", [[("card", 3)], [("run more", 4)], [("more", 4)], [("read", 3)], [("read", 4)]], "+wait:3 +done:4 -asks -chat "),
+    ("read as its window is hidden", [[("run", 2)], [("", 2)], [("hidden", 0)], [("read", 2)], [("", 5)], [("read", 5)]], "+done:2 -chat +done:5 -chat "),
+    ("its card read, then what it said since", [[("card", 3)], [("run card3", 4)], [("card3", 4)], [("read", 3)], [("read", 4)]], "+wait:3 +done:4 -asks -chat "),
     ("its card read as it comes", [[("run", 2)], [("card", 3), ("read", 3)]], "-chat "),
-    ("what it said before its card read, then the card", [[("run", 2)], [("", 2)], [("card", 3)], [("read", 2)], [("dismiss", 3)]], "+done:2 +wait:3 -asks "),
+    ("what it said before its card read, then the card let go of", [[("run", 2)], [("", 2)], [("card", 3)], [("read", 2)], [("dismiss", 3)]], "+done:2 +wait:3 -asks "),
     ("its card let go of", [[("card", 3)], [("dismiss", 3)]], "+wait:3 -asks "),
     ("its card answered", [[("card", 3)], [("run", 4)]], "+wait:3 -asks "),
     ("its card answered, and what it asked in words before asked still", [[("run asks", 2)], [("card", 3)], [("run asks", 2)]], "+wait:3 -asks "),
-    ("what it asks in words asked still, as Bo answers a card since", [[("run asks2", 3)], [("asks2", 3)], [("asks2 bo", 4)], [("asks2", 4)]], "+block:3 +done:4 "),
     ("the card before the one it asks with let go of", [[("card", 3)], [("card", 4)], [("dismiss", 3)]], "+wait:3 +wait:4 "),
+    ("the card it asks with answered, and the one before waits still", [[("card", 3)], [("card", 4)], [("card3", 5), ("unshown", 0)]], "+wait:3 +wait:4 -asks "),
+    ("the same, and the one before alone shows here", [[("card", 3)], [("card", 4), ("unshown", 0)], [("card3", 5), ("unshown", 0)]], "+wait:3 "),
+    ("a card that does not show here let go of, and the one before waits still", [[("card", 3)], [("card", 4), ("unshown", 0)], [("dismiss", 4)], [("card3", 4), ("unshown", 0)]], "+wait:3 "),
+    ("the same, and the one before let go of then", [[("card", 3)], [("card", 4), ("unshown", 0)], [("dismiss", 4)], [("card3", 4), ("unshown", 0)], [("dismiss", 3)]], "+wait:3 -asks "),
+    ("both answered, and the one before alone shows here", [[("card", 3)], [("card", 4), ("unshown", 0)], [("run", 5)]], "+wait:3 -asks "),
     ("a card let go of before a page takes it, over its failure", [[("failed", 4)], [("card", 5), ("unheard", 0)], [("dismiss", 5)]], "+failed:4 "),
-    ("its failure let go of, a card of it not taken by a page yet", [[("failed", 4)], [("card", 5), ("unheard", 0)], [("gone", 4)]], "+failed:4 -asks +wait:5 "),
-    ("its card answered, and its agent failed since", [[("card", 3)], [("failed more", 4)], [("run", 4)]], "+wait:3 +failed:4 "),
-    ("the same, and no failure shows here", [[("card", 3)], [("failed more", 4), ("unshown", 0)], [("run", 4)]], "+wait:3 -asks "),
+    ("its card answered, and its agent failed since", [[("card", 3)], [("failed card3", 4)], [("run", 4)]], "+wait:3 +failed:4 "),
+    ("the same, and no failure shows here", [[("card", 3)], [("failed card3", 4), ("unshown", 0)], [("run", 4)]], "+wait:3 -asks "),
     ("its agent failed, and a card that does not show here let go of since", [[("failed", 4)], [("card", 5), ("unshown", 0)], [("dismiss", 5)]], "+failed:4 "),
     ("what it asks in words let go of", [[("run asks", 3)], [("asks", 3)], [("dismiss", 3)]], "+block:3 -asks "),
-    ("what it asks in words answered", [[("run asks", 3)], [("asks", 3)], [("run", 4)]], "+block:3 -asks "),
+    ("what it asks in words, and says more after, let go of", [[("run asks2", 3)], [("asks2", 3)], [("dismiss", 2)]], "+block:3 -asks "),
+    ("what it asks in words read", [[("run asks", 3)], [("asks", 3)], [("read", 3)]], "+block:3 -asks "),
+    ("what it asks in words asked still, as a job wakes its agent", [[("run asks", 3)], [("asks", 3)], [("run", 3)], [("asks", 3)]], "+block:3 "),
+    ("what it asks in words asked still, as Bo answers a card since", [[("run asks2", 3)], [("asks2", 3)], [("asks2 bo", 4)], [("asks2", 4)]], "+block:3 +done:4 "),
     ("what it asks in words read before it stops, and another chat read then", [[("run", 3)], [("read", 3)], [("asks", 3), ("beside read", 1)]], "+block:3 "),
     ("the same, and all marks read whole", [[("run", 3)], [("read", 3)], [("asks", 3)], [("back", 3)]], "+block:3 "),
     ("its failure let go of", [[("failed", 4)], [("gone", 4)]], "+failed:4 -asks "),
     ("another failure of it let go of", [[("failed", 4)], [("gone", 3)]], "+failed:4 "),
     ("its failure let go of before this device hears of it", [[("run", 3)], [("gone", 4)], [("failed", 4)]], ""),
+    ("its failure let go of as it works again", [[("failed", 4)], [("run", 5)], [("gone", 4)]], "+failed:4 -asks "),
+    ("its failure let go of, a card of it not taken by a page yet", [[("failed", 4)], [("card", 5), ("unheard", 0)], [("gone", 4)]], "+failed:4 -asks +wait:5 "),
+    ("the next failure let go of, in the same words", [[("failed", 4)], [("failed again", 4)], [("gone", 6)]], "+failed:4 "),
     ("another agent's failure, which does not show here, let go of", [[("failed", 4)], [("failed too", 6), ("unshown", 0)], [("gone", 6)]], "+failed:4 "),
     ("the first agent's let go of, the other's not shown", [[("failed", 4)], [("failed too", 6), ("unshown", 0)], [("gone", 4)]], "+failed:4 -asks "),
-    ("its failure let go of as it works again", [[("failed", 4)], [("run", 5)], [("gone", 4)]], "+failed:4 -asks "),
-    ("its failure let go of as it came again in the same words", [[("failed", 4)], [("failed again", 4)], [("gone", 6)]], "+failed:4 -asks "),
     ("the later failure let go of, whose words are not the last", [[("run", 3)], [("failed both", 5)], [("gone", 6)]], "+failed:5 "),
     ("the earlier let go of, whose words are", [[("run", 3)], [("failed both", 5)], [("gone", 5)]], "+failed:5 -asks "),
-    ("read behind, as far as what a page showed, more said and pushed since", [[("run", 2)], [("", 2)], [("behind", 0)], [("", 5)], [("read", 2)]], "+done:2 "),
-    ("a card taken back behind, over its failure", [[("failed", 4)], [("behind", 0)], [("card", 5)], [("dismiss", 5)]], "+failed:4 "),
-    ("read as its window is hidden", [[("run", 2)], [("", 2)], [("hidden", 0)], [("read", 2)], [("", 5)], [("read", 5)]], "+done:2 -chat +done:5 -chat "),
+    ("one of two agents' failures at the same time let go of", [[("run", 3)], [("failed same", 5)], [("gone", 5)]], "+failed:5 "),
+    ("read, where this device is a phone", [[("phone", 0), ("run", 2)], [("", 2)], [("read", 2)]], "+done:2 "),
+    ("a phone's card let go of", [[("phone", 0), ("card", 3)], [("dismiss", 3)]], "+wait:3 "),
+    ("the same, before its page takes it", [[("phone", 0), ("card", 3), ("unheard", 0)], [("dismiss", 3)]], ""),
+    ("a phone's failure let go of", [[("phone", 0), ("failed", 4)], [("gone", 4)]], "+failed:4 "),
   ]
   let mut th = 20
   let mut wrong = ""
@@ -705,11 +718,8 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
           "gone" => imt_ok(core, 100 + th, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"fail:" + ch_st("st1") + "/" + id + "@" + (e.1 * 1000).to_string() + "\"}")
           "unheard" => heard = false
           "unshown" => shown = false
-          "behind" | "hidden" => {
-            core.device_app = if e.0 == "behind" { "android" } else { "desktop" }
-            core.push_pushing = e.0 == "behind"
-            let _ = core.focus_window_said(nr_json("{\"visible\":false}"))
-          }
+          "phone" => core.device_app = "android"
+          "hidden" => { let _ = core.focus_window_said(nr_json("{\"visible\":false}")) }
           "beside read" => events.push(nr_event("b" + id, 100 + th, true, "read", e.1))
           _ => events.push(nr_event(id, th, true, e.0, e.1))
         }
@@ -730,7 +740,6 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     }
     if log != w.2 { wrong += w.0 + ": " + log + "\n" }
     core.device_app = "desktop"
-    core.push_pushing = false
     let _ = core.focus_window_said(nr_json("{\"closed\":true}"))
   }
   ch_must(wrong == "", wrong)
