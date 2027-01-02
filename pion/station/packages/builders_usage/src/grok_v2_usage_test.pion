@@ -1,0 +1,99 @@
+// Pure-Pion unit tests for Grok 2.0 usage-file discovery in `builders_usage`.
+
+fn guv2_map_fs(entries : Array[(String, String)]) -> (String) -> Option[String] {
+  fn(p : String) -> Option[String] {
+    for i in 0..<entries.length() {
+      let (k, v) = entries[i]
+      if k == p {
+        return Some(v)
+      }
+    }
+    None
+  }
+}
+
+test "grok_usage_files_with finds Grok 2.0, deduplicates coexisting legacy+v2, rejects symlinks and bad sids" {
+  let home = "/h"
+  let v2_base = [
+    (home + "/grok", "dir"),
+    (home + "/grok/agent-host", "dir"),
+    (home + "/grok/agent-host/sessions", "dir"),
+    (home + "/grok/agent-host/sessions/g-1", "dir"),
+    (home + "/grok/agent-host/sessions/g-1/stillfail-usage.jsonl", "file"),
+  ]
+  let legacy_t = Some(home + "/grok/sessions/-work/g-1/chat_history.jsonl")
+  let legacy_u = home + "/grok/sessions/-work/g-1/stillfail-usage.jsonl"
+
+  // 1. Pure Grok 2.0 (no legacy transcript).
+  let only_v2 = grok_usage_files_with(
+    "/",
+    [home],
+    "g-1",
+    None,
+    fn(_ : String) -> Bool { false },
+    guv2_map_fs(v2_base),
+  )
+  debug_assert(only_v2 == [home + "/grok/agent-host/sessions/g-1/stillfail-usage.jsonl"], "pure Grok 2.0")
+
+  // 2. Coexisting legacy + Grok 2.0 (and duplicate homes entry deduplicated).
+  let both = grok_usage_files_with(
+    "/",
+    [home, home],
+    "g-1",
+    legacy_t,
+    fn(p : String) -> Bool { p == legacy_u },
+    guv2_map_fs(v2_base),
+  )
+  debug_assert(
+    both == [legacy_u, home + "/grok/agent-host/sessions/g-1/stillfail-usage.jsonl"],
+    "both legacy and v2 returned once each",
+  )
+
+  // 3. Legacy symlinked grok/sessions root stays compatible (transcript resolved under shared dir).
+  let shared_t = Some("/data/transcripts/grok/-work/g-old/chat_history.jsonl")
+  let shared_u = "/data/transcripts/grok/-work/g-old/stillfail-usage.jsonl"
+  let leg_only = grok_usage_files_with(
+    "/",
+    [home],
+    "g-old",
+    shared_t,
+    fn(p : String) -> Bool { p == shared_u },
+    guv2_map_fs([]),
+  )
+  debug_assert(leg_only == [shared_u], "legacy symlinked root works")
+
+  // 4. Symlink at any Grok 2.0 path component (including usage file) is rejected.
+  for i in 0..<v2_base.length() {
+    let entries : Array[(String, String)] = []
+    for j in 0..<v2_base.length() {
+      let (k, v) = v2_base[j]
+      entries.push((k, if j == i { "link" } else { v }))
+    }
+    let got = grok_usage_files_with(
+      "/",
+      [home],
+      "g-1",
+      None,
+      fn(_ : String) -> Bool { false },
+      guv2_map_fs(entries),
+    )
+    debug_assert(got.length() == 0, "symlink segment rejected at index " + i.to_string())
+  }
+
+  // 5. Invalid sids rejected even when mock fs reports target dirs and usage file exist.
+  let bad_fs = guv2_map_fs([
+    (home + "/grok", "dir"),
+    (home + "/grok/agent-host", "dir"),
+    (home + "/grok/agent-host/sessions", "dir"),
+    (home + "/grok/agent-host/sessions/..", "dir"),
+    (home + "/grok/agent-host/sessions/../stillfail-usage.jsonl", "file"),
+    (home + "/grok/agent-host/sessions/../g-esc", "dir"),
+    (home + "/grok/agent-host/sessions/../g-esc/stillfail-usage.jsonl", "file"),
+    (home + "/grok/agent-host/sessions/a/b", "dir"),
+    (home + "/grok/agent-host/sessions/a/b/stillfail-usage.jsonl", "file"),
+  ])
+  for bad in ["", ".", "..", "../g-esc", "a/b", "a\\b"] {
+    let got = grok_usage_files_with("/", [home], bad, None, fn(_ : String) -> Bool { false }, bad_fs)
+    debug_assert(got.length() == 0, "invalid sid rejected: " + bad)
+  }
+}
