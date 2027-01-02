@@ -865,16 +865,38 @@ fn station_chat_gpus_batch_inner(
     out.clear()
     if fresh is Some(m) { m.clear() }
   }
+  let miss_parts : Array[String] = []
   for st in uniq {
     if !fallback_all && out.contains(st) { continue }
-    let got = if !batch || fallback_all || m_fallback.get(st).unwrap_or(false) {
-      station_chat_gpus_source_inner(db, st, fills, fresh)
+    if !batch || fallback_all || m_fallback.get(st).unwrap_or(false) {
+      match station_chat_gpus_source_inner(db, st, fills, fresh) {
+        sql::SqlResult::Ok(v) => out.set(st, v)
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
     } else if fresh is Some(_) {
       continue
     } else {
-      station_part_source(db, st, "profiles")
+      miss_parts.push(st)
     }
-    match got { sql::SqlResult::Ok(v) => out.set(st, v); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+  }
+  if miss_parts.length() == 1 {
+    let st = miss_parts[0]
+    match station_part_source(db, st, "profiles") {
+      sql::SqlResult::Ok(v) => out.set(st, v)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  } else if miss_parts.length() >= 2 {
+    match station_part_batch(db, miss_parts, "profiles") {
+      sql::SqlResult::Ok(parts) => {
+        for st in miss_parts {
+          match parts.get(st) {
+            Some((text, kept)) => out.set(st, (Some(text), kept))
+            None => out.set(st, (None, false))
+          }
+        }
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
   }
   sql::SqlResult::Ok(out)
 }
