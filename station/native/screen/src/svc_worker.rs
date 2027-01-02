@@ -6,10 +6,11 @@
 //   elevated windows (UIPI), UAC secure desktop (Winlogon), and the lock screen.
 // - Watches desktop transitions and streams Winlogon frames (DXGI Desktop Duplication with HDR tone-mapping and GDI
 //   fallback) plus live cursor coordinates whenever Windows is on a secure desktop.
+use std::fs::File;
 use std::io::{Read, Write};
-use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::FromRawHandle;
+use std::path::Path;
 use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -18,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, HMODULE,
-    INVALID_HANDLE_VALUE, LocalFree, POINT,
+    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, HMODULE,
+    INVALID_HANDLE_VALUE, LocalFree, POINT, SetHandleInformation,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -36,8 +37,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{
-    GetTokenInformation, IsWellKnownSid, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
-    WinLocalSystemSid,
+    GetTokenInformation, IsWellKnownSid, PSECURITY_DESCRIPTOR, RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER, TokenUser, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
@@ -46,18 +47,20 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, CreatePipe, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateEventW, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW, GetCurrentThread,
+    GetExitCodeProcess, INFINITE, NORMAL_PRIORITY_CLASS, OpenProcess, OpenThreadToken, PROCESS_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, GetCursorInfo, HCURSOR, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
     IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, LoadCursorW,
 };
-use windows::core::{HSTRING, Interface, PWSTR};
+use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 
 use super::desktop::{DeskGuard, DesktopSwitch, active_desktop_name, attach_input_desktop};
 use super::display::{dpi_aware, main_display};
@@ -79,10 +82,16 @@ struct ClientInfo {
     is_local_system: bool,
 }
 
-fn token_is_local_system(proc: HANDLE) -> bool {
+fn pipe_client_is_local_system(pipe: HANDLE) -> bool {
+    // Impersonate the connected pipe client directly instead of opening the client PID, eliminating PID-reuse races.
     unsafe {
+        if ImpersonateNamedPipeClient(pipe).is_err() {
+            return false;
+        }
         let mut token = HANDLE::default();
-        if OpenProcessToken(proc, TOKEN_QUERY, &mut token).is_err() {
+        let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token);
+        let _ = RevertToSelf();
+        if opened.is_err() {
             return false;
         }
         let mut needed = 0u32;
@@ -100,6 +109,7 @@ fn token_is_local_system(proc: HANDLE) -> bool {
 
 fn verify_pipe_client(pipe: HANDLE) -> Option<ClientInfo> {
     unsafe {
+        let is_local_system = pipe_client_is_local_system(pipe);
         let mut pid = 0u32;
         if GetNamedPipeClientProcessId(pipe, &mut pid).is_err() || pid == 0 {
             return None;
@@ -108,7 +118,6 @@ fn verify_pipe_client(pipe: HANDLE) -> Option<ClientInfo> {
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
-        let is_local_system = if ok && len > 0 { token_is_local_system(proc) } else { false };
         let _ = CloseHandle(proc);
         if !ok || len == 0 {
             return None;
@@ -292,10 +301,8 @@ impl JobHandle {
         }
     }
 
-    fn assign(&self, proc_handle: HANDLE) {
-        unsafe {
-            let _ = AssignProcessToJobObject(self.0, proc_handle);
-        }
+    fn assign(&self, proc_handle: HANDLE) -> bool {
+        unsafe { AssignProcessToJobObject(self.0, proc_handle).is_ok() }
     }
 
     fn terminate(&self) {
@@ -315,6 +322,170 @@ impl Drop for JobHandle {
     }
 }
 
+fn send_exec_error(writer: &Arc<Mutex<PipeWriter>>, msg: &str) {
+    if let Ok(mut w) = writer.lock() {
+        let _ = svc_proto::write_msg(&mut *w, KIND_EXEC_ERR, format!("{msg}\n").as_bytes());
+        let _ = svc_proto::write_json(&mut *w, KIND_EXEC_EXIT, &json!({ "code": 1 }));
+    }
+}
+
+fn build_child_env_block() -> Vec<u16> {
+    let mut entries: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(k, v)| {
+            let ks = k.to_string_lossy().into_owned();
+            if ks.eq_ignore_ascii_case("STILLFAIL_SCREEN_IN_SESSION") {
+                return None;
+            }
+            Some((ks, v.to_string_lossy().into_owned()))
+        })
+        .collect();
+    entries.push(("STILLFAIL_SCREEN_IN_SESSION".to_string(), "1".to_string()));
+    entries.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
+    let mut block = Vec::new();
+    for (k, v) in entries {
+        block.extend(k.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(v.encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+fn make_stdio_pipe(inherit_read: bool) -> Result<(HANDLE, HANDLE), String> {
+    let mut rd = HANDLE::default();
+    let mut wr = HANDLE::default();
+    unsafe {
+        CreatePipe(&mut rd, &mut wr, None, 0).map_err(|e| format!("CreatePipe: {e}"))?;
+        let child_end = if inherit_read { rd } else { wr };
+        if let Err(e) = SetHandleInformation(child_end, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) {
+            let _ = CloseHandle(rd);
+            let _ = CloseHandle(wr);
+            return Err(format!("SetHandleInformation: {e}"));
+        }
+    }
+    Ok((rd, wr))
+}
+
+struct SpawnedExec {
+    proc: HandleGuard,
+    job: Arc<JobHandle>,
+    stdin: File,
+    stdout: File,
+    stderr: File,
+}
+
+static EXEC_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn spawn_suspended_in_job(exe_path: &str, args: &[String]) -> Result<SpawnedExec, String> {
+    let job = JobHandle::new_kill_on_close().ok_or_else(|| "CreateJobObjectW failed".to_string())?;
+    let mut cmd_line = svc_proto::quote_win_arg(exe_path);
+    for arg in args {
+        cmd_line.push(' ');
+        cmd_line.push_str(&svc_proto::quote_win_arg(arg));
+    }
+    let mut cmd_w: Vec<u16> = cmd_line.encode_utf16().chain(std::iter::once(0)).collect();
+    let exe_w: Vec<u16> = Path::new(exe_path).as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let cwd_w: Option<Vec<u16>> = Path::new(exe_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect());
+    let env_block = build_child_env_block();
+
+    // Serialize inheritable stdio pipe creation + CreateProcessW + child-end close so concurrent exec clients
+    // (e.g. a long-lived `view` and a short `status` probe) never inherit each other's stdout/stderr write ends.
+    let (pi, in_wr, out_rd, err_rd) = {
+        let _spawn_guard = EXEC_SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (in_rd, in_wr) = make_stdio_pipe(true)?;
+        let (out_rd, out_wr) = match make_stdio_pipe(false) {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe {
+                    let _ = CloseHandle(in_rd);
+                    let _ = CloseHandle(in_wr);
+                }
+                return Err(e);
+            }
+        };
+        let (err_rd, err_wr) = match make_stdio_pipe(false) {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe {
+                    let _ = CloseHandle(in_rd);
+                    let _ = CloseHandle(in_wr);
+                    let _ = CloseHandle(out_rd);
+                    let _ = CloseHandle(out_wr);
+                }
+                return Err(e);
+            }
+        };
+
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdInput: in_rd,
+            hStdOutput: out_wr,
+            hStdError: err_wr,
+            ..Default::default()
+        };
+        let mut pi = PROCESS_INFORMATION::default();
+        let created = unsafe {
+            CreateProcessW(
+                PCWSTR(exe_w.as_ptr()),
+                Some(PWSTR(cmd_w.as_mut_ptr())),
+                None,
+                None,
+                true,
+                CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | NORMAL_PRIORITY_CLASS,
+                Some(env_block.as_ptr() as *const _),
+                cwd_w.as_ref().map(|v| PCWSTR(v.as_ptr())).unwrap_or(PCWSTR::null()),
+                &si,
+                &mut pi,
+            )
+        };
+        // Always close child pipe ends in parent immediately before releasing EXEC_SPAWN_LOCK.
+        unsafe {
+            let _ = CloseHandle(in_rd);
+            let _ = CloseHandle(out_wr);
+            let _ = CloseHandle(err_wr);
+        }
+        if let Err(e) = created {
+            unsafe {
+                let _ = CloseHandle(in_wr);
+                let _ = CloseHandle(out_rd);
+                let _ = CloseHandle(err_rd);
+            }
+            return Err(format!("CreateProcessW: {e}"));
+        }
+        (pi, in_wr, out_rd, err_rd)
+    };
+
+    // Bind child to kill-on-close job BEFORE resuming its main thread so no grandchild can escape the job.
+    if !job.assign(pi.hProcess) {
+        unsafe {
+            let _ = TerminateProcess(pi.hProcess, 1);
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+            let _ = CloseHandle(in_wr);
+            let _ = CloseHandle(out_rd);
+            let _ = CloseHandle(err_rd);
+        }
+        return Err("AssignProcessToJobObject failed".to_string());
+    }
+    unsafe {
+        let _ = ResumeThread(pi.hThread);
+        let _ = CloseHandle(pi.hThread);
+    }
+
+    Ok(SpawnedExec {
+        proc: HandleGuard(pi.hProcess),
+        job,
+        stdin: unsafe { File::from_raw_handle(in_wr.0) },
+        stdout: unsafe { File::from_raw_handle(out_rd.0) },
+        stderr: unsafe { File::from_raw_handle(err_rd.0) },
+    })
+}
+
 fn handle_exec_client(
     handle: Arc<PipeHandle>,
     mut reader: svc_pipe::PipeReader,
@@ -326,52 +497,37 @@ fn handle_exec_client(
         return;
     };
     let Ok(req) = serde_json::from_slice::<Value>(&payload) else {
+        send_exec_error(&writer, "invalid exec request json");
         return;
     };
-    let args: Vec<String> = req["args"]
-        .as_array()
-        .map(|arr| arr.iter().take(64).filter_map(|v| v.as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
-    let cwd = req["cwd"].as_str().filter(|s| !s.is_empty());
-
-    let mut cmd = Command::new(exe_path);
-    cmd.args(&args)
-        .env("STILLFAIL_SCREEN_IN_SESSION", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW.0);
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
+    let args = match svc_proto::parse_exec_args(&req) {
+        Ok(a) => a,
         Err(e) => {
-            if let Ok(mut w) = writer.lock() {
-                let _ = svc_proto::write_msg(&mut *w, KIND_EXEC_ERR, format!("spawn in session failed: {e}\n").as_bytes());
-                let _ = svc_proto::write_json(&mut *w, KIND_EXEC_EXIT, &json!({ "code": 1 }));
-            }
+            send_exec_error(&writer, e);
             return;
         }
     };
 
-    let job = JobHandle::new_kill_on_close();
-    if let Some(ref j) = job {
-        j.assign(HANDLE(child.as_raw_handle()));
-    }
+    let spawned = match spawn_suspended_in_job(exe_path, &args) {
+        Ok(s) => s,
+        Err(e) => {
+            send_exec_error(&writer, &format!("spawn in session failed: {e}"));
+            return;
+        }
+    };
 
-    let child_stdin = child.stdin.take();
-    let child_stdout = child.stdout.take();
-    let child_stderr = child.stderr.take();
+    let job = spawned.job;
+    let proc_guard = spawned.proc;
+    let mut child_stdout = spawned.stdout;
+    let mut child_stderr = spawned.stderr;
+    let child_stdin = Some(spawned.stdin);
 
     let out_writer = writer.clone();
     let out_handle = handle.clone();
     let out_thread = std::thread::Builder::new().name("svc-exec-out".into()).spawn(move || {
-        let Some(mut out) = child_stdout else { return };
         let mut buf = vec![0u8; 64 * 1024];
         loop {
-            match out.read(&mut buf) {
+            match child_stdout.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     let ok = out_writer
@@ -389,10 +545,9 @@ fn handle_exec_client(
 
     let err_writer = writer.clone();
     let err_thread = std::thread::Builder::new().name("svc-exec-err".into()).spawn(move || {
-        let Some(mut err) = child_stderr else { return };
         let mut buf = vec![0u8; 16 * 1024];
         loop {
-            match err.read(&mut buf) {
+            match child_stderr.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     let ok = err_writer
@@ -424,16 +579,19 @@ fn handle_exec_client(
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => {
                     drop(stdin);
-                    if let Some(ref j) = in_job {
-                        j.terminate();
-                    }
+                    in_job.terminate();
                     break;
                 }
             }
         }
     });
 
-    let exit_code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+    let exit_code = unsafe {
+        let _ = WaitForSingleObject(proc_guard.0, INFINITE);
+        let mut code = 1u32;
+        let _ = GetExitCodeProcess(proc_guard.0, &mut code);
+        code as i32
+    };
     if let Ok(t) = out_thread {
         let _ = t.join();
     }
@@ -447,6 +605,7 @@ fn handle_exec_client(
     if let Ok(t) = in_thread {
         let _ = t.join();
     }
+    drop(proc_guard);
     drop(job);
 }
 

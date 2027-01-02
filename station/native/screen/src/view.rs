@@ -457,6 +457,8 @@ fn reveal(path: &str, is_system: bool) {
 const STUCK: Duration = Duration::from_secs(2);
 /// How long WGC may sit without delivering an initial frame before we switch to DXGI/GDI fallback.
 const WGC_FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long WGC reopen retries may fail before switching to DXGI/GDI fallback or stopping the view.
+const WGC_REOPEN_TIMEOUT: Duration = Duration::from_secs(2);
 /// At this bit rate asked or more, a still picture's key frame is the view's own encoder's, as any other key frame: the
 /// still picture's encoder (encode.rs `still`) writes other parameter sets (its rate, twice this, in their VUI), so its
 /// picture went with a config and the next moving one with the view's again, the client's decoder made anew for each
@@ -470,6 +472,7 @@ struct View {
     fallback_req_inflight: bool,
     wgc_supported: bool,
     wgc_started_at: Option<Instant>,
+    wgc_reopen_since: Option<Instant>,
     wgc_got_frame: bool,
     system_secure: bool,
     nv12_cpu_fallback: bool,
@@ -636,6 +639,7 @@ impl View {
             fallback_req_inflight,
             wgc_supported,
             wgc_started_at,
+            wgc_reopen_since: None,
             wgc_got_frame: false,
             system_secure,
             nv12_cpu_fallback: false,
@@ -828,19 +832,30 @@ impl View {
                 }
                 Some(Msg::Keyframe) => {
                     self.force_key = true;
-                    // The same picture again, as a key frame, when the screen does not change.
-                    if self.latest.is_some() {
+                    // Pull-based backends (ServiceCapture on Winlogon, FallbackCapture) do not push frames while idle;
+                    // request a fresh capture instead of replaying stale `self.latest`.
+                    if self.service_secure {
+                        if let Some(sc) = self.service_capture.as_ref() {
+                            if !self.service_req_inflight && sc.request_frame(self.options.max.0, self.options.max.1) {
+                                self.service_req_inflight = true;
+                            }
+                        }
+                    } else if let Some(fb) = self.fallback.as_ref() {
+                        if !self.fallback_req_inflight {
+                            fb.request(true);
+                            self.fallback_req_inflight = true;
+                        }
+                    } else if self.latest.is_some() {
+                        // The same picture again, as a key frame, when the screen does not change.
                         self.still = !self.fresh;
                         self.fresh = true;
-                    } else if let Some(fb) = self.fallback.as_ref() {
-                        fb.request(true);
-                        self.fallback_req_inflight = true;
                     }
                 }
                 Some(Msg::EncoderEvent) => {}
                 Some(Msg::Closed) => {
                     if self.service_capture.is_some() || self.options.is_system {
                         self.capture = None;
+                        self.wgc_reopen_since.get_or_insert_with(Instant::now);
                     } else {
                         out.json(4, json!({ "stopped": "the display went" }));
                         return;
@@ -848,7 +863,10 @@ impl View {
                 }
                 Some(Msg::Frame) => {
                     if let Some(cap) = self.capture.as_mut() {
-                        if self.service_secure || self.system_secure {
+                        if self.service_secure
+                            || self.system_secure
+                            || (self.options.is_agent && super::desktop::is_input_desktop_secure())
+                        {
                             let mut discard = None;
                             let _ = cap.take(&self.gpu, &mut discard);
                         } else {
@@ -863,6 +881,7 @@ impl View {
                                 Err(e) => {
                                     if self.service_capture.is_some() || self.options.is_system {
                                         self.capture = None;
+                                        self.wgc_reopen_since.get_or_insert_with(Instant::now);
                                     } else {
                                         out.json(4, json!({ "stopped": e.message() }));
                                         return;
@@ -1027,15 +1046,43 @@ impl View {
                 self.fallback.as_ref().unwrap().request(self.force_key);
                 self.fallback_req_inflight = true;
             }
-            // Reopen WGC quickly after leaving Winlogon if DWM wasn't ready on the first attempt.
+            // Reopen WGC quickly after leaving Winlogon (or a transient WGC close/error) if DWM wasn't ready on the
+            // first attempt; fall back to DXGI/GDI (or stop with the real error) once WGC_REOPEN_TIMEOUT elapses.
             if !self.service_secure && !self.system_secure && self.capture.is_none() && self.fallback.is_none() {
+                let since = *self.wgc_reopen_since.get_or_insert_with(Instant::now);
                 let (mon, _) = main_display();
-                if let Ok(c) = Capture::start(&self.gpu, mon, self.tx.clone(), self.options.jpeg, self.options.fps) {
-                    self.monitor = mon;
-                    self.capture = Some(c);
-                    self.wgc_started_at = Some(Instant::now());
-                    self.wgc_got_frame = false;
-                    self.force_key = true;
+                match Capture::start(&self.gpu, mon, self.tx.clone(), self.options.jpeg, self.options.fps) {
+                    Ok(c) => {
+                        self.monitor = mon;
+                        self.capture = Some(c);
+                        self.wgc_started_at = Some(Instant::now());
+                        self.wgc_reopen_since = None;
+                        self.wgc_got_frame = false;
+                        self.force_key = true;
+                    }
+                    Err(e) if since.elapsed() >= WGC_REOPEN_TIMEOUT => {
+                        self.wgc_reopen_since = None;
+                        if can_gdi_capture() {
+                            self.wgc_supported = false;
+                            if let Some(stop) = self.desktop_watch_stop.take() {
+                                stop.store(true, Ordering::Relaxed);
+                            }
+                            let allow_secure = self.options.is_system && !self.options.is_agent;
+                            self.fallback = Some(FallbackCapture::start(
+                                self.tx.clone(),
+                                self.options.jpeg,
+                                self.options.fps,
+                                allow_secure,
+                                allow_secure,
+                            ));
+                            self.fallback_req_inflight = true;
+                            out.json(4, json!({ "capture": "fallback", "reason": "wgc_reopen_timeout", "wgcError": e.message() }));
+                        } else {
+                            out.json(4, json!({ "stopped": e.message() }));
+                            return;
+                        }
+                    }
+                    Err(_) => {}
                 }
             } else if !self.service_secure && !self.system_secure && self.capture.is_some() && self.looked.elapsed() > Duration::from_secs(1) {
                 self.looked = Instant::now();

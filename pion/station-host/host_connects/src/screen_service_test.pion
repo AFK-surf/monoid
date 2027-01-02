@@ -36,9 +36,9 @@ test "screen service overview projects installation, capture state and member au
   debug_assert(base_codec::json_get(absent,"available") is Some(Bool(false)),"the binary lookup found no installer")
   debug_assert(base_codec::json_get(absent,"canChange") is Some(Bool(false)),"the unavailable service cannot be changed")
   service.set_probe(ScreenServiceProbe::{binary:"service.exe",elevated:true,admin:true,sid:"S-1-5-18",installed:false,running:false},"",done=true)
-  debug_assert(service.view(true) is Null,"LocalSystem station omits redundant screenService toggle when not installed")
+  debug_assert(service.view(true) is Null,"LocalSystem station omits manual screenService toggle when not installed")
   service.set_probe(ScreenServiceProbe::{binary:"service.exe",elevated:true,admin:true,sid:"S-1-5-18",installed:true,running:true},"",done=true)
-  debug_assert(base_codec::json_get(service.view(true),"on") is Some(Bool(true)),"LocalSystem station still shows screenService if an older service is installed")
+  debug_assert(service.view(true) is Null,"LocalSystem station also omits manual screenService toggle when auto-installed")
 }
 
 test "screen service verifies installation and distinguishes timeout from declined UAC" {

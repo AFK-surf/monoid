@@ -58,9 +58,9 @@ fn ScreenService::changed(self : ScreenService) -> Unit {
 
 fn screen_service_view(state : ScreenServiceState, manages : Bool) -> base_codec::Json {
   let p = state.probe
-  // A station already running as LocalSystem (S-1-5-18) natively reaches Winlogon/UAC via stillfail-screen;
-  // omit the redundant service-install toggle unless an older service is still installed or an op is active.
-  if p.sid == "S-1-5-18" && !p.installed && state.step == "" && state.failed == "" {
+  // A station already running as LocalSystem (S-1-5-18) manages its Session-0 screen service automatically and
+  // natively reaches Winlogon/UAC; omit the manual service toggle unless an explicit op/error is in progress.
+  if p.sid == "S-1-5-18" && state.step == "" && state.failed == "" {
     return base_codec::json_null()
   }
   let fields = [

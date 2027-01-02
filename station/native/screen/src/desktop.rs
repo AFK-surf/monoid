@@ -12,12 +12,10 @@ use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
 };
 
-/// Returns the active interactive Windows session ID (console session first, falling back to an active WTS/RDP session).
+/// Returns the active interactive Windows session ID (active console when WTSActive, active WTS/RDP session when
+/// console is disconnected/inactive, falling back to the console session if none are WTSActive).
 pub fn active_interactive_session() -> Option<u32> {
     let console = unsafe { WTSGetActiveConsoleSessionId() };
-    if console != 0xFFFF_FFFF && console != 0 {
-        return Some(console);
-    }
     let mut list: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
     let mut count = 0u32;
     let mut sessions = Vec::new();
@@ -58,6 +56,12 @@ pub fn active_desktop_name() -> Option<String> {
         let _ = CloseDesktop(desk);
         name
     }
+}
+
+/// Whether the active input desktop is currently a secure desktop (e.g. Winlogon / UAC / lock screen).
+#[allow(dead_code)]
+pub fn is_input_desktop_secure() -> bool {
+    active_desktop_name().is_some_and(|name| super::svc_proto::is_secure_desktop(&name))
 }
 
 /// Opens the active input desktop with desktop-switch/write/read rights and attaches the calling thread to it.
