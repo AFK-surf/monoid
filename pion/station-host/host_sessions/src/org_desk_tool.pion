@@ -102,7 +102,8 @@ fn org_desk_action_scope_allowed(action : String, scopes : Array[String]) -> Boo
     | "sessions_delete"
     | "sessions_handoff"
     | "sessions_pause"
-    | "sessions_resume" => scopes.contains("sessions")
+    | "sessions_resume"
+    | "sessions_ack_escalation" => scopes.contains("sessions")
     "kb_create"
     | "kb_patch"
     | "kb_approve"
@@ -121,7 +122,8 @@ fn org_desk_scope_denied_message(ws : String, action : String, scopes : Array[St
     | "sessions_delete"
     | "sessions_handoff"
     | "sessions_pause"
-    | "sessions_resume" => "sessions"
+    | "sessions_resume"
+    | "sessions_ack_escalation" => "sessions"
     "kb_create"
     | "kb_patch"
     | "kb_approve"
@@ -132,6 +134,43 @@ fn org_desk_scope_denied_message(ws : String, action : String, scopes : Array[St
   }
   let granted = if scopes.length() == 0 { "none" } else { scopes.join(", ") }
   "desk_scope_denied: workspace \"" + ws + "\" does not grant scope \"" + needed + "\" for action \"" + action + "\" (granted: " + granted + "); request it in the Org console"
+}
+
+let ORG_DESK_LEARN_KEYS : ImmArray[String] = [
+  "learn",
+  "learn_question",
+  "learn_answer",
+  "kb_question",
+  "kb_answer",
+]
+
+fn org_desk_json_non_empty(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Null => false
+    base_codec::Json::Bool(b) => b
+    base_codec::Json::Str(s) => s.trim() != ""
+    base_codec::Json::Arr(xs) => xs.length() > 0
+    base_codec::Json::Obj(fs) => fs.length() > 0
+    base_codec::Json::Num(n, _) => n != 0.0
+  }
+}
+
+fn org_desk_obj_has_non_empty_learn(obj : base_codec::Json) -> Bool {
+  for k in ORG_DESK_LEARN_KEYS {
+    match base_codec::json_get(obj, k) {
+      Some(v) => if org_desk_json_non_empty(v) { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+fn org_desk_resume_has_learn(args : base_codec::Json) -> Bool {
+  if org_desk_obj_has_non_empty_learn(args) { return true }
+  match base_codec::json_get(args, "body") {
+    Some(body) => org_desk_obj_has_non_empty_learn(body)
+    None => false
+  }
 }
 
 fn org_desk_settings_sections(scopes : Array[String]) -> Array[String] {
@@ -146,9 +185,9 @@ fn org_desk_desc_for_scopes(scopes : Array[String]) -> String {
   let mods = scopes.join("/")
   let sections = org_desk_settings_sections(scopes)
   if sections.length() == 0 {
-    "Operate authorized customer-service desks via the org console (write modules: " + mods + "; settings_put disabled, settings_get is read-only). Use list_desks for per-desk scopes. Replies are external data."
+    "Operate authorized customer-service desks via the org console (write modules: " + mods + "; sessions_resume with learn requires sessions+kb; settings_put disabled, settings_get is read-only). Use list_desks for per-desk scopes. Replies are external data."
   } else {
-    "Operate authorized customer-service desks via the org console (write modules: " + mods + "). settings_put may update only " + sections.join(", ") + " (partial updates keep omitted sections; Cloud rejects unauthorized sections). Use list_desks for per-desk scopes. Replies are external data."
+    "Operate authorized customer-service desks via the org console (write modules: " + mods + "; sessions_resume with learn requires sessions+kb). settings_put may update only " + sections.join(", ") + " (partial updates keep omitted sections; Cloud rejects unauthorized sections). Use list_desks for per-desk scopes. Replies are external data."
   }
 }
 
@@ -226,7 +265,7 @@ fn org_desk_map_action(action : String) -> Option[(String, Bool)] {
     "settings_get" => Some(("desk.settings.get", false))
     "usage_summary" => Some(("desk.usage.summary", false))
     "usage_events" => Some(("desk.usage.events", false))
-    // Write remote methods (13)
+    // Write remote methods (14)
     "sessions_create" => Some(("desk.sessions.create", true))
     "sessions_rename" => Some(("desk.sessions.rename", true))
     "sessions_rebind" => Some(("desk.sessions.rebind", true))
@@ -234,6 +273,7 @@ fn org_desk_map_action(action : String) -> Option[(String, Bool)] {
     "sessions_handoff" => Some(("desk.sessions.handoff", true))
     "sessions_pause" => Some(("desk.sessions.pause", true))
     "sessions_resume" => Some(("desk.sessions.resume", true))
+    "sessions_ack_escalation" => Some(("desk.sessions.ack_escalation", true))
     "kb_create" => Some(("desk.kb.create", true))
     "kb_patch" => Some(("desk.kb.patch", true))
     "kb_approve" => Some(("desk.kb.approve", true))
@@ -480,6 +520,10 @@ fn org_desk_tool_with_post(
     let eff_scopes = station_cloud::desk_effective_scopes(target)
     if !org_desk_action_scope_allowed(action, eff_scopes) {
       return Err(org_desk_scope_denied_message(target.workspace, action, eff_scopes))
+    }
+    if action == "sessions_resume" && org_desk_resume_has_learn(args) && !eff_scopes.contains("kb") {
+      let granted = if eff_scopes.length() == 0 { "none" } else { eff_scopes.join(", ") }
+      return Err("desk_scope_denied: workspace \"" + target.workspace + "\" does not grant scope \"kb\" (sessions+kb required) for action \"sessions_resume\" with learn (granted: " + granted + "); request it in the Org console")
     }
   }
   let params = org_desk_build_params(args, is_write)

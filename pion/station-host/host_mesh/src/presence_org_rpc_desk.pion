@@ -180,7 +180,7 @@ fn desk_rpc_plan(method : String, params_raw : Option[base_codec::Json]) -> Desk
       Some(id) => DeskRpcPlan::Call("GET", "/v1/sessions/" + pt_url_encode_segment(id) + "/audit", base_codec::json_null())
     }
     "desk.sessions.list" => {
-      let q = desk_build_query(params, ["q", "status", "cursor", "limit"])
+      let q = desk_build_query(params, ["q", "status", "channel", "cursor", "limit"])
       DeskRpcPlan::Call("GET", "/v1/sessions" + q, base_codec::json_null())
     }
     "desk.sessions.get" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
@@ -244,6 +244,10 @@ fn desk_rpc_plan(method : String, params_raw : Option[base_codec::Json]) -> Desk
     "desk.sessions.resume" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
       None => DeskRpcPlan::Refuse(400, "invalid_session_id")
       Some(id) => DeskRpcPlan::Call("POST", "/v1/sessions/" + pt_url_encode_segment(id) + "/resume", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
+    "desk.sessions.ack_escalation" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => DeskRpcPlan::Call("POST", "/v1/sessions/" + pt_url_encode_segment(id) + "/ack-escalation", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
     }
     "desk.kb.create" => DeskRpcPlan::Call("POST", "/v1/kb/entries", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
     "desk.kb.patch" => match desk_safe_id(base_codec::json_get(params, "entry_id")) {
