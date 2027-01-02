@@ -8,6 +8,7 @@
 // variables; build.ts writes this beside the bundles it embeds.
 //   node selfhost/config.ts > config.capnp
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { parse } from "jsonc-parser";
 
@@ -74,6 +75,15 @@ export const workerdModule = (file: string) => {
   if (file === "api.js") modules.push('(name = "rules.wasm", wasm = embed "workers/rules.wasm")');
   return `modules = [${modules.join(", ")}]`;
 };
+
+/** workerd's binary for this machine, as the `workerd` package installed in `cloudDir` (a directory with its
+ * package.json) has it. Finds it only: nothing is built or copied. */
+export function workerdBinary(cloudDir: string): string {
+  const arch = { x64: "64", arm64: "arm64" }[process.arch as string];
+  if (!arch || !["linux", "darwin"].includes(process.platform)) throw new Error(`no workerd for ${process.platform}-${process.arch}`);
+  const from = createRequire(createRequire(join(cloudDir, "package.json")).resolve("workerd/package.json"));
+  return from.resolve(`@cloudflare/workerd-${process.platform}-${arch}/bin/workerd`);
+}
 
 /** The workerd config: the router on the `http` socket, setup.ts on `setup`; directories (`objects`, `releases`, the
  * sites') and both sockets' addresses are the defaults the run script overrides (--directory-path, --socket-addr), and
