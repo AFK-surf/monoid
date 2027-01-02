@@ -347,11 +347,11 @@ fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst, def
   let gen = store::station_overview_row_gen_sync(db, self.station)
   let cache = !db.is_read_only() && !db.is_closed()
   match self.rd.kept {
-    Some((id, at, fs)) if cache && id == db.id && at == gen => return sql::SqlResult::Ok(Some(fs))
+    Some((id, at, fs)) if cache && id == db.id && at == gen && self.rd.kept_matches(db) => return sql::SqlResult::Ok(Some(fs))
     _ => ()
   }
   let base = match self.rd.kept_base {
-    Some((id, at, value)) if cache && id == db.id && at == gen => value
+    Some((id, at, value)) if cache && id == db.id && at == gen && self.rd.kept_base_matches(db) => value
     _ => {
       self.rd.let_go_kept()
       self.rd.kept_json = None
@@ -360,25 +360,40 @@ fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst, def
       match store::get_station_overview_base(db, self.station) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
-        sql::SqlResult::Ok(Some(value)) => value
+        sql::SqlResult::Ok(Some(value)) => {
+          if !physical_equal(self.db, db) || store::station_overview_row_gen_sync(db, self.station) != gen {
+            return sql::SqlResult::Ok(None)
+          }
+          value
+        }
       }
     }
   }
   if base.fields.is_none() { return sql::SqlResult::Ok(None) }
   if defer_profiles {
-    if cache { self.rd.kept_base = Some((db.id, gen, base)) }
+    if cache && physical_equal(self.db, db) {
+      self.rd.kept_base = Some((db.id, gen, base))
+      self.rd.kept_base_db = Some(db)
+    }
     return sql::SqlResult::Ok(base.fields)
   }
   self.promote_overview_base(db, gen, base, cache)
 }
 
 fn StationEvents::promote_overview_base(self : StationEvents, db : sql::Sql, gen : Int64, base : store::StationOverviewBaseLoaded, cache : Bool) -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
-  self.rd.kept_base = None
+  if self.rd.kept_base_matches(db) {
+    self.rd.kept_base = None
+    self.rd.kept_base_db = None
+  }
   match store::load_station_overview_profiles(db, self.station, base) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(loaded) => {
-      if cache && loaded.fields is Some(fs) {
+      if !physical_equal(self.db, db) {
+        return sql::SqlResult::Ok(None)
+      }
+      if cache && loaded.fields is Some(fs) && store::station_overview_row_gen_sync(db, self.station) == gen {
         self.rd.kept = Some((db.id, gen, fs))
+        self.rd.kept_db = Some(db)
         self.seed_cold_overview_split(db, gen, base, loaded, fs)
       }
       sql::SqlResult::Ok(loaded.fields)
@@ -388,9 +403,16 @@ fn StationEvents::promote_overview_base(self : StationEvents, db : sql::Sql, gen
 
 /// The overview's fields as this station's row now says them.
 fn StationEvents::keep_overview_fields(self : StationEvents, db : sql::Sql, value : base_codec::Json) -> Unit {
-  self.rd.kept = match value {
-    base_codec::Json::Obj(fs) => Some((db.id, store::station_overview_row_gen_sync(db, self.station), fs))
-    _ => None
+  if !physical_equal(self.db, db) { return }
+  match value {
+    base_codec::Json::Obj(fs) => {
+      self.rd.kept = Some((db.id, store::station_overview_row_gen_sync(db, self.station), fs))
+      self.rd.kept_db = Some(db)
+    }
+    _ => {
+      self.rd.kept = None
+      self.rd.kept_db = None
+    }
   }
 }
 
@@ -456,7 +478,7 @@ fn StationEvents::overview_whole_shortcut(
     return (None, None, false, value)
   }
   let prev_fs = match self.rd.kept {
-    Some((id, at, fs)) if id == b.db.id && at == store::station_overview_row_gen_sync(b.db, self.station) => fs
+    Some((id, at, fs)) if id == b.db.id && at == store::station_overview_row_gen_sync(b.db, self.station) && self.rd.kept_matches(b.db) => fs
     _ =>
     match self.overview_kept_fields(b) {
       sql::SqlResult::Err(e) => return (Some(sql::SqlResult::Err(e)), None, false, value)

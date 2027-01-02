@@ -879,7 +879,7 @@ fn StationEvents::write_overview_as(
   let rows_before = rows_tables_of(b.db)
   // A full event has no patch base. Reuse a warm one only while this station's generation still matches.
   let prior_fields = match (prev_fields, self.rd.kept) {
-    (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) => Some(fs)
+    (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) && self.rd.kept_matches(b.db) => Some(fs)
     _ => prev_fields
   }
   // (written directly, the projections' triggers stand aside: where neither projection was written, they are as before)
@@ -1178,7 +1178,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     None => ()
   }
   // A durable edit needs the whole document. Promote the same primary before projecting or writing it.
-  if defer_profiles && self.rd.kept.is_none() {
+  if defer_profiles && !self.rd.kept_matches(b.db) {
     kept = match self.overview_kept_fields(b) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(Some(fs)) => fs

@@ -2448,6 +2448,8 @@ test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across 
   or_overview(coreB, 2)
   or_patch(coreA, [("name", base_codec::json_str("Station A2"))])
   or_patch(coreB, [("name", base_codec::json_str("Station B"))])
+  // Hold higher readings in coreA.events.rd.held (disk tier unchanged so it stays in memory).
+  or_patch(coreA, or_readings(9, 501, 9, []))
   // Precondition: equal db.id and equal station generation across independent shells.
   let gA = store::DbGuard::new(["station"])
   let _ = gA.settle(coreA.db)
@@ -2465,11 +2467,17 @@ test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across 
   coreA.events.switch_db(coreB.db)
   omr_must(
     coreA.events.rd.kept.is_none() &&
+    coreA.events.rd.kept_db.is_none() &&
     coreA.events.rd.kept_base.is_none() &&
+    coreA.events.rd.kept_base_db.is_none() &&
+    coreA.events.rd.kept_json.is_none() &&
     coreA.events.rd.kept_profiles_part.is_none() &&
+    coreA.events.rd.before.is_none() &&
+    coreA.events.rd.before_reachable_dirty.is_none() &&
+    coreA.events.rd.held.of(coreB.db.id, OR_ST).length() == 0 &&
     !coreA.events.rd.cold_pair &&
     !coreA.events.rd.profiles_split_proven,
-    "switch_db cleared rd.kept, kept_base, and split proofs",
+    "switch_db cleared rd.kept, kept_base, rd.held, and split proofs",
   )
   or_patch(coreA, [("tag", base_codec::json_str("after-switch"))])
   let kept_b = match store::get_station_doc(coreA.events.db, OR_ST, kind="overview") {
@@ -2484,11 +2492,91 @@ test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across 
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  omr_must(after_name == "Station B", "first overview-patch after switch_db used dbB overview, not dbA")
+  let after_tag = match base_codec::json_get(kept_b, "tag") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let after_cpu = match base_codec::json_get(kept_b, "machine") {
+    Some(m) =>
+    match base_codec::json_get(m, "cpu") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => -1
+    }
+    _ => -1
+  }
+  omr_must(
+    after_name == "Station B" && after_tag == "after-switch" && after_cpu == 1,
+    "first overview-patch after switch_db used dbB overview/readings, not dbA",
+  )
   coreA.stop()
   coreB.stop()
   coreA.db.close()
   coreB.db.close()
+  // Subcase 2: mid-read switch_db during cold overview_kept_fields across equal overview row gens.
+  let shA2 = sqlite_shell::SqliteShell::new(rt)
+  let shB2 = sqlite_shell::SqliteShell::new(rt)
+  let coreA2 = or_core(rt, shA2, "w44c-okf-a")
+  let coreB2 = or_core(rt, shB2, "w44c-okf-b")
+  or_overview(coreA2, 2)
+  or_overview(coreB2, 2)
+  or_patch(coreA2, [("name", base_codec::json_str("Station A2"))])
+  or_patch(coreB2, [("name", base_codec::json_str("Station B"))])
+  let align_tables = ["station", "station_profile", "station_overview_field"]
+  for tbl in align_tables {
+    let ga = store::DbGuard::new([tbl])
+    let _ = ga.settle(coreA2.db)
+    let gb = store::DbGuard::new([tbl])
+    let _ = gb.settle(coreB2.db)
+    let sql_bump = "UPDATE " + tbl + " SET address = address WHERE 0"
+    while ga.gens[0] < gb.gens[0] {
+      let _ = omr_ok(coreA2.db.run(sql_bump, []), "align A2 " + tbl)
+      let _ = ga.settle(coreA2.db)
+    }
+    while gb.gens[0] < ga.gens[0] {
+      let _ = omr_ok(coreB2.db.run(sql_bump, []), "align B2 " + tbl)
+      let _ = gb.settle(coreB2.db)
+    }
+  }
+  let genA2 = store::station_overview_row_gen_sync(coreA2.db, OR_ST)
+  let genB2 = store::station_overview_row_gen_sync(coreB2.db, OR_ST)
+  omr_must(coreA2.db.id == coreB2.db.id && genA2 == genB2, "equal db.id and overview row gen precondition")
+  coreA2.events.rd.let_go_kept()
+  let switched = [false]
+  let mid = coreA2.db.with_read_trace(fn(_q : String) -> Unit {
+    if !switched[0] {
+      switched[0] = true
+      coreA2.events.switch_db(coreB2.db)
+    }
+  }, fn() -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
+    coreA2.events.overview_kept_fields(sql::Burst::new(coreA2.db))
+  })
+  omr_must(
+    switched[0] &&
+    mid is sql::SqlResult::Ok(None) &&
+    coreA2.events.rd.kept.is_none() &&
+    coreA2.events.rd.kept_db.is_none() &&
+    coreA2.events.rd.kept_base.is_none() &&
+    coreA2.events.rd.kept_base_db.is_none(),
+    "mid-read switch_db during overview_kept_fields returned None without poisoning rd.kept",
+  )
+  let after_b_fields = match coreA2.events.overview_kept_fields(sql::Burst::new(coreB2.db)) {
+    sql::SqlResult::Ok(Some(fs)) => fs
+    _ => panic("expected Station B fields after switch_db")
+  }
+  let b_name = match base_codec::json_obj_get(after_b_fields, "name") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  omr_must(
+    b_name == "Station B" && coreA2.events.rd.kept_matches(coreB2.db),
+    "subsequent overview_kept_fields on dbB returned real Station B fields",
+  )
+  coreA2.stop()
+  coreB2.stop()
+  coreA2.db.close()
+  coreB2.db.close()
+  shA2.dispose()
+  shB2.dispose()
   shA.dispose()
   shB.dispose()
 }

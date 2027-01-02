@@ -176,11 +176,11 @@ fn StationEvents::write_overview_settled(
 fn StationEvents::overview_updates_kept(self : StationEvents) -> Array[base_codec::Json] {
   let gen = store::station_overview_row_gen_sync(self.db, self.station)
   match self.rd.kept {
-    Some((id, at, fs)) if id == self.db.id && at == gen => return overview_updates_told(fs)
+    Some((id, at, fs)) if id == self.db.id && at == gen && self.rd.kept_matches(self.db) => return overview_updates_told(fs)
     _ => ()
   }
   let base = match self.rd.kept_base {
-    Some((id, at, base)) if id == self.db.id && at == gen => Some(base)
+    Some((id, at, base)) if id == self.db.id && at == gen && self.rd.kept_base_matches(self.db) => Some(base)
     _ => match store::get_station_overview_base(self.db, self.station) {
       sql::SqlResult::Ok(read) => read
       sql::SqlResult::Err(_) => None

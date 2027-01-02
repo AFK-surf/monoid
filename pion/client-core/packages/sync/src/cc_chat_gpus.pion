@@ -201,7 +201,7 @@ fn ClientCore::warm_overview_profiles_fields(self : ClientCore, station : String
     Some(ev) => {
       let ov_gen = store::station_overview_row_gen_sync(self.db, station)
       match (ev.rd.kept, ev.rd.kept_profiles_part) {
-        (Some((id, at, fs)), Some((pid, pat, spp))) if id == self.db.id && at == ov_gen && pid == id && pat == ov_gen && spp == store::station_part_row_gen_sync(self.db, station, true) => Some(fs)
+        (Some((id, at, fs)), Some((pid, pat, spp))) if id == self.db.id && at == ov_gen && ev.rd.kept_matches(self.db) && pid == id && pat == ov_gen && spp == store::station_part_row_gen_sync(self.db, station, true) => Some(fs)
         _ => None
       }
     }
