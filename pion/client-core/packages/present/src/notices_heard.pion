@@ -18,8 +18,8 @@ pub fn notice_body_chars() -> Int { 140 }
 
 /// How a row stood when last looked at (`Seen`). `told`: the message its agent's need without a card asks with (its
 /// `need`) that was last told, or there when its station was first looked at: one that still waits is not told again.
-/// `let_go`: the one the viewer let go of last: asked again (`undismiss`), it is no news. `asked`: the message of the
-/// latest card they were told of.
+/// `let_go`: the one the viewer let go of last: asked again (`undismiss`), it is no news. `asked`: the latest message they
+/// know of: told of it by its card or by their name in it, or let go of what it asks.
 pub struct NoticeSeen {
   state : Option[String]
   seq : Int64
@@ -305,7 +305,7 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
         next.told = o.told
         if next.let_go.is_none() { next.let_go = o.let_go }
         next.mentioned_seq = o.mentioned_seq
-        next.asked = o.asked
+        if o.asked > next.asked { next.asked = o.asked }
       }
       None => next.mentioned_seq = 0L
     }
@@ -347,7 +347,7 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
             Some(next.seq)
           }
           if kind == "wait" && next.decision is Some(d) && d > next.asked { next.asked = d }
-          // (a card they were told of is not told as a message too, as the turn ends on it: unlike notices.ts)
+          // (what they know of is not told as a message too, as the turn ends on it: unlike notices.ts)
           if next.seq != next.asked || (kind != "done" && kind != "message") {
             normal.push(nh_add(heard, station, row, kind, body, seq, env))
           }
@@ -359,11 +359,12 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
     // strictly advances past both the viewer's read watermark and the last notified mention seq.
     // Participating unmuted chats stay solely on the normal path (preserving `run` deferral and preventing duplicates).
     if mseq > next.mentioned_seq {
-      let already_read = mseq <= rseq
-      if already_read {
+      let known = mseq <= rseq || mseq == next.asked
+      if known {
         next.mentioned_seq = mseq
       } else if !fired_normal && (muted || !mine_row) && !views::is_led_subchat(row) {
         next.mentioned_seq = mseq
+        if mseq > next.asked { next.asked = mseq }
         if next.seq == mseq {
           let by = nh_last_by(row, me, env.slack_users, env.members, env.lang)
           let (by_name, mine) = match by {
@@ -451,14 +452,16 @@ fn nh_add(into : Array[views::NoticeItemInput], station : String, row : base_cod
 
 /// `seen`: how a row stands now. Its card, let go of or not: asked again (`undismiss`), it is one told before.
 pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
-  let decision : Option[Int64] = match views::card_of_row(row) {
+  let card = views::card_of_row(row)
+  let decision : Option[Int64] = match card {
     Some(c) => match base_codec::json_get(c, "seq") {
       Some(v) => json_i64_of(v)
       None => None
     }
     None => None
   }
-  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_opt_seq(base_codec::json_get(row, "mentionedSeq")), asked: 0L }
+  let (in_card, in_words) = (nh_let_go_seq(card), nh_let_go_seq(base_codec::json_get(row, "need")))
+  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_opt_seq(base_codec::json_get(row, "mentionedSeq")), asked: if in_card > in_words { in_card } else { in_words } }
 }
 
 /// Nothing of a chat seen.
@@ -497,6 +500,14 @@ fn nh_let_go(ask : Option[base_codec::Json]) -> Bool {
   match ask {
     Some(a) => match base_codec::json_get(a, "dismissed") { Some(base_codec::Json::Bool(true)) => true; _ => false }
     None => false
+  }
+}
+
+/// The message `ask` (a row's card or its need) is in where the viewer let go of it, else 0.
+fn nh_let_go_seq(ask : Option[base_codec::Json]) -> Int64 {
+  match ask {
+    Some(a) if nh_let_go(ask) => nh_opt_seq(base_codec::json_get(a, "seq"))
+    _ => 0L
   }
 }
 
@@ -745,10 +756,9 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     }
   }
   match card {
-    Some(c) => if now.decision.is_some() && now.decision != then.decision && !nh_let_go(card) {
-      if !asks_me {
-        return None
-      }
+    // (one of somebody else is a message as any other to the rest, whether or not it comes as the turn ends: unlike
+    // notices.ts, which tells them nothing then)
+    Some(c) => if asks_me && now.decision.is_some() && now.decision != then.decision && !nh_let_go(card) {
       let text = match base_codec::json_get(c, "message") {
         Some(m) => match nh_str(base_codec::json_get(m, "text")) { Some(t) => t; None => "" }
         None => ""

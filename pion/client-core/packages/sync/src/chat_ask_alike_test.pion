@@ -95,12 +95,10 @@ fn cal_told(role : String, email : String, rows : Array[String]) -> String {
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)])
   nr_listed(core, [nr_row("c", 7, "run", 2, false, "agent", "on it")])
   for row in rows { nr_listed(core, [row]) }
-  let mut told = ""
-  for n in core.notices_items(None) { told = told + n.kind + ":" + n.seq.unwrap_or(0L).to_string() + ";" }
-  told
+  nr_news(core)
 }
 
-test "whom a card asks is told of it once, not of its message too as the turn ends on it; anybody else of its message then, as of any other; of what is said after it everyone" {
+test "whom a card asks is told of it once, not of its message too as the turn ends on it; anybody else of its message then, as of any other; who let go of it of neither; of what is said after it everyone" {
   let card_of = fn(who : String) -> String { "{\"type\":\"options\",\"assignee\":\"" + who + "\",\"options\":[{\"label\":\"Yes\"}]}" }
   // (a card, whether Lin is asked with it, as whom and under which address)
   for c in [
@@ -113,15 +111,19 @@ test "whom a card asks is told of it once, not of its message too as the turn en
     (card_of("lin@example.com"), true, "member", "lin@example.com"),
   ] {
     let (card, asked, role, email) = c
-    let (asks, next) = (cal_asks(card), cal_asks(card, at=4))
+    let (asks, gone, next) = (cal_asks(card), cal_asks(card, gone=true), cal_asks(card, at=4))
     let told = fn(what : String, rows : Array[String], to_them : String, to_others : String) {
       let got = cal_told(role, email, rows)
       ch_must(got == (if asked { to_them } else { to_others }), what + ", " + role + " " + email + " asked with " + card + ": " + got)
     }
     told("as it comes, as the turn ends on it, and once more is said", [cal_heard(true, asks, 3), cal_heard(false, asks, 3), cal_heard(false, asks, 4)], "wait:3;done:4;", "done:3;done:4;")
     told("with more said before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, asks, 4), cal_heard(false, asks, 4)], "wait:3;done:4;", "done:4;")
+    told("all at once, and once more is said", [cal_heard(false, asks, 3), cal_heard(false, asks, 4)], "wait:3;done:4;", "done:3;done:4;")
+    told("all at once with more said", [cal_heard(false, asks, 4)], "wait:3;", "done:4;")
     told("taken back before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, "", 3), cal_heard(false, "", 3)], "wait:3;", "done:3;")
-    told("let go of before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, cal_asks(card, gone=true), 3), cal_heard(false, cal_asks(card, gone=true), 3)], "wait:3;", "done:3;")
+    told("let go of before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, gone, 3), cal_heard(false, gone, 3)], "wait:3;", "")
+    told("let go of before it is heard of, and once more is said", [cal_heard(true, gone, 3), cal_heard(false, gone, 3), cal_heard(false, gone, 4)], "done:4;", "done:4;")
+    told("let go of so, and over before the turn ends", [cal_heard(true, gone, 3), cal_heard(true, "", 3), cal_heard(false, "", 3)], "", "")
     told("under the next, which is over before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, next, 4), cal_heard(true, asks, 4), cal_heard(false, asks, 4)], "wait:3;wait:4;wait:3;", "done:4;")
     told("after another, its message told while that waited", [cal_heard(true, asks, 3), cal_heard(false, asks, 4), cal_heard(false, next, 4)], "wait:3;done:4;wait:4;", "done:4;")
   }
@@ -137,6 +139,13 @@ test "what is asked in words of somebody else is told to none of the rest, what 
     told("as the turn ends on it, and twice more is said", [cal_heard(true, needs, 3), cal_heard(false, needs, 3), cal_heard(false, needs, 4), cal_heard(false, needs, 5)], "block:3;done:4;done:5;", "done:4;done:5;")
     told("with more said before the turn ends", [cal_heard(true, needs, 3), cal_heard(true, needs, 4), cal_heard(false, needs, 4), cal_heard(false, needs, 4)], "block:4;", "done:4;")
     told("all of it at once", [cal_heard(false, needs, 4)], "block:4;", "done:4;")
+    // (what the viewer let go of is no news, asked again neither)
+    let gone = needs.replace("\"need\":{", "\"need\":{\"dismissed\":true,")
+    told("let go of before it is heard of, and once more is said", [cal_heard(true, gone, 3), cal_heard(false, gone, 3), cal_heard(false, gone, 4)], "done:4;", "done:4;")
+    told("let go of so, and asked again before the turn ends", [cal_heard(true, gone, 3), cal_heard(true, needs, 3), cal_heard(false, needs, 3)], "", "")
+    // (of two that ask, the station says whom the first asks alone: what the other asks may well be for the viewer)
+    let two = cal_heard(false, needs, 4).replace("\"agents\":[", "\"agents\":[" + cal_agent("b", "Pick a colour", 4) + ",")
+    told("with another stopped on a question of its own", [cal_heard(true, needs, 3), two], "block:4;", "done:4;")
   }
 }
 

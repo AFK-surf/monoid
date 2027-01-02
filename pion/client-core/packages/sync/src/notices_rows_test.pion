@@ -74,6 +74,15 @@ fn nr_kinds(core : ClientCore) -> String {
   s
 }
 
+/// Each thing noticed and the message it is about.
+fn nr_news(core : ClientCore) -> String {
+  let mut s = ""
+  for n in core.notices_items(None) {
+    s = s + n.kind + ":" + n.seq.unwrap_or(0L).to_string() + ";"
+  }
+  s
+}
+
 fn nr_shown(core : ClientCore) -> String {
   let mut s = ""
   for n in core.notify_shown() {
@@ -224,6 +233,10 @@ test "notices: a chat new since its station was first read is heard of as any ot
   now(("n6", of_bo(nr_row("n6", 14, "run", 2, true, "agent", "need a key", need_seq=2))), "block;done;message;", "asks another, at work")
   now(("n6", of_bo(nr_row("n6", 14, "block", 2, true, "agent", "need a key"))), "block;done;message;", "stops on what it asked another")
   now(("n6", of_bo(nr_row("n6", 14, "block", 3, true, "agent", "the rest is done", need_seq=2))), "block;done;message;done;", "says more")
+  // it asked what the viewer let go of on another device: that is no news, what is said after it is
+  now(("n7", nr_row("n7", 15, "run", 2, true, "agent", "need a key", need_seq=2, need_gone=true)), "block;done;message;done;", "asks what was let go of, at work")
+  now(("n7", nr_row("n7", 15, "block", 2, true, "agent", "need a key", need_gone=true)), "block;done;message;done;", "stops on what was let go of")
+  now(("n7", nr_row("n7", 15, "block", 3, true, "agent", "the rest is done", need_seq=2, need_gone=true)), "block;done;message;done;done;", "says more after it")
   // the station's first rows are where it starts from
   let core = ch_core(rt, ChStation::new())
   nr_listed(core, [nr_row("n1", 9, "run", 2, true, "agent", "need a key", need_seq=2), nr_row("n2", 10, "run", 2, true, "agent", "half way")])
@@ -474,6 +487,25 @@ test "notices: mentioned watermark fires once for muted/non-participating, handl
   // When chat-shared for seq=6 arrives later, must NOT double-fire
   nr_told(core, [("chat-shared", nr_mention_row("c-gap", 15, "", 6, true, "alice@example.com", "actual msg 6", false, true, 6))])
   ch_must(core.notices_items(None).length() == 6, "late chat-shared for already-notified mentionedSeq=6 must not duplicate")
+}
+
+test "notices: what names the viewer in a chat they muted is told once: not again as they unmute it and its turn ends on it, nor at all where they let go of what it asks; what is said after it is" {
+  for known in [false, true] {
+    let core = nr_core(effect::Runtime::new())
+    let now = fn(what : String, state : String, seq : Int, by : String, muted : Bool, mentioned : Int, told : String, let_go : Bool) {
+      let row = nr_mention_row("m1", 16, state, seq, true, by, "Lin, look", true, muted, mentioned)
+      let row = if let_go { row.replace("\"need\":{", "\"need\":{\"dismissed\":true,") } else { row }
+      nr_listed(core, [nr_row("c1", 7, "", 3, true, "agent", "fixed"), nr_row("c2", 8, "run", 3, true, "agent", "on it"), row])
+      ch_must(nr_news(core) == told, what + (if known { ", a chat known before: " } else { ", a new chat: " }) + nr_news(core))
+    }
+    if known { now("muted, at work", "run", 2, "agent", true, 0, "", false) }
+    now("named", "run", 3, "bo@example.com", true, 3, "message:3;", false)
+    now("unmuted", "run", 3, "bo@example.com", false, 3, "message:3;", false)
+    now("the turn ends on it", "", 3, "bo@example.com", false, 3, "message:3;", false)
+    now("more is said", "", 4, "agent", false, 3, "message:3;done:4;", false)
+    now("muted again, asked by name, let go of on another device", "block", 5, "agent", true, 5, "message:3;done:4;", true)
+    now("named once more", "", 6, "bo@example.com", true, 6, "message:3;done:4;message:6;", false)
+  }
 }
 
 test "sync: shared row mentionedSeq watermark projection on cold start, SSE-before-row, same-burst, and read clear" {
