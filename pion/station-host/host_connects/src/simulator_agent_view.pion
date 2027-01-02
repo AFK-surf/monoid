@@ -13,15 +13,19 @@ import "station_common"
 // one for each (ScreenView.swift `pump`), so a view whose last ask was answered (a call that ended with nothing asked,
 // half read or held) is owed none; `settle` reads what came since without waiting and refuses the view if a picture
 // is among it, the Helper ended it or refused, or a record is half sent. What `picture` answers next is then the one its
-// own ask brought, of the device's framebuffer as the Helper had it when it took that ask.
+// own ask brought. Only a Helper that samples the device's framebuffer as it takes an ask (its info's `freshKeyframe`,
+// SimulatorFreshPictures.swift) has its view kept: an older one answers with the last picture it captured, which may be
+// of the screen before what changed it since (another app, a switch from outside), where a view opened for the call
+// waits for a picture of its own.
 
-/// What a view keeps from call to call: the picture's size, whether its Helper says fences back, and how many it was
-/// sent (so a fence's id is never one an earlier call's late answer bears).
+/// What a view keeps from call to call: the picture's size, whether its Helper says fences back and samples each picture
+/// as asked, and how many fences it was sent (so a fence's id is never one an earlier call's late answer bears).
 struct SimulatorAgentSize {
   mut width : Int
   mut height : Int
   mut config : String
   mut fence_ok : Bool
+  mut fresh_keyframe : Bool
   mut fences : Int
   /// What was read past the last whole record a call took (the Helper sends its view's info and pads at once).
   mut tail : String
@@ -52,17 +56,20 @@ pub fn SimulatorAgentView::on_socket(w : World, stop : host_runtime::CancelToken
     fd,
     abort_token,
     stop: host_runtime::CancelToken::any(stop, abort_token),
-    size: Mutex::new(SimulatorAgentSize::{ width: 0, height: 0, config: "", fence_ok: false, fences: 0, tail: "" }),
+    size: Mutex::new(SimulatorAgentSize::{ width: 0, height: 0, config: "", fence_ok: false, fresh_keyframe: false, fences: 0, tail: "" }),
     closed: AtomicInt::new(0),
     spent: AtomicInt::new(0),
   }
-  let opened = view.with_frames(w, fn(frames : DesktopFrames) -> Result[Unit, String] {
+  let opened = view.with_frames(w, fn(frames : DesktopFrames) -> Result[Bool, String] {
     if handshake != "" { (frames.write)(handshake)? }
     simulator_agent_info(frames)
   })
-  if opened is Err(e) {
-    view.close()
-    return Err(e)
+  match opened {
+    Err(e) => {
+      view.close()
+      return Err(e)
+    }
+    Ok(fresh) => view.size.with_lock(fn(s) { s.fresh_keyframe = fresh })
   }
   if !view.alive() || view.spent.load() != 0 {
     view.close()
@@ -71,15 +78,17 @@ pub fn SimulatorAgentView::on_socket(w : World, stop : host_runtime::CancelToken
   Ok(view)
 }
 
-/// The Helper's first message read: its refusal (`restart` with its pid, no capture) is the view's error.
-fn simulator_agent_info(frames : DesktopFrames) -> Result[Unit, String] {
+/// The Helper's first message read: its refusal (`restart` with its pid, no capture) is the view's error; whether it
+/// samples each picture as asked (`freshKeyframe`).
+fn simulator_agent_info(frames : DesktopFrames) -> Result[Bool, String] {
   let until = clock_monotonic_us() + 30000000L
   while !host_runtime::cancelled(frames.stop) {
     match frames.record(until)? {
       None => return Err("the simulator did not answer in time")
       Some((kind, data)) =>
       if kind == 1 {
-        return frames.metadata(data)
+        frames.metadata(data)?
+        return Ok(match desktop_meta(data) { Ok(doc) => station_common::json_bool_field(doc, "freshKeyframe").unwrap_or(false); Err(_) => false })
       } else if kind == 2 {
         frames.config_record(data)?
       } else if kind == 3 {
@@ -159,11 +168,12 @@ pub fn SimulatorAgentView::alive(self : SimulatorAgentView) -> Bool {
   self.closed.load() == 0 && !host_runtime::cancelled(self.stop)
 }
 
-/// Whether the next call may take this view as it is: open, its Helper says fences back, and its last call left nothing
-/// asked, half read or held. A Helper from before fences is never kept: it stops what it was still doing (a slow paste's
-/// ⌘V) only as its view closes, as each call's own view did.
+/// Whether the next call may take this view as it is: open, its Helper says fences back and samples each picture as
+/// asked, and its last call left nothing asked, half read or held. A Helper from before fences is never kept: it stops
+/// what it was still doing (a slow paste's ⌘V) only as its view closes, as each call's own view did. One from before
+/// `freshKeyframe` is not either: its picture for a later call may be one it captured before that call.
 pub fn SimulatorAgentView::reusable(self : SimulatorAgentView) -> Bool {
-  self.alive() && self.spent.load() == 0 && self.size.with_lock(fn(s) { s.fence_ok })
+  self.alive() && self.spent.load() == 0 && self.size.with_lock(fn(s) { s.fence_ok && s.fresh_keyframe })
 }
 
 /// A new batch for the Helper before a kept view's input: a fence said back (DesktopFrames::settle) counts the input

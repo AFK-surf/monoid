@@ -26,7 +26,7 @@ fn sav_record(kind : Int, body : Bytes) -> Bytes {
 
 /// The view's info and its pads' state, in one write as the Helper sends them (ScreenView.swift `opened`).
 fn sav_info(fd : Int) -> Unit {
-  let info = sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"encoder\":\"JPEG, quality 0.8\",\"fence\":true}".to_bytes())
+  let info = sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"encoder\":\"JPEG, quality 0.8\",\"fence\":true,\"freshKeyframe\":true}".to_bytes())
   let pads = sav_record(4, "{\"pads\":[]}".to_bytes())
   let both = Bytes::new(info.length() + pads.length())
   info.blit_to(both, 0, 0, info.length())
@@ -210,7 +210,7 @@ test "a simulator view whose pads came with its info, whole or in two writes, is
   unsafe { hc_unix_close(helper) }
   // The pads' record cut in two: its first part with the info, the rest before the next call.
   let (mine2, helper2) = sav_pair()
-  let info = sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true}".to_bytes())
+  let info = sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true,\"freshKeyframe\":true}".to_bytes())
   let pads = sav_record(4, "{\"pads\":[]}".to_bytes())
   let first = Bytes::new(info.length() + 7)
   info.blit_to(first, 0, 0, info.length())
@@ -233,6 +233,18 @@ test "a simulator view of a Helper from before fences is never kept" (w : World)
   sav_write(helper, sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\"}".to_bytes()))
   let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(view.alive() && !view.reusable(), "open, used once, not kept")
+  view.close()
+  let (_, ended) = sav_drain_to_end(helper)
+  debug_assert(ended, "closed")
+  unsafe { hc_unix_close(helper) }
+}
+
+test "a simulator view of a Helper that says fences but does not sample each picture as asked is never kept" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_write(helper, sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true}".to_bytes()))
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(view.alive() && !view.reusable(), "open, used once, not kept: a later picture may be one captured before")
   view.close()
   let (_, ended) = sav_drain_to_end(helper)
   debug_assert(ended, "closed")

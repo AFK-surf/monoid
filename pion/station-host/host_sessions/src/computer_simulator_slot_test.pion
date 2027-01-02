@@ -56,11 +56,12 @@ fn sim_slot_picture(tag : Int) -> Bytes {
 }
 
 /// A new view's socket pair, its info and pads already said in one write (as the Helper says them); the Helper's end
-/// served on a thread of `s`. `fence`: a Helper that says fences back (else one from before them).
-fn sim_slot_fake(s : Scope, base : Int, fence~ : Bool = true) -> (Int, SimFake) {
+/// served on a thread of `s`. `fence`: a Helper that says fences back (else one from before them); `fresh`: one that
+/// samples each picture as it is asked (else one from before that).
+fn sim_slot_fake(s : Scope, base : Int, fence~ : Bool = true, fresh~ : Bool = true) -> (Int, SimFake) {
   let (mine, theirs) = match host_runtime::socketpair(nonblock=true) { Ok(p) => p; Err(e) => panic(e) }
   let fake = SimFake::{ fd: theirs, base, asks: AtomicInt::new(0), fences: AtomicInt::new(0), ended: AtomicInt::new(0) }
-  let info = sim_slot_record(1, (if fence { "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true}" } else { "{\"ok\":true,\"codec\":\"jpeg\"}" }).to_bytes())
+  let info = sim_slot_record(1, (if fence && fresh { "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true,\"freshKeyframe\":true}" } else if fence { "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true}" } else { "{\"ok\":true,\"codec\":\"jpeg\"}" }).to_bytes())
   let pads = sim_slot_record(4, "{\"pads\":[]}".to_bytes())
   let both = Bytes::new(info.length() + pads.length())
   info.blit_to(both, 0, 0, info.length())
@@ -304,5 +305,27 @@ test "a simulator view of a Helper from before fences, or of a simulator that le
     let _ = cv.close_session("chat:1")
   })
   assert(fakes.length() == 3, "three views")
+  for f in fakes { assert(f.ended.load() == 1, "every view's socket was closed") }
+}
+
+test "a simulator view of a Helper that does not sample each picture as asked is closed after its call" (w : World) {
+  let cv = ComputerViews::new(Some(host_connects::ScreenViews::new()))
+  let stop = host_runtime::CancelToken::new()
+  let fakes : Array[SimFake] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let ready = [sim_slot_fake(s, 10, fresh=false), sim_slot_fake(s, 20, fresh=false)]
+    let open = fn() -> Result[host_connects::SimulatorAgentView, String] {
+      let (fd, fake) = ready[fakes.length()]
+      fakes.push(fake)
+      host_connects::SimulatorAgentView::on_socket(w, stop, fd)
+    }
+    sim_slot_view(w, cv, "chat:1")
+    assert(sim_slot_call(w, cv, "chat:1", open) == Ok(11), "its screenshot is answered")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "its view is not kept")
+    assert(sim_slot_call(w, cv, "chat:1", open, acting=true) == Ok(21), "the next call opens its own")
+    assert(!sim_slot_kept(cv, "chat:1", SIM_SLOT_SCREEN), "nor is that one kept")
+    let _ = cv.close_session("chat:1")
+  })
+  assert(fakes.length() == 2, "a view a call")
   for f in fakes { assert(f.ended.load() == 1, "every view's socket was closed") }
 }
