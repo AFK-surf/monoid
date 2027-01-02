@@ -555,7 +555,7 @@ fn s3_finish_ok(
     " missing=" + stats.skip_missing.to_string() + " oversized=" + stats.skip_oversized.to_string() + " read_err=" + stats.skip_read_err.to_string() +
     " commits=" + stats.commit_count.to_string() + " plan_ms=" + s3_clamp_ms(stats.plan_ms).to_string() +
     " upload_ms=" + s3_clamp_ms(stats.upload_ms).to_string() + " commit_ms=" + s3_clamp_ms(stats.commit_ms).to_string() +
-    " boot_ms=" + boot_ms.to_string() + fc_part + " first_ok_ms=" + s3_clamp_ms(first_ok).to_string() + s3_step_plan_detail(stats)
+    " boot_ms=" + boot_ms.to_string() + fc_part + " first_ok_ms=" + s3_clamp_ms(first_ok).to_string() + s3_step_plan_detail(stats) + s3_step_pw_detail(stats)
   )
 }
 

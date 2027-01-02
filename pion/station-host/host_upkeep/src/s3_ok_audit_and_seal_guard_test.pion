@@ -97,7 +97,8 @@ test "s3_ok_audit: s3_finish_ok logs at_ms matching history.json across 30m boun
   let want0 = "copies: S3 target=" + tag +
   " ok at_ms=1700000000000 sync=" + ss0.sync_seq.to_string() +
   " head_to=42 elapsed_ms=123 skipped=0 missing=0 oversized=0 read_err=0 commits=1 plan_ms=12 upload_ms=34 commit_ms=56 boot_ms=500 first_ok_ms=500" +
-  " plan_open_ms=0 plan_heads_ms=0 plan_leaf_ms=0 plan_list_ms=0 plan_pack_ms=0 pack_hits=0 pack_misses=0"
+  " plan_open_ms=0 plan_heads_ms=0 plan_leaf_ms=0 plan_list_ms=0 plan_pack_ms=0 pack_hits=0 pack_misses=0" +
+  " pw_adopt_ms=0 pw_head_ms=0 pw_leaves_ms=0 pw_dirty_pages=0 pw_leaf_gets=0 pw_leaf_puts=0 lock_commit_ms=0"
   debug_assert(lines0.length() == 1, "missing==0 must emit exactly one ok audit line, got: " + lines0.join(" | "))
   debug_assert(lines0[0] == want0, "unexpected ok audit line:\nwant: " + want0 + "\ngot:  " + lines0[0])
   debug_assert(!lines0[0].contains("/"), "ok audit line must not contain raw paths: " + lines0[0])

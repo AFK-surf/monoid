@@ -17,10 +17,42 @@ enum VerifiedPacksWriteStatus {
 }
 
 struct LiveVerifiedPack {
-  entries : Map[String, Bool]
+  hashes32 : Bytes
+  others : Array[String]
   mut expires_at_mono_ms : Int64
   mut expires_at_wall_ms : Int64
   recorded_seq : Int64
+}
+
+fn LiveVerifiedPack::entry_count(self : LiveVerifiedPack) -> Int {
+  self.hashes32.length() / 32 + self.others.length()
+}
+
+fn LiveVerifiedPack::contains_hash(self : LiveVerifiedPack, hash : String) -> Bool {
+  if station_replica::is_hash(hash) {
+    match base_codec::hex_decode(hash) {
+      Some(raw) if raw.length() == 32 => vp_hashes32_contains(self.hashes32, raw)
+      _ => false
+    }
+  } else {
+    vp_others_contains(self.others, hash)
+  }
+}
+
+fn LiveVerifiedPack::from_entries(
+  entries : Map[String, Bool],
+  exp_mono : Int64,
+  exp_wall : Int64,
+  seq : Int64,
+) -> LiveVerifiedPack {
+  let (hashes32, others) = vp_pack_parts_from_entries(entries)
+  LiveVerifiedPack::{
+    hashes32: hashes32,
+    others: others,
+    expires_at_mono_ms: exp_mono,
+    expires_at_wall_ms: exp_wall,
+    recorded_seq: seq,
+  }
 }
 
 struct LiveVerifiedPacks {
@@ -147,7 +179,7 @@ struct VerifiedPackRecord {
   locator : String
   expires_at_wall_ms : Int64
   recorded_seq : Int64
-  hash32s : Array[Bytes]
+  hashes32 : Bytes
   others : Array[Bytes]
   wire_len : Int
 }
@@ -388,7 +420,7 @@ fn LiveVerifiedPacks::recompute_bounds(self : LiveVerifiedPacks) -> Unit {
   let mut has_wall = false
   for k in self.packs.keys() {
     let vp = self.packs[k]
-    total += vp.entries.length()
+    total += vp.entry_count()
     if !has_mono || vp.expires_at_mono_ms < e_mono { e_mono = vp.expires_at_mono_ms; has_mono = true }
     if vp.expires_at_wall_ms > 0L && (!has_wall || vp.expires_at_wall_ms < e_wall) { e_wall = vp.expires_at_wall_ms; has_wall = true }
   }
@@ -426,7 +458,7 @@ fn LiveVerifiedPacks::tighten_and_prune(self : LiveVerifiedPacks, now_mono_ms : 
     }
     vp.expires_at_mono_ms = next_mono
     vp.expires_at_wall_ms = next_wall
-    total += vp.entries.length()
+    total += vp.entry_count()
     if !has_mono || next_mono < e_mono { e_mono = next_mono; has_mono = true }
     if next_wall > 0L && (!has_wall || next_wall < e_wall) { e_wall = next_wall; has_wall = true }
   }
@@ -449,7 +481,7 @@ fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit
       self.bounds_dirty = false
       return
     }
-    self.total_entries -= vp.entries.length()
+    self.total_entries -= vp.entry_count()
     if self.total_entries < 0 { self.total_entries = 0 }
     if vp.expires_at_mono_ms == self.earliest_expires_at_mono_ms ||
     (vp.expires_at_wall_ms > 0L && vp.expires_at_wall_ms == self.earliest_expires_at_wall_ms) {
@@ -465,7 +497,7 @@ fn LiveVerifiedPacks::remove_many(self : LiveVerifiedPacks, locators : Array[Str
     if let Some(vp) = self.packs.get(locator) {
       let _ = self.packs.remove(locator)
       removed = true
-      self.total_entries -= vp.entries.length()
+      self.total_entries -= vp.entry_count()
       if vp.expires_at_mono_ms == self.earliest_expires_at_mono_ms ||
       (vp.expires_at_wall_ms > 0L && vp.expires_at_wall_ms == self.earliest_expires_at_wall_ms) {
         hit_bound = true
@@ -549,7 +581,7 @@ fn LiveVerifiedPacks::covers(
   let vp = match self.packs.get(locator) { Some(v) => v; None => return false }
   if live_verified_pack_expired(vp, now_mono_ms, wall_ms) { return false }
   for h in hashes {
-    if !vp.entries.contains("b:s:" + h) { return false }
+    if !vp.contains_hash(h) { return false }
   }
   true
 }
@@ -632,11 +664,14 @@ fn LiveVerifiedPacks::record(
 ) -> Bool {
   let wall_opt = self.wall_opt(if now_wall_ms > 0L { Some(now_wall_ms) } else { None })
   if self.check_clock_rollback(now_mono_ms, wall_opt) { return false }
-  if max_packs <= 0 || entries.length() > max_entries { return false }
+  if max_packs <= 0 { return false }
+  let next_pack = LiveVerifiedPack::from_entries(entries, 0L, 0L, 0L)
+  let new_len = next_pack.entry_count()
+  if new_len > max_entries { return false }
   let wall_ms = wall_opt.unwrap_or(0L)
-  let prev_len = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
+  let prev_len = match self.packs.get(locator) { Some(p) => p.entry_count(); None => 0 }
   let adding_pack = !self.packs.contains(locator)
-  let next_total = self.total_entries - prev_len + entries.length()
+  let next_total = self.total_entries - prev_len + new_len
   let mut evicted = false
   if (adding_pack && self.packs.length() >= max_packs) || next_total > max_entries {
     // Do NOT call ensure_bounds() here: evictions only make earliest_expires_at_* conservatively
@@ -648,10 +683,10 @@ fn LiveVerifiedPacks::record(
     if may_have_expired {
       self.tighten_and_prune(now_mono_ms, wall_ms)
     }
-    let prev_after = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
+    let prev_after = match self.packs.get(locator) { Some(p) => p.entry_count(); None => 0 }
     let adding_after = !self.packs.contains(locator)
     if (adding_after && self.packs.length() >= max_packs) ||
-    self.total_entries - prev_after + entries.length() > max_entries {
+    self.total_entries - prev_after + new_len > max_entries {
       let cursor = match evict_cursor {
         Some(c) => c
         None => VpEvictCursor::new(active_locators)
@@ -659,7 +694,7 @@ fn LiveVerifiedPacks::record(
       self.ensure_evict_cursor(cursor)
       while cursor.idx < cursor.keys.length() && (
         (adding_after && self.packs.length() >= max_packs) ||
-        self.total_entries - prev_after + entries.length() > max_entries
+        self.total_entries - prev_after + new_len > max_entries
       ) {
         let (cand_seq, drop_k) = cursor.keys[cursor.idx]
         cursor.idx += 1
@@ -667,18 +702,18 @@ fn LiveVerifiedPacks::record(
         if let Some(dvp) = self.packs.get(drop_k) {
           // Skip packs re-verified (new recorded_seq) after this cursor was built.
           if dvp.recorded_seq != cand_seq { continue }
-          self.total_entries -= dvp.entries.length()
+          self.total_entries -= dvp.entry_count()
           let _ = self.packs.remove(drop_k)
           evicted = true
         }
       }
       if (adding_after && self.packs.length() >= max_packs) ||
-      self.total_entries - prev_after + entries.length() > max_entries {
+      self.total_entries - prev_after + new_len > max_entries {
         if evicted { self.bounds_dirty = true; self.disk_dirty = true }
         return false
       }
     }
-    self.total_entries = self.total_entries - prev_after + entries.length()
+    self.total_entries = self.total_entries - prev_after + new_len
   } else {
     self.total_entries = next_total
   }
@@ -698,7 +733,7 @@ fn LiveVerifiedPacks::record(
   }
   self.next_record_seq += 1L
   self.packs.set(locator, LiveVerifiedPack::{
-    entries: entries,
+    ..next_pack,
     expires_at_mono_ms: exp_mono,
     expires_at_wall_ms: exp_wall,
     recorded_seq: self.next_record_seq,

@@ -1,0 +1,286 @@
+// Deterministic zero-sleep tests for compact `LiveVerifiedPack` (`hashes32` + `others`),
+// VP02 backward compatibility/promotion, 300k-entry (>196,608) capacity round-trip,
+// and `s3_finish_ok` `pw_*` observability.
+import "base_codec"
+
+// Test-only key-prefix helper (kept out of production so `scripts/pion-station-gaps.ts`
+// stays clean without allocating `"b:s:" + h` in `LiveVerifiedPacks::covers`).
+fn LiveVerifiedPack::contains_key(self : LiveVerifiedPack, key : String) -> Bool {
+  key.starts_with("b:s:") && self.contains_hash(key.slice(4, key.length()))
+}
+
+fn vpc_make_hash32(seed_a : Int, seed_b : Int) -> Bytes {
+  let b = Bytes::new(32)
+  b[0] = ((seed_a >> 24) & 0xFF).to_byte()
+  b[1] = ((seed_a >> 16) & 0xFF).to_byte()
+  b[2] = ((seed_a >> 8) & 0xFF).to_byte()
+  b[3] = (seed_a & 0xFF).to_byte()
+  b[4] = ((seed_b >> 24) & 0xFF).to_byte()
+  b[5] = ((seed_b >> 16) & 0xFF).to_byte()
+  b[6] = ((seed_b >> 8) & 0xFF).to_byte()
+  b[7] = (seed_b & 0xFF).to_byte()
+  // Spread bits into the tail so binary search exercises full 32-byte comparisons.
+  let mut i = 8
+  while i < 32 {
+    b[i] = ((seed_a * 31 + seed_b * 17 + i * 13) & 0xFF).to_byte()
+    i += 1
+  }
+  b
+}
+
+fn vpc_hex64_from_u64(tag : Int, n : Int) -> String {
+  let raw = vpc_make_hash32(tag, n)
+  base_codec::hex_encode(raw)
+}
+
+fn vpc_build_vp02_raw(
+  wall_ms : Int64,
+  mono_ms : Int64,
+  locator : String,
+  exp_wall_ms : Int64,
+  hashes32_raw : Bytes,
+  others : Array[String],
+) -> Bytes {
+  let loc_b = locator.to_bytes()
+  let h_count = hashes32_raw.length() / 32
+  let mut total = 28 + 8 + 2 + loc_b.length() + 4 + h_count * 32 + 4
+  for s in others {
+    let sb = s.to_bytes()
+    total += 2 + sb.length()
+  }
+  let buf = Bytes::new(total)
+  buf[0] = 86.to_byte(); buf[1] = 80.to_byte(); buf[2] = 48.to_byte(); buf[3] = 50.to_byte() // "VP02"
+  let mut off = vp_write_i64_be(buf, 4, wall_ms)
+  off = vp_write_i64_be(buf, off, mono_ms)
+  off = vp_write_u16_be(buf, off, 0) // boot_id len
+  off = vp_write_u16_be(buf, off, 0) // proc_id len
+  off = vp_write_u32_be(buf, off, 1) // pack_count
+  off = vp_write_i64_be(buf, off, exp_wall_ms)
+  off = vp_write_u16_be(buf, off, loc_b.length())
+  off = vp_write_bytes(buf, off, loc_b)
+  off = vp_write_u32_be(buf, off, h_count)
+  off = vp_write_bytes(buf, off, hashes32_raw)
+  off = vp_write_u32_be(buf, off, others.length())
+  for s in others {
+    let sb = s.to_bytes()
+    off = vp_write_u16_be(buf, off, sb.length())
+    off = vp_write_bytes(buf, off, sb)
+  }
+  debug_assert(off == total, "hand-crafted VP02 byte length matches")
+  buf
+}
+
+test "verified_packs_compact: hashes32 binary search boundaries, dedup, and canonical hex split" {
+  // Verify 0, 1, 2, odd (5), even (6) sizes for first/mid/last hits and low/gap/high misses.
+  let sizes = [0, 1, 2, 5, 6]
+  for n in sizes {
+    let entries : Map[String, Bool] = Map::new()
+    let present : Array[String] = []
+    let mut i = n - 1
+    while i >= 0 {
+      // Even indices (2, 4, 6, ...) leave odd gaps between entries and below/above bounds.
+      let h = vpc_hex64_from_u64(10, (i + 1) * 2)
+      entries.set("b:s:" + h, true)
+      present.push(h)
+      i -= 1
+    }
+    let pack = LiveVerifiedPack::from_entries(entries, 1000L, 2000L, 1L)
+    debug_assert(pack.hashes32.length() == n * 32 && pack.others.length() == 0 && pack.entry_count() == n,
+      "size " + n.to_string() + " entry_count exact")
+    for h in present {
+      debug_assert(pack.contains_hash(h) && pack.contains_key("b:s:" + h),
+        "hit size=" + n.to_string() + " h=" + h)
+      debug_assert(!pack.contains_key("b:r:" + h), "non-b:s: key rejected")
+    }
+    // Below min, above max, and between adjacent entries.
+    debug_assert(!pack.contains_hash(vpc_hex64_from_u64(10, 0)), "miss below min size=" + n.to_string())
+    debug_assert(!pack.contains_hash(vpc_hex64_from_u64(10, (n + 1) * 2 + 1)), "miss above max size=" + n.to_string())
+    for j in 0..<n {
+      debug_assert(!pack.contains_hash(vpc_hex64_from_u64(10, j * 2 + 1)), "miss gap size=" + n.to_string() + " j=" + j.to_string())
+    }
+  }
+
+  // Non-canonical uppercase 64-hex stays in `others`, lowercase 64-hex goes in `hashes32`,
+  // and non-`b:s:` / empty `b:s:` keys are ignored.
+  let h_low = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let h_up = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+  let m : Map[String, Bool] = Map::new()
+  m.set("b:s:" + h_low, true)
+  m.set("b:s:" + h_up, true)
+  m.set("b:s:syn-z", true)
+  m.set("b:s:syn-a", true)
+  m.set("b:s:", true)
+  m.set("b:r:" + h_low, true)
+  m.set("c:" + h_low, true)
+  let p = LiveVerifiedPack::from_entries(m, 100L, 200L, 1L)
+  debug_assert(p.hashes32.length() == 32, "only canonical lowercase 64-hex stored in hashes32")
+  debug_assert(p.others.length() == 3, "uppercase 64-hex + 2 synthetic suffixes stored in others")
+  debug_assert(p.others[0] == h_up && p.others[1] == "syn-a" && p.others[2] == "syn-z", "others sorted")
+  debug_assert(p.entry_count() == 4, "entry_count ignores non-b:s: and empty suffix")
+  debug_assert(p.contains_hash(h_low) && p.contains_hash(h_up), "both cases independently matched")
+  debug_assert(p.contains_hash("syn-a") && p.contains_hash("syn-z") && !p.contains_hash("syn-m"), "others bsearch exact")
+
+  // Duplicate raw 32-byte entries are collapsed by `vp_hashes32_sort_dedup`.
+  let dup = Bytes::new(32 * 5)
+  vp_copy32(dup, 0, vpc_make_hash32(7, 30), 0)
+  vp_copy32(dup, 1, vpc_make_hash32(7, 10), 0)
+  vp_copy32(dup, 2, vpc_make_hash32(7, 30), 0)
+  vp_copy32(dup, 3, vpc_make_hash32(7, 20), 0)
+  vp_copy32(dup, 4, vpc_make_hash32(7, 10), 0)
+  let deduped = vp_hashes32_sort_dedup(dup)
+  debug_assert(deduped.length() == 32 * 3, "5 entries with 2 dups deduped to 3")
+  debug_assert(vp_hashes32_contains(deduped, vpc_make_hash32(7, 10)), "dedup has 10")
+  debug_assert(vp_hashes32_contains(deduped, vpc_make_hash32(7, 20)), "dedup has 20")
+  debug_assert(vp_hashes32_contains(deduped, vpc_make_hash32(7, 30)), "dedup has 30")
+  debug_assert(vp_hash32_cmp(deduped, 0, 1) < 0 && vp_hash32_cmp(deduped, 1, 2) < 0, "dedup strictly sorted")
+
+  // Duplicate unsorted strings collapsed by `vp_others_sort_dedup`.
+  let sdup = vp_others_sort_dedup(["z", "a", "m", "a", "z"])
+  debug_assert(sdup == ["a", "m", "z"], "string sort+dedup exact")
+}
+
+test "verified_packs_compact: VP02 decode promotes canonical hex from others, deduplicates, and round-trips" {
+  let wall0 = 1700000000000L
+  let mono0 = 50000L
+  let loc = vpt_make_locator(vpc_hex64_from_u64(1, 1), vpc_hex64_from_u64(2, 1), 0, 512)
+  let h1 = vpc_make_hash32(9, 1)
+  let h2 = vpc_make_hash32(9, 2)
+  let h3 = vpc_make_hash32(9, 3)
+  let h1_hex = base_codec::hex_encode(h1)
+  let h2_hex = base_codec::hex_encode(h2)
+  let h3_hex = base_codec::hex_encode(h3)
+  // Unsorted + duplicate raw hashes in hashes32 segment.
+  let raw_h = Bytes::new(32 * 4)
+  vp_copy32(raw_h, 0, h2, 0)
+  vp_copy32(raw_h, 1, h1, 0)
+  vp_copy32(raw_h, 2, h2, 0)
+  vp_copy32(raw_h, 3, h1, 0)
+  // `others` holds overlapping canonical h1, new canonical h3, and unsorted/duplicate non-hex names.
+  let raw_o = ["syn-b", h3_hex, "syn-a", h1_hex, "syn-b"]
+  let plain = vpc_build_vp02_raw(wall0, mono0, loc, wall0 + 60000L, raw_h, raw_o)
+
+  let vp = LiveVerifiedPacks::new()
+  let n = live_ok(s3_verified_packs_decode(plain, wall0 + 1000L, mono0 + 1000L, vp, boot_id=None, proc_id="p1"))
+  debug_assert(n == 1 && vp.packs.length() == 1, "decoded 1 pack")
+  let p = vp.packs[loc]
+  debug_assert(p.hashes32.length() == 3 * 32, "h1/h2 deduped + h3 promoted -> 3 hashes")
+  debug_assert(p.others == ["syn-a", "syn-b"], "canonical hex promoted out of others and remaining deduped/sorted")
+  debug_assert(p.entry_count() == 5 && vp.total_entries == 5, "total_entries exact: " + vp.total_entries.to_string())
+  debug_assert(vp.covers(loc, [h1_hex, h2_hex, h3_hex, "syn-a", "syn-b"], mono0 + 1000L), "covers all merged entries")
+
+  // Re-encode -> decode round-trip must preserve exact bytes layout semantics and entries.
+  let wire2 = match s3_verified_packs_encode(vp.packs, wall0 + 1000L, mono0 + 1000L, boot_id=None, proc_id="p2") {
+    Some(b) => b
+    None => panic("re-encode failed")
+  }
+  let vp2 = LiveVerifiedPacks::new()
+  let n2 = live_ok(s3_verified_packs_decode(wire2, wall0 + 2000L, mono0 + 2000L, vp2, boot_id=None, proc_id="p3"))
+  debug_assert(n2 == 1 && vp2.total_entries == 5, "round-trip count exact")
+  let p2 = vp2.packs[loc]
+  debug_assert(p2.hashes32 == p.hashes32 && p2.others == p.others, "round-trip canonical parts identical")
+  debug_assert(vp2.covers(loc, [h1_hex, h2_hex, h3_hex, "syn-a", "syn-b"], mono0 + 2000L), "round-trip covers all")
+}
+
+test "verified_packs_compact: 7,500 packs x 40 hashes (300,000 entries > 196,608) fit under 24 MiB and round-trip" {
+  let num_packs = 7500
+  let per_pack = 40
+  let total_expected = num_packs * per_pack
+  debug_assert(total_expected > 196608 && total_expected <= LIVE_VERIFIED_PACKS_MAX_ENTRIES, "exceeds old cap and fits new cap")
+  let wall0 = 1700000000000L
+  let mono0 = 10000L
+  let vp = LiveVerifiedPacks::new()
+  let mut first_loc = ""
+  let mut mid_loc = ""
+  let mut last_loc = ""
+  let mid_idx = num_packs / 2
+  let last_idx = num_packs - 1
+  for pi in 0..<num_packs {
+    let loc = vpt_make_locator(vpc_hex64_from_u64(100, pi), vpc_hex64_from_u64(200, pi), 0, 1024)
+    if pi == 0 { first_loc = loc }
+    if pi == mid_idx { mid_loc = loc }
+    if pi == last_idx { last_loc = loc }
+    let buf = Bytes::new(per_pack * 32)
+    for ei in 0..<per_pack {
+      vp_copy32(buf, ei, vpc_make_hash32(pi + 1000, ei), 0)
+    }
+    let sorted = vp_hashes32_sort_dedup(buf)
+    debug_assert(sorted.length() == per_pack * 32, "unique 40 hashes in pack " + pi.to_string())
+    vp.packs.set(loc, LiveVerifiedPack::{
+      hashes32: sorted,
+      others: [],
+      expires_at_mono_ms: mono0 + LIVE_VERIFIED_PACKS_TTL_MS,
+      expires_at_wall_ms: wall0 + LIVE_VERIFIED_PACKS_TTL_MS,
+      recorded_seq: (pi + 1).to_int64(),
+    })
+    vp.total_entries += per_pack
+  }
+  vp.next_record_seq = num_packs.to_int64()
+  vp.earliest_expires_at_mono_ms = mono0 + LIVE_VERIFIED_PACKS_TTL_MS
+  vp.earliest_expires_at_wall_ms = wall0 + LIVE_VERIFIED_PACKS_TTL_MS
+
+  debug_assert(vp.packs.length() == num_packs && vp.total_entries == total_expected, "all 7,500 packs / 300,000 entries kept")
+  let wire = match s3_verified_packs_encode(vp.packs, wall0, mono0, boot_id=None, proc_id="scale-1") {
+    Some(b) => b
+    None => panic("encode 300k failed")
+  }
+  debug_assert(wire.length() < S3_VERIFIED_PACKS_WIRE_MAX,
+    "encoded 300k wire exceeds 24 MiB budget: " + wire.length().to_string())
+  // ~9.6 MiB hashes + ~1.1 MiB pack headers/locators -> well below 16 MiB, far below 24 MiB.
+  debug_assert(wire.length() < 12 * 1024 * 1024,
+    "encoded 300k wire unexpectedly large: " + wire.length().to_string())
+
+  let vp_dec = LiveVerifiedPacks::new()
+  let loaded = live_ok(s3_verified_packs_decode(wire, wall0 + 1000L, mono0 + 1000L, vp_dec, boot_id=None, proc_id="scale-2"))
+  debug_assert(loaded == num_packs && vp_dec.packs.length() == num_packs && vp_dec.total_entries == total_expected,
+    "decoded all 7,500 packs / 300,000 entries: loaded=" + loaded.to_string() + " total=" + vp_dec.total_entries.to_string())
+
+  let check_targets = [(0, first_loc), (mid_idx, mid_loc), (last_idx, last_loc)]
+  for pair in check_targets {
+    let pi = pair.0
+    let loc = pair.1
+    let hs = [
+      vpc_hex64_from_u64(pi + 1000, 0),
+      vpc_hex64_from_u64(pi + 1000, per_pack / 2),
+      vpc_hex64_from_u64(pi + 1000, per_pack - 1),
+    ]
+    debug_assert(vp_dec.covers(loc, hs, mono0 + 1000L), "decoded pack covers first/mid/last for pi=" + pi.to_string())
+    debug_assert(!vp_dec.covers(loc, [vpc_hex64_from_u64(pi + 1000, per_pack)], mono0 + 1000L), "decoded pack rejects absent hash")
+  }
+}
+
+test "verified_packs_compact: s3_finish_ok emits pw_* detail when commit_count > 0 and omits when all zero" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("vpc-ok-pw")
+  let s3 = soa_make_backup(rig.root, 1000L)
+
+  let ss_on = S3StepStats::new()
+  ss_on.commit_count = 2
+  ss_on.pw_adopt_ms = 11L
+  ss_on.pw_head_ms = 22L
+  ss_on.pw_leaves_ms = 33L
+  ss_on.pw_dirty_pages = 4
+  ss_on.pw_leaf_gets = 5
+  ss_on.pw_leaf_puts = 6
+  ss_on.lock_commit_ms = 7L
+  let lines_on : Array[String] = []
+  s3_finish_ok(s3, fn(l) { lines_on.push(l) }, rig.target.id, 10L, 100L, 0, ss_on, 1700000000000L, now_mono_ms=1500L)
+  debug_assert(lines_on.length() == 1, "expected 1 line for commit_count > 0")
+  for tok in [
+    "pw_adopt_ms=11", "pw_head_ms=22", "pw_leaves_ms=33",
+    "pw_dirty_pages=4", "pw_leaf_gets=5", "pw_leaf_puts=6", "lock_commit_ms=7",
+  ] {
+    debug_assert(lines_on[0].contains(tok), "missing token " + tok + " in: " + lines_on[0])
+  }
+
+  let ss_off = S3StepStats::new()
+  let lines_off : Array[String] = []
+  s3_finish_ok(s3, fn(l) { lines_off.push(l) }, rig.target.id, 10L, 50L, 0, ss_off, 1700000001000L, now_mono_ms=2000L)
+  debug_assert(lines_off.length() == 1, "expected 1 line for all-zero pw stats")
+  for tok in [
+    "pw_adopt_ms=", "pw_head_ms=", "pw_leaves_ms=",
+    "pw_dirty_pages=", "pw_leaf_gets=", "pw_leaf_puts=", "lock_commit_ms=",
+  ] {
+    debug_assert(!lines_off[0].contains(tok), "unexpected token " + tok + " in: " + lines_off[0])
+  }
+  rig.close()
+}

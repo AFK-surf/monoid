@@ -586,9 +586,10 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
 
     let full_vp = LiveVerifiedPacks::new()
     full_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+    let e_pack = LiveVerifiedPack::from_entries(e_map, 0L, 0L, 0L)
     for i in 0..<LIVE_VERIFIED_PACKS_MAX {
-      full_vp.packs.set("dummy-" + i.to_string(), LiveVerifiedPack::{ entries: e_map, expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: 0L, recorded_seq: (i + 1).to_int64() })
-      full_vp.total_entries += e_map.length()
+      full_vp.packs.set("dummy-" + i.to_string(), LiveVerifiedPack::{ hashes32: e_pack.hashes32, others: e_pack.others, expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: 0L, recorded_seq: (i + 1).to_int64() })
+      full_vp.total_entries += e_pack.entry_count()
     }
     let full_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
     let full_level = S3Level::{ ..rig.level, client: full_client }
@@ -761,7 +762,7 @@ test "P2-2: LiveVerifiedPacks skips b:r: entries and enforces max_entries withou
   let active : Map[String, Bool] = Map::new()
   active.set(loc, true)
   debug_assert(live_ok(live_verify_pack_batch(snap, [loc], groups, LiveInvState::new(), Some(vp), fn() { 100L }, active)[0]) == 1, "cached mixed pack")
-  debug_assert(vp.packs[loc].entries.contains("b:s:" + s_h) && !vp.packs[loc].entries.contains("b:r:" + r_h) && vp.total_entries == 1, "only b:s: stored and counted")
+  debug_assert(vp.packs[loc].contains_key("b:s:" + s_h) && !vp.packs[loc].contains_key("b:r:" + r_h) && vp.total_entries == 1, "only b:s: stored and counted")
 
   // max_entries evicts oldest pack to admit new pack while keeping total_entries bounded; single oversized pack still fails closed.
   let cap = LiveVerifiedPacks::new()
