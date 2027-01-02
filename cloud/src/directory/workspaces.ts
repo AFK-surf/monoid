@@ -149,10 +149,9 @@ export class DirectoryWorkspaces {
       kept = told ? { now: told.now, rev: told.rev[1] } : null;
       const roles = new Map((told?.now.members ?? []).map((m) => [m.sub, m.role]));
       const before = new Map((told?.before?.members ?? []).map((m) => [m.sub, m.role]));
-      // What the workspace's policy turns off, for each as they are now, before and after: by role alone, but where it
-      // names departments (their people read in two reads, whatever their number) or accounts.
+      // What the workspace's policy turns off, for each as they are now, before and after: by their role and account.
       const policies = told ? [policyOfView(told.before), policyOfView(told.now)] as const : [null, null] as const;
-      const readerOf = (sub: string, manager: boolean): UiReader => ({ manager, sub, teamPaths: [], teamPathById: new Map() });
+      const readerOf = (sub: string, manager: boolean): UiReader => ({ manager, sub });
       const into = (key: string, sub: string, events: () => AccountEvent[]) => {
         let group = groups.get(key);
         if (!group) groups.set(key, (group = { subs: [], events: events() }));
@@ -564,7 +563,7 @@ export class DirectoryWorkspaces {
         t.rev AS rev
       FROM members m JOIN workspaces w ON w.id = m.workspace LEFT JOIN told t ON t.workspace = w.id WHERE m.sub = ? ORDER BY w.created_at`, sub);
     const workspaces = rows.map(({ rev, relays: wsRelays, ways_off, emoji, icon, ui_config, ...w }) => {
-      const ui = resolveUiConfig(parseUiPolicy(ui_config), { manager: MANAGERS.includes(w.role as Role), sub, teamPaths: [], teamPathById: new Map() });
+      const ui = resolveUiConfig(parseUiPolicy(ui_config), { manager: MANAGERS.includes(w.role as Role), sub });
       return { ...w, ...(typeof rev === "number" ? { rev } : {}), relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(ui ? { ui_config: ui } : {}) };
     }) as unknown as WorkspaceSummary[];
     return {
@@ -674,7 +673,7 @@ export class DirectoryWorkspaces {
     // (a view kept before policies says `ui_config`; neither it nor the policy is the reader's to see)
     const { rigs, invitations, added, provision_keys, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
     const policy = policyOfView(now);
-    const ui = resolveUiConfig(policy, { manager, sub, teamPaths: [], teamPathById: new Map() });
+    const ui = resolveUiConfig(policy, { manager, sub });
     const rev = kept?.rev ?? (this.#db.one("SELECT rev FROM told WHERE workspace = ?", id)?.rev as number | undefined);
     return {
       ...(rev !== undefined ? { rev } : {}),

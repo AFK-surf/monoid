@@ -52,19 +52,22 @@ test("a reader's defaults stand where a policy keeps nothing; without them every
   assert.deepEqual(uiConfigOf(JSON.stringify({ chats_mine_only: true, features: { vault: "managers" } }), true), {});
 });
 
-test("a reader's inGroup decides a rule's departments in place of the paths; without it the paths still do", () => {
-  const policy: WorkspaceUiPolicy = { features: { vault: { teams: ["t_ops"] } } };
+test("a rule's groups are whoever the reader's inGroup says; a reader without it is in none", () => {
+  const policy: WorkspaceUiPolicy = { features: { vault: { teams: ["t_ops", "t_eu"] } } };
   const member = roleReader(false);
+  assert.deepEqual(member, { manager: false, sub: "" });
+  // No inGroup: in no group, so the feature stays hidden.
   assert.deepEqual(resolveUiConfig(policy, member), { hidden: ["vault"] });
+  // inGroup asked for each group the rule names until one lets the reader in.
   const asked: string[] = [];
-  const inGroup = (id: string) => (asked.push(id), id === "t_ops");
-  // The paths would say no; inGroup says yes and is what is asked.
-  assert.equal(resolveUiConfig(policy, { ...member, inGroup }), null);
-  assert.deepEqual(asked, ["t_ops"]);
-  assert.deepEqual(resolveUiConfig(policy, { ...member, inGroup: () => false, teamPaths: ["/ops/"], teamPathById: new Map([["t_ops", "/ops/"]]) }), { hidden: ["vault"] });
-  // Without inGroup, a department's path and every path under it.
-  assert.equal(resolveUiConfig(policy, { ...member, teamPaths: ["/ops/eu/"], teamPathById: new Map([["t_ops", "/ops/"]]) }), null);
+  assert.equal(resolveUiConfig(policy, { ...member, inGroup: (id) => (asked.push(id), id === "t_eu") }), null);
+  assert.deepEqual(asked, ["t_ops", "t_eu"]);
+  assert.deepEqual(resolveUiConfig(policy, { ...member, inGroup: () => false }), { hidden: ["vault"] });
+  // A manager rule and named accounts still stand without any group.
+  assert.equal(resolveUiConfig({ features: { vault: { teams: ["t_ops"], users: ["u_a"] } } }, { manager: false, sub: "u_a" }), null);
+  assert.equal(resolveUiConfig({ features: { vault: { teams: ["t_ops"], managers: true } } }, roleReader(true)), null);
 });
+
 
 test("account frames are held to the account's role now: none, a member's, a manager's", () => {
   const roles: Record<string, string> = { w_member: "member", w_admin: "admin" };
