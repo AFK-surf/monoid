@@ -268,3 +268,67 @@ test "plugin_connect_of matches connect_discord manifest, enforces identityMode 
   let c_issue = match item_v.connect { Some(cc) => cc.api_issue; None => None }
   prv_must(c_issue == Some("api_alpha_disabled"), "PluginView connect.apiIssue set")
 }
+
+test "plugin_value appends json_body path and jsonField to secret.inject permission while keeping header/url_path 3-tuple" {
+  let jb_manifest = "{\"schema\":1,\"id\":\"dev.example.jb\",\"version\":\"0.1.0\",\"name\":\"JB\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1.0\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"02e47b8e5850b007a54d3c6d718c0b27b84709dd9cffbd5add850f699c32b966\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"connect\":{\"kind\":\"custom\",\"identityMode\":\"external\",\"label\":\"Custom\",\"transports\":[\"http_poll\"],\"capabilities\":[\"verify\"]}},\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"],\"allowPrivateIp\":false},\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"app_secret\"}},{\"key\":\"hdr_token\",\"label\":\"Header Token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}},{\"key\":\"path_token\",\"label\":\"Path Token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"url_path\"}}]},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":32000000,\"maxAsyncSteps\":12,\"maxConcurrentOps\":4}}"
+  let jb_grants = "[{\"key\":\"connect\",\"params\":[\"custom\"]},{\"key\":\"net.http\",\"params\":[\"https://api.example.com/*\"]},{\"key\":\"secret.inject\",\"params\":[\"app_secret\",\"App Secret\",\"api.example.com\"]},{\"key\":\"secret.inject\",\"params\":[\"hdr_token\",\"Header Token\",\"api.example.com\"]},{\"key\":\"secret.inject\",\"params\":[\"path_token\",\"Path Token\",\"api.example.com\"]}]"
+  let e = reg::InstalledPlugin::{
+    id: "dev.example.jb",
+    version: "0.1.0",
+    manifest_json: jb_manifest,
+    manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    wasm_sha256: "02e47b8e5850b007a54d3c6d718c0b27b84709dd9cffbd5add850f699c32b966",
+    wasm_size: 128L,
+    tier: proto::Tier::Tier2Networked,
+    granted_caps: jb_grants,
+    enabled: true,
+    installed_by: "sub-lin",
+    installed_epoch: 1L,
+    approval_sig: None,
+  }
+  let registry = reg::PluginRegistry::{ schema: 1L, workspace: "ws-example", epoch: 1L, entries: [e], head_sig: None }
+  let answer = base_codec::json_obj([
+    ("registry", base_codec::json_str(reg::canonical_json(registry))),
+    ("headOk", base_codec::json_bool(true)),
+    ("plugins", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(e.id)),
+        ("state", base_codec::json_str("ready")),
+        ("why", base_codec::json_str("")),
+      ]),
+    ])),
+  ])
+  let read = match plugins_read_of(answer, "ws-example") {
+    Some(r) => r
+    None => panic("expected PluginsRead for jb")
+  }
+  let item_v = match plugin_value("st-example", read, PRV_VIEWER, e.id) {
+    Some(v) => v
+    None => panic("expected PluginView for jb")
+  }
+  let iv_j = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Plugin(item_v)).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad jb item json")
+  }
+  prv_must(present::conforms_shape("PluginView", iv_j), "PluginView conforms with json_body secret.inject params")
+  let mut saw_jb = false
+  let mut saw_hdr = false
+  let mut saw_path = false
+  for perm in item_v.permissions.items {
+    if perm.key == "secret.inject" {
+      let ps = perm.params.items.to_array()
+      if ps.length() > 0 && ps[0] == "app_secret" {
+        saw_jb = true
+        prv_must(ps == ["app_secret", "App Secret", "api.example.com", "/auth/token", "app_secret"], "json_body secret.inject appends path and jsonField")
+      } else if ps.length() > 0 && ps[0] == "hdr_token" {
+        saw_hdr = true
+        prv_must(ps == ["hdr_token", "Header Token", "api.example.com"], "header secret.inject keeps 3-tuple")
+      } else if ps.length() > 0 && ps[0] == "path_token" {
+        saw_path = true
+        prv_must(ps == ["path_token", "Path Token", "api.example.com"], "url_path secret.inject keeps 3-tuple")
+      }
+    }
+  }
+  prv_must(saw_jb && saw_hdr && saw_path, "saw all three secret.inject permissions")
+  prv_must(e.granted_caps == jb_grants, "granted_caps remains frozen 3-tuple")
+}

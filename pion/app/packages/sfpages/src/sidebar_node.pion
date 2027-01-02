@@ -367,8 +367,6 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   let row_width = fn() { collections::opt_map_or(list_width, 0.0, fn(w) { w() - 2.0 * sf::list_line_in(frame.at) }) }
   let read = fn() { sfbase::chats_of_query(src, id, query()) }
   let scroll = list_scroll(key)
-  let glide_tok = sfbase::track_scroll_glide(scroll)
-  v.owns(fn() { sfbase::untrack_scroll_glide(glide_tok) }) |> ignore
   let curtain_plan : signals::Ref[Option[CurtainPlan]] = signals::ref_new(Option::None)
   let curtain_plan_gen : signals::Ref[Int] = signals::ref_new(0)
   // The core omits a closed folder's rows. Only a local press can arm its next open snapshot.

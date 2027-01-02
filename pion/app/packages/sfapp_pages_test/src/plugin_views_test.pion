@@ -333,15 +333,17 @@ test "plugin views: the rail's last place of a person's own stays with an applet
   (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rails", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Array([codec::Json::String("chats")]))])))])), fn(_) { () })
   t.draw()
   t.run_for(ui::move_most_ms)
-  if sfdesk::rail_items(src, "ws1") != ["chats", place] { panic("one and the applet: " + sfdesk::rail_items(src, "ws1").join(",")) }
+  let builtin_team = "plugin:" + sfbase::speech_builtin_station + "/monoid.team-views/team_board"
+  if sfdesk::rail_items(src, "ws1") != ["chats", builtin_team, place] { panic("one, built-in team views, and the applet: " + sfdesk::rail_items(src, "ws1").join(",")) }
   sfdesk::wide.editing.set(true)
   t.draw()
   t.run_for(ui::move_most_ms)
   if t.query(.Button, label="从侧边条移除计数视图") is Some(_) { panic("no − on the applet") }
+  if t.query(.Button, label="从侧边条移除团队视图") is Some(_) { panic("no − on the built-in team views") }
   if t.query(.Button, label="从侧边条移除对话") is Option::None { panic("the − of the person's own: " + pvw_said(t)) }
   t.click(.Button, label="从侧边条移除对话")
   t.run_for(ui::move_most_ms)
-  if sfdesk::rail_items(src, "ws1") != ["chats", place] { panic("the last stays: " + sfdesk::rail_items(src, "ws1").join(",")) }
+  if sfdesk::rail_items(src, "ws1") != ["chats", builtin_team, place] { panic("the last stays: " + sfdesk::rail_items(src, "ws1").join(",")) }
 }
 
 ///|
@@ -3705,12 +3707,12 @@ test "p2a-r6: same-install DATA/locale rebuild keeps scroll with zero flash and 
       panic("lang switch flashed scroll: x=" + get_x().to_string() + " saved=" + v.kept_scroll_x.v.to_string())
     }
   }
-  // Shrink 10 -> 6 lanes: expected max scroll is 6 * 280 - 12 + 32 - 1224 = 476.
+  // Shrink 10 -> 6 lanes: expected max scroll is 6 * 268 + 5 * 16 + 32 - 1224 = 496.
   lanes_n.set(6)
   t.draw()
   t.run_for(ui::move_most_ms)
   let shrunk = get_x()
-  if (shrunk - 476.0).abs() > 2.0 || (v.kept_scroll_x.v - shrunk).abs() > 2.0 {
+  if (shrunk - 496.0).abs() > 2.0 || (v.kept_scroll_x.v - shrunk).abs() > 2.0 {
     panic("10->6 shrink did not clamp cleanly: x=" + shrunk.to_string() + " saved=" + v.kept_scroll_x.v.to_string())
   }
   sfbase::plugin_views_clear()
@@ -3983,8 +3985,9 @@ test "p2a-r7: widening viewport 1280->1440 mid-glide settles and saves clamped l
   t.run_for(2000.0)
   let v = pvw_chat_list()
   let after = get_x()
-  if (after - 1900.0).abs() > 2.0 || (v.kept_scroll_x.v - after).abs() > 1.0 {
-    panic("widening 1280->1440 saved stale overshoot: x=" + after.to_string() + " saved=" + v.kept_scroll_x.v.to_string())
+  let (at, most) = p2a_r8_phys()
+  if (after - 1936.0).abs() > 2.0 || (at - most).abs() > 1.0 || (v.kept_scroll_x.v - after).abs() > 1.0 {
+    panic("widening 1280->1440 saved stale overshoot: x=" + after.to_string() + " at=" + at.to_string() + " most=" + most.to_string() + " saved=" + v.kept_scroll_x.v.to_string())
   }
   sfbase::plugin_views_clear()
 }
@@ -5405,4 +5408,196 @@ test "plugin views: empty icon string in mainPages falls back to boxes" {
   if got != "boxes" {
     panic("empty mainPages icon must fall back to boxes, got: " + got)
   }
+}
+
+///|
+test "plugin views: built-in monoid.team-views inherits shared Side Peek without attribution bar, third-party keeps bar, Esc closes overlay before split" {
+  let (t, src) = pvw_tester("plugin-view-team-views", 1280.0, [], [])
+  let place = "plugin:builtin/monoid.team-views/team_board"
+  if sfbase::plugin_place_icon(src, "ws1", place) != "users" {
+    panic("built-in team views icon: " + sfbase::plugin_place_icon(src, "ws1", place))
+  }
+  if sfbase::plugin_place_title(src, "ws1", place) != "团队视图" {
+    panic("built-in team views title: " + sfbase::plugin_place_title(src, "ws1", place))
+  }
+  if !sfbase::plugin_place_is_chat_list(src, "ws1", place) {
+    panic("built-in team views must be full-width chat_list on desktop")
+  }
+  if t.find("状态") is Option::None || t.find("活跃") is Option::None || t.query(.Button, label="时间线") is Option::None || t.find("待处理 2") is Option::None || t.find("#release 2 人并行") is Option::None {
+    panic("team views board missing state column, focus tabs, timeline icon, waiting tab, or parallel alert: " + pvw_said(t))
+  }
+  if t.find("monoid.team-views") is Some(_) || t.find("切回原生列表") is Some(_) {
+    panic("built-in team views must not show third-party attribution bar or native-list switch chrome: " + pvw_said(t))
+  }
+  let v = sfbase::plugin_view_of("ws1", sfbase::speech_builtin_station, "monoid.team-views", "team_board", explicit=true)
+  let lw0 = v.host_layout_w.untracked()
+  let rev0 = v.data_rev
+  // Open card -> shared Side Peek without reflowing host_layout_w or re-pushing OP_UI_DATA
+  pvw_tap(t, "首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  if !pvw_split_composer_shown(t) {
+    panic("split pane did not open from built-in team views card: " + pvw_said(t))
+  }
+  if v.host_layout_w.untracked() != lw0 {
+    panic("built-in Side Peek must not reflow host_layout_w: " + lw0.to_string() + " -> " + v.host_layout_w.untracked().to_string())
+  }
+  if v.data_rev != rev0 {
+    panic("built-in Side Peek must not re-push OP_UI_DATA: " + rev0.to_string() + " -> " + v.data_rev.to_string())
+  }
+  // Open search overlay while Side Peek is open: first Esc closes search, second Esc closes Side Peek
+  v.store.chat_ui.search_open.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if v.store.chat_ui.search_open.untracked() {
+    panic("first Escape must close search bar overlay")
+  }
+  if !pvw_split_composer_shown(t) {
+    panic("first Escape must not close Side Peek while search bar was open")
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if pvw_split_composer_shown(t) {
+    panic("second Escape did not close split pane")
+  }
+  if !(pvw_audit(t) == []) {
+    panic("team views desktop audit: " + pvw_audit(t).join(" ; "))
+  }
+  sfbase::plugin_views_clear()
+  // Third-party chat_list keeps attribution bar
+  let (t3, _) = pvw_tester("plugin-view-chat-list", 1280.0, [], [])
+  if t3.find(pvw_chat_list_plugin) is Option::None {
+    panic("third-party chat_list must retain attribution bar: " + pvw_said(t3))
+  }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: Side Peek fits 1-col board (incl. scroll), list, and timeline without clipping or toolbar collapse" {
+  let check_btn_in_pane = fn(t : ui::Tester, label : String, edge : Double, ctx : String) -> (Double, Double, Double, Double) {
+    match t.query(.Button, label=label) {
+      Some(n) => {
+        let (bx, by, bw, bh) = n.rect
+        if bx < 0.0 || bx + bw > edge + 0.5 || bw <= 1.0 {
+          panic(ctx + ": button '" + label + "' rect outside left pane (edge=" + edge.to_string() + "): x=" + bx.to_string() + " w=" + bw.to_string())
+        }
+        (bx, by, bw, bh)
+      }
+      Option::None => panic(ctx + ": missing button '" + label + "' | " + pvw_said(t))
+    }
+  }
+
+  // 1) 1-column board (`#release 2 人并行` -> `#release` capped at 340pt) + Side Peek, before and after horizontal scroll.
+  let (t1, _) = pvw_tester("plugin-view-team-views", 1280.0, [], [])
+  let v1 = sfbase::plugin_view_of("ws1", sfbase::speech_builtin_station, "monoid.team-views", "team_board", explicit=true)
+  pvw_tap(t1, "#release 2 人并行")
+  t1.run_for(ui::move_most_ms)
+  if t1.find("并行: #release") is Option::None {
+    panic("1-col filter did not activate: " + pvw_said(t1))
+  }
+  pvw_tap(t1, "整理发布清单")
+  t1.run_for(ui::move_most_ms)
+  if !pvw_split_composer_shown(t1) {
+    panic("1-col board split did not open: " + pvw_said(t1))
+  }
+  let edge1 = p2a_r2_edge(t1)
+  if edge1 <= 400.0 {
+    panic("1-col board split separator missing: " + edge1.to_string())
+  }
+  let pin_w0 = (v1.store.chat_ui.pin_w)()
+  if pin_w0 <= 300.0 || pin_w0 > edge1 {
+    panic("1-col board + Side Peek must pin toolbar to live left pane width, got pin_w=" + pin_w0.to_string() + " edge=" + edge1.to_string())
+  }
+  let disp0 = check_btn_in_pane(t1, "显示", edge1, "1-col split before scroll")
+  check_btn_in_pane(t1, "搜索", edge1, "1-col split before scroll") |> ignore
+  check_btn_in_pane(t1, "筛选 1", edge1, "1-col split before scroll") |> ignore
+  // Horizontal wheel scroll right inside the 1-col board pane must keep toolbar pinned and uncollapsed.
+  t1.wheel_with(edge1 * 0.5, 360.0, 140.0, 0.0, 0)
+  t1.draw()
+  t1.run_for(ui::move_most_ms)
+  let pin_x1 = (v1.store.chat_ui.pin_x)()
+  let pin_w1 = (v1.store.chat_ui.pin_w)()
+  if pin_x1 < 10.0 {
+    panic("1-col board horizontal wheel did not scroll right: pin_x=" + pin_x1.to_string())
+  }
+  if (pin_w1 - pin_w0).abs() > 1.0 {
+    panic("1-col board horizontal scroll collapsed/jumped pin_w: before=" + pin_w0.to_string() + " after=" + pin_w1.to_string())
+  }
+  let disp1 = check_btn_in_pane(t1, "显示", edge1, "1-col split after scroll")
+  if (disp1.0 - disp0.0).abs() > 2.0 || (disp1.2 - disp0.2).abs() > 1.0 {
+    panic("1-col board horizontal scroll shifted '显示' button: before=" + disp0.0.to_string() + "/" + disp0.2.to_string() + " after=" + disp1.0.to_string() + "/" + disp1.2.to_string())
+  }
+  // Open search bar while scrolled on 1-col + Side Peek: close button `关闭搜索` / `×` must stay within left pane.
+  v1.store.chat_ui.search_open.set(true)
+  t1.draw()
+  t1.run_for(ui::move_most_ms)
+  let pin_ws = (v1.store.chat_ui.pin_w)()
+  if (pin_ws - pin_w0).abs() > 1.0 {
+    panic("1-col board search bar pin_w mismatch: " + pin_ws.to_string() + " vs " + pin_w0.to_string())
+  }
+  sfbase::plugin_views_clear()
+
+  // 2) List view + Side Peek: toolbar buttons and row right-edge metadata stay within left pane.
+  let (t2, _) = pvw_tester("plugin-view-team-views", 1280.0, [], [])
+  let lbtn = check_btn_in_pane(t2, "列表", 1280.0, "list switch")
+  t2.tap(lbtn.0 + lbtn.2 * 0.5, lbtn.1 + lbtn.3 * 0.5)
+  t2.run_for(ui::move_most_ms)
+  if t2.find("整理发布清单") is Option::None {
+    panic("list view did not load: " + pvw_said(t2))
+  }
+  pvw_tap(t2, "首页的列表改成按天分组")
+  t2.run_for(ui::move_most_ms)
+  if !pvw_split_composer_shown(t2) {
+    panic("list view split did not open: " + pvw_said(t2))
+  }
+  let edge2 = p2a_r2_edge(t2)
+  if edge2 <= 400.0 {
+    panic("list split separator missing: " + edge2.to_string())
+  }
+  check_btn_in_pane(t2, "显示", edge2, "list split") |> ignore
+  check_btn_in_pane(t2, "搜索", edge2, "list split") |> ignore
+  check_btn_in_pane(t2, "筛选", edge2, "list split") |> ignore
+  for w in t2.words() {
+    if w.0 == "#release" || w.0 == "#bug" || w.0 == "整理发布清单" {
+      if w.1 < 0.0 || w.1 > edge2 {
+        panic("list split word '" + w.0 + "' escaped left pane (edge=" + edge2.to_string() + "): x=" + w.1.to_string())
+      }
+    }
+  }
+  // Ensure list view row buttons/links don't spill past separator edge.
+  if t2.query(.Button, label="整理发布清单") is Some(rn) {
+    if rn.rect.0 + rn.rect.2 > edge2 + 0.5 {
+      panic("list split row width escaped left pane (edge=" + edge2.to_string() + "): x=" + rn.rect.0.to_string() + " w=" + rn.rect.2.to_string())
+    }
+  }
+  sfbase::plugin_views_clear()
+
+  // 3) Timeline view + Side Peek: toolbar buttons and timeline container fit left pane without clipping.
+  let (t3, _) = pvw_tester("plugin-view-team-views", 1280.0, [], [])
+  pvw_tap(t3, "首页的列表改成按天分组")
+  t3.run_for(ui::move_most_ms)
+  if !pvw_split_composer_shown(t3) {
+    panic("timeline prereq split did not open: " + pvw_said(t3))
+  }
+  let tlbtn = check_btn_in_pane(t3, "时间线", 1280.0, "timeline switch")
+  t3.tap(tlbtn.0 + tlbtn.2 * 0.5, tlbtn.1 + tlbtn.3 * 0.5)
+  t3.run_for(ui::move_most_ms)
+  if t3.find("状态") is Option::None && t3.find("话题") is Option::None {
+    panic("timeline view did not load with Side Peek open: " + pvw_said(t3))
+  }
+  let edge3 = p2a_r2_edge(t3)
+  if edge3 <= 400.0 {
+    panic("timeline split separator missing: " + edge3.to_string())
+  }
+  check_btn_in_pane(t3, "显示", edge3, "timeline split") |> ignore
+  check_btn_in_pane(t3, "搜索", edge3, "timeline split") |> ignore
+  check_btn_in_pane(t3, "筛选", edge3, "timeline split") |> ignore
+  check_btn_in_pane(t3, "今天", edge3, "timeline split") |> ignore
+  if t3.find("话题") is Some((tx, _)) {
+    if tx < 0.0 || tx > edge3 {
+      panic("timeline header escaped left pane: x=" + tx.to_string() + " edge=" + edge3.to_string())
+    }
+  }
+  sfbase::plugin_views_clear()
 }

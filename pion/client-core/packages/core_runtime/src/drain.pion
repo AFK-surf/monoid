@@ -31,7 +31,7 @@ fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[
     let mut ambiguous = false
     let th64 = match thread { Some(t) => Some(t.to_int64()); None => None }
     for sub in readers {
-      if !sess.core.chat_topic_matches_focus_targets(sub.topic, one) {
+      if !sess.core.chat_topic_matches_focus_targets(sub.topic, one, sub_id=Some(sub.id)) {
         if sess.core.chat_sub_resolved_target_i64(sub.id) == Some((target.0, th64)) { ambiguous = true; break }
         continue
       }

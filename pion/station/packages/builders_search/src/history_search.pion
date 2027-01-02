@@ -178,6 +178,23 @@ pub struct HistoriesStepper {
   mut hist_idx_status : String
   mut hist_sidecar_needs_build : Bool
   mut hist_sidecar_invalidate : Bool
+  mut owned_hist_reader : Option[HistorySegmentReader]
+  mut hist_sidecar_reopen_tried : Bool
+  mut hist_sidecar_reopen_fn : Option[() -> Result[Option[HistSidecarOps], String]]
+  mut hist_sidecar_reopen_collect : Option[
+    (
+      Array[(String, String)],
+      Array[String],
+      Int,
+      (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      HistorySegmentHits,
+      Option[(Bytes, Int64) -> Result[Bytes, String]],
+      Int64,
+      () -> Int64,
+      Int64,
+      Bool,
+    ) -> HistorySidecarCollectResult,
+  ]
   mut live_stop_fn : Option[() -> Bool]
   mut hs_handled : Int
   mut hs_skipped : Int
@@ -258,6 +275,10 @@ pub fn HistoriesStepper::new(
     hist_idx_status: init_status,
     hist_sidecar_needs_build: false,
     hist_sidecar_invalidate: false,
+    owned_hist_reader: None,
+    hist_sidecar_reopen_tried: false,
+    hist_sidecar_reopen_fn: None,
+    hist_sidecar_reopen_collect: None,
     live_stop_fn: None,
     hs_handled: 0,
     hs_skipped: 0,
@@ -513,6 +534,150 @@ pub fn HistoriesStepper::runtime_sources_rows_read(self : HistoriesStepper) -> I
   }
 }
 
+struct HistSidecarOps {
+  query : (Array[String], () -> Int64, Int64, Bool) -> Result[HistorySegmentLookup, String]
+  collect : (
+    Array[(String, String)],
+    Array[String],
+    Int,
+    (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+    HistorySegmentHits,
+    Option[(Bytes, Int64) -> Result[Bytes, String]],
+    Int64,
+    () -> Int64,
+    Int64,
+    Bool,
+  ) -> HistorySidecarCollectResult
+}
+
+fn make_hist_sidecar_ops(
+  reader : HistorySegmentReader,
+  w : World,
+  eff_stop : () -> Bool,
+  wall_override : Option[() -> Int64],
+) -> HistSidecarOps {
+  HistSidecarOps::{
+    query: fn(words : Array[String], now_fn : () -> Int64, deadline_ms : Int64, _cancelled : Bool) -> Result[HistorySegmentLookup, String] {
+      let wall_val = match wall_override { Some(wf) => wf(); None => host_shim::wall_ms() }
+      reader.query(words, now_ms=Some(now_fn), deadline_ms=deadline_ms, is_cancelled=Some(eff_stop), allow_full_verify=false, wall_ms=wall_val)
+    },
+    collect: fn(
+      paths : Array[(String, String)],
+      words : Array[String],
+      room : Int,
+      fb_file : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      hits : HistorySegmentHits,
+      zstd_unpack : Option[(Bytes, Int64) -> Result[Bytes, String]],
+      wall_val : Int64,
+      now_fn : () -> Int64,
+      deadline_ms : Int64,
+      _cancelled : Bool,
+    ) -> HistorySidecarCollectResult {
+      let unpack_prefix = if zstd_unpack.is_some() {
+        Some(fn(raw : Bytes, max_bytes : Int64, need_bytes : Int64) -> Result[Bytes, String] {
+          match host_shim::zstd_unpack_prefix_local(raw, max_bytes, need_bytes) {
+            Some(res) => res
+            None => Err("zstd_unpack_unavailable")
+          }
+        })
+      } else {
+        None
+      }
+      reader.collect_session_with_fallback(
+        w, paths, words, room, fb_file,
+        zstd_unpack=zstd_unpack, zstd_unpack_prefix=unpack_prefix, precomputed_lookup=Some(hits),
+        trust_append_only=true, wall_ms=wall_val, now_ms=Some(now_fn), deadline_ms=deadline_ms,
+        is_cancelled=Some(eff_stop), allow_full_verify=false,
+      )
+    },
+  }
+}
+
+fn HistoriesStepper::clear_hist_sidecar_reopen_hooks(self : HistoriesStepper) -> Unit {
+  self.hist_sidecar_reopen_collect = None
+  self.hist_sidecar_reopen_fn = None
+}
+
+fn HistoriesStepper::close_owned_hist_reader(self : HistoriesStepper) -> Unit {
+  self.clear_hist_sidecar_reopen_hooks()
+  match self.owned_hist_reader {
+    Some(r) => {
+      self.owned_hist_reader = None
+      r.close()
+    }
+    None => ()
+  }
+}
+
+fn HistoriesStepper::has_reopen_budget(self : HistoriesStepper, driver : HistDriver, is_cancelled : Bool) -> Bool {
+  !self.stopped && !self.expired && !self.is_stopped_now(is_cancelled) && (driver.now_ms)() < self.until
+}
+
+fn HistoriesStepper::apply_hist_query_result(self : HistoriesStepper, res : Result[HistorySegmentLookup, String]) -> Unit {
+  match res {
+    Ok(HistorySegmentLookup::Hits(h)) => {
+      self.hist_sidecar_hits = Some(h)
+      if !self.reread_truncated && self.hist_idx_status != "fallback:reread_budget_exceeded" {
+        self.hist_idx_status = "ok"
+      }
+    }
+    Ok(HistorySegmentLookup::NoGrams) => {
+      self.hist_sidecar_hits = None
+      self.hist_idx_status = "no_grams"
+    }
+    Ok(HistorySegmentLookup::NotReady) => {
+      self.hist_sidecar_hits = None
+      self.hist_idx_status = "not_ready"
+      self.hist_sidecar_needs_build = true
+    }
+    Err(r) => {
+      self.hist_sidecar_hits = None
+      self.hist_idx_status = "fallback:" + history_sidecar_reason_code(r)
+      if history_sidecar_reason_invalidates_reader(r) {
+        self.hist_sidecar_invalidate = true
+      }
+      if history_sidecar_reason_needs_build(r) {
+        self.hist_sidecar_needs_build = true
+      }
+    }
+  }
+}
+
+fn HistoriesStepper::stop_on_sidecar_abort(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  code : String,
+  key : base_codec::Json,
+  is_cancelled : Bool,
+) -> Option[HistStepResult] {
+  if code != "deadline_exceeded" && code != "cancelled" { return None }
+  if code == "cancelled" || self.is_stopped_now(is_cancelled) { self.stopped = true }
+  if (driver.now_ms)() >= self.until { self.expired = true }
+  Some(self.partial_result_with(driver, key))
+}
+
+fn HistoriesStepper::try_reopen_hist_sidecar(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  is_cancelled : Bool,
+) -> Result[Option[HistSidecarOps], String] {
+  if self.hist_sidecar_reopen_tried || !self.has_reopen_budget(driver, is_cancelled) {
+    return Ok(None)
+  }
+  self.hist_sidecar_reopen_tried = true
+  match self.hist_sidecar_reopen_fn {
+    Some(f) =>
+    match f() {
+      Ok(Some(ops)) => {
+        self.hist_sidecar_reopen_collect = Some(ops.collect)
+        Ok(Some(ops))
+      }
+      other => other
+    }
+    None => Ok(None)
+  }
+}
+
 fn HistoriesStepper::fail_with(
   self : HistoriesStepper,
   driver : HistDriver,
@@ -521,6 +686,7 @@ fn HistoriesStepper::fail_with(
   self.close_text_handle_timed_with(driver)
   self.close_sources_timed_with(driver)
   self.close_snapshot_timed_with(driver)
+  self.clear_hist_sidecar_reopen_hooks()
   self.phase = HistPhase::HistDone
   HistStepResult::Failed(msg)
 }
@@ -587,6 +753,7 @@ fn HistoriesStepper::finish_group_with(
   self.close_text_handle_timed_with(driver)
   self.close_sources_timed_with(driver)
   self.close_snapshot_timed_with(driver)
+  self.clear_hist_sidecar_reopen_hooks()
   self.phase = HistPhase::HistDone
   if self.hit_sessions.length() > 0 {
     match self.recheck_hits_timed_with(driver, self.hit_sessions) {
@@ -614,6 +781,7 @@ fn HistoriesStepper::partial_result_with(
   self.close_text_handle_timed_with(driver)
   self.close_sources_timed_with(driver)
   self.close_snapshot_timed_with(driver)
+  self.clear_hist_sidecar_reopen_hooks()
   self.phase = HistPhase::HistDone
   if self.stopped {
     return HistStepResult::Failed("the search took too long")
@@ -732,6 +900,7 @@ fn HistoriesStepper::collect_reread_file_with(
   is_cancelled : Bool,
   on_hit : (HistStep) -> Unit,
   cancel_as_err : Bool,
+  read_io_err~ : Option[Array[Option[String]]] = None,
 ) -> Result[Bool, String] {
   self.last_reread_skipped_bytes = 0L
   let mut known_disk_size = 0L
@@ -797,6 +966,9 @@ fn HistoriesStepper::collect_reread_file_with(
         if e.contains("reread_budget_exceeded") || (self.max_collect_bytes >= 0L && e.contains("a line of more than")) {
           self.last_reread_skipped_bytes = known_disk_size
           failed = Some("reread_budget_exceeded")
+        } else {
+          failed = Some(e)
+          match read_io_err { Some(slot) => slot[0] = Some(e); None => () }
         }
         break
       }
@@ -949,11 +1121,12 @@ fn HistoriesStepper::try_history_sidecar_session_with(
   let (eligible_pats, eligible_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
   let fast_stack : Array[Int] = []
   let out : Array[Entry] = []
+  let fb_err : Array[Option[String]] = [None]
   let fb_file = fn(fpath : String, runtime : String, base_idx : Int, want_room : Int, _is_last_file : Bool) -> Result[(Int64, Array[HistStep]), String] {
     let entry_idx = [base_idx]
     let latest : Array[HistStep] = []
     let oldest = [0]
-    let _ = self.collect_reread_file_with(
+    match self.collect_reread_file_with(
       driver, fpath, runtime, entry_idx, eligible_pats, eligible_flags, fast_stack, out, is_cancelled,
       fn(item : HistStep) -> Unit {
         if want_room <= 0 { return }
@@ -965,7 +1138,11 @@ fn HistoriesStepper::try_history_sidecar_session_with(
         }
       },
       true,
-    )?
+      read_io_err=Some(fb_err),
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
     let rev : Array[HistStep] = []
     let n = latest.length()
     for k in 0..<n {
@@ -1018,10 +1195,8 @@ fn HistoriesStepper::try_history_sidecar_session_with(
     HistorySidecarCollectResult::Fallback(r) => {
       self.add_collect_net_us(driver, col_t0, other0)
       let code = history_sidecar_reason_code(r)
-      if code == "deadline_exceeded" || code == "cancelled" {
-        if (driver.now_ms)() >= self.until { self.expired = true }
-        return Some(self.partial_result_with(driver, key))
-      }
+      match self.stop_on_sidecar_abort(driver, code, key, is_cancelled) { Some(sr) => return Some(sr); None => () }
+      match fb_err[0] { Some(fe) if fe == r => return Some(self.fail_with(driver, fe)); _ => () }
       if code == "reread_budget_exceeded" {
         self.mark_reread_truncated(reason="reread_fallback", skipped_bytes=self.last_reread_skipped_bytes)
         if self.hist_sidecar_hits.is_none() && self.max_collect_bytes >= 0L && self.collect_bytes >= self.max_collect_bytes {
@@ -1030,12 +1205,54 @@ fn HistoriesStepper::try_history_sidecar_session_with(
         self.looked = self.looked + 1
         return None
       }
+      if code == "sidecar_file_replaced" {
+        let r_t0 = (driver.now_us)()
+        let ro_res = self.try_reopen_hist_sidecar(driver, is_cancelled)
+        match ro_res {
+          Ok(Some(ops)) => {
+            if self.is_stopped_now(is_cancelled) {
+              self.stopped = true
+              self.collect_us = add_elapsed_us(self.collect_us, r_t0, (driver.now_us)())
+              return Some(self.partial_result_with(driver, key))
+            }
+            if (driver.now_ms)() >= self.until {
+              self.expired = true
+              self.collect_us = add_elapsed_us(self.collect_us, r_t0, (driver.now_us)())
+              return Some(self.partial_result_with(driver, key))
+            }
+            let q2 = (ops.query)(self.words, driver.now_ms, self.until, is_cancelled)
+            self.collect_us = add_elapsed_us(self.collect_us, r_t0, (driver.now_us)())
+            self.apply_hist_query_result(q2)
+            match (q2, self.hist_sidecar_hits) {
+              (Ok(HistorySegmentLookup::Hits(_)), Some(new_hits)) => {
+                return self.try_history_sidecar_session_with(driver, key, session, paths, ops.collect, new_hits, is_cancelled)
+              }
+              (Err(r2), _) => {
+                let c2 = history_sidecar_reason_code(r2)
+                match self.stop_on_sidecar_abort(driver, c2, key, is_cancelled) { Some(sr) => return Some(sr); None => () }
+                self.hs_fallback = self.hs_fallback + 1
+                return None
+              }
+              _ => return None
+            }
+          }
+          Err(re) => {
+            self.collect_us = add_elapsed_us(self.collect_us, r_t0, (driver.now_us)())
+            let c2 = history_sidecar_reason_code(re)
+            match self.stop_on_sidecar_abort(driver, c2, key, is_cancelled) { Some(sr) => return Some(sr); None => () }
+            self.apply_hist_query_result(Err(re))
+            self.hs_fallback = self.hs_fallback + 1
+            return None
+          }
+          Ok(None) => self.collect_us = add_elapsed_us(self.collect_us, r_t0, (driver.now_us)())
+        }
+      }
       self.hs_fallback = self.hs_fallback + 1
       if history_sidecar_reason_invalidates_reader(r) {
         self.hist_sidecar_invalidate = true
         self.hist_sidecar_hits = None
         self.hist_idx_status = "fallback:" + code
-      } else if code == "candidate_budget_exceeded" || code == "derived_pool_limit" || code == "lookup_db_mismatch" || code == "lookup_words_mismatch" || code == "not_verified" {
+      } else if code == "sidecar_file_replaced" || code == "candidate_budget_exceeded" || code == "derived_pool_limit" || code == "lookup_db_mismatch" || code == "lookup_words_mismatch" || code == "not_verified" {
         self.hist_sidecar_hits = None
         self.hist_idx_status = "fallback:" + code
       }
@@ -1102,7 +1319,11 @@ fn HistoriesStepper::step_files_with(
     return self.step_with(driver, is_cancelled)
   }
   if fw.paths.length() > 0 {
-    match (driver.hist_sidecar_collect, self.hist_sidecar_hits) {
+    let active_collect = match self.hist_sidecar_reopen_collect {
+      Some(c) => Some(c)
+      None => driver.hist_sidecar_collect
+    }
+    match (active_collect, self.hist_sidecar_hits) {
       (Some(collect_fn), Some(hits)) => {
         let prev_handled = self.hs_handled
         let prev_reread_skipped = self.reread_skipped
@@ -1328,29 +1549,34 @@ fn HistoriesStepper::step_with(
           self.hist_sidecar_queried = true
           match driver.hist_sidecar_query {
             Some(query_fn) => {
-              match query_fn(self.words, driver.now_ms, self.until, is_cancelled) {
-                Ok(HistorySegmentLookup::Hits(h)) => {
-                  self.hist_sidecar_hits = Some(h)
-                  self.hist_idx_status = "ok"
-                }
-                Ok(HistorySegmentLookup::NoGrams) => {
-                  self.hist_idx_status = "no_grams"
-                }
-                Ok(HistorySegmentLookup::NotReady) => {
-                  self.hist_idx_status = "not_ready"
-                  self.hist_sidecar_needs_build = true
-                }
-                Err(r) => {
-                  let code = history_sidecar_reason_code(r)
-                  self.hist_idx_status = "fallback:" + code
-                  if history_sidecar_reason_invalidates_reader(r) {
-                    self.hist_sidecar_invalidate = true
+              let q_res0 = query_fn(self.words, driver.now_ms, self.until, is_cancelled)
+              let q_res = match q_res0 {
+                Err(r) if history_sidecar_reason_code(r) == "sidecar_file_replaced" =>
+                match self.try_reopen_hist_sidecar(driver, is_cancelled) {
+                  Ok(Some(ops)) =>
+                  if self.is_stopped_now(is_cancelled) {
+                    self.stopped = true
+                    Err("cancelled")
+                  } else if (driver.now_ms)() >= self.until {
+                    self.expired = true
+                    Err("deadline_exceeded")
+                  } else {
+                    (ops.query)(self.words, driver.now_ms, self.until, is_cancelled)
                   }
-                  if history_sidecar_reason_needs_build(r) {
-                    self.hist_sidecar_needs_build = true
-                  }
+                  Ok(None) => Err(r)
+                  Err(re) => Err(re)
                 }
+                other => other
               }
+              match q_res {
+                Err(e) => {
+                  let c = history_sidecar_reason_code(e)
+                  if c == "cancelled" || (c == "deadline_exceeded" && self.is_stopped_now(is_cancelled)) { self.stopped = true }
+                  if c == "deadline_exceeded" && (driver.now_ms)() >= self.until { self.expired = true }
+                }
+                _ => ()
+              }
+              self.apply_hist_query_result(q_res)
             }
             None => ()
           }
@@ -1620,6 +1846,14 @@ pub fn hist_step_prod(
   stepper.live_stop_fn = stop_fn
   let eff_stop = fn() -> Bool { stepper.is_stopped_now(is_cancelled) }
   let mut pair_batch : Option[(String, HistoryPageBatch)] = None
+  let active_reader = match stepper.owned_hist_reader {
+    Some(r) => Some(r)
+    None => stepper.hist_sidecar_reader
+  }
+  let hs_ops = match (active_reader, stepper.hist_sidecar_world) {
+    (Some(reader), Some(w)) => Some(make_hist_sidecar_ops(reader, w, eff_stop, wall_override))
+    _ => None
+  }
   let driver = HistDriver::{
     now_ms: fn() -> Int64 {
       match now_override {
@@ -1842,69 +2076,8 @@ pub fn hist_step_prod(
         None => Err("zstd_unpack_unavailable")
       }
     }),
-    hist_sidecar_query: match (stepper.hist_sidecar_reader, stepper.hist_sidecar_world) {
-      (Some(reader), Some(_)) => {
-        Some(fn(words : Array[String], now_fn : () -> Int64, deadline_ms : Int64, _cancelled : Bool) -> Result[HistorySegmentLookup, String] {
-          let wall_val = match wall_override {
-            Some(wf) => wf()
-            None => host_shim::wall_ms()
-          }
-          reader.query(
-            words,
-            now_ms=Some(now_fn),
-            deadline_ms=deadline_ms,
-            is_cancelled=Some(eff_stop),
-            allow_full_verify=false,
-            wall_ms=wall_val,
-          )
-        })
-      }
-      _ => None
-    },
-    hist_sidecar_collect: match (stepper.hist_sidecar_reader, stepper.hist_sidecar_world) {
-      (Some(reader), Some(w)) => {
-        Some(fn(
-          paths : Array[(String, String)],
-          words : Array[String],
-          room : Int,
-          fb_file : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
-          hits : HistorySegmentHits,
-          zstd_unpack : Option[(Bytes, Int64) -> Result[Bytes, String]],
-          wall_val : Int64,
-          now_fn : () -> Int64,
-          deadline_ms : Int64,
-          _cancelled : Bool,
-        ) -> HistorySidecarCollectResult {
-          let unpack_prefix = if zstd_unpack.is_some() {
-            Some(fn(raw : Bytes, max_bytes : Int64, need_bytes : Int64) -> Result[Bytes, String] {
-              match host_shim::zstd_unpack_prefix_local(raw, max_bytes, need_bytes) {
-                Some(res) => res
-                None => Err("zstd_unpack_unavailable")
-              }
-            })
-          } else {
-            None
-          }
-          reader.collect_session_with_fallback(
-            w,
-            paths,
-            words,
-            room,
-            fb_file,
-            zstd_unpack=zstd_unpack,
-            zstd_unpack_prefix=unpack_prefix,
-            precomputed_lookup=Some(hits),
-            trust_append_only=true,
-            wall_ms=wall_val,
-            now_ms=Some(now_fn),
-            deadline_ms=deadline_ms,
-            is_cancelled=Some(eff_stop),
-            allow_full_verify=false,
-          )
-        })
-      }
-      _ => None
-    },
+    hist_sidecar_query: match hs_ops { Some(o) => Some(o.query); None => None },
+    hist_sidecar_collect: match hs_ops { Some(o) => Some(o.collect); None => None },
     thread_of: fn(key : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
       db_one(
         db,
@@ -1946,7 +2119,42 @@ pub fn hist_step_prod(
   stepper.file_disk_size = Some(fn(fpath : String) -> Option[Int64] {
     match host_shim::text_stat_stamp_local(fpath) { Some(Some(st)) => Some(st.1); _ => None }
   })
-  stepper.step_with(driver, is_cancelled)
+  let reopen_slot : Array[Option[HistorySegmentReader]] = [None]
+  stepper.hist_sidecar_reopen_fn = match (active_reader, stepper.hist_sidecar_world) {
+    (Some(old_r), Some(w)) =>
+    Some(fn() -> Result[Option[HistSidecarOps], String] {
+      let wall_val = match wall_override { Some(wf) => wf(); None => host_shim::wall_ms() }
+      match old_r.reopen_if_replaced(wall_ms=wall_val, is_cancelled=Some(eff_stop), now_ms=Some(driver.now_ms), deadline_ms=stepper.until) {
+        Ok(Some(new_r)) => {
+          reopen_slot[0] = Some(new_r)
+          Ok(Some(make_hist_sidecar_ops(new_r, w, eff_stop, wall_override)))
+        }
+        Ok(None) => Ok(None)
+        Err(e) => Err(e)
+      }
+    })
+    _ => None
+  }
+  let res = stepper.step_with(driver, is_cancelled)
+  stepper.clear_hist_sidecar_reopen_hooks()
+  match (reopen_slot[0], res) {
+    (Some(new_r), HistStepResult::Yielded) => {
+      reopen_slot[0] = None
+      match stepper.owned_hist_reader {
+        Some(prev) => prev.close()
+        None => ()
+      }
+      stepper.owned_hist_reader = Some(new_r)
+    }
+    (Some(new_r), _) => {
+      reopen_slot[0] = None
+      new_r.close()
+      stepper.close_owned_hist_reader()
+    }
+    (None, HistStepResult::Yielded) => ()
+    (None, _) => stepper.close_owned_hist_reader()
+  }
+  res
 }
 
 // ── ActiveQuery combining ReadingStepper + HistoriesStepper ──
@@ -2148,6 +2356,14 @@ pub fn ActiveQuery::history_sidecar_telemetry(self : ActiveQuery) -> (String, Bo
 }
 
 fn ActiveQuery::release_history_cold(self : ActiveQuery) -> Unit {
+  match self.stage {
+    QueryStage::History(_, hist) =>
+    match hist.owned_hist_reader {
+      Some(r) => r.release_cold_handles()
+      None => ()
+    }
+    QueryStage::Reading => ()
+  }
   match self.history_sidecar_reader {
     Some(r) => r.release_cold_handles()
     None => ()
@@ -2159,6 +2375,7 @@ pub fn ActiveQuery::cleanup(self : ActiveQuery, client : builders_core::ShellCli
     QueryStage::History(_, hist) => {
       hist.close_runtime_sources()
       hist.close_snapshot()
+      hist.close_owned_hist_reader()
       hist_close_text_handle(hist, client)
     }
     QueryStage::Reading => ()

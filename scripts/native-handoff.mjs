@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { createReadStream, realpathSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -102,22 +103,45 @@ function raceAbort(promise, signal) {
   return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
 }
 
-/** One request to `address` with the URL's own Host and TLS name; any HTTP answer but a redirect is the Response. */
-function directRequest(url, address, init, routeMs, idleMs) {
+function hasProxyEnv(url) {
+  const env = process.env;
+  if (env.ALL_PROXY || env.all_proxy) return true;
+  if (url.protocol === "https:") return Boolean(env.HTTPS_PROXY || env.https_proxy);
+  return Boolean(env.HTTP_PROXY || env.http_proxy);
+}
+
+/** One Node http/https request; optional `address` pins IPv4 + Host/SNI, `fresh` disables agent pooling. */
+function nodeRequest(url, init, timeoutMs, idleMs, { address = null, fresh = false } = {}) {
+  if (!address && url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new TypeError("Unsupported protocol for a fresh request: " + url.protocol);
+  }
   const headers = Object.fromEntries(new Headers(init.headers));
-  headers.host = url.host;
+  if (address) headers.host = url.host;
+  if (fresh) {
+    // Bypass undici and Node's globalAgent so retries never stay pinned to a stalled pooled/HTTP2 connection.
+    headers.connection = "close";
+    headers["accept-encoding"] = "identity";
+  }
   let body = init.body ?? null;
   if (typeof body === "string") body = Buffer.from(body);
   else if (body !== null && !(body instanceof Uint8Array)) throw new TypeError("Unsupported body for a direct request");
   if (body !== null && headers["content-length"] === undefined) headers["content-length"] = String(body.byteLength);
-  const { signal, cleanup } = timeoutSignal(routeMs, init.signal, true);
+  const { signal, cleanup } = timeoutSignal(timeoutMs, init.signal, true);
+  const doRequest = address || url.protocol === "https:" ? httpsRequest : httpRequest;
+  const reqOptions = {
+    method: init.method ?? "GET",
+    headers,
+    signal,
+    ...(fresh ? { agent: false } : {}),
+  };
   return new Promise((ok, fail) => {
     const failClean = (err) => { cleanup(); fail(err); };
-    const request = httpsRequest({ hostname: address, port: url.port || 443, servername: url.hostname,
-      path: url.pathname + url.search, method: init.method ?? "GET", headers, signal }, (response) => {
+    let request;
+    const onResponse = (response) => {
       const status = response.statusCode ?? 0;
       if (redirects.includes(status)) {
-        response.resume();
+        response.destroy();
+        request?.destroy();
         // The server's own answer, as fetch's redirect: "error" would refuse it: no other route is tried.
         const location = r2Host.test(url.hostname) ? "" : " to " + response.headers.location;
         failClean(Object.assign(new Error("HTTP " + status + ": redirected" + location), { status, redirect: true }));
@@ -135,16 +159,31 @@ function directRequest(url, address, init, routeMs, idleMs) {
       const nobody = [204, 205, 304].includes(status);
       if (nobody) response.resume();
       ok(new Response(nobody ? null : Readable.toWeb(response), { status, headers: resultHeaders }));
-    });
+    };
+    request = address
+      ? doRequest(
+          { hostname: address, port: url.port || 443, servername: url.hostname, path: url.pathname + url.search, ...reqOptions },
+          onResponse,
+        )
+      : doRequest(url, reqOptions, onResponse);
     request.setTimeout(idleMs, () => request.destroy(new Error("no bytes moved in " + idleMs + " ms")));
     request.on("error", failClean);
     request.end(body ?? undefined);
   });
 }
 
+/** One request to `address` with the URL's own Host and TLS name; any HTTP answer but a redirect is the Response. */
+function directRequest(url, address, init, routeMs, idleMs, fresh = false) {
+  return nodeRequest(url, init, routeMs, idleMs, { address, fresh });
+}
+
 const preferredRoutes = new Map();
 
-function usualRequest(at, init, usualMs) {
+function usualRequest(at, init, usualMs, idleMs, fresh = false) {
+  const url = at instanceof URL ? at : new URL(at);
+  if (fresh && (url.protocol === "http:" || url.protocol === "https:") && !hasProxyEnv(url)) {
+    return nodeRequest(url, init, usualMs, idleMs, { fresh: true });
+  }
   const { signal, cleanup } = timeoutSignal(usualMs, init.signal, true);
   return fetch(at, { ...init, redirect: "error", signal }).then(
     (response) => {
@@ -162,12 +201,18 @@ function usualRequest(at, init, usualMs) {
  * (release/2026-11-25's natives-mac-reader, 45428114521 and 45432440965). A route that answers anything ends it; one
  * that fails is said and the next tried. Once a route succeeds for an origin, later chunks try it first so a multi-part
  * upload does not repeat dead direct timeouts on every chunk (falling back to the other routes if it later fails).
- * Redirects are refused, as fetch's redirect: "error".
+ * Redirects are refused, as fetch's redirect: "error". When `options.fresh` is true (retries), bypass pooled fetch
+ * connections with a fresh HTTP/1.1 socket unless proxy environment variables apply.
  */
 export async function fetchHandoff(at, init = {}, options = {}) {
-  const { dnsMs = 5_000, routeMs = 15_000, idleMs = 8_000, usualMs = 120_000 } = options;
+  const { dnsMs = 5_000, routeMs = 15_000, idleMs = 8_000, usualMs = 120_000, fresh = false } = options;
   const url = new URL(at), dns = directDns(url);
-  if (!dns) return fetch(at, init);
+  if (!dns) {
+    if (fresh && (url.protocol === "http:" || url.protocol === "https:")) {
+      return usualRequest(at, init, usualMs, idleMs, true);
+    }
+    return fetch(at, init);
+  }
   const method = init.method ?? "GET";
   const upload = r2Host.test(url.hostname);
   const destination = upload ? "R2 object" : url.pathname;
@@ -177,7 +222,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
   let triedDirect = "", triedUsual = false, lastError = null;
   if (preferred?.kind === "direct") {
     try {
-      const response = await directRequest(url, preferred.address, init, routeMs, idleMs);
+      const response = await directRequest(url, preferred.address, init, routeMs, idleMs, fresh);
       if (response.status >= 500) preferredRoutes.delete(routeKey);
       return response;
     } catch (error) {
@@ -189,7 +234,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
     }
   } else if (preferred?.kind === "usual") {
     try {
-      const response = await usualRequest(at, init, usualMs);
+      const response = await usualRequest(at, init, usualMs, idleMs, fresh);
       if (response.status >= 500) preferredRoutes.delete(routeKey);
       return response;
     } catch (error) {
@@ -211,7 +256,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
   for (const address of addresses) {
     if (address === triedDirect) continue;
     try {
-      const response = await directRequest(url, address, init, routeMs, idleMs);
+      const response = await directRequest(url, address, init, routeMs, idleMs, fresh);
       if (response.status < 500) preferredRoutes.set(routeKey, { kind: "direct", address });
       return response;
     } catch (error) {
@@ -221,7 +266,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
     }
   }
   if (triedUsual) throw lastError ?? new Error("all handoff routes failed");
-  const response = await usualRequest(at, init, usualMs);
+  const response = await usualRequest(at, init, usualMs, idleMs, fresh);
   if (response.status < 500) preferredRoutes.set(routeKey, { kind: "usual" });
   return response;
 }
@@ -463,13 +508,22 @@ async function transfer(url, options, consume, policy = {}) {
       const timeoutMs = Number.isFinite(deadlineAt) ? Math.min(attemptCap, Math.max(1, remaining)) : attemptCap;
       const attemptTimeout = timeoutSignal(timeoutMs, callerSignal);
       const signal = attemptTimeout.signal;
+      const idleMs = Math.min(policy.idleMs ?? defaultGetIdleMs, timeoutMs);
+      const fresh = attempt >= 2;
       const fetchOpts = direct
         ? {
             routeMs: timeoutMs,
             usualMs: timeoutMs,
-            idleMs: Math.min(policy.idleMs ?? defaultGetIdleMs, timeoutMs),
+            idleMs,
+            ...(fresh ? { fresh: true } : {}),
           }
-        : undefined;
+        : fresh
+          ? {
+              usualMs: timeoutMs,
+              idleMs,
+              fresh: true,
+            }
+          : undefined;
       try {
         // Cut stalls on both direct and usual routes via an explicit AbortController timer (and raceAbort in case
         // fetch or a body read ignores abort), and pass escalating routeMs/usualMs/idleMs caps on direct routes.
@@ -614,7 +668,14 @@ export async function uploadToR2(upload, key, bytes, policy = {}) {
             redirect: "error",
             signal: attemptTimeout.signal,
           },
-          direct ? { routeMs: Math.min(timeoutMs, 15_000), usualMs: timeoutMs } : undefined,
+          (() => {
+            const fresh = attempt >= 2;
+            return direct
+              ? { routeMs: Math.min(timeoutMs, 15_000), usualMs: timeoutMs, ...(fresh ? { fresh: true } : {}) }
+              : fresh
+                ? { usualMs: timeoutMs, fresh: true }
+                : undefined;
+          })(),
         ),
         attemptTimeout.signal,
       );

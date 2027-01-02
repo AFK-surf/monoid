@@ -375,16 +375,16 @@ test "p2b parallel: DB error and external cancel stop file worker and release sc
   debug_assert(file_cancelled2.load() == 1 && file_exited2.load() == 1, "shell open failure cancels file_stop and joins worker")
   let bad_dir = w48_tmp("p2b-bad-shell")
   let helper_called = [0]
-  let helper = FileSearchHelper::{
-    granted: fn(_tops : Array[String], _ms : Int) -> Array[String] {
+  let helper = file_search_helper_serial(
+    fn(_tops : Array[String], _ms : Int) -> Array[String] {
       helper_called[0] = helper_called[0] + 1
       []
     },
-    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+    fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       helper_called[0] = helper_called[0] + 1
       []
     },
-  }
+  )
   // Closed DB forces scan_index_val to return Err while helper_after_db is set; helper must be skipped and slot released.
   let closed_db = spd_open_mem()
   closed_db.close()
@@ -474,14 +474,14 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
   let stop = host_runtime::CancelToken::new()
 
   // Baseline serial result (`world=None`, `spot_runner=None`).
-  let serial_helper = FileSearchHelper::{
-    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+  let serial_helper = file_search_helper_serial(
+    fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for t in tops { if t.ends_with("Documents") { out.push(t) } }
       out
     },
-    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [f_doc] },
-  }
+    fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [f_doc] },
+  )
   let mut call_idx = 0
   let serial_spot = fn(_q : String, within : Array[String], _most : Int, _tok : host_runtime::CancelToken) -> Array[String] {
     call_idx += 1
@@ -516,13 +516,13 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
   let all_four_seen = AtomicInt::new(0)
   let par_state = FileSearchState::new()
   let mut par_res : Option[base_codec::Json] = None
-  let par_helper = FileSearchHelper::{
-    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+  let par_helper = file_search_helper_serial(
+    fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for t in tops { if t.ends_with("Documents") { out.push(t) } }
       out
     },
-    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+    fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       if arrived.fetch_add(1) + 1 == 4 {
         all_four_seen.store(1)
         host_runtime::cancel(gate_open)
@@ -531,7 +531,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
       }
       [f_doc]
     },
-  }
+  )
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       scope(w, fn(ws : Scope) -> Unit {
@@ -590,13 +590,13 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
   let ro_both = AtomicInt::new(0)
   let ro_state = FileSearchState::new()
   let mut ro_res : Option[base_codec::Json] = None
-  let ro_helper = FileSearchHelper::{
-    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+  let ro_helper = file_search_helper_serial(
+    fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for t in tops { if t.ends_with("Documents") { out.push(t) } }
       out
     },
-    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+    fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       if ro_arrived.fetch_add(1) + 1 == 2 {
         ro_both.store(1)
         host_runtime::cancel(ro_open)
@@ -605,7 +605,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
       }
       [f_doc]
     },
-  }
+  )
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       match ask_ch_ro.recv() {
@@ -713,7 +713,7 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
     raw_paths: ImmArray::from_array([r1, r2]), left: false, cut: false, read_err: false,
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let (fin_g, fin_hit, _) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
   debug_assert(fin_hit && fin_g.is_none(), "finish_preflight must propagate rank_deadline_hit when already past deadline")
@@ -863,18 +863,18 @@ test "p2b r3: P1 helper_after_db reserves 1/4 budget and merges Helper with Spot
   }))
   let granted_ms : Array[Int] = []
   let helper_called = [0]
-  let helper = FileSearchHelper::{
-    granted: fn(tops : Array[String], ms : Int) -> Array[String] {
+  let helper = file_search_helper_serial(
+    fn(tops : Array[String], ms : Int) -> Array[String] {
       granted_ms.push(ms)
       let out : Array[String] = []
       for top in tops { if top.ends_with("Documents") { out.push(top) } }
       out
     },
-    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+    fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       helper_called[0] = helper_called[0] + 1
       [f_doc]
     },
-  }
+  )
   let ask_ch : Channel[SpotAsk] = Channel::new(8)
   let pre_state = FileSearchState::new()
   let empty_src = SearchCatalog::{
@@ -905,7 +905,8 @@ test "p2b r3: P1 helper_after_db reserves 1/4 budget and merges Helper with Spot
   db.close()
   let (res, obs) = match got_res { Some(x) => x; None => panic("missing result") }
   debug_assert(obs.deadline_truncated, "DB must stop at reserved index_deadline=900ms (< 1200ms)")
-  debug_assert(granted_ms == [300] && helper_called[0] == 1, "Helper must run with reserved 300ms budget")
+  // 300ms remaining minus 80ms ranking headroom reserves 220ms for Helper granted/search_many.
+  debug_assert(granted_ms == [220] && helper_called[0] == 1, "Helper must run with reserved 220ms budget (80ms headroom)")
   let mut file_group : Option[base_codec::Json] = None
   for g in res.groups {
     if search_group_kind(g) == "file" { file_group = Some(g) }
@@ -1009,7 +1010,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
       raw_paths: ImmArray::from_array([r1, r2]), left, cut, read_err: false,
       darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-      spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
+      spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
     }
   }
   let has_complete_key = fn(key : String) -> Bool {
@@ -1186,14 +1187,14 @@ test "p2b r3: P2-4 production preflight merges DB + 3x Spotlight + Helper in nam
   w48_threads(db, 2, "W", "plan chat")
   let ask_ch : Channel[SpotAsk] = Channel::new(8)
   let pre_state = FileSearchState::new()
-  let helper = FileSearchHelper::{
-    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+  let helper = file_search_helper_serial(
+    fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for top in tops { if top.ends_with("Documents") { out.push(top) } }
       out
     },
-    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [f_doc] },
-  }
+    fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [f_doc] },
+  )
   let empty_src = SearchCatalog::{
     index_pending: fn(_a : Bool, _b : Bool) -> Unit { () },
     files: None,
@@ -1395,7 +1396,7 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
     raw_paths: ImmArray::from_array([f_cut]), left: true, cut: true, read_err: false,
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let (cg, chit, _) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
   let pre_cut_inc = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {

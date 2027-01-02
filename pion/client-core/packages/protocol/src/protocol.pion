@@ -395,6 +395,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("station", ParamKind::PStr, ParamHow::HReq),
       ("thread", ParamKind::PU64, ParamHow::HOpt),
       ("session", ParamKind::PStr, ParamHow::HOpt),
+      ("chatId", ParamKind::PStr, ParamHow::HSkip),
       ("compact", ParamKind::PBool, ParamHow::HSkipFalse),
       ("openedSummary", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
@@ -628,6 +629,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "sttSession" {
     return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
+  if name == "voiceSession" {
+    return Some([("workspace", req_s.0, req_s.1), ("id", ParamKind::PStr, ParamHow::HDef)])
+  }
   if name == "driveBrowse" {
     return Some([
       ("owner", ParamKind::PStr, ParamHow::HReq),
@@ -713,6 +717,12 @@ pub fn parse_topic(raw : base_codec::Json) -> Option[Topic] {
       }
       _ => ()
     }
+    if name == "chat" && fname == "chatId" {
+      match v {
+        base_codec::Json::Str(s) => if s.length() == 0 { continue }
+        _ => ()
+      }
+    }
     params.push((fname, v))
   }
   if name == "stationPart" {
@@ -793,6 +803,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "pluginChats" ||
   n == "chatListPluginData" ||
   n == "sttSession" ||
+  n == "voiceSession" ||
   n == "vaultItems" ||
   n == "vaultUses" ||
   n == "vaultGrants" {

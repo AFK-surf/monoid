@@ -33,8 +33,8 @@ pub struct StationHostState {
   hostless : Map[String, Int64]
   // the wake set for each going silent, by its turn
   silent_wakes : Map[String, Int64]
-  // how each is reached as last read (`#ways`: `{path, relay}`, or null where no link was there)
-  ways : Map[String, base_codec::Json]
+  // how each is reached as last read (`#ways`: `{path, relay}`, or `None` where no link was there)
+  ways : Map[String, Option[core_bus::TypedWayView]]
   // the read of each's current link (`wire.way`), given by the host as its transport is attached
   way_readers : Map[String, () -> Option[(Option[String], Option[String])]]
   // each's sampler's turn while one runs (`#sampling`)
@@ -473,9 +473,9 @@ fn ClientCore::way_sample(self : ClientCore, st : String) -> Unit {
     _ => false
   }
   self.maybe_warm_p2p(st, is_hub)
-  let reached = match read {
-    Some((path, relay)) => base_codec::json_obj([("path", present::cj_opt_str(path)), ("relay", present::cj_opt_str(relay))])
-    None => base_codec::Json::Null
+  let reached : Option[core_bus::TypedWayView] = match read {
+    Some((path, relay)) => Some(core_bus::TypedWayView::{ path, relay })
+    None => None
   }
   // (every figure where they are shown: `#sampleNet`'s `net`; the way alone, none kept to measure from)
   if self.net_wanted(st) {
@@ -485,7 +485,7 @@ fn ClientCore::way_sample(self : ClientCore, st : String) -> Unit {
     self.station_cards.net_samples.remove(st)
   }
   match self.station_host.ways.get(st) {
-    Some(was) => if present::cj_eq(was, reached) { return }
+    Some(was) => if was == reached { return }
     None => ()
   }
   self.station_host.ways.set(st, reached)
@@ -591,7 +591,7 @@ fn ClientCore::host_row_parts(self : ClientCore, st : String) -> (Option[core_bu
 /// The held path in words, with a null reading distinguished from a path not yet sampled.
 fn ClientCore::station_way_shown(self : ClientCore, st : String) -> Option[base_codec::Json] {
   match self.station_host.ways.get(st) {
-    Some(w) => Some(present::present_way(w, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang))
+    Some(w) => Some(present::present_way_typed(w, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang))
     None => None
   }
 }
@@ -696,7 +696,8 @@ fn ClientCore::evaluate_way_topic(self : ClientCore, id : Int64, topic : protoco
     None => ()
   }
   match self.station_host.ways.get(st) {
-    Some(w) => Some(protocol::CoreEvent::Value(id, w, None))
+    Some(Some(w)) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Way(w)))
+    Some(None) => Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
     None => Some(protocol::CoreEvent::Waiting(id))
   }
 }

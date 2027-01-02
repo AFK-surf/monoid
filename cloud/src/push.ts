@@ -8,8 +8,9 @@
 import { clock, readJson, readText, reply } from "./auth";
 import { header, onceMore, publicOrigins, signedMessages } from "./compat";
 import type { PushDevice, PushRegistration } from "./directory";
+import type { PushTargets } from "./directory/stations";
 import { sockets } from "./directory/types";
-import type { Env } from "./env";
+import type { DirectoryCalls, EnvBase } from "./env";
 import { validKeyHex, verifyAnySignature } from "./grants";
 import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
 import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
@@ -18,13 +19,57 @@ import { isLang, langOf, requestLang, tr, type Lang } from "./i18n.ts";
 import { productOf } from "../../client/i18n/brand.ts";
 import { pushNoticeCode } from "./pushCode.ts";
 import { supersededBy } from "./pushProduct.ts";
-import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, ssoRequiredPushBody, ssoRequiredPushTitle, type Shows } from "./noticeText";
+import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
 
 const hexBytes = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-async function stationSender(request: Request, env: Env, body: string, tag: string, former: readonly string[] = []): Promise<string | null> {
+/** What pushing needs of the Env: its Directory's calls it makes alone, so another Directory class with them passes;
+ * `D` the device its `pushTargets` gives (`PushHooks`). */
+export type PushEnv<D extends PushRegistration = PushRegistration> = EnvBase & { DIRECTORY: { getByName(name: string): PushStub<D> } };
+type PushStub<D extends PushRegistration> = ReturnType<DirectoryCalls<Exclude<PushCalls, "pushTargets">>["getByName"]> & {
+  pushTargets(station: string, emails: string[], wanted?: string | null, includeManagers?: boolean, dueGen?: number): Promise<PushTargets<D> | null>;
+};
+/** The Directory calls a delivery makes: dropping the devices found gone, keeping the credentials that took an app's token. */
+export type DeliverCalls = "dropPush" | "pushApps";
+export type PushCalls = "advanceActivities" | "dropActivity" | "dropPush" | "isStation" | "pushApps" | "pushLanguage" | "pushTargets" | "registerActivity" | "registerPush" | "unregisterPush";
+
+/** A push service's failures of one delivery, one entry each by service and answer, with how many sends it refused. */
+export type DeliveryFailure = { provider: string; status?: number; error?: string; count: number };
+
+/** What a station's notices came to (`onNotifyDone`): when, how many, and the counts of each step and service. */
+export type PushNotifyOutcome = {
+  startedAt: number;
+  endedAt: number;
+  notices: number;
+  dismiss: number;
+  sent: number;
+  failed: number;
+  presenceTimedOut: boolean;
+  counts: Readonly<Record<string, number>>;
+};
+
+/**
+ * What a cloud running this may add, each optional: `onDeliveryFailed`, told a delivery's failures in place of the
+ * console lines; `onNotifyDone`, told what a station's notices came to, its answer what is answered. `D` is the device
+ * its Directory gives (`pushTargets`), a `PushRegistration` with whatever that Directory keeps beside it.
+ */
+export type PushHooks<D extends PushRegistration = PushRegistration> = {
+  onDeliveryFailed?(failures: readonly DeliveryFailure[]): Promise<void> | void;
+  onNotifyDone?(outcome: PushNotifyOutcome, response: Response): Response | Promise<Response>;
+  /** Words a device is shown instead of a notice's own, or null for the notice: with them it carries none of the
+   * chat's words and opens the workspace. */
+  redactDevice?(device: D): { title: string; body: string } | null;
+};
+
+/** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. */
+function redacted<D extends PushRegistration>(hooks: PushHooks<D>, device: D): { title: string; body: string } | null {
+  return hooks.redactDevice?.(device) ?? null;
+}
+
+/** The station that signed `body` (over `tag`, or one of the `former` ones), if it is enrolled now; else null. */
+export async function stationSender(request: Request, env: EnvBase & { DIRECTORY: DirectoryCalls<"isStation"> }, body: string, tag: string, former: readonly string[] = []): Promise<string | null> {
   const station = header(request, "station");
   const ts = Number(header(request, "ts"));
   if (!validKeyHex(station) || !Number.isSafeInteger(ts) || Math.abs(ts - clock.now() / 1000) > 300) return null;
@@ -45,13 +90,13 @@ const MAX_DISMISS = 50;
 /** How long a notify waits for each person's devices in use (`activePresence`) before pushing as if none were. */
 const PRESENCE_WAIT_MS = 800;
 
-function vapid(env: Env): Vapid | null {
+function vapid(env: EnvBase): Vapid | null {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return null;
   return { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT || env.PUBLIC_ORIGIN };
 }
 
 /** GET /v1/push/key: the VAPID public key a browser subscribes with; 404 without one. */
-export function pushKey(env: Env): Response {
+export function pushKey(env: EnvBase): Response {
   const keys = vapid(env);
   return keys ? reply({ vapid: keys.publicKey }) : reply({ error: "push_not_configured" }, 404);
 }
@@ -80,7 +125,7 @@ function pushOrder(value: unknown) {
 }
 
 /** POST /v1/push and DELETE /v1/push, for a signed-in account's session. */
-export async function registration(request: Request, env: Env, sub: string, sid: string): Promise<Response> {
+export async function registration(request: Request, env: PushEnv, sub: string, sid: string): Promise<Response> {
   let input: Record<string, unknown>;
   try {
     // Up to eight followed chats can each have 32 hashed agent keys.
@@ -275,7 +320,7 @@ export function resting(shows: Shows | null, now: number): boolean {
 }
 
 /** Each of `subs`' devices in use, asked of their accounts at once; one not answering within PRESENCE_WAIT_MS, or failing, as none (fail-open). */
-async function presenceOf(env: Env, subs: Iterable<string>): Promise<{ map: Map<string, ActivePresence[]>; timedOut: boolean }> {
+async function presenceOf(env: EnvBase, subs: Iterable<string>): Promise<{ map: Map<string, ActivePresence[]>; timedOut: boolean }> {
   const out = new Map<string, ActivePresence[]>();
   const asked = [...new Set(subs)].slice(0, MAX_TO * MAX_NOTICES);
   if (!asked.length) return { map: out, timedOut: false };
@@ -296,7 +341,7 @@ async function presenceOf(env: Env, subs: Iterable<string>): Promise<{ map: Map<
 }
 
 /** POST /v1/stations/notify `{ notices, workspace?, dismiss? }`: a station's notices, pushed to the members they name → `{ sent }`. */
-export async function stationNotify(request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
+export async function stationNotify<D extends PushRegistration = PushRegistration>(request: Request, env: PushEnv<D>, ctx?: Pick<ExecutionContext, "waitUntil">, hooks: PushHooks<D> = {}): Promise<Response> {
   const notifyStarted = clock.now();
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return reply({ error: "invalid_request" }, 400);
   let body: string;
@@ -429,8 +474,8 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
       }
       return null;
     };
-    const devices = new Map<string, { device: PushRegistration; skip: Skip | null }>();
-    const addDevice = (device: PushRegistration) => {
+    const devices = new Map<string, { device: D; skip: Skip | null }>();
+    const addDevice = (device: D) => {
       const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
       const skip = skipOf(device);
       const prev = devices.get(key);
@@ -468,20 +513,22 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
       // (made only for those pushed: a burst past MAX_PUSHES makes no more of them, as before)
       else sends.push({
         device,
-        said: () =>
-          device.sso_required
+        said: () => {
+          const hidden = redacted(hooks, device);
+          return hidden
             ? {
                 type: "notice",
                 kind: n.kind,
-                title: ssoRequiredPushTitle(device.lang),
-                body: ssoRequiredPushBody(device.lang),
+                title: hidden.title,
+                body: hidden.body,
                 tag: opensProfiles ? `${base}/${n.session || "billed"}` : chatTag(groupTag, n.kind),
                 ...(opensProfiles ? {} : { groupTag }),
                 url: `/w/${targets.workspace}`,
                 workspace: targets.workspace,
                 at: String(n.at),
               }
-            : withCode(payload(device.lang, device.shows), n, device),
+            : withCode(payload(device.lang, device.shows), n, device);
+        },
       });
     }
   }
@@ -492,7 +539,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     // A resumed turn updates the Live Activity only. A separate read clears alerts.
     if (d.resumed) continue;
     const groupTag = `${targets.workspace}/${station}/${d.session}`;
-    const clearDevices = new Map<string, PushRegistration>();
+    const clearDevices = new Map<string, D>();
     for (const email of d.to) {
       const key = email.toLowerCase();
       for (const device of [...(targets.devices[key] ?? []), ...(targets.normalDevices?.[key] ?? [])]) {
@@ -511,7 +558,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     }
   }
   const deliverStarted = clock.now();
-  const [stats] = await Promise.all([deliver(env, dir, sends), activities]);
+  const [stats] = await Promise.all([deliver(env, dir, sends, hooks), activities]);
   const deliverMs = Math.max(0, clock.now() - deliverStarted);
   const notifyEnded = clock.now();
   const stationLagMs = notices.length > 0 ? Math.max(0, now - Math.min(...notices.map((n) => n.at))) : undefined;
@@ -536,10 +583,13 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     "stillfail.push.web_sent": stats.webSent,
     "stillfail.push.web_failed": stats.webFailed,
   };
-  return reply({ sent: stats.sent });
+  const response = reply({ sent: stats.sent });
+  if (!hooks.onNotifyDone) return response;
+  const outcome = { startedAt: notifyStarted, endedAt: notifyEnded, notices: notices.length, dismiss: dismiss.length, sent: stats.sent, failed: stats.failed, presenceTimedOut, counts: noteAttrs };
+  return hooks.onNotifyDone(outcome, response);
 }
 
-async function updateActivities(env: Env, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], now: number): Promise<void> {
+async function updateActivities(env: PushEnv, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], now: number): Promise<void> {
   const keys = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
   if (!keys.length) return;
   const changes: LiveChange[] = [];
@@ -586,7 +636,7 @@ interface DeliverStats {
  * failures logged once each, a device its service says is gone dropped, the credentials that took an app's token kept
  * to be tried first. Returns per-provider outcome counts.
  */
-async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>, sends: Send[]): Promise<DeliverStats> {
+async function deliver(env: EnvBase, dir: ReturnType<DirectoryCalls<DeliverCalls>["getByName"]>, sends: Send[], hooks: PushHooks = {}): Promise<DeliverStats> {
   const keys = vapid(env);
   const fcm = serviceAccounts(env.FCM_SERVICE_ACCOUNT, env.FCM_SERVICE_ACCOUNT_MORE);
   const apns = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
@@ -616,8 +666,11 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
     }));
   }
   const results = await Promise.all(pushes);
-  for (const { provider, failure, count } of failures.values()) {
-    console.warn("push delivery failed:", JSON.stringify({ provider, status: failure.status, error: failure.error, count }));
+  const failed = [...failures.values()].map(({ provider, failure, count }): DeliveryFailure => ({ provider, status: failure.status, error: failure.error, count }));
+  if (hooks.onDeliveryFailed) {
+    if (failed.length) await hooks.onDeliveryFailed(failed);
+  } else {
+    for (const failure of failed) console.warn("push delivery failed:", JSON.stringify(failure));
   }
   const goneByKey = new Map<string, PushRegistration>();
   for (const r of results) if (r.outcome === "gone") {
@@ -677,7 +730,7 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
  * nothing of the lock, which only the devices decide. still.fail's app is told beside monoid's (`supersededBy` is not
  * asked): either may be the device that can let them in. How many were sent.
  */
-export async function lockRequestPush(env: Env, devices: PushRegistration[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string): Promise<number> {
+export async function lockRequestPush<D extends PushRegistration = PushRegistration>(env: EnvBase & { DIRECTORY: DirectoryCalls<DeliverCalls> }, devices: D[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string, hooks: PushHooks<D> = {}): Promise<number> {
   const dir = env.DIRECTORY.getByName("primary");
   const seen = new Set<string>();
   const sends: Send[] = [];
@@ -687,11 +740,11 @@ export async function lockRequestPush(env: Env, devices: PushRegistration[], wor
     seen.add(key);
     sends.push({ device, said: () => ({ type: "notice", kind: "approve", title: line(title), body: noticeBodyFor(device.shows, "approve", name, undefined, device.lang, words), tag: `${workspace}/${tag}`, url: `/w/${workspace}/security`, workspace, at: String(clock.now()) }) });
   }
-  return (await deliver(env, dir, sends)).sent;
+  return (await deliver(env, dir, sends, hooks)).sent;
 }
 
 /** The earliest schedule on a station went past its deadline. Use the station's registered workspace managers. */
-export async function pushStationMissedSchedule(env: Env, station: string, dueGen: number, stillCurrent: () => boolean): Promise<"sent" | "stale" | "skipped"> {
+export async function pushStationMissedSchedule<D extends PushRegistration = PushRegistration>(env: PushEnv<D>, station: string, dueGen: number, stillCurrent: () => boolean, hooks: PushHooks<D> = {}): Promise<"sent" | "stale" | "skipped"> {
   const dir = env.DIRECTORY.getByName("primary");
   const targets = await dir.pushTargets(station, [], null, true, dueGen);
   if (!targets) return "stale";
@@ -707,23 +760,18 @@ export async function pushStationMissedSchedule(env: Env, station: string, dueGe
     seen.add(key);
     sends.push({
       device,
-      said: () =>
-        device.sso_required
-          ? {
-              type: "notice", kind: "failed", workspace, at,
-              title: ssoRequiredPushTitle(device.lang),
-              body: ssoRequiredPushBody(device.lang),
-              tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
-            }
-          : {
-              type: "notice", kind: "failed", workspace, at,
-              title: tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
-              body: tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
-              tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
-            },
+      said: () => {
+        const hidden = redacted(hooks, device);
+        return {
+          type: "notice", kind: "failed", workspace, at,
+          title: hidden?.title ?? tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
+          body: hidden?.body ?? tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
+          tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
+        };
+      },
     });
   }
-  const delivery = await deliver(env, dir, sends);
+  const delivery = await deliver(env, dir, sends, hooks);
   if (delivery.failed && !delivery.sent) throw new Error("Station schedule push delivery failed");
   return delivery.sent ? "sent" : "skipped";
 }

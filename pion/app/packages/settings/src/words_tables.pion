@@ -1284,8 +1284,6 @@ let words_keys : String =
 "web-pages.experimental.monoidLink.title\u{1e}" +
 "web-pages.experimental.plugins.description\u{1e}" +
 "web-pages.experimental.plugins.title\u{1e}" +
-"web-pages.experimental.remoteWorkspace.description\u{1e}" +
-"web-pages.experimental.remoteWorkspace.title\u{1e}" +
 "web-pages.experimental.telegram.description\u{1e}" +
 "web-pages.experimental.telegram.title\u{1e}" +
 "web-pages.experimental.title\u{1e}" +
@@ -1672,6 +1670,7 @@ let words_keys : String =
 "web-pages.screen.addressHint\u{1e}" +
 "web-pages.screen.agentPages\u{1e}" +
 "web-pages.screen.back\u{1e}" +
+"web-pages.screen.backToApp\u{1e}" +
 "web-pages.screen.backWhat\u{1e}" +
 "web-pages.screen.browser\u{1e}" +
 "web-pages.screen.closeTab\u{1e}" +
@@ -3629,8 +3628,6 @@ let zh_packed : String =
 "monoid.link\u{1e}" +
 "团队装的插件，和对话里的安装审批。打开后，Workspace 这边会多出「插件」\u{1e}" +
 "工作区插件\u{1e}" +
-"以浏览器式工作区重做「远程」：统一单栏侧栏、团队与个人文件夹、一键整理、整页连接远程、登录独立窗，以及手机端浮动浮标；关闭后立即恢复原工作台\u{1e}" +
-"新版远程工作区\u{1e}" +
 "在「连接 › 添加」里用你在 @BotFather 创建的机器人连到 Telegram\u{1e}" +
 "Telegram 连接\u{1e}" +
 "实验性功能\u{1e}" +
@@ -4017,6 +4014,7 @@ let zh_packed : String =
 "搜索或输入网址\u{1e}" +
 "Agent 页面\u{1e}" +
 "后退\u{1e}" +
+"返回应用\u{1e}" +
 "后退\u{1e}" +
 "浏览器\u{1e}" +
 "关闭标签页\u{1e}" +
@@ -5974,8 +5972,6 @@ let zh_tw_packed : String =
 "monoid.link\u{1e}" +
 "團隊安裝的外掛，和對話裡的安裝審批。開啟後，Workspace 這邊會多出「外掛」\u{1e}" +
 "工作區外掛\u{1e}" +
-"以瀏覽器式工作區重做「遠端」：統一單欄側欄、團隊與個人資料夾、一鍵整理、整頁連線遠端、登入獨立視窗，以及手機端浮動浮標；關閉後立即恢復原工作台\u{1e}" +
-"新版遠端工作區\u{1e}" +
 "在「連線 › 新增」中用你在 @BotFather 建立的機器人連到 Telegram\u{1e}" +
 "Telegram 連線\u{1e}" +
 "實驗性功能\u{1e}" +
@@ -6362,6 +6358,7 @@ let zh_tw_packed : String =
 "搜尋或輸入網址\u{1e}" +
 "Agent 頁面\u{1e}" +
 "返回\u{1e}" +
+"返回應用\u{1e}" +
 "返回\u{1e}" +
 "瀏覽器\u{1e}" +
 "關閉分頁\u{1e}" +
@@ -8319,8 +8316,6 @@ let en_packed : String =
 "monoid.link\u{1e}" +
 "Plugins your team installs, and install requests in chats. Once on, Plugins appears on the Workspace side\u{1e}" +
 "Workspace plugins\u{1e}" +
-"Redesign Remote with a unified Arc sidebar, team and personal folders, one-click organize, a full-page remote picker, standalone sign-in windows, and a mobile floating tab. Turn off to restore the original Remote workbench immediately\u{1e}" +
-"New remote workspace\u{1e}" +
 "Connect to Telegram in Connects › Add, with a bot you create in @BotFather\u{1e}" +
 "Telegram connect\u{1e}" +
 "Experimental features\u{1e}" +
@@ -8707,6 +8702,7 @@ let en_packed : String =
 "Search or type an address\u{1e}" +
 "Agent pages\u{1e}" +
 "Back\u{1e}" +
+"Back to app\u{1e}" +
 "go back\u{1e}" +
 "Browser\u{1e}" +
 "Close tab\u{1e}" +
@@ -10664,8 +10660,6 @@ let ja_packed : String =
 "monoid.link\u{1e}" +
 "チームが入れるプラグインと、チャットでのインストール承認。オンにすると、Workspace 側に「プラグイン」が表示されます\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
-"統合 Arc サイドバー、チーム／個人フォルダ、ワンクリック整理、全画面のリモート接続ページ、独立したログインウィンドウ、モバイルのフローティングタブで「リモート」を刷新します。オフにすると元のリモートワークベンチにすぐ戻ります\u{1e}" +
-"新しいリモートワークスペース\u{1e}" +
 "「コネクト › 追加」で、@BotFather で作成したボットを使って Telegram に接続します\u{1e}" +
 "Telegram コネクト\u{1e}" +
 "実験的機能\u{1e}" +
@@ -11052,6 +11046,7 @@ let ja_packed : String =
 "検索または URL を入力\u{1e}" +
 "Agent ページ\u{1e}" +
 "戻る\u{1e}" +
+"アプリに戻る\u{1e}" +
 "戻る操作\u{1e}" +
 "ブラウザ\u{1e}" +
 "タブを閉じる\u{1e}" +
@@ -13009,8 +13004,6 @@ let ko_packed : String =
 "monoid.link\u{1e}" +
 "팀이 설치한 플러그인과 대화 속 설치 승인입니다. 켜면 Workspace 쪽에 「플러그인」이 나타납니다\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
-"통합 Arc 사이드바, 팀/개인 폴더, 원클릭 정리, 전체 화면 원격 연결 페이지, 독립 로그인 창, 모바일 플로팅 탭으로 「원격」을 새롭게 구성합니다. 끄면 원래 원격 워크벤치로 바로 돌아갑니다\u{1e}" +
-"새 원격 작업 공간\u{1e}" +
 "「연결 › 추가」에서 @BotFather로 만든 봇으로 Telegram에 연결합니다\u{1e}" +
 "Telegram 연결\u{1e}" +
 "실험적 기능\u{1e}" +
@@ -13397,6 +13390,7 @@ let ko_packed : String =
 "검색 또는 주소 입력\u{1e}" +
 "Agent 페이지\u{1e}" +
 "뒤로\u{1e}" +
+"앱으로 돌아가기\u{1e}" +
 "뒤로 가기\u{1e}" +
 "브라우저\u{1e}" +
 "탭 닫기\u{1e}" +

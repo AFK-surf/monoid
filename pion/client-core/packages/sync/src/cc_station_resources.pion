@@ -8,6 +8,7 @@
 // in the `authGen` it was said in, the account's, a station's let go of with its workspace.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -348,7 +349,290 @@ fn ClientCore::evaluate_station_resources_topic(self : ClientCore, id : Int64, t
     _ => ()
   }
   let value = self.kept_observation(st, resources_key(st))
-  Some(if present::cj_none(value) { protocol::CoreEvent::Waiting(id) } else { protocol::CoreEvent::Value(id, value, None) })
+  if present::cj_none(value) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  match station_resources_typed(value) {
+    Some(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::StationResources(v)))
+    None => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_shape", message: "invalid stationResources shape" }))
+  }
+}
+
+fn sr_read_total_num(v : base_codec::Json) -> Result[core_bus::SrOptNum, Unit] {
+  match v {
+    base_codec::Json::Num(n, raw) => if n.is_finite() { Ok(core_bus::SrOptNum::Val(n, core_bus::sr_num_repr(n, raw))) } else { Err(()) }
+    base_codec::Json::Null => Ok(core_bus::SrOptNum::NullVal)
+    _ => Err(())
+  }
+}
+
+fn sr_proc_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResourceProcess] {
+  let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut pid : Option[Double] = None
+  let mut pid_raw = ""
+  let mut name : Option[String] = None
+  let mut endable : Option[Bool] = None
+  let mut endable_null = false
+  let mut cpu = core_bus::SrOptNum::Absent
+  let mut memory = core_bus::SrOptNum::Absent
+  let mut net_in = core_bus::SrOptNum::Absent
+  let mut net_out = core_bus::SrOptNum::Absent
+  let mut disk_read = core_bus::SrOptNum::Absent
+  let mut disk_write = core_bus::SrOptNum::Absent
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "pid" => match kv.1 {
+        base_codec::Json::Num(n, raw) if n.is_finite() => { pid = Some(n); pid_raw = core_bus::sr_num_repr(n, raw) }
+        _ => return None
+      }
+      "name" => match kv.1 { base_codec::Json::Str(s) => name = Some(s); _ => return None }
+      "endable" => match kv.1 {
+        base_codec::Json::Bool(b) => { endable = Some(b); endable_null = false }
+        base_codec::Json::Null => { endable = None; endable_null = true }
+        _ => return None
+      }
+      "cpu" => match sr_read_total_num(kv.1) { Ok(v) => cpu = v; Err(_) => return None }
+      "memory" => match sr_read_total_num(kv.1) { Ok(v) => memory = v; Err(_) => return None }
+      "netIn" => match sr_read_total_num(kv.1) { Ok(v) => net_in = v; Err(_) => return None }
+      "netOut" => match sr_read_total_num(kv.1) { Ok(v) => net_out = v; Err(_) => return None }
+      "diskRead" => match sr_read_total_num(kv.1) { Ok(v) => disk_read = v; Err(_) => return None }
+      "diskWrite" => match sr_read_total_num(kv.1) { Ok(v) => disk_write = v; Err(_) => return None }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+    }
+  }
+  Some(core_bus::TypedStationResourceProcess::{
+    pid: match pid { Some(v) => v; None => return None },
+    pid_raw,
+    name: match name { Some(v) => v; None => return None },
+    endable,
+    endable_null,
+    cpu,
+    memory,
+    net_in,
+    net_out,
+    disk_read,
+    disk_write,
+    extra: core_bus::Rows::of(extra),
+  })
+}
+
+fn sr_group_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResourceGroup] {
+  let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut key : Option[String] = None
+  let mut has_key = false
+  let mut has_str_id = false
+  let mut kind : Option[String] = None
+  let mut kind_null = false
+  let mut session : Option[String] = None
+  let mut session_null = false
+  let mut cpu = core_bus::SrOptNum::Absent
+  let mut memory = core_bus::SrOptNum::Absent
+  let mut net_in = core_bus::SrOptNum::Absent
+  let mut net_out = core_bus::SrOptNum::Absent
+  let mut disk_read = core_bus::SrOptNum::Absent
+  let mut disk_write = core_bus::SrOptNum::Absent
+  let procs : Array[core_bus::TypedStationResourceProcess] = []
+  let mut has_processes = false
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "key" => match kv.1 { base_codec::Json::Str(s) => { key = Some(s); has_key = true }; _ => return None }
+      "kind" => match kv.1 {
+        base_codec::Json::Str(s) => { kind = Some(s); kind_null = false }
+        base_codec::Json::Null => { kind = None; kind_null = true }
+        _ => return None
+      }
+      "session" => match kv.1 {
+        base_codec::Json::Str(s) => { session = Some(s); session_null = false }
+        base_codec::Json::Null => { session = None; session_null = true }
+        _ => return None
+      }
+      "cpu" => match sr_read_total_num(kv.1) { Ok(v) => cpu = v; Err(_) => return None }
+      "memory" => match sr_read_total_num(kv.1) { Ok(v) => memory = v; Err(_) => return None }
+      "netIn" => match sr_read_total_num(kv.1) { Ok(v) => net_in = v; Err(_) => return None }
+      "netOut" => match sr_read_total_num(kv.1) { Ok(v) => net_out = v; Err(_) => return None }
+      "diskRead" => match sr_read_total_num(kv.1) { Ok(v) => disk_read = v; Err(_) => return None }
+      "diskWrite" => match sr_read_total_num(kv.1) { Ok(v) => disk_write = v; Err(_) => return None }
+      "processes" => match kv.1 {
+        base_codec::Json::Arr(ps) => {
+          has_processes = true
+          for p in ps {
+            match sr_proc_typed(p) { Some(pr) => procs.push(pr); None => return None }
+          }
+        }
+        _ => return None
+      }
+      _ => {
+        if kv.0 == "id" && kv.1 is base_codec::Json::Str(_) {
+          has_str_id = true
+        }
+        extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+      }
+    }
+  }
+  if !has_key && !has_str_id {
+    return None
+  }
+  Some(core_bus::TypedStationResourceGroup::{
+    key: match key { Some(v) => v; None => "" },
+    has_key,
+    kind,
+    kind_null,
+    session,
+    session_null,
+    cpu,
+    memory,
+    net_in,
+    net_out,
+    disk_read,
+    disk_write,
+    processes: core_bus::Rows::of(procs),
+    has_processes,
+    extra: core_bus::Rows::of(extra),
+  })
+}
+
+fn sr_machine_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResourceMachine] {
+  let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut cores : Option[Int64] = None
+  let mut memory : Option[Int64] = None
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "cores" => match kv.1 { base_codec::Json::Num(n, raw) if core_bus::cb_is_i54_json_num(n, raw) => cores = Some(n.to_int64()); _ => return None }
+      "memory" => match kv.1 { base_codec::Json::Num(n, raw) if core_bus::cb_is_i54_json_num(n, raw) => memory = Some(n.to_int64()); _ => return None }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+    }
+  }
+  Some(core_bus::TypedStationResourceMachine::{
+    cores: match cores { Some(v) => v; None => return None },
+    memory: match memory { Some(v) => v; None => return None },
+    extra: core_bus::Rows::of(extra),
+  })
+}
+
+fn sr_total_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResourceTotal] {
+  let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut cpu = core_bus::SrOptNum::Absent
+  let mut memory = core_bus::SrOptNum::Absent
+  let mut net_in = core_bus::SrOptNum::Absent
+  let mut net_out = core_bus::SrOptNum::Absent
+  let mut disk_read = core_bus::SrOptNum::Absent
+  let mut disk_write = core_bus::SrOptNum::Absent
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "cpu" => match sr_read_total_num(kv.1) { Ok(v) => cpu = v; Err(_) => return None }
+      "memory" => match sr_read_total_num(kv.1) { Ok(v) => memory = v; Err(_) => return None }
+      "netIn" => match sr_read_total_num(kv.1) { Ok(v) => net_in = v; Err(_) => return None }
+      "netOut" => match sr_read_total_num(kv.1) { Ok(v) => net_out = v; Err(_) => return None }
+      "diskRead" => match sr_read_total_num(kv.1) { Ok(v) => disk_read = v; Err(_) => return None }
+      "diskWrite" => match sr_read_total_num(kv.1) { Ok(v) => disk_write = v; Err(_) => return None }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+    }
+  }
+  Some(core_bus::TypedStationResourceTotal::{ cpu, memory, net_in, net_out, disk_read, disk_write, extra: core_bus::Rows::of(extra) })
+}
+
+fn station_resources_typed(raw : base_codec::Json) -> Option[core_bus::TypedStationResourcesView] {
+  let fs = match raw { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut at : Option[Int64] = None
+  let mut at_null = false
+  let mut every_ms = core_bus::SrOptNum::Absent
+  let mut counted : Option[Bool] = None
+  let mut net : Option[Bool] = None
+  let mut disk : Option[Bool] = None
+  let null_keys : Array[String] = []
+  let mut machine : Option[core_bus::TypedStationResourceMachine] = None
+  let mut machine_null = false
+  let mut total : Option[core_bus::TypedStationResourceTotal] = None
+  let mut total_null = false
+  let mut chats : Option[core_bus::BusJson] = None
+  let groups : Array[core_bus::TypedStationResourceGroup] = []
+  let mut has_groups = false
+  let history : Array[core_bus::BusJson] = []
+  let mut has_history = false
+  let mut history_null = false
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "at" => match kv.1 {
+        base_codec::Json::Num(n, raw) if core_bus::cb_is_i54_json_num(n, raw) => { at = Some(n.to_int64()); at_null = false }
+        base_codec::Json::Null => { at = None; at_null = true }
+        _ => return None
+      }
+      "everyMs" => match sr_read_total_num(kv.1) { Ok(v) => every_ms = v; Err(_) => return None }
+      "counted" => match kv.1 {
+        base_codec::Json::Bool(b) => { counted = Some(b); core_bus::mem_clear_null(null_keys, "counted") }
+        base_codec::Json::Null => { counted = None; core_bus::mem_mark_null(null_keys, "counted") }
+        _ => return None
+      }
+      "net" => match kv.1 {
+        base_codec::Json::Bool(b) => { net = Some(b); core_bus::mem_clear_null(null_keys, "net") }
+        base_codec::Json::Null => { net = None; core_bus::mem_mark_null(null_keys, "net") }
+        _ => return None
+      }
+      "disk" => match kv.1 {
+        base_codec::Json::Bool(b) => { disk = Some(b); core_bus::mem_clear_null(null_keys, "disk") }
+        base_codec::Json::Null => { disk = None; core_bus::mem_mark_null(null_keys, "disk") }
+        _ => return None
+      }
+      "machine" => match kv.1 {
+        base_codec::Json::Null => { machine = None; machine_null = true }
+        other => match sr_machine_typed(other) { Some(m) => { machine = Some(m); machine_null = false }; None => return None }
+      }
+      "total" => match kv.1 {
+        base_codec::Json::Null => { total = None; total_null = true }
+        other => match sr_total_typed(other) { Some(t) => { total = Some(t); total_null = false }; None => return None }
+      }
+      "chats" => chats = Some(core_bus::from_base(kv.1))
+      "groups" => match kv.1 {
+        base_codec::Json::Arr(gs) => {
+          has_groups = true
+          for g in gs {
+            match sr_group_typed(g) { Some(gr) => groups.push(gr); None => return None }
+          }
+        }
+        _ => return None
+      }
+      "history" => match kv.1 {
+        base_codec::Json::Null => {
+          has_history = true
+          history_null = true
+        }
+        base_codec::Json::Arr(hs) => {
+          has_history = true
+          history_null = false
+          for h in hs { history.push(core_bus::from_base(h)) }
+        }
+        _ => return None
+      }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+    }
+  }
+  if !has_groups {
+    return None
+  }
+  Some(core_bus::TypedStationResourcesView::{
+    at,
+    at_null,
+    every_ms,
+    counted,
+    net,
+    disk,
+    null_keys: core_bus::Rows::of(null_keys),
+    machine,
+    machine_null,
+    total,
+    total_null,
+    chats,
+    groups: core_bus::Rows::of(groups),
+    history: core_bus::Rows::of(history),
+    has_history,
+    history_null,
+    extra: core_bus::Rows::of(extra),
+  })
 }
 
 /// The `resources` topic: the scope's stations (or the one it names), each as it said its use in this authorization.
@@ -382,5 +666,5 @@ fn ClientCore::evaluate_resources_topic(self : ClientCore, id : Int64, topic : p
     }
     sources.push(present::ResourcesSource::{ address: s.address, name: s.name, online: s.online, read })
   }
-  Some(protocol::CoreEvent::Value(id, present::resources_view(sources, self.station_clock()), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Resources(present::resources_view(sources, self.station_clock()))))
 }

@@ -898,45 +898,7 @@ fn wk_mode_tester(mode : String, w~ : Double, h~ : Double, window_inset? : Bool,
 }
 
 ///|
-test "window_keys_faults: place-remote as it was (实验性功能 remoteWorkspace off: desktop screen, simulator, terminal) on Large and Medium Windows" {
-  for win in [("Large", 1280.0, 800.0), ("Medium-600", 600.0, 760.0), ("Medium-800", 800.0, 800.0)] {
-    let t = wk_mode_tester("place-remote", w=win.1, h=win.2, loc="src/sfapp/window_keys_wbtest.mbt:770:13-770:61@stillfail")
-    t.run_for(ui::move_most_ms)
-    if sfdesk::wide.tape.get() && !(sfdesk::wide.tape_at.get() is Page) {
-      page_over(t, win.1)
-    }
-    assert_no_wk_faults(t, "place-remote desktop \{win.0}")
-    // Switch to simulator tab ("iPhone 17 Pro") and assert zero faults (no silent skip)
-    if sfdesk::wide.tape.get() {
-      sfdesk::wide.tape_ask.set(Some(.Side))
-      t.run_for(ui::move_most_ms)
-    }
-    t.click(.Link, label="iPhone 17 Pro")
-    t.run_for(ui::move_most_ms)
-    if sfdesk::wide.tape.get() && !(sfdesk::wide.tape_at.get() is Page) {
-      page_over(t, win.1)
-    }
-    assert_no_wk_faults(t, "place-remote simulator \{win.0}")
-    // Open a terminal tab in place-remote via Willow's "+" menu -> "新建终端"
-    // (remote screens intentionally catch Ctrl+T after #8708 once focused).
-    if sfdesk::wide.tape.get() {
-      sfdesk::wide.tape_ask.set(Some(.Side))
-      t.run_for(ui::move_most_ms)
-    }
-    t.click(.Button, label="在 Willow 新建视图")
-    t.run_for(ui::move_most_ms)
-    t.tap_text("新建终端")
-    t.run_for(ui::move_most_ms)
-    if sfdesk::wide.tape.get() && !(sfdesk::wide.tape_at.get() is Page) {
-      page_over(t, win.1)
-    }
-    if !(named_at(t, "粘贴") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:800: place-remote 新建终端 did not open Terminal tab (\{win.0})") }
-    assert_no_wk_faults(t, "place-remote terminal \{win.0}")
-  }
-}
-
-///|
-test "window_keys_faults: the new 远程 (实验性功能 remoteWorkspace on: its page, a simulator's screen, a new terminal) on Large and Medium Windows" {
+test "window_keys_faults: 远程 (its page, a simulator's screen, a new terminal) on Large and Medium Windows" {
   for win in [("Large", 1280.0, 800.0), ("Medium-600", 600.0, 760.0), ("Medium-800", 800.0, 800.0)] {
     let t = wk_mode_tester("place-remote-ws", w=win.1, h=win.2, loc="src/sfapp/window_keys_wbtest.mbt:770:13-770:61@stillfail")
     t.run_for(ui::move_most_ms)

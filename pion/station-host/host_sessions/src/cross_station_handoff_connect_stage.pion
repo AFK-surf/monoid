@@ -723,11 +723,14 @@ fn handle_handoff_activate_done(
     return
   }
   let out_path = handoff_out_path(data, sk)
-  let matches_out = match handoff_record(out_path) { Ok(Some(cur)) => field(cur, "handoffId") == hid; _ => false }
-  if ok && matches_out { let _ = station_sys::unlink(out_path) }
+  let read_res = handoff_record(out_path)
+  let matches_out = match read_res { Ok(Some(cur)) => field(cur, "handoffId") == hid; _ => false }
+  let unlink_failed = ok && matches_out && handoff_unlink_if_id(out_path, hid) is HandoffUnlinkResult::Failed
   let _ = owner.failover.handoff_activate_gen.remove(sk)
   let _ = owner.failover.handoff_active_jobs.remove(sk)
-  if !ok && matches_out { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
+  if read_res is Err(_) || unlink_failed || (!ok && matches_out) {
+    handoff_schedule_recover_backoff(owner, owner.mono_ms())
+  }
   if let Some(pr) = pending_reply {
     if ok {
       if pr.reason == "model_change" {

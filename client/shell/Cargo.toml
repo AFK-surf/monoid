@@ -78,6 +78,11 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 # packets 20 µs a packet on an M5 Max and within 84 dB of AudioToolbox's own decode (opus-decoder 0.1.1, the same to
 # 92 dB, took 1.8 ms a packet; 2026-11-12).
 opus-rs = "=0.1.42"
+# WebRTC single-audio-track media transport (`webrtc.*`): Sans-I/O ICE/DTLS-SRTP/SDP using the existing aws-lc-rs
+# and rcgen crates (zero C++, zero libwebrtc, zero duplicate crypto backend). Default features disabled so `examples`
+# (`rouille`) is never pulled in.
+str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs", "pii"] }
+str0m-aws-lc-rs = "0.7.0"
 # The Android TV client identity's key and certificate (src/android_tv_tls.rs), for a station only (the phone's own adb
 # below takes it on Android).
 libadb = { version = "=0.7.0", default-features = false, features = ["tokio", "pairing", "host-keys"], optional = true }

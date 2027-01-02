@@ -930,8 +930,9 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
 }
 
 pub fn lasting_job_args(command : String, exit_path : String, log_path : String, windows : Bool = false) -> Array[String] {
-  // On Windows, the parent opens `log_path` with pure `FILE_APPEND_DATA` (no `FILE_WRITE_DATA`) and
-  // passes it directly as child stdout/stderr so in-place log truncation never creates NUL-padded holes.
+  // On Windows, `host_sessions` relays child stdout/stderr through `stillfail-runner --job-log` (pipe
+  // into a relay-only pure `FILE_APPEND_DATA` handle) and native callers open `log_path` with pure
+  // `FILE_APPEND_DATA`, so in-place log truncation never creates NUL-padded holes.
   let script = if windows { job_wrapper_for(true) } else { "exec >>\"$3\" 2>&1; " + job_wrapper_for(false) }
   ["-c", script, JOB_COMMAND_NAME, command, exit_path, log_path]
 }

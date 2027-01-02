@@ -24,3 +24,30 @@ test "child cancellation is local and parent cancellation wakes a child reactor"
   parent.wakes.with_lock(fn(wakes) { debug_assert(wakes.length() == 0) })
   child.wakes.with_lock(fn(wakes) { debug_assert(wakes.length() == 0) })
 }
+
+test "wake registration signals once across late subscribe, diamond ancestors, and duplicate any" (w : World) {
+  // Late subscribe after inner.cancel() but before cancel(t) acquires wakes lock: immediately readable, exact-once.
+  let tok = CancelToken::new()
+  tok.inner.cancel()
+  let late_fd = subscribe(tok)
+  debug_assert(late_fd >= 0)
+  debug_assert(poll_wakeup_drain(w, late_fd) == 1, "late subscriber readable before cancel(t) signals wakes")
+  cancel(tok)
+  debug_assert(poll_wakeup_drain(w, late_fd) == 0, "subsequent cancel(t) does not signal again")
+  unsubscribe(w, tok, late_fd)
+
+  // Diamond DAG and any(a, a): cancelling common ancestor signals each subscriber at most once.
+  let root = CancelToken::new()
+  let diamond = CancelToken::any(CancelToken::child(root), CancelToken::child(root))
+  let dup = CancelToken::any(root, root)
+  let d_fd = subscribe(diamond)
+  let u_fd = subscribe(dup)
+  debug_assert(d_fd >= 0 && u_fd >= 0)
+  cancel(root)
+  cancel(root)
+  debug_assert(poll_wakeup_drain(w, d_fd) == 1, "diamond ancestor signals once")
+  debug_assert(poll_wakeup_drain(w, u_fd) == 1, "any(root, root) signals once")
+  unsubscribe(w, diamond, d_fd)
+  unsubscribe(w, dup, u_fd)
+  root.wakes.with_lock(fn(wakes) { debug_assert(wakes.length() == 0) })
+}

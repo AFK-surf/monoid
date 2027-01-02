@@ -396,6 +396,74 @@ test("the station's logon task runs elevated only when -Admin is asked for, and 
   assert.match(script, /if \(\$adminRun\) \{ \$env:STILLFAIL_ADMIN = '1' \}/);
 });
 
+test("Windows scheduled tasks use AtStartup and ServiceAccount for SYSTEM (S-1-5-18) and keep AtLogOn and Interactive otherwise", async (t) => {
+  for (const script of [
+    windowsInstallScript("https://ember.test", "stable", "en"),
+    windowsInstallScript("https://ember.test", "stable", "zh"),
+    bundledWindowsInstallScript("en"),
+  ]) {
+    const helper = script.match(/^function TaskSchedule \{[\s\S]*?^\}$/m)?.[0];
+    assert.ok(helper, "TaskSchedule helper must be defined");
+    assert.match(helper, /\$identity = \[Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)/);
+    assert.match(helper, /if \(\$identity\.User -and \$identity\.User\.Value -eq 'S-1-5-18'\)/);
+    assert.doesNotMatch(helper, /NT AUTHORITY\\SYSTEM/i, "must check SID S-1-5-18, not localized account name");
+    assert.match(helper, /Trigger = New-ScheduledTaskTrigger -AtStartup\b/);
+    assert.match(helper, /Principal = New-ScheduledTaskPrincipal -UserId \$identity\.Name -LogonType ServiceAccount -RunLevel \$runLevel\b/);
+    assert.match(helper, /Trigger = New-ScheduledTaskTrigger -AtLogOn -User \$identity\.Name\b/);
+    assert.match(helper, /Principal = New-ScheduledTaskPrincipal -UserId \$identity\.Name -LogonType Interactive -RunLevel \$runLevel\b/);
+
+    // Both rescue task and station main task register through TaskSchedule with existing settings.
+    assert.match(
+      script,
+      /\$rSched = TaskSchedule\s+\$rSet = New-ScheduledTaskSettingsSet[^\n]+\s+Register-ScheduledTask -TaskName \$rescueTask -Action \$rAct -Trigger \$rSched\.Trigger -Settings \$rSet -Principal \$rSched\.Principal -Force \| Out-Null/,
+    );
+    assert.match(
+      script,
+      /\$schedule = TaskSchedule\s+\$settings = New-ScheduledTaskSettingsSet[^\n]+\s+Register-ScheduledTask -TaskName \$task -Action \$action -Trigger \$schedule\.Trigger -Settings \$settings -Principal \$schedule\.Principal -Force \| Out-Null/,
+    );
+    assert.doesNotMatch(script, /New-ScheduledTaskTrigger -AtLogOn -User \(\[Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.Name\)/);
+    assert.doesNotMatch(script, /New-ScheduledTaskPrincipal -UserId \(\[Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.Name\)/);
+  }
+
+  await t.test("TaskSchedule selects the right trigger and principal in PowerShell", { skip: !powershell && "no PowerShell" }, async () => {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const helper = script
+      .match(/^function TaskSchedule \{[\s\S]*?^\}$/m)![0]
+      .replace("[Security.Principal.WindowsIdentity]::GetCurrent()", "$mockIdentity");
+    const result = await runSharedPs(powershell!, {
+      command: [
+        "$ErrorActionPreference = 'Stop'",
+        "function New-ScheduledTaskTrigger { param([switch]$AtStartup, [switch]$AtLogOn, [string]$User) @{ atStartup = [bool]$AtStartup; atLogOn = [bool]$AtLogOn; user = $User } }",
+        "function New-ScheduledTaskPrincipal { param([string]$UserId, [string]$LogonType, [string]$RunLevel) @{ userId = $UserId; logonType = $LogonType; runLevel = $RunLevel } }",
+        helper,
+        "$runLevel = 'Highest'",
+        "$mockIdentity = @{ Name = 'NT-AUTORITAET\\SYSTEM'; User = @{ Value = 'S-1-5-18' } }",
+        "$sys = TaskSchedule",
+        "$runLevel = 'Limited'",
+        "$mockIdentity = @{ Name = 'HOST\\alice'; User = @{ Value = 'S-1-5-21-1-2-3-1001' } }",
+        "$usr = TaskSchedule",
+        "$mockIdentity = @{ Name = 'HOST\\unknown'; User = $null }",
+        "$nil = TaskSchedule",
+        "@{ sys = $sys; usr = $usr; nil = $nil } | ConvertTo-Json -Compress -Depth 4",
+      ].join("\n"),
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const parsed = JSON.parse(result.stdout.trim()) as Record<string, { Trigger: { atStartup: boolean; atLogOn: boolean; user: string | null }; Principal: { userId: string; logonType: string; runLevel: string } }>;
+    assert.deepEqual(parsed.sys, {
+      Trigger: { atStartup: true, atLogOn: false, user: "" },
+      Principal: { userId: "NT-AUTORITAET\\SYSTEM", logonType: "ServiceAccount", runLevel: "Highest" },
+    });
+    assert.deepEqual(parsed.usr, {
+      Trigger: { atStartup: false, atLogOn: true, user: "HOST\\alice" },
+      Principal: { userId: "HOST\\alice", logonType: "Interactive", runLevel: "Limited" },
+    });
+    assert.deepEqual(parsed.nil, {
+      Trigger: { atStartup: false, atLogOn: true, user: "HOST\\unknown" },
+      Principal: { userId: "HOST\\unknown", logonType: "Interactive", runLevel: "Limited" },
+    });
+  });
+});
+
 test("the Windows installer keeps its state in its own scope", () => {
   // It runs as a script block (`& ([scriptblock]::Create(...))`): $script: and $global: there are its caller's, so a
   // function setting one leaves the installer's variable as it was.

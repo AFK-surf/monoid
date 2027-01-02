@@ -1,4 +1,5 @@
 import "base_codec"
+import "front_wire"
 import "host_shim"
 import "mesh_door"
 import "station_common"
@@ -173,14 +174,16 @@ fn Plane::front_start(self : Plane) -> Unit {
 }
 
 // An ask of the front; its answer completes `serial` as the shell's answer to `op` would.
-fn Plane::front_ask(self : Plane, serial : Int64, op : String, fields : Array[(String,base_codec::Json)]) -> Unit {
+fn Plane::front_ask(self : Plane, serial : Int64, ask : front_wire::FrontAsk) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
   f.next+=1L
-  let conn = station_common::json_int64_field(base_codec::json_obj(fields),"conn").unwrap_or(-1L)
+  let op=front_wire::op_name(ask)
+  let conn=match ask {
+    front_wire::FrontAsk::OpenBi(c) | front_wire::FrontAsk::OpenUni(c) | front_wire::FrontAsk::ConnClose(c,_,_) | front_wire::FrontAsk::ConnClosed(c) | front_wire::FrontAsk::ConnAnswers(c,_) | front_wire::FrontAsk::ConnSeen(c) => station_common::json_int64_field(base_codec::json_obj([("conn",c)]),"conn").unwrap_or(-1L)
+    _ => -1L
+  }
   f.asks.set(f.next,Asked::{serial:serial,op:op,conn:conn})
-  let all : Array[(String,base_codec::Json)]=[("id",base_codec::json_int64(f.next)),("op",base_codec::json_str(op))]
-  for kv in fields { all.push(kv) }
-  let line=base_codec::json_stringify(base_codec::json_obj(all))+"\n"
+  let line=front_wire::encode_ask_line(base_codec::json_int64(f.next),ask)+"\n"
   if f.control<0L { f.held.push(line); return }
   f.queue.push(line)
   self.front_flush()
@@ -241,47 +244,42 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
   match call.op {
     "iroh.bind" => {
       let options=match call.args { Obj(fields) => base_codec::json_obj(fields); _ => base_codec::json_obj([]) }
-      self.front_ask(serial,"bind",[("streams",base_codec::json_str(f.streams)),("key",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("options",options)])
+      self.front_ask(serial,front_wire::bind_ask(f.streams,hex_bytes(call.bytes.unwrap_or(Bytes::new(0))),options))
     }
-    "iroh.accept" => self.front_ask(serial,"accept",[])
-    "iroh.relayStatus" => self.front_ask(serial,"relayStatus",[])
-    "iroh.probeRelay" => self.front_ask(serial,"probeRelay",[("args",base_codec::json_obj([("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))]))])
+    "iroh.accept" => self.front_ask(serial,front_wire::accept_ask())
+    "iroh.relayStatus" => self.front_ask(serial,front_wire::relay_status_ask())
+    "iroh.probeRelay" => self.front_ask(serial,front_wire::FrontAsk::ProbeRelay(base_codec::json_obj([("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))])))
     // An endpoint gone with its link is not closed on the next one: `close` there would end the new link's client.
-    "iroh.close" => if f.control<0L { self.deliver(serial,"",base_codec::json_obj([]),None) } else { self.front_ask(serial,"close",[]) }
+    "iroh.close" => if f.control<0L { self.deliver(serial,"",base_codec::json_obj([]),None) } else { self.front_ask(serial,front_wire::shutdown_client()) }
     // (the relays kept, as the ways want them now: front_wire's `insertRelay`, `removeRelay`, `keep`)
     "iroh.insertRelay" => {
       // (with the endpoint's relay token, where there is one: front_wire's `insertRelay` `{ url, token? }`)
       let args=[("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))]
       match base_codec::json_get(call.args,"token") { Some(Str(t)) if t!="" => args.push(("token",base_codec::json_str(t))); _ => () }
-      self.front_ask(serial,"insertRelay",[("args",base_codec::json_obj(args))])
+      self.front_ask(serial,front_wire::FrontAsk::InsertRelay(base_codec::json_obj(args)))
     }
-    "iroh.removeRelay" => self.front_ask(serial,"removeRelay",[("args",base_codec::json_obj([("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))]))])
-    "iroh.setCongestion" => self.front_ask(serial,"setCongestion",[("args",base_codec::json_obj([("congestion",base_codec::json_get(call.args,"congestion").unwrap_or(base_codec::json_str("bbr")))]))])
+    "iroh.removeRelay" => self.front_ask(serial,front_wire::FrontAsk::RemoveRelay(base_codec::json_obj([("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))])))
+    "iroh.setCongestion" => self.front_ask(serial,front_wire::FrontAsk::SetCongestion(base_codec::json_obj([("congestion",base_codec::json_get(call.args,"congestion").unwrap_or(base_codec::json_str("bbr")))])))
     // (a mesh scope configured, removed, or leaf attached/detached: front_wire's ops, the endpoint's id not said)
     "iroh.meshConfigure" | "iroh.meshRemove" | "iroh.meshAttachLeaf" | "iroh.meshDetachLeaf" => {
       let args : Array[(String,base_codec::Json)]=[]
       match call.args { Obj(fs) => { for f in fs { if f.0!="id" { args.push(f) } } }; _ => () }
-      let front_op = match call.op {
-        "iroh.meshConfigure" => "meshConfigure"
-        "iroh.meshRemove" => "meshRemove"
-        "iroh.meshAttachLeaf" => "meshAttachLeaf"
-        _ => "meshDetachLeaf"
-      }
-      self.front_ask(serial,front_op,[("args",base_codec::json_obj(args))])
+      let body=base_codec::json_obj(args)
+      self.front_ask(serial,match call.op { "iroh.meshConfigure" => front_wire::FrontAsk::MeshConfigure(body); "iroh.meshRemove" => front_wire::FrontAsk::MeshRemove(body); "iroh.meshAttachLeaf" => front_wire::FrontAsk::MeshAttachLeaf(body); _ => front_wire::FrontAsk::MeshDetachLeaf(body) })
     }
-    "iroh.keep" => self.front_ask(serial,"keep",[("args",base_codec::json_obj([("urls",base_codec::json_get(call.args,"urls").unwrap_or(base_codec::json_arr([])))]))])
-    "iroh.publicRelays" => self.front_ask(serial,"publicRelays",[("args",base_codec::json_obj([("on",base_codec::json_get(call.args,"on").unwrap_or(base_codec::json_bool(false)))]))])
-    "iroh.setRelayEntries" => self.front_ask(serial,"setRelayEntries",[("args",base_codec::json_obj([("entries",base_codec::json_get(call.args,"entries").unwrap_or(base_codec::json_arr([])))]))])
-    "iroh.disabledRelays" => self.front_ask(serial,"disabledRelays",[("args",base_codec::json_obj([("peer",base_codec::json_get(call.args,"peer").unwrap_or(base_codec::json_str(""))),("relays",base_codec::json_get(call.args,"relays").unwrap_or(base_codec::json_arr([]))),("public",base_codec::json_get(call.args,"public").unwrap_or(base_codec::json_bool(false)))]))])
-    "iroh.connect" => self.front_ask(serial,"connect",[("addr",base_codec::json_get(call.args,"addr").unwrap_or(base_codec::json_null())),("alpn",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("additional",base_codec::json_get(call.args,"additional").unwrap_or(base_codec::json_arr([])))])
-    "conn.openBi" => self.front_ask(serial,"openBi",[("conn",base_codec::json_int64(id))])
+    "iroh.keep" => self.front_ask(serial,front_wire::FrontAsk::Keep(base_codec::json_obj([("urls",base_codec::json_get(call.args,"urls").unwrap_or(base_codec::json_arr([])))])))
+    "iroh.publicRelays" => self.front_ask(serial,front_wire::FrontAsk::PublicRelays(base_codec::json_obj([("on",base_codec::json_get(call.args,"on").unwrap_or(base_codec::json_bool(false)))])))
+    "iroh.setRelayEntries" => self.front_ask(serial,front_wire::FrontAsk::SetRelayEntries(base_codec::json_obj([("entries",base_codec::json_get(call.args,"entries").unwrap_or(base_codec::json_arr([])))])))
+    "iroh.disabledRelays" => self.front_ask(serial,front_wire::FrontAsk::DisabledRelays(base_codec::json_obj([("peer",base_codec::json_get(call.args,"peer").unwrap_or(base_codec::json_str(""))),("relays",base_codec::json_get(call.args,"relays").unwrap_or(base_codec::json_arr([]))),("public",base_codec::json_get(call.args,"public").unwrap_or(base_codec::json_bool(false)))])))
+    "iroh.connect" => self.front_ask(serial,front_wire::connect_ask(base_codec::json_get(call.args,"addr").unwrap_or(base_codec::json_null()),hex_bytes(call.bytes.unwrap_or(Bytes::new(0))),Some(base_codec::json_get(call.args,"additional").unwrap_or(base_codec::json_arr([])))))
+    "conn.openBi" => self.front_ask(serial,front_wire::open_bi_ask(base_codec::json_int64(id)))
     "conn.close" => {
-      self.front_ask(serial,"conn.close",[("conn",base_codec::json_int64(id)),("code",base_codec::json_get(call.args,"code").unwrap_or(base_codec::json_int(0))),("reason",base_codec::json_get(call.args,"reason").unwrap_or(base_codec::json_str("")))])
+      self.front_ask(serial,front_wire::FrontAsk::ConnClose(base_codec::json_int64(id),base_codec::json_get(call.args,"code").unwrap_or(base_codec::json_int(0)),base_codec::json_get(call.args,"reason").unwrap_or(base_codec::json_str(""))))
       self.front_forget(id)
     }
-    "conn.closed" => match f.closed_whys.get(id) { Some(why) => self.deliver(serial,"",why,None); None => self.front_ask(serial,"conn.closed",[("conn",base_codec::json_int64(id))]) }
-    "conn.answers" => self.front_ask(serial,"conn.answers",[("conn",base_codec::json_int64(id)),("within",base_codec::json_get(call.args,"within").unwrap_or(base_codec::json_int64(POOL_HEARD_MS)))])
-    "conn.paths" | "conn.stats" => self.front_ask(serial,"conn.seen",[("conn",base_codec::json_int64(id))])
+    "conn.closed" => match f.closed_whys.get(id) { Some(why) => self.deliver(serial,"",why,None); None => self.front_ask(serial,front_wire::conn_closed_ask(base_codec::json_int64(id))) }
+    "conn.answers" => self.front_ask(serial,front_wire::conn_answers_ask(base_codec::json_int64(id),base_codec::json_get(call.args,"within").unwrap_or(base_codec::json_int64(POOL_HEARD_MS))))
+    "conn.paths" | "conn.stats" => self.front_ask(serial,front_wire::conn_seen_ask(base_codec::json_int64(id)))
     "conn.acceptBi" => {
       if f.forgotten.contains(id) {
         self.deliver(serial,"the connection is closed",base_codec::json_obj([]),None)
@@ -301,7 +299,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
         }
       }
     }
-    "istream.mediaDatagrams" => self.front_ask(serial,"mediaDatagrams",[("stream",base_codec::json_int64(id)),("token",base_codec::json_get(call.args,"token").unwrap_or(base_codec::json_null()))])
+    "istream.mediaDatagrams" => self.front_ask(serial,front_wire::media_datagrams_ask(base_codec::json_int64(id),base_codec::json_get(call.args,"token").unwrap_or(base_codec::json_null())))
     "istream.read" => match f.socks.get(id) {
       None => self.deliver(serial,"the stream is gone",base_codec::json_obj([]),None)
       Some(s) => { s.waiting=serial; self.sock_give(id,s) }
@@ -327,9 +325,9 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
         self.link_issue(LinkFinish(id,serial),"tcp.write",[("id",base_codec::json_int64(s.handle))],Some(be32(END)))
       }
     }
-    "istream.stopped" => self.front_ask(serial,"stopped",[("stream",base_codec::json_int64(id))])
+    "istream.stopped" => self.front_ask(serial,front_wire::stopped_ask(base_codec::json_int64(id)))
     "istream.reset" => {
-      self.front_ask(serial,"reset",[("stream",base_codec::json_int64(id)),("code",base_codec::json_get(call.args,"code").unwrap_or(base_codec::json_int(0)))])
+      self.front_ask(serial,front_wire::reset_ask(base_codec::json_int64(id),base_codec::json_get(call.args,"code").unwrap_or(base_codec::json_int(0))))
       self.sock_close(id)
     }
     other => self.deliver(serial,"the mesh front does not carry "+other,base_codec::json_obj([]),None)
@@ -348,7 +346,7 @@ fn Plane::front_watch_closed(self : Plane, conn : Int64) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
   if f.watched_conns.contains(conn) { return }
   f.watched_conns.set(conn,true)
-  self.front_ask(0L,"conn.closed",[("conn",base_codec::json_int64(conn))])
+  self.front_ask(0L,front_wire::conn_closed_ask(base_codec::json_int64(conn)))
   f.closed_asks.set(f.next,conn)
 }
 
@@ -565,7 +563,7 @@ fn Plane::front_give_up_dial(self : Plane, serial : Int64) -> Unit {
   for id in f.asks.keys() {
     let q = f.asks[id]
     if q.serial == serial && q.op == "connect" {
-      self.front_ask(0L,"giveUp",[("of",base_codec::json_int64(id))])
+      self.front_ask(0L,front_wire::give_up_ask(base_codec::json_int64(id)))
       return
     }
   }

@@ -7,6 +7,27 @@ import "station_sys"
 // The most messages taken one after another before the plane's round (its disk look, ticks and presence) runs again.
 let PLANE_BURST : Int = 64
 
+let PRE_TICK_CTRL_CAP : Int = 64
+
+fn is_pre_tick_ctrl(msg : PlaneMessage) -> Bool {
+  match msg { ServeOutside(_, _) | Members(_, _) | MemberDuplex(_) | MarkServing | Own(_) => true; _ => false }
+}
+
+// Drains already-queued local control messages before `hub_tick`/`mesh_tick`, keeping non-control messages FIFO in `deferred`.
+fn drain_pre_tick_ctrl(ready : () -> Result[Option[PlaneMessage], Unit], deferred : station_common::FifoQueue[PlaneMessage], take : (Option[Scope], PlaneMessage) -> Unit, proc_scope : Option[Scope] = None, max_items : Int = PRE_TICK_CTRL_CAP) -> BurstEnd {
+  let mut seen = 0
+  while seen < max_items {
+    match ready() {
+      Ok(None) => return BurstEnd::InboxClosed
+      Ok(Some(Stop(done))) => return BurstEnd::BurstStopped(done)
+      Ok(Some(ProbeWake)) => return BurstEnd::ProbeWoke
+      Err(_) => return BurstEnd::Drained
+      Ok(Some(msg)) => { seen += 1; if is_pre_tick_ctrl(msg) { take(proc_scope, msg) } else { deferred.push(msg) } }
+    }
+  }
+  BurstEnd::Drained
+}
+
 enum BurstEnd {
   Drained
   ProbeWoke
@@ -366,7 +387,7 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     WatchSlots(l) => p.net.bus.slot_watchers.push(l)
     WatchSaid(ch) => p.said_watchers.push(ch)
     Rosters(to) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
-    Members(queue,wake) => p.install_members(queue,wake,now_ms=now,wall_ms=clock_now_ms(w))
+    Members(queue,wake) => p.install_members(queue,wake)
     MarkServing => p.mark_serving_now(now,clock_now_ms(w))
     MemberDuplex(queue) => p.members.duplex_sink = Some(queue)
     DuplexWrite(token,data) => p.duplex_write_push(token,data)

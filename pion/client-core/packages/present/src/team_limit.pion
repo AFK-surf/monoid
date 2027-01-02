@@ -216,6 +216,7 @@ pub fn quota_known(quota : base_codec::Json, now : Int64) -> base_codec::Json {
   for w in windows {
     match (cj_num(w, "usedPercent"), cj_num(w, "resetsAt")) {
       (Some(u), Some(r)) if u >= 100.0 && r <= now.to_double() && !quota_window_non_recurring(w) => changed = true
+      (Some(u), Some(r)) if now > 0L && u < 100.0 && r <= now.to_double() && cj_string(w, "kind") == Some("bonus") && cj_string(w, "scope") == Some("grok-3p") => changed = true
       _ => kept.push(w)
     }
   }

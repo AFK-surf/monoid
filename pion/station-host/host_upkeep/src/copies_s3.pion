@@ -144,36 +144,6 @@ fn S3Backup::reconfigure(self : S3Backup) -> Unit {
   self.notify()
 }
 
-// A handover's (copies.ts `#close` with `handover`) aborts at once: the next process already runs on this data
-// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for: the
-// worker has the second a stop gives what it may leave (host_main loose.pion). A cold stop alone, with no next process
-// to go on, gives the worker its last level, ten seconds at most, before that second begins.
-fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
-  self.closed.store(if handover { 2 } else { 1 })
-  if handover {
-    // (closed before the cancel: the worker makes no new token, skips every target and ends)
-    self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
-    self.wake.close()
-    self.leave_sampler()
-    return
-  }
-  self.notify()
-  match self.drained.recv_timeout(10000L) {
-    Err(_) => self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
-    Ok(_) => ()
-  }
-  self.wake.close()
-  self.leave_sampler()
-}
-
-// (a closed worker samples no more round trips: the process-wide sampler would keep it and all it holds to the end;
-// a newer one started since is left in place)
-fn S3Backup::leave_sampler(self : S3Backup) -> Unit {
-  UPLOAD_SAMPLER.with_lock(fn(kept) {
-    if kept.length() > 0 && physical_equal(kept[0],self) { kept.clear() }
-  })
-}
-
 pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, ws : String, names~ : Option[Map[String, String]] = None) -> base_codec::Json {
   let raw = read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
   let config = station_replica::read_backup_config(raw, home=cloud_home_ws(w, data).unwrap_or(""))

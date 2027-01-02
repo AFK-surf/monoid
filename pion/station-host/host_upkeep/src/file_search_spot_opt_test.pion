@@ -1,0 +1,275 @@
+// Regression tests for Helper timeout/EIO propagation, CancelToken plumbing, and zero-PII Spotlight branch telemetry.
+
+import "base_codec"
+import "host_runtime"
+
+fn file_search_helper_serial(
+  granted : (Array[String], Int) -> Array[String],
+  search : (String, String, Int, Array[String], Int) -> Array[String],
+) -> FileSearchHelper {
+  FileSearchHelper::{
+    granted: fn(dirs : Array[String], ms : Int, _tok : host_runtime::CancelToken) -> HelperAccessResult {
+      HelperAccessResult::{ dirs: granted(dirs, ms), timed_out: false, failed: false }
+    },
+    search_many: fn(dirs : Array[String], q : String, most : Int, protect : Array[String], ms : Int, _tok : host_runtime::CancelToken) -> HelperSearchResult {
+      let out : Array[String] = []
+      for top in dirs {
+        for p in search(top, q, most, protect, ms) { out.push(p) }
+      }
+      HelperSearchResult::{ paths: out, timed_out: false, failed: false }
+    },
+  }
+}
+
+fn sopt_field(fields : Array[(String, base_codec::Json)], key : String) -> Option[base_codec::Json] {
+  for p in fields {
+    if p.0 == key { return Some(p.1) }
+  }
+  None
+}
+
+fn sopt_has_branch_keys(fs_obj : base_codec::Json) -> Bool {
+  let keys = [
+    "spotNameMs", "spotSaidMs", "spotAppsMs", "spotOpenMs",
+    "spotHelperAccessMs", "spotHelperMs", "spotHelperFailed", "spotSlowBranches",
+  ]
+  for k in keys {
+    if base_codec::json_get(fs_obj, k).is_some() { return true }
+  }
+  false
+}
+
+test "spot-opt: helper timeout, access timeout, and EIO mark cut=true without polluting spotDeadlineHit" (w : World) {
+  station_sys::set_world(w)
+  let home = fs_tmp("sopt-flags")
+  let ok_file = fs_mkfile(home + "/Documents/plan.md", "plan")
+  let stop = host_runtime::CancelToken::new()
+  let run_case = fn(
+    label : String,
+    acc_to : Bool,
+    acc_fail : Bool,
+    srch_to : Bool,
+    srch_fail : Bool,
+    expect_failed : Bool,
+  ) -> FileSearchStats {
+    let helper = FileSearchHelper::{
+      granted: fn(dirs : Array[String], _ms : Int, _tok : host_runtime::CancelToken) -> HelperAccessResult {
+        HelperAccessResult::{ dirs: if acc_fail && dirs.length() > 0 { [] } else { dirs }, timed_out: acc_to, failed: acc_fail }
+      },
+      search_many: fn(_dirs : Array[String], _q : String, _m : Int, _p : Array[String], _ms : Int, _tok : host_runtime::CancelToken) -> HelperSearchResult {
+        HelperSearchResult::{ paths: [ok_file], timed_out: srch_to, failed: srch_fail }
+      },
+    }
+    let ch : Channel[SpotAsk] = Channel::new(8)
+    let mut stats = FileSearchStats::empty()
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        for _ in 0..<3 {
+          if let Some(ask) = ch.recv() { let _ = ask.reply.send(spot_outcome_empty()) }
+        }
+      })
+      let writer = FileSearchAsker::{ workspace: "W1", home: true, scopes: ["write"], typist: None, again: false }
+      let (_, st) = file_search_query(
+        FileSearchState::new(), home, [], [home + "/Documents"], false, ["plan"], writer, 10, stop,
+        fn() -> Int64 { 1000L }, helper=Some(helper), world=Some(w), spot_runner=Some(SpotRunner::Mock(ch)),
+      )
+      stats = st
+    })
+    debug_assert(!stats.complete && stats.cut, label + ": must set complete=false and cut=true")
+    debug_assert(!stats.spot_deadline_hit, label + ": must not pollute spotDeadlineHit")
+    debug_assert(stats.spot_branches.recorded, label + ": recorded must be true")
+    debug_assert(stats.spot_branches.helper_failed == expect_failed, label + ": helper_failed mismatch")
+    stats
+  }
+  let s_srch_to = run_case("search_timeout", false, false, true, false, false)
+  debug_assert(s_srch_to.spot_branches.helper_timed_out && s_srch_to.spot_branches.slow_branches() == "helper", "search timeout slowBranches")
+  let s_acc_to = run_case("access_timeout", true, false, false, false, false)
+  debug_assert(s_acc_to.spot_branches.helper_timed_out && s_acc_to.spot_branches.slow_branches() == "helper", "access timeout slowBranches")
+  let s_eio = run_case("helper_eio", false, true, false, false, true)
+  debug_assert(!s_eio.spot_branches.helper_timed_out && s_eio.spot_branches.slow_branches() == "", "EIO sets failed without timeout")
+  let s_srch_eio = run_case("search_eio", false, false, false, true, true)
+  debug_assert(!s_srch_eio.spot_branches.helper_timed_out && s_srch_eio.spot_branches.helper_failed, "search EIO sets failed")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "spot-opt: fileStats emits branch keys only for Spotlight and preserves exact slow_branches order" {
+  let sb = SpotBranchStats::{
+    recorded: true,
+    name_ms: 11L, said_ms: 22L, apps_ms: 33L, open_ms: 44L,
+    helper_access_ms: 55L, helper_search_ms: 66L,
+    name_timed_out: true, said_timed_out: true, apps_timed_out: true, open_timed_out: true,
+    helper_timed_out: true, helper_failed: true,
+  }
+  let spot_stats = FileSearchStats::{
+    visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false,
+    spot_ms: 99L, spot_deadline_hit: false, spot_branches: sb, hit_visit_cap: false, cut: true, sidecar_used: false, sidecar_fallback: "",
+  }
+  let spot_fields = search_summary_fields("member", false, "file", ["plan"], clock_monotonic_us(), 0L, "miss", false, true, 0, file_stats=Some(spot_stats))
+  match sopt_field(spot_fields, "fileStats") {
+    Some(Obj(kvs)) => {
+      let o = base_codec::json_obj(kvs)
+      debug_assert(station_common::json_int64_field(o, "spotNameMs") == Some(11L), "spotNameMs")
+      debug_assert(station_common::json_int64_field(o, "spotSaidMs") == Some(22L), "spotSaidMs")
+      debug_assert(station_common::json_int64_field(o, "spotAppsMs") == Some(33L), "spotAppsMs")
+      debug_assert(station_common::json_int64_field(o, "spotOpenMs") == Some(44L), "spotOpenMs")
+      debug_assert(station_common::json_int64_field(o, "spotHelperAccessMs") == Some(55L), "spotHelperAccessMs")
+      debug_assert(station_common::json_int64_field(o, "spotHelperMs") == Some(66L), "spotHelperMs")
+      debug_assert(base_codec::json_get(o, "spotHelperFailed") is Some(Bool(true)), "spotHelperFailed")
+      debug_assert(station_common::json_str_field(o, "spotSlowBranches") == Some("name,said,apps,open,helper"), "spotSlowBranches order")
+    }
+    _ => panic("expected fileStats object")
+  }
+  let plain_stats = FileSearchStats::empty()
+  let plain_fields = search_summary_fields("member", false, "file", ["plan"], clock_monotonic_us(), 0L, "hit", false, false, 0, file_stats=Some(plain_stats))
+  match sopt_field(plain_fields, "fileStats") {
+    Some(Obj(kvs)) => {
+      let o = base_codec::json_obj(kvs)
+      debug_assert(kvs.length() == 12 && !sopt_has_branch_keys(o), "non-Spotlight/cache fileStats must omit branch keys")
+    }
+    _ => panic("expected plain fileStats object")
+  }
+}
+
+test "spot-opt: preflight finish merges helper branch stats and honors eff_tok cancellation" (w : World) {
+  station_sys::set_world(w)
+  let base_sb = SpotBranchStats::{
+    recorded: true,
+    name_ms: 10L, said_ms: 0L, apps_ms: 5L, open_ms: 0L,
+    helper_access_ms: 0L, helper_search_ms: 0L,
+    name_timed_out: false, said_timed_out: false, apps_timed_out: false, open_timed_out: false,
+    helper_timed_out: false, helper_failed: false,
+  }
+  let merged = base_sb.with_helper(12L, 48L, true, false)
+  debug_assert(merged.helper_access_ms == 12L && merged.helper_search_ms == 48L && merged.helper_timed_out && !merged.helper_failed, "with_helper merge")
+  debug_assert(merged.slow_branches() == "helper", "merged slow_branches")
+  debug_assert(!SpotBranchStats::empty().with_helper(1L, 2L, true, true).recorded, "empty stays unrecorded")
+
+  let turn_tok = host_runtime::CancelToken::new()
+  let search_called = AtomicInt::new(0)
+  let h = FileSearchHelper::{
+    granted: fn(dirs : Array[String], _ms : Int, tok : host_runtime::CancelToken) -> HelperAccessResult {
+      host_runtime::cancel(turn_tok)
+      debug_assert(host_runtime::cancelled(tok), "eff_tok carries turn_tok cancellation")
+      HelperAccessResult::{ dirs, timed_out: false, failed: false }
+    },
+    search_many: fn(_dirs : Array[String], _q : String, _m : Int, _p : Array[String], _ms : Int, _tok : host_runtime::CancelToken) -> HelperSearchResult {
+      let _ = search_called.fetch_add(1)
+      HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+    },
+  }
+  let (_, hl, _, _, hto, hfail) = file_search_run_helper(
+    h, ["/Users/lin/Documents"], [], "plan", turn_tok,
+    fn() -> Bool { host_runtime::cancelled(turn_tok) },
+    fn() -> Bool { true },
+    fn() -> Int { 500 },
+  )
+  debug_assert(search_called.load() == 0 && !hl && !hto && !hfail, "cancelled after granted skips search_many without error")
+
+  // Empty guarded skips RPC cleanly even when deadline is already spent.
+  let open_tok = host_runtime::CancelToken::new()
+  let g_called = AtomicInt::new(0)
+  let h_empty = FileSearchHelper::{
+    granted: fn(_d : Array[String], _ms : Int, _t : host_runtime::CancelToken) -> HelperAccessResult {
+      let _ = g_called.fetch_add(1)
+      HelperAccessResult::{ dirs: [], timed_out: false, failed: false }
+    },
+    search_many: fn(_d : Array[String], _q : String, _m : Int, _p : Array[String], _ms : Int, _t : host_runtime::CancelToken) -> HelperSearchResult {
+      HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+    },
+  }
+  let (_, e_hl, _, _, e_to, e_fail) = file_search_run_helper(h_empty, [], [], "plan", open_tok, fn() -> Bool { false }, fn() -> Bool { false }, fn() -> Int { 0 })
+  debug_assert(g_called.load() == 0 && !e_hl && !e_to && !e_fail, "empty guarded skips Helper even at deadline")
+
+  // Empty dirs from granted at deadline does not set false timed_out; completed search_many at deadline does not either.
+  let tick = [0]
+  let h_done = FileSearchHelper::{
+    granted: fn(dirs : Array[String], _ms : Int, _t : host_runtime::CancelToken) -> HelperAccessResult {
+      tick[0] = tick[0] + 1
+      HelperAccessResult::{ dirs: if tick[0] == 1 { [] } else { dirs }, timed_out: false, failed: false }
+    },
+    search_many: fn(_d : Array[String], _q : String, _m : Int, _p : Array[String], _ms : Int, _t : host_runtime::CancelToken) -> HelperSearchResult {
+      tick[0] = tick[0] + 1
+      HelperSearchResult::{ paths: ["/Users/lin/Documents/a.txt"], timed_out: false, failed: false }
+    },
+  }
+  let (_, d1_hl, _, _, d1_to, d1_fail) = file_search_run_helper(h_done, ["/Users/lin/Documents"], [], "plan", open_tok, fn() -> Bool { false }, fn() -> Bool { tick[0] == 0 }, fn() -> Int { 50 })
+  debug_assert(!d1_hl && !d1_to && !d1_fail, "no granted dirs at deadline must not fake timed_out")
+  tick[0] = 1
+  let (d2_ps, d2_hl, _, _, d2_to, d2_fail) = file_search_run_helper(h_done, ["/Users/lin/Documents"], [], "plan", open_tok, fn() -> Bool { false }, fn() -> Bool { tick[0] < 3 }, fn() -> Int { 50 })
+  debug_assert(d2_ps == ["/Users/lin/Documents/a.txt"] && !d2_hl && !d2_to && !d2_fail, "completed search_many at deadline must not fake cut/timed_out")
+
+  // Deterministic FileSearchClock headroom tests: no sleeps, exact budget exhaustion checks.
+  let home = fs_tmp("sopt-headroom")
+  let norm_hit = fs_mkfile(home + "/work/plan-open.md", "plan")
+  let part_hit = fs_mkfile(home + "/Documents/plan.md", "plan")
+  let mk_pre = fn(key : String) -> FileSearchPreflight {
+    FileSearchPreflight::{
+      cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+      typing_held: true, turn_id: 1, turn_tok: host_runtime::CancelToken::new(),
+      key, t_now: 0L, req_seq: 1L, home, writer: true,
+      pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]), norm_protect: ImmArray::from_array([]),
+      personal_on: true, words: ImmArray::from_array(["plan"]), limit: 10,
+      raw_paths: ImmArray::from_array([norm_hit]), darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
+      left: false, cut: false, read_err: false, visited: 0, max_depth: 0, read_bytes: 0L,
+      hit_visit_cap: false, content_skipped: false, spot_ms: 1L, spot_only_ms: 1L,
+      spot_end_us: clock_monotonic_us(), spot_deadline_hit: false, spot_timed_out: false,
+      spot_branches: base_sb, used_spot: true, sidecar_used: false, sidecar_source_incomplete: false,
+      sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
+    }
+  }
+  let dl = 300L
+  let clk = FileSearchClock::new(0L)
+  let c_now = fn() -> Int64 { clk.get() }
+  let c_ok = fn() -> Bool { clk.get() < dl }
+  let c_ask = fn() -> Int { let r = dl - clk.get(); if r <= 0L { 0 } else { r.to_int() } }
+
+  // Case 1: files.access consumes its full 220ms budget (leaving 80ms headroom) and times out; normal hit is preserved.
+  let seen_g = [0]
+  let h_g_to = FileSearchHelper::{
+    granted: fn(dirs : Array[String], ms : Int, _t : host_runtime::CancelToken) -> HelperAccessResult {
+      seen_g[0] = ms; clk.set(clk.get() + ms.to_int64())
+      HelperAccessResult::{ dirs: [], timed_out: true, failed: false }
+    },
+    search_many: fn(_d : Array[String], _q : String, _m : Int, _p : Array[String], _ms : Int, _t : host_runtime::CancelToken) -> HelperSearchResult {
+      HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+    },
+  }
+  let (hp1, hl1, ham1, hsm1, hto1, hf1) = file_search_run_helper(h_g_to, [home + "/Documents"], [], "plan", open_tok, fn() -> Bool { false }, c_ok, c_ask)
+  debug_assert(seen_g[0] == 220 && hl1 && hto1 && clk.get() == 220L, "granted gets 220ms leaving 80ms headroom")
+  let (g1, _, s1) = file_search_finish_preflight(mk_pre("hr-1"), hp1, hl1, open_tok, dl, c_now, state=FileSearchState::new(), helper_access_ms=ham1, helper_search_ms=hsm1, helper_timed_out=hto1, helper_failed=hf1)
+  debug_assert(file_search_group_hit_count(g1) == 1 && s1.cut && !s1.complete, "case 1 preserves normal hit after access timeout")
+
+  // Case 2: files.access consumes 260ms (<=40ms left); search_many is skipped without fake helper_timed_out, normal hit preserved.
+  clk.set(0L)
+  let s_called = [0]
+  let h_skip = FileSearchHelper::{
+    granted: fn(dirs : Array[String], _ms : Int, _t : host_runtime::CancelToken) -> HelperAccessResult {
+      clk.set(260L); HelperAccessResult::{ dirs, timed_out: false, failed: false }
+    },
+    search_many: fn(_d : Array[String], _q : String, _m : Int, _p : Array[String], _ms : Int, _t : host_runtime::CancelToken) -> HelperSearchResult {
+      s_called[0] = s_called[0] + 1; HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+    },
+  }
+  let (hp2, hl2, ham2, hsm2, hto2, hf2) = file_search_run_helper(h_skip, [home + "/Documents"], [], "plan", open_tok, fn() -> Bool { false }, c_ok, c_ask)
+  debug_assert(s_called[0] == 0 && hl2 && !hto2 && !hf2, "case 2 skips search_many without fake helper_timed_out")
+  let (g2, _, s2) = file_search_finish_preflight(mk_pre("hr-2"), hp2, hl2, open_tok, dl, c_now, state=FileSearchState::new(), helper_access_ms=ham2, helper_search_ms=hsm2, helper_timed_out=hto2, helper_failed=hf2)
+  debug_assert(file_search_group_hit_count(g2) == 1 && s2.cut && !s2.complete && !s2.spot_branches.helper_timed_out, "case 2 preserves normal hit with cut=true")
+
+  // Case 3: search_many consumes remaining allocated budget (220ms) and returns partial hit; both hits preserved.
+  clk.set(0L)
+  let seen_s = [0]
+  let h_part = FileSearchHelper::{
+    granted: fn(dirs : Array[String], _ms : Int, _t : host_runtime::CancelToken) -> HelperAccessResult {
+      HelperAccessResult::{ dirs, timed_out: false, failed: false }
+    },
+    search_many: fn(_d : Array[String], _q : String, _m : Int, _p : Array[String], ms : Int, _t : host_runtime::CancelToken) -> HelperSearchResult {
+      seen_s[0] = ms; clk.set(clk.get() + ms.to_int64())
+      HelperSearchResult::{ paths: [part_hit], timed_out: true, failed: false }
+    },
+  }
+  let (hp3, hl3, ham3, hsm3, hto3, hf3) = file_search_run_helper(h_part, [home + "/Documents"], [], "plan", open_tok, fn() -> Bool { false }, c_ok, c_ask)
+  debug_assert(seen_s[0] == 220 && hl3 && hto3 && clk.get() == 220L, "case 3 search_many gets 220ms headroom budget")
+  let (g3, _, s3) = file_search_finish_preflight(mk_pre("hr-3"), hp3, hl3, open_tok, dl, c_now, state=FileSearchState::new(), helper_access_ms=ham3, helper_search_ms=hsm3, helper_timed_out=hto3, helper_failed=hf3)
+  debug_assert(file_search_group_hit_count(g3) == 2 && s3.cut && !s3.complete, "case 3 preserves normal + partial Helper hits with cut=true")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}

@@ -148,16 +148,7 @@ fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : S
     return sql::SqlResult::Ok(st)
   }
   let dirty = st.dirty.keys()
-  let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
-  let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
-  let of = fn(r : sql::SqlRow) -> ColdMarkRow {
-    warm_mark_row(station, r)
-  }
-  let ids : Array[base_codec::Json] = []
-  for key in dirty { ids.push(base_codec::json_str(key)) }
-  let select = store::rows_typed(db, fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
-    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(station)], of)
-  let held = match select {
+  let held = match read_dirty_mark_rows(db, station, dirty) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }

@@ -399,7 +399,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       "unprotected" => safe_mode_list_banner_node(b, core, here, fn() { unprotected_now.get() })
       "overview" => {
         let summed = signals::computed(fn(_) {
-          stations_overview_summary(all_stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_view(core, here()).value)
+          stations_overview_summary(all_stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_typed_of(core, here()))
         }, loc="src/sfpages/stations_list.pion@stillfail")
         sf::group_node(b, fn(g) {
           sf::link_row_node(g, fn() { sf::t("web-pages.stations.overview.title") }, fn() { (core.push)(.StationsOverview) }, note=fn() { summed.get() }, lead=.LeadLine(fn(l) { sf::icon_node(l, "chart", st_row_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore }), loc="src/sfpages/stations_list.pion@stillfail")
@@ -418,7 +418,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
           if k == "ov_flat" || k == "sc_flat" {
             let sc = k == "sc_flat"
             let title = fn() { sf::t(if sc { "web-pages.stations.scheduling.title" } else { "web-pages.stations.overview.title" }) }
-            let said = fn() { if sc { scheduling_mode_said(here()) } else { stations_overview_summary(all_stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_view(core, here()).value) } }
+            let said = fn() { if sc { scheduling_mode_said(here()) } else { stations_overview_summary(all_stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_typed_of(core, here())) } }
             sf::nav_item_node(line, at, fn() { false }, title, fn(_) { (core.push)(if sc { .Scheduling } else { .StationsOverview }) }, fn(m) {
               sf::icon_node(m, if sc { "sliders" } else { "chart" }, sf::nav_mark_side, .By(fn() { sf::theme().p.text })) |> ignore
             }, fn(t) { sf::nav_title_node(t, title) }, end=fn(e) {
@@ -817,11 +817,12 @@ fn sl_prev_of(keys : () -> Array[String], target : String) -> () -> Option[Strin
 /// that only runs tasks (`add`, `adding` given the button pressed: the settings' place_action), else that the others
 /// wait for one who may; while the workspace is read, a line saying so. A wide frame's Station place shows it too.
 pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : () -> settings::Here, add : () -> Bool, adding : (view::View) -> Unit) -> Unit {
-  let ws = fn() { settings::workspace_view(core, here()) }
+  let ws_read = fn() { settings::workspace_view(core, here()) }
+  let ws = fn() { settings::workspace_typed(ws_read().value) }
   // (where the workspace's org binds its stations itself, no first one asked for over what says so under it: that
   // there is none, no lead)
   let byod = fn() { settings::station_byod_here(core, here()) }
-  let v2_first = fn() { byod() && !ws_org(ws().value) && settings::manages(core, here()) == Some(true) }
+  let v2_first = fn() { byod() && !ws_org(ws()) && settings::manages(core, here()) == Some(true) }
   b.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   sf::section_heading_node(b, fn() {
     if byod() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") }
@@ -829,11 +830,11 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
     if byod() && !v2_first() { sf::t("android-settings.station.firstNote") } else { "" }
   }, loc="src/sfpages/stations_list.pion@stillfail")
   b.pick(fn() {
-    if ws().value is Option::None {
+    if ws() is Option::None {
       None
     } else {
       let byod = settings::station_byod_here(core, here())
-      Some((here().workspace, byod && settings::manages(core, here()) == Some(true), add(), byod, ws_org(ws().value)))
+      Some((here().workspace, byod && settings::manages(core, here()) == Some(true), add(), byod, ws_org(ws())))
     }
   }, fn(e, can) {
     e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
@@ -846,7 +847,7 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
           cloud=fn(slot, connect_ink) { first_station_l4es_node(slot, core, here, connect_ink=connect_ink) },
           cloud_bound=fn() { l4es_bound(core, here()) },
           cloud_pending=fn() { !serverless_pending(core, here()).is_empty() },
-          cloud_shown=fn() { ws_l4es_offered(ws().value) },
+          cloud_shown=fn() { ws_l4es_offered(ws()) },
         )
       }
       Some((_, true, _, _, _)) => settings::first_station_steps_node(e, core, signals::untracked(here))
@@ -880,7 +881,7 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
       }
       None =>
       sf::wait_line_node(e, fn() {
-        match ws().error {
+        match ws_read().error {
           Some(x) => settings::error_text(x)
           Option::None => sf::t("android-settings.workspace.reading")
         }

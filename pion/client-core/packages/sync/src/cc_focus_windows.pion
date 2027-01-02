@@ -146,12 +146,14 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
   self : ClientCore,
   t : protocol::Topic,
   targets : Array[(String, Option[Int], Option[String])],
+  sub_id : Option[Int64] = None,
 ) -> Bool {
   if t.name != "chat" {
     return false
   }
   let raw_st = topic_text(t, "station")
   let tst = if raw_st.length() > 0 { raw_st } else { self.station }
+  let t_th_i64 = t.param_int64("thread")
   let t_th = match t.param_num("thread") {
     Some(n) => Some(n.to_int())
     None => None
@@ -160,14 +162,45 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
     Some(s) => Some(s)
     None => t.param_nonempty_str("key")
   }
+  let t_cid = t.param_nonempty_str("chatId")
   let eff_tst = match t_sess {
     Some(s) if s.starts_with("new:") => match self.resolve_pending_station(tst, s) { Some(x) => x; None => return false }
     _ => tst
   }
+  let resolved_cid : Option[(String, Option[Int64])] = match sub_id {
+    Some(sid) => match self.chat_sub_resolved_target_i64(sid) {
+      Some((rst, Some(rth))) => Some((rst, Some(rth)))
+      _ => None
+    }
+    None => None
+  }
+  let resolved_cid_pair : Option[(String, Option[Int64])] = match resolved_cid {
+    Some(v) => Some(v)
+    None => match t_cid {
+      Some(cid) => match self.resolve_explicit_chat_id_thread(eff_tst, Some(cid), t_th_i64, t_sess) {
+        ExplicitChatIdCheck::Verified(rth) => Some((eff_tst, Some(rth)))
+        ExplicitChatIdCheck::Moved(dst, dth, _) => Some((dst, dth))
+        _ => None
+      }
+      None => None
+    }
+  }
   for item in targets {
     let (ist, ith, isess) = item
+    if let Some((rst, Some(rth))) = resolved_cid_pair {
+      if ist == rst && rth >= -2147483648L && rth <= 2147483647L {
+        let rth_i = rth.to_int()
+        if ith == Some(rth_i) { return true }
+        if let Some(s) = isess {
+          if !s.starts_with("new:") && self.focus_binding(rst, s) == Some(rth_i) { return true }
+        }
+      }
+    }
     if ist != tst && ist != eff_tst {
       continue
+    }
+    if let (Some(c), Some(b)) = (t_cid, isess) {
+      if c == b { return true }
     }
     match (t_th, ith) {
       (Some(a), Some(b)) => if a == b { return true }

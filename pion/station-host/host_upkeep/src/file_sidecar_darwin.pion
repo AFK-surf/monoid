@@ -1,0 +1,94 @@
+// Handle-verified macOS sidecar query bridge (used only when Spotlight is explicitly disabled).
+import "builders_search"
+import "fs"
+import "host_runtime"
+import "jscase"
+
+enum FileSidecarDarwinTry { Hit(Array[String], Array[VerifiedFileHit], Bool, Bool, Bool); Skip }
+
+fn file_sidecar_match_vroot(path : String, vroots : Array[VerifiedRoot]) -> Option[(VerifiedRoot, String)] {
+  let canon_p = strip_apfs_data_prefix(path)
+  let mut best : Option[(VerifiedRoot, String)] = None; let mut best_len = -1
+  for vr in vroots {
+    for cand in [vr.orig, vr.canon] {
+      let cc = strip_apfs_data_prefix(cand)
+      if (if cc == "/" { canon_p.starts_with("/") } else { canon_p == cc || canon_p.starts_with(cc + "/") }) && cc.length() > best_len {
+        let rel = if canon_p.length() == cc.length() { "" } else if cc == "/" { canon_p.slice(1, canon_p.length()) } else { canon_p.slice(cc.length() + 1, canon_p.length()) }
+        best_len = cc.length(); best = Some((vr, rel))
+      }
+    }
+  }
+  best
+}
+
+fn file_sidecar_verify_darwin_hit(
+  w : World, vroots : Array[VerifiedRoot], walk_protect : Array[String], uh : String, ruh : String, home_id : (Int64, Int64), path : String, lower_words : Array[String], is_cut : () -> Bool,
+) -> Option[VerifiedFileHit] {
+  if is_cut() || path == "" || file_search_is_tcc_protected_path(path, uh, ruh) || under_protected_root(path, walk_protect) || file_search_is_go_cache_path(path) { return None }
+  let (vr, rel) = match file_sidecar_match_vroot(path, vroots) { Some(x) => x; None => return None }
+  let rp = spotlight_path_segments(rel); if rp.length() == 0 { return None }
+  let entry = rp[rp.length() - 1]; if entry == "" || entry.starts_with(".") || is_darwin_tcc_bundle_name(entry) { return None }
+  let all_rel : Array[String] = []; for s in vr.rel_segs { all_rel.push(s) }; for i in 0..<(rp.length() - 1) { all_rel.push(rp[i]) }
+  let (d, parent_id) = match open_verified_dir_nofollow(w, vr.base_segs, Some(vr.base_id), vr.alias_links, all_rel, None, uh, ruh, home_id, is_cut) { OpenVerifiedDir::Opened(dh, did) => (dh, did); _ => return None }
+  if parent_id == home_id && is_darwin_tcc_top_name(entry) { let _ = fs::dir_close(w, d); return None }
+  let mut cdir = vw_join_segs(vr.base_segs); for s in all_rel { cdir = vw_join_child(cdir, s) }
+  let canon = vw_join_child(cdir, entry)
+  if file_search_is_tcc_protected_path(canon, uh, ruh) || under_protected_root(canon, walk_protect) || file_search_is_go_cache_path(canon) { let _ = fs::dir_close(w, d); return None }
+  let meta = match fs::dir_try_symlink_metadata_at(w, d, entry) { Ok(Some(m)) => m; _ => { let _ = fs::dir_close(w, d); return None } }
+  let is_dir = meta.kind is fs::FileKind::Dir; if !is_dir && !(meta.kind is fs::FileKind::File) { let _ = fs::dir_close(w, d); return None }
+  let ln = jscase::lower(entry)
+  let hit = if contains_all_words(ln, lower_words) { Some(VerifiedFileHit::{ path, canon, dir: is_dir, size: if is_dir { 0L } else { meta.size }, at: meta.mtime_ms, parent_id, entry }) } else if is_dir { None } else {
+    match fs::dir_open_file(w, d, entry, VW_RO_OPTS) {
+      Ok(f) => match read_open_file_if_le(w, f, VW_MAX_CONTENT_BYTES, is_cut) {
+        ReadOpenFile::Ok(b, sz, mt) => {
+          let mut na = false; for lw in lower_words { if file_sidecar_has_non_ascii(lw) { na = true; break } }
+          let ok = if na { contains_all_words(ln + "\n" + jscase::lower(b.to_string()), lower_words) } else { file_search_matches_entry_and_bytes(ln, b, lower_words) }
+          if ok { Some(VerifiedFileHit::{ path, canon, dir: false, size: sz, at: mt, parent_id, entry }) } else { None }
+        }
+        _ => None
+      }
+      Err(_) => None
+    }
+  }
+  let _ = fs::dir_close(w, d); hit
+}
+
+fn file_search_try_darwin_sidecar(
+  w : World, home : String, protect : Array[String], words : Array[String], limit : Int, writer : Bool, eff_lv : (String, String) -> Bool, walk_left : () -> Int64, now_fn : () -> Int64, eff_tok : host_runtime::CancelToken, mode : SpotModeDecision, spot_deps : Option[SpotProbeDeps],
+) -> FileSidecarDarwinTry {
+  let (db_path, live_ov, live_cap, _) = match GLOBAL_FILE_SIDECAR_LIVE.acquire_reader() { Some(x) => x; None => return FileSidecarDarwinTry::Skip }
+  let home_id = match mode.privacy_home_id { Some(id) => id; None => { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip } }
+  let (uh, ruh) = (mode.privacy_home, mode.resolved_privacy_home); let walk_protect = file_search_darwin_walk_protect(uh, ruh, protect)
+  let init_left = walk_left(); let dl = now_fn() + (if init_left * 3L / 4L < FILE_SIDECAR_MAX_QUERY_MS { if init_left > 0L { init_left * 3L / 4L } else { 0L } } else { FILE_SIDECAR_MAX_QUERY_MS })
+  let is_cut = fn() -> Bool { host_runtime::cancelled(eff_tok) || walk_left() <= 0L || now_fn() >= dl }
+  let vroots : Array[VerifiedRoot] = []
+  if writer {
+    let ho = normalize_mount_path(home); vroots.push(VerifiedRoot::{ orig: if ho == "" { home } else { ho }, canon: ruh, base_segs: mode.privacy_home_base_segs, base_id: home_id, alias_links: mode.privacy_home_alias_links, rel_segs: [], dir_id: home_id })
+    let eff_apps = match spot_deps { Some(d) => d.apps_dirs.unwrap_or(FILE_SEARCH_APPS.to_array()); None => FILE_SEARCH_APPS.to_array() }
+    for ad in eff_apps { if is_cut() { break }; match verify_safe_reader_root(w, ad, uh, ruh, mode.privacy_home_base_segs, home_id, mode.privacy_home_alias_links, is_cut) { ReaderRootCheck::Safe(vr) => vroots.push(vr); _ => () } }
+  } else { for vr in mode.safe_open_pinned { vroots.push(vr) } }
+  let q_roots : Array[String] = []
+  for vr in vroots {
+    if file_sidecar_path_is_remote(vr.orig) || file_sidecar_path_is_remote(vr.canon) { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip }
+    if !file_search_is_tcc_protected_path(vr.orig, uh, ruh) && !file_search_is_tcc_protected_path(vr.canon, uh, ruh) && !q_roots.contains(vr.orig) { q_roots.push(vr.orig) }
+  }
+  if q_roots.length() == 0 { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip }
+  let hits_by_path : Map[String, VerifiedFileHit] = Map::new()
+  let verify_fn = fn(p : String, lws : Array[String]) -> Bool { match file_sidecar_verify_darwin_hit(w, vroots, walk_protect, uh, ruh, home_id, p, lws, is_cut) { Some(h) if eff_lv(h.path, h.canon) => { hits_by_path.set(p, h); true }; _ => false } }
+  let list_fn = fn(p : String) -> Bool { !file_search_is_tcc_protected_path(p, uh, ruh) && !under_protected_root(p, walk_protect) && !file_search_is_go_cache_path(p) }
+  let only_meta_cap : Array[Bool] = []
+  let res = builders_search::query_file_sidecar(db_path, words, q_roots, true, is_cut, verify_fn, limit=limit, listable=list_fn, watch_overflow=live_ov, watch_capped=live_cap, only_meta_capped=Some(only_meta_cap))
+  GLOBAL_FILE_SIDECAR_LIVE.release_reader()
+  match res {
+    builders_search::FileSidecarLookup::Hits(paths, left, cut, src_inc) => {
+      let lws : Array[String] = []; for wd in words { let lw = jscase::lower(wd); if lw != "" && !lws.contains(lw) { lws.push(lw) } }
+      let out_p : Array[String] = []; let out_h : Array[VerifiedFileHit] = []; let mut eff_left = left
+      for p in paths {
+        let vh = match hits_by_path.get(p) { Some(h) => Some(h); None => match file_sidecar_verify_darwin_hit(w, vroots, walk_protect, uh, ruh, home_id, p, lws, is_cut) { Some(h) if eff_lv(h.path, h.canon) => Some(h); _ => None } }
+        match vh { Some(h) => { out_p.push(p); out_h.push(h) }; None => eff_left = true }
+      }
+      if out_p.length() == 0 && (cut || paths.length() > 0 || src_inc) && !(!is_cut() && !live_ov && !live_cap && only_meta_cap == [true] && GLOBAL_FILE_SIDECAR_LIVE.is_meta_cap_ok()) { FileSidecarDarwinTry::Skip } else { FileSidecarDarwinTry::Hit(out_p, out_h, eff_left, cut, src_inc) }
+    }
+    builders_search::FileSidecarLookup::Fallback(reason) => { if reason == "corrupt_posting" { GLOBAL_FILE_SIDECAR_LIVE.request_rebuild() }; FileSidecarDarwinTry::Skip }
+  }
+}

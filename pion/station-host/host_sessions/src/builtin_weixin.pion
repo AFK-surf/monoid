@@ -592,7 +592,7 @@ pub fn builtin_wx_download_media(connect_id : String, desc_url : String, max_byt
     }
   }
   let file_json = base_codec::json_stringify(base_codec::json_obj([("ref", base_codec::json_str(desc_url))]))
-  let got = match host_plugins::media_download_owned(cur_inbox, file_json, max_bytes.to_string(), run.media_dir, 35000L) {
+  let got = match host_plugins::media_download_owned(cur_inbox, file_json, max_bytes.to_string(), run.media_dir, 35000L, stop=Some(run.stop), stopped_msg="Weixin connect stopped") {
     Ok(r) => r
     Err(e) => return Some(Err(e))
   }

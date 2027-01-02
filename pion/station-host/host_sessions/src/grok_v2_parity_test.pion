@@ -388,6 +388,37 @@ test "grok_v2 usage normalizes billing period case and whitespace" {
   debug_assert(base_codec::json_stringify(q).contains("\"minutes\":10080"), "weekly")
 }
 
+test "grok_v2 credit grants enrich ok quota when active and stay silent when absent or expired" {
+  let now = 1798880000000L
+  let base_q = grok_usage_quota_of(pjson("{\"status\":\"ok\",\"plan\":\"Ultra\",\"period\":\"weekly\",\"usedPercent\":1,\"resetsAt\":\"2027-01-08T05:22:53Z\"}"), host_upkeep::words_for("en"), now)
+  let active = pjson("{\"grants\":[{\"expiresAtMs\":\"1801440000000\",\"displayName\":\"Third-Party Model Credits\",\"percentUsed\":14,\"applicableProducts\":[\"cursor\"]}]}")
+  let enriched = grok_with_credit_grants(base_q, active, now)
+  match prop(enriched, "windows") {
+    Arr(ws) => {
+      debug_assert(ws.length() == 2, "weekly + active 3p bonus")
+      debug_assert(field(ws[1], "kind") == "bonus" && field(ws[1], "scope") == "grok-3p", "classified as grok-3p bonus")
+      debug_assert(prop(ws[1], "usedPercent") is Num(u, _) && u == 14.0, "percentUsed preserved")
+      debug_assert(prop(ws[1], "resetsAt") is Num(t, _) && t == 1801440000000.0, "string expiresAtMs parsed")
+    }
+    _ => panic("expected windows array")
+  }
+  // Expired or empty grants leave the base weekly quota untouched.
+  let expired = pjson("{\"grants\":[{\"expiresAtMs\":\"1798880000000\",\"displayName\":\"Third-Party Model Credits\",\"percentUsed\":14}]}")
+  debug_assert(base_codec::json_stringify(grok_with_credit_grants(base_q, expired, now)) == base_codec::json_stringify(base_q), "expired grant omitted")
+  debug_assert(base_codec::json_stringify(grok_with_credit_grants(base_q, pjson("{\"grants\":[]}"), now)) == base_codec::json_stringify(base_q), "empty grants omitted")
+  // Cents fallback when percentUsed is absent, and non-ok quota is never mutated.
+  let cents = pjson("{\"grants\":[{\"expiresAtMs\":1801440000000,\"displayName\":\"Third Party Credits\",\"totalCents\":\"10000\",\"remainingCents\":\"7500\"}]}")
+  let cents_ws = grok_credit_grant_windows(cents, now)
+  debug_assert(cents_ws.length() == 1 && (prop(cents_ws[0], "usedPercent") is Num(u, _) && u == 25.0) && field(cents_ws[0], "scope") == "grok-3p", "cents fallback")
+  let unavail = grok_usage_quota_of(pjson("{\"status\":\"unauthenticated\"}"), host_upkeep::words_for("en"), now)
+  debug_assert(base_codec::json_stringify(grok_with_credit_grants(unavail, active, now)) == base_codec::json_stringify(unavail), "non-ok quota untouched")
+  // Auth URL extraction defaults to api2.cursor.sh, strips trailing slash, allows loopback http, rejects external http.
+  debug_assert(grok_credit_grants_url(pjson("{\"cursor::session\":{\"key\":\"tok\"}}")) == Some(("https://api2.cursor.sh/aiserver.v1.DashboardService/GetClientVisibleCreditGrants", "tok")), "default origin")
+  debug_assert(grok_credit_grants_url(pjson("{\"cursor::session\":{\"key\":\"tok\",\"api_origin\":\"http://127.0.0.1:8080/\"}}")) == Some(("http://127.0.0.1:8080/aiserver.v1.DashboardService/GetClientVisibleCreditGrants", "tok")), "loopback origin")
+  debug_assert(grok_credit_grants_url(pjson("{\"cursor::session\":{\"key\":\"tok\",\"api_origin\":\"http://example.com\"}}")).is_none(), "external plain http refused")
+  debug_assert(grok_credit_grants_url(pjson("{\"cursor::session\":{}}")).is_none(), "missing key refused")
+}
+
 test "grok_v2 accounts_login reports cli_missing when the login PATH lacks grok" (w : World) {
   station_sys::set_world(w)
   let root = ace_root("{}")

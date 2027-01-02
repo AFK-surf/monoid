@@ -296,7 +296,7 @@ test "runtime: notify goes whole and typed on the native bus, stays quiet when u
     for t in nv.withdraw.tags.items {
       if t == old_tag { has_tag = true }
     }
-    check(nv.withdraw.seq == 1L && has_tag, "phase4b withdraw forwarding mismatch: seq=" + nv.withdraw.seq.to_string())
+    check(nv.withdraw.seq == 2L && has_tag, "phase4b withdraw forwarding mismatch: seq=" + nv.withdraw.seq.to_string())
     check(rtn_show_ids(nv) == "n-early,n-late,n-tie", "phase4b order mismatch after withdraw, got " + rtn_show_ids(nv))
   }
 

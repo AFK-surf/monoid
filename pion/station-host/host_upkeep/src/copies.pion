@@ -703,18 +703,23 @@ pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String
 }
 
 // `handover`: the next process took over this data directory (copies.ts `#close`), so the S3 worker is aborted, not drained.
-pub fn CopiesHandle::stop(self : CopiesHandle, handover : Bool = false) -> Unit {
+// `wait_s3`: when false on a cold stop, signals S3 close without waiting so the caller finishes via `finish_s3_close`.
+pub fn CopiesHandle::stop(self : CopiesHandle, handover : Bool = false, wait_s3 : Bool = true) -> Unit {
   let stopped = self.deleting.with_lock(fn(_) {
     let stopped = self.stop.load() == COPIES_STOPPED
     self.stop.store(COPIES_STOPPED)
     stopped
   })
-  if stopped { return }
+  if stopped {
+    if handover { self.s3.begin_close(handover=true) }
+    else if wait_s3 { self.s3.finish_close() }
+    return
+  }
   self.deletion_drained.close()
   host_runtime::cancel(self.stop_token)
   self.store_stop.say()
   self.roster_latch.close()
-  self.s3.close(handover=handover)
+  self.s3.close(handover=handover, wait=wait_s3)
   self.peers.close()
   self.answers.close()
   self.chats.close()
@@ -724,6 +729,10 @@ pub fn CopiesHandle::stop(self : CopiesHandle, handover : Bool = false) -> Unit 
   self.overview_state.changes.close()
   self.overview_state.look_wake.close()
   self.wake.close()
+}
+
+pub fn CopiesHandle::finish_s3_close(self : CopiesHandle, wait_ms : Int64 = S3_CLOSE_WAIT_MS) -> Unit {
+  self.s3.finish_close(wait_ms=wait_ms)
 }
 
 // The next `replica.level` span the copies told (a JSON payload for host_mesh `record_trace_payload`); none once

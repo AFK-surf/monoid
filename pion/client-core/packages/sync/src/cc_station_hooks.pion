@@ -281,6 +281,7 @@ fn ClientCore::wire_station_hooks(
     scoped_threads : Array[Int64],
   ) -> Unit {
     self.sync_viewer_marks_from_payload(station, payload, is_whole, affected, scoped_sessions, scoped_threads, from_db=true)
+    self.notify_read_off(station)
   })
   events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
     if ev_name == "pin" {
@@ -399,6 +400,7 @@ fn ClientCore::wire_station_hooks(
     self.mark_thread_rows_dirty_i64(station, th)
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     self.push_read_affected_subs_i64(station, ws, thread=th)
+    self.notify_read_off(station, thread=Some(th))
   }
   // (read to its middle on another device: its summary read again, as a read here to its middle is: `putRead`)
   events.set_read_partial_hook(fn(th : Int) -> Unit {
@@ -958,6 +960,30 @@ fn ClientCore::event_chat_scope(self : ClientCore, ev : CoreEvent, st : String, 
   sc
 }
 
+fn ClientCore::waiting_chat_id_matches_scope(
+  self : ClientCore,
+  t : protocol::Topic,
+  eff_tst : String,
+  sc : ChatsChangedScope,
+) -> Bool {
+  let cid = match t.param_nonempty_str("chatId") {
+    Some(c) => c
+    None => return false
+  }
+  let in_row_ids = match sc.row_ids { Some(m) => m.get(cid).is_some(); None => false }
+  if !sc.all_dirty && !in_row_ids && sc.batch_sessions.get(cid).is_none() {
+    return false
+  }
+  let sk = {
+    let s0 = topic_text(t, "session")
+    if s0.length() > 0 { s0 } else { topic_text(t, "key") }
+  }
+  let sess_opt = if sk.length() > 0 { Some(sk) } else { None }
+  self.explicit_chat_id_moved_to(eff_tst, cid, sess_opt, fn(dst : String) -> Bool {
+    self.membership.canonicalize(dst, fallback_ws=self.workspace) == sc.canon_st
+  })
+}
+
 pub fn ClientCore::chat_sub_matches_changed_scope(
   self : ClientCore,
   sid : Int64,
@@ -981,16 +1007,24 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
       if sc.has_unfound_ids {
         match store::get_chat_id_by_thread(self.db, res_st, res_th) {
           sql::SqlResult::Ok(Some(id)) => return sc.batch_sessions.get(id).is_some()
-          _ => ()
+          _ => if let Some(cid) = t.param_nonempty_str("chatId") {
+            let in_row_ids = match sc.row_ids { Some(m) => m.get(cid).is_some(); None => false }
+            if in_row_ids || sc.batch_sessions.get(cid).is_some() { return true }
+          }
         }
       }
       false
     }
     Some((res_st, None)) => if self.membership.canonicalize(res_st, fallback_ws=self.workspace) != sc.canon_st {
-      false
+      self.waiting_chat_id_matches_scope(t, eff_tst, sc)
     } else if sc.all_dirty {
       true
     } else {
+      let cid = t.param_nonempty_str("chatId")
+      if let Some(c) = cid {
+        let in_row_ids = match sc.row_ids { Some(m) => m.get(c).is_some(); None => false }
+        if in_row_ids || sc.batch_sessions.get(c).is_some() { return true }
+      }
       let sk = {
         let s0 = topic_text(t, "session")
         if s0.length() > 0 { s0 } else { topic_text(t, "key") }
@@ -1009,7 +1043,7 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
         false
       }
     }
-    None => eff_tst == sc.canon_st
+    None => eff_tst == sc.canon_st || self.waiting_chat_id_matches_scope(t, eff_tst, sc)
   }
 }
 
@@ -1360,5 +1394,7 @@ fn ClientCore::marks_priority(self : ClientCore, station : String) -> Int {
 }
 
 fn chat_agent_gen(db : sql::Sql) -> Int64 {
-  db.table_generation("chat_agent")
+  let g = store::DbGuard::new(["chat_agent"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is store::DbSettle::Unusable { return -1L }
+  g.gens[0]
 }

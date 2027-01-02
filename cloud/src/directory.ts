@@ -3,7 +3,7 @@
 // transaction. Callers have already verified the account's access token;
 // methods here check what that account may do in a workspace.
 import { DurableObject } from "cloudflare:workers";
-import { nowSeconds, type EmailProof, type Identity } from "./auth";
+import type { EmailProof, Identity } from "./auth";
 import { normalizeClassicPrefs, serializeClassicPrefs } from "./classic";
 import type { Env } from "./env";
 import { setCloud, type Lang } from "./i18n.ts";
@@ -14,7 +14,7 @@ import type { MovedApp } from "./pushProduct.ts";
 import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
-import { CLASSIC_SWITCH_IDS, type AccountEvent, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceSummary, type WorkspaceView } from "./types";
+import { type AccountEvent, type ClassicPrefs, type DeviceView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceSummary, type WorkspaceView } from "./types";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryIndexes } from "./directory/indexes";
 import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./directory/locks";
@@ -180,9 +180,8 @@ export class CoreDirectory extends DurableObject<Env> {
   }
 
   /**
-   * Drops station sockets silent at `now`; says whether any station is still connected. The org bindings ended by the
-   * Directory's own clock are taken out first, the alarm set for the next to end (directory/orgs.ts
-   * `sweepExpiredBindings`).
+   * Drops station sockets silent at `now`; says whether any station is still connected. A subclass keeping more on the
+   * Directory's clock takes that out here first.
    */
   protected sweep(now: number): boolean {
     return this.#sockets.sweep(now);

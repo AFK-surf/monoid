@@ -108,7 +108,7 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
     None => panic("failed activation must not clear activating stage")
   }
   // Later ActivateDone ok=true clears stage and must NOT emit another reply.
-  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 11L)
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 11L, handoff_id="h-m202")
   debug_assert(srt_waits_left(owner, "chat:m202") == 0, "ActivateDone ok=true lets go of all its chat waits by")
   debug_assert(!owner.failover.handoff_in_flight.contains("chat:m202") && handoff_read_json(handoff_out_path(dir, "chat:m202")).is_none(), "ActivateDone ok=true: the move is over here")
   debug_assert(owner.failover.handoff_stages.get("chat:m202").is_none(), "ActivateDone ok=true clears actor stage")
@@ -201,7 +201,7 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
     None => panic("ManualMove wait missing activating stage")
   }
   // ActivateDone ok=true sends 200 and clears stage.
-  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:h202-wait", "ws-1", "ws-1", "maple", tid_w, 92L, "https://still.fail/t", true, Some(HandoffWaiter::Http(pend_wait)), 22L)
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:h202-wait", "ws-1", "ws-1", "maple", tid_w, 92L, "https://still.fail/t", true, Some(HandoffWaiter::Http(pend_wait)), 22L, handoff_id="h-h202-wait")
   match ch_wait.try_recv() {
     Ok(Some(rep)) => debug_assert(rep.status == 200, "ManualMove gets 200 on ActivateDone ok=true, got " + rep.status.to_string())
     _ => panic("ManualMove missing 200 reply")

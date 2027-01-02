@@ -191,7 +191,7 @@ typedef struct core_msg_node {
 // page's chrome and looks (its `fill` a bool beside one at least). Any other key, one not known yet, one spelt with an
 // escape or said twice: it keeps its place.
 static const char *const CORE_PREFS_UI_KEYS[] = {
-    "barsBy", "sidebars", "listFilter", "listScope", "onlyMine", "onlyWatching", "jobsSeen", "trouble", "remoteTabs",
+    "barsBy", "sidebars", "listFilter", "listScope", "onlyMine", "onlyWatching", "jobsSeen", "trouble",
     "boardViews", "boardGroups", "boardShowEmpty", "driveViews", "driveFavorites", "driveFavoritesHidden", "reader",
     "terminalZoom", "cpuDial", "shareLook", "workspaceWindows", "workspacePinned", "workspaceOrder", "loneWindows",
     "dropFiles", "monoidHintDismissed", "christmasRecapSeen", "appearance", "fonts", "typography", "badge",

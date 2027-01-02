@@ -826,7 +826,17 @@ fn ClientCore::linked_threads_now(self : ClientCore, links : Array[(String, Stri
   let asks : Array[store::ChatLocation] = []
   let keys : Array[String] = []
   let held = self.moved_cache_usable() && store::row_cache_trusted(self.db)
-  if held { self.moved_cache.settle(self.db) }
+  if held {
+    self.moved_cache.settle(self.db)
+    if self.moved_cache.large_misses.length() > 0 {
+      let preload : Array[String] = []
+      for l in links {
+        if parse_chat_peek_thread_id_sync(l.2) is Some(_) && !self.moved_cache.stations.contains(l.1) &&
+        self.moved_cache.large_misses.contains(l.1) { preload.push(l.1) }
+      }
+      if preload.length() > 0 { let _ = self.moved_snapshots_read_stations(preload) }
+    }
+  }
   for l in links {
     match parse_chat_peek_thread_id_sync(l.2) {
       Some(n) => {

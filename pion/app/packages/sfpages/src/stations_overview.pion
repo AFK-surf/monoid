@@ -25,7 +25,7 @@ import "view"
 /// Concise one-line summary of the workspace's stations for the Stations sidebar `概览` row and narrow list entry.
 /// Counts multi-workspace stations and rigs from `ws_view.station_memberships` when available (including stations homed
 /// here and shared elsewhere, and shared rigs); falls back to `joined` on full stations for non-managers or older clouds.
-pub fn stations_overview_summary(stations : Array[core_bus::TypedStationRow], rigs : Array[core_bus::TypedRigRow], ws_view? : Option[codec::Json]) -> String {
+pub fn stations_overview_summary(stations : Array[core_bus::TypedStationRow], rigs : Array[core_bus::TypedRigRow], ws_view? : Option[core_bus::TypedWorkspaceView]) -> String {
   let ws_view = match ws_view { Some(v) => v, None => Option::None }
 
   let total = stations.length() + rigs.length()
@@ -47,20 +47,28 @@ pub fn stations_overview_summary(stations : Array[core_bus::TypedStationRow], ri
     if r.id != "" { known.set(r.id, true) }
   }
   let mut shared = 0
-  match settings::field(ws_view, "station_memberships") {
-    Some(codec::Json::Array(entries)) =>
-    { for e in entries {
-      let id = settings::text(Some(e), "id")
-      if collections::ordered_map_contains_mapkey(known, id) && settings::items(Some(e), "workspaces").length() >= 2 {
-        shared += 1
+  match ws_view {
+    Some(ws) =>
+    match ws.station_memberships {
+      Some(core_bus::BusJson::Arr(entries)) => {
+        for e in entries {
+          let id = core_bus::bus_obj_str(e, "id")
+          if collections::ordered_map_contains_mapkey(known, id) && core_bus::bus_obj_arr(e, "workspaces").length() >= 2 {
+            shared += 1
+          }
+        }
       }
-    } }
-    _ =>
-    { for st in stations {
-      if st.joined {
-        shared += 1
+      _ => {
+        for st in stations {
+          if st.joined { shared += 1 }
+        }
       }
-    } }
+    }
+    None => {
+      for st in stations {
+        if st.joined { shared += 1 }
+      }
+    }
   }
   if shared > 0 {
     sf::t("web-pages.stations.overview.summaryShared", args=[("online", online.to_string()), ("total", total.to_string()), ("shared", shared.to_string())])
@@ -782,11 +790,11 @@ fn so_running_sub(g : SoGlance) -> String {
 ///|
 /// Owners `owners` (station_memberships' `{name, email}` of each) as one line: a name with its address where both
 /// say something, else either.
-fn so_owners_text(owners : Array[codec::Json]) -> String {
+fn so_owners_text(owners : ImmArray[core_bus::BusJson]) -> String {
   let parts : Array[String] = []
   for o in owners {
-    let name = utf16::trim(settings::text(Some(o), "name"), chars=" \t\n")
-    let email = utf16::trim(settings::text(Some(o), "email"), chars=" \t\n")
+    let name = utf16::trim(core_bus::bus_obj_str(o, "name"), chars=" \t\n")
+    let email = utf16::trim(core_bus::bus_obj_str(o, "email"), chars=" \t\n")
     let shown = if name != "" && email != "" && utf16::to_lower(name) != utf16::to_lower(email) {
       name + " (" + email + ")"
     } else if name != "" {
@@ -884,28 +892,26 @@ fn so_pieces[T](keyed : Array[(String, T)]) -> Array[(String, sf::CardPiece, T)]
 /// and owners together (never taken as one workspace where another's owners make another), as first met; this one
 /// left out. `name_of` says a listed machine's row as this workspace lists it (none: not one of this workspace's now),
 /// its `home` the cloud's word.
-fn so_cross_groups(entries : Array[codec::Json], name_of : (String) -> Option[SoCrossRow]) -> Array[SoCrossGroup] {
+fn so_cross_groups(entries : ImmArray[core_bus::BusJson], name_of : (String) -> Option[SoCrossRow]) -> Array[SoCrossGroup] {
   let out : Array[SoCrossGroup] = []
   let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for e in entries {
-    let ev = Some(e)
-    let ws = settings::items(ev, "workspaces")
+    let ws = core_bus::bus_obj_arr(e, "workspaces")
     if ws.length() < 2 {
       continue
     }
-    guard name_of(settings::text(ev, "id")) is Some(listed) else { continue }
+    guard name_of(core_bus::bus_obj_str(e, "id")) is Some(listed) else { continue }
     for w in ws {
-      let wv = Some(w)
-      if settings::flag(wv, "here") {
+      if core_bus::bus_obj_bool(w, "here") {
         continue
       }
-      let ws_name = settings::text(wv, "workspace_name")
-      let owners = match settings::opt_text(wv, "ownersText") {
-        Some(o) => o
-        Option::None => so_owners_text(settings::items(wv, "owners"))
+      let ws_name = core_bus::bus_obj_str(w, "workspace_name")
+      let owners = match core_bus::bus_obj_get(w, "ownersText") {
+        Some(core_bus::BusJson::Str(o)) => o
+        _ => so_owners_text(core_bus::bus_obj_arr(w, "owners"))
       }
       let gk = ws_name + "\u{1}" + owners
-      let row = SoCrossRow::{ ..listed, home: settings::flag(wv, "home") }
+      let row = SoCrossRow::{ ..listed, home: core_bus::bus_obj_bool(w, "home") }
       match collections::ordered_map_get_mapkey(at, gk) {
         Some(j) => out[j].rows.push(row)
         Option::None => {
@@ -920,7 +926,7 @@ fn so_cross_groups(entries : Array[codec::Json], name_of : (String) -> Option[So
 
 ///|
 /// How many machines of `ids` are in more than one workspace (`station_memberships`, what a manager is told).
-fn so_shared_count(entries : Array[codec::Json], ids : Array[String]) -> Int {
+fn so_shared_count(entries : ImmArray[core_bus::BusJson], ids : Array[String]) -> Int {
   let known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for id in ids {
     known.set(id, true)
@@ -928,8 +934,8 @@ fn so_shared_count(entries : Array[codec::Json], ids : Array[String]) -> Int {
   // (each machine once, however often it is said)
   let counted : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for e in entries {
-    let id = settings::text(Some(e), "id")
-    if collections::ordered_map_contains_mapkey(known, id) && settings::items(Some(e), "workspaces").length() >= 2 {
+    let id = core_bus::bus_obj_str(e, "id")
+    if collections::ordered_map_contains_mapkey(known, id) && core_bus::bus_obj_arr(e, "workspaces").length() >= 2 {
       counted.set(id, true)
     }
   }
@@ -1069,7 +1075,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   }
   let updates_now = signals::computed(fn(_) { if stations() is Some(_) { station_updates_now(core, here().workspace) } else { Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let busy = signals::computed(fn(_) { settings::cpu_busy(core) }, loc="src/sfpages/stations_overview.pion@stillfail")
-  let ws_view = fn() { settings::workspace_view(core, here()).value }
+  let ws_view = fn() { settings::workspace_typed_of(core, here()) }
   let manager = fn() {
     let r = role_of(core, here())
     r == "owner" || r == "admin"
@@ -1142,8 +1148,23 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   let fleet = signals::computed(fn(_) { so_fleet(listed(), rigs_now.get(), devices_now.get(), glance.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let offered = signals::computed(fn(_) { scheduling_offered(listed()) }, loc="src/sfpages/stations_overview.pion@stillfail")
   // (a cloud that says `station_memberships` says it [] where none is shared; an older one says nothing)
-  let warnings = fn() { if manager() { settings::items(ws_view(), "multi_workspace_warnings") } else { [] } }
-  let memberships_said = fn() { settings::field(ws_view(), "station_memberships") is Some(codec::Json::Array(_)) }
+  let warnings = fn() -> ImmArray[core_bus::BusJson] {
+    if manager() {
+      match ws_view() {
+        Some(w) => match core_bus::typed_workspace_extra(w, "multi_workspace_warnings") { Some(core_bus::BusJson::Arr(xs)) => xs; _ => [] }
+        None => []
+      }
+    } else {
+      []
+    }
+  }
+  let memberships_arr = fn() -> Option[ImmArray[core_bus::BusJson]] {
+    match ws_view() {
+      Some(w) => match w.station_memberships { Some(core_bus::BusJson::Arr(xs)) => Some(xs); _ => None }
+      None => None
+    }
+  }
+  let memberships_said = fn() { memberships_arr() is Some(_) }
   let machines = signals::computed(fn(_) {
     // (each machine by its id, as a row of the cross-workspace block lists it)
     let out : Array[(String, SoCrossRow)] = []
@@ -1169,7 +1190,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       return []
     }
     let ms = cross_machines()
-    so_cross_groups(settings::items(ws_view(), "station_memberships"), fn(id) {
+    so_cross_groups(memberships_arr().unwrap_or([]), fn(id) {
       collections::opt_map(collections::arr_iter(ms).find_first(fn(m) { m.0 == id }), fn(m) { m.1 })
     })
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
@@ -1177,7 +1198,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
     if !manager() || !memberships_said() {
       return 0
     }
-    so_shared_count(settings::items(ws_view(), "station_memberships"), collections::arr_map(cross_machines(), fn(m) { m.0 }))
+    so_shared_count(memberships_arr().unwrap_or([]), collections::arr_map(cross_machines(), fn(m) { m.0 }))
   }, loc="src/sfpages/stations_overview.pion@stillfail")
   // (an older cloud says no `station_memberships`: what a station says of its own (its `unavailable`), never a 0)
   let old_cloud = fn() { manager() && (core.workspaces_on)() && ws_view() is Some(_) && !memberships_said() }
@@ -2487,29 +2508,29 @@ fn so_fleet_node(b : view::View, f : () -> SoFleet, offered : () -> Bool, open_p
   }, loc="src/sfpages/stations_overview.pion@stillfail")
 }
 
-fn so_mixed_stations(warnings : Array[codec::Json]) -> Array[String] {
+fn so_mixed_stations(warnings : ImmArray[core_bus::BusJson]) -> Array[String] {
   let mixed : Array[String] = []
   for warning in warnings {
-    let ws = settings::items(Some(warning), "workspaces")
-    if collections::arr_iter(ws).any(fn(w) { settings::text(Some(w), "id") == "" }) {
-      mixed.push(settings::text(Some(warning), "station"))
+    let ws = core_bus::bus_obj_arr(warning, "workspaces")
+    if collections::arr_iter(ws.to_array()).any(fn(w) { core_bus::bus_obj_str(w, "id") == "" }) {
+      mixed.push(core_bus::bus_obj_str(warning, "station"))
     }
   }
   mixed
 }
 
-fn so_warning_names(warnings : Array[codec::Json], machines : Array[(String, SoCrossRow)] = [], narrow : Bool = false) -> String {
+fn so_warning_names(warnings : ImmArray[core_bus::BusJson], machines : Array[(String, SoCrossRow)] = [], narrow : Bool = false) -> String {
   let lines : Array[String] = []
   for warning in warnings {
     let names : Array[String] = []
-    for ws in settings::items(Some(warning), "workspaces") {
-      if settings::text(Some(ws), "id") != "" {
-        names.push(settings::text(Some(ws), "name"))
+    for ws in core_bus::bus_obj_arr(warning, "workspaces") {
+      if core_bus::bus_obj_str(ws, "id") != "" {
+        names.push(core_bus::bus_obj_str(ws, "name"))
       }
     }
-    let outside = settings::number(Some(warning), "shared_count").to_int() - names.length()
+    let outside = core_bus::bus_obj_num(warning, "shared_count").to_int() - names.length()
     let external = if outside > 0 { sfbase::fill("web-pages.stations.orgExternal", [("count", outside.to_string())]) } else { "" }
-    let id = settings::text(Some(warning), "station")
+    let id = core_bus::bus_obj_str(warning, "station")
     let label = match collections::arr_iter(machines).find_first(fn(m) { m.0 == id }) {
       Some(m) => m.1.name
       None => ""

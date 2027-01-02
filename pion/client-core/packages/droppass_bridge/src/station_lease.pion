@@ -1,0 +1,81 @@
+import "sync"
+import "base_codec"
+import "vault_core"
+import "protocol"
+
+pub struct DroppassLeaseIssuer {
+  pub client : LeaseClaimClient
+  pub vault : String
+  pub bearer : () -> Result[String, BridgeError]
+  pub random_bytes : (Int) -> Bytes
+}
+
+pub fn encode_station_lease_grant(env : LeaseEnvelope) -> Result[Bytes, BridgeError] {
+  let origin = normalize_origin(env.origin)?
+  if origin != env.origin || !origin.starts_with("https://") || origin.slice(8, origin.length()).contains("/") || origin.contains("\\") ||
+  !lease_id_ok(env.vault) || !lease_id_ok(env.id) || env.local_half.length() != 32 ||
+  env.token.length() != 32 || env.nonce.length() != 12 || env.ciphertext.length() < 16 {
+    return Err(.InvalidInput("lease"))
+  }
+  let lease = base_codec::json_obj([
+    ("origin", base_codec::json_str(origin)),
+    ("vault", base_codec::json_str(env.vault)),
+    ("id", base_codec::json_str(env.id)),
+    ("local_half", base_codec::json_str(b64url_encode(env.local_half))),
+    ("token", base_codec::json_str(b64url_encode(env.token))),
+    ("nonce", base_codec::json_str(b64url_encode(env.nonce))),
+    ("ciphertext", base_codec::json_str(b64url_encode(env.ciphertext))),
+  ])
+  Ok(base_codec::json_stringify(base_codec::json_obj([("lease", lease)])).to_bytes())
+}
+
+fn lease_value(payload : Bytes) -> Option[String] {
+  let text = vault_core::utf8_text(payload)
+  let check = text.to_bytes()
+  let mut valid = check.length() == payload.length()
+  if valid {
+    for i in 0..<check.length() {
+      if check[i] != payload[i] { valid = false; break }
+    }
+  }
+  vault_core::zero_bytes(check)
+  if !valid { return None }
+  guard base_codec::json_parse_strict(text) is Ok(j) else { return None }
+  guard base_codec::json_get(j, "fields") is Some(Obj(fs)) else { return None }
+  if fs.length() != 1 { return None }
+  let expected = match base_codec::json_get(j, "kind") {
+    Some(Str("ssh_key")) => "private_key"
+    Some(Str("login")) => "password"
+    Some(Str("file")) => "content"
+    Some(Str("browser")) => return None
+    Some(Str(_)) | None => "value"
+    _ => return None
+  }
+  if fs[0].0 != expected { return None }
+  guard fs[0].1 is Str(value) else { return None }
+  if value == "" || value.contains("\x00") { None } else { Some(value) }
+}
+
+fn lease_unavailable() -> sync::DroppassDecisionVerdict {
+  .Rejected(protocol::CoreError::{code:"droppass_lease_unavailable",message:"droppass_lease_unavailable"})
+}
+
+fn issue_station_grant(issuer : DroppassLeaseIssuer, secs : Int64, value : String, pending : Map[String,String], key : String) -> Result[Bytes,BridgeError] {
+  let rng = BridgeRng::{fill:fn(n : Int) -> Result[Bytes,BridgeError] { Ok((issuer.random_bytes)(n)) }}
+  let bearer = (issuer.bearer)()?
+  let id = next_random_hex(rng,16)?
+  let expires = (issuer.client.clock.now_secs)() + (secs as UInt64)
+  let plain = value.to_bytes()
+  let result = issue_lease(issuer.client,rng,issuer.vault,id,bearer,"",Some(expires),plain)
+  vault_core::zero_bytes(plain)
+  let env = result?
+  let encoded = encode_station_lease_grant(env)
+  vault_core::zero_bytes(env.local_half)
+  vault_core::zero_bytes(env.token)
+  if encoded.is_err() {
+    let _ = delete_lease(issuer.client,issuer.vault,id,bearer)
+  } else {
+    pending.set(key,id)
+  }
+  encoded
+}

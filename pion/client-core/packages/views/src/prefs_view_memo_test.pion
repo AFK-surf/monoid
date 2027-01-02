@@ -263,3 +263,22 @@ test "prefs view: an older app's listGroups (the list grouped by project, retire
   }
   if base_codec::json_get(empty, "listGroups") is Some(_) { panic("no default listGroups") }
 }
+
+test "prefs view: an older app's remoteTabs (the legacy remote workbench's tabs) is let go of" {
+  let db = pvm_db()
+  let stored = pvm_parse("{\"remoteTabs\":{\"w1\":\"{\\\"tabs\\\":[],\\\"active\\\":\\\"\\\"}\"},\"filesTabs\":{\"w1\":\"{}\"},\"badge\":false}")
+  let whole = match project_prefs(db, stored_override=Some(stored)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  if base_codec::json_get(whole, "remoteTabs") is Some(_) { panic("remoteTabs said: " + base_codec::json_stringify(whole)) }
+  guard base_codec::json_get(whole, "filesTabs") is Some(base_codec::Json::Obj(f)) && f.length() == 1 else {
+    panic("filesTabs kept as it was: " + base_codec::json_stringify(whole))
+  }
+  guard base_codec::json_get(whole, "badge") is Some(base_codec::Json::Bool(false)) else { panic("the rest kept") }
+  let empty = match project_prefs(db, stored_override=Some(pvm_parse("{}"))) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  if base_codec::json_get(empty, "remoteTabs") is Some(_) { panic("no default remoteTabs") }
+}

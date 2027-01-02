@@ -6,6 +6,7 @@ import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { PushRegistration } from "../directory";
 import { PUSH_COLUMNS, attachTokenPeers, pushRegistration } from "./stations";
+import type { Env } from "../env";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
 
@@ -55,9 +56,21 @@ export const testMovedPolicy: { isAllowed: (env: unknown) => boolean } = {
   isAllowed: () => false,
 };
 
+/** What DirectoryLocks reads of the Directory's db, its Env narrowed to the bindings read here. */
+export type LocksDb = Pick<DirectoryDb, "ctx" | "fullStationsIn" | "one" | "relays" | "role" | "rows" | "run"> & { env: Pick<Env, "DIRECTORY_SOCKETS"> };
+/**
+ * What DirectoryLocks needs of the Directory, and two optional checks: `beforeLockChange`, run before entries are
+ * appended to a workspace's lock or its moved chain is replaced (not before a lock is cleared), throwing to refuse it;
+ * `excludedCapStations`, the stations of a workspace its station cap does not count (#withinStationCap).
+ */
+export type LocksHost = Pick<DirectoryHost, "changed" | "meshRelays" | "sendPrimaryAccount" | "stationCap" | "wakePersonLocks"> & {
+  beforeLockChange?(workspace: string): void;
+  excludedCapStations?(workspace: string): ReadonlySet<string>;
+};
+
 export class DirectoryLocks {
-  #db: DirectoryDb;
-  #host: DirectoryHost;
+  #db: LocksDb;
+  #host: LocksHost;
   /** When each lock request's push last went (`#pushDue`). */
   #pushed = new Map<string, number>();
   #lockSeen: Set<string>;
@@ -79,7 +92,7 @@ export class DirectoryLocks {
   /** When flushDevices last wrote (null: not since this object started, or since a move). */
   #lastDevicesKeptAt: number | null = null;
 
-  constructor(db: DirectoryDb, host: DirectoryHost, lockSeen: Set<string>) {
+  constructor(db: LocksDb, host: LocksHost, lockSeen: Set<string>) {
     this.#db = db;
     this.#host = host;
     this.#lockSeen = lockSeen;
@@ -342,6 +355,7 @@ export class DirectoryLocks {
 
   /** Stations and devices can only extend the verified chain or repeat entries already on it. */
   async appendLockInternal(workspace: string, raw: unknown, capStations = false): Promise<LockHead | null> {
+    this.#host.beforeLockChange?.(workspace);
     const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
     if (entries.length === 0 || entries.length > 256 || entries.some((e) => e === null || e.ws !== workspace)) fail(400, "invalid_lock_entries");
     // Nothing else runs on this object between the reads and the writes below (no await between them), so they are
@@ -388,9 +402,11 @@ export class DirectoryLocks {
    * is not held to it. The cloud makes and changes no entry; it only declines to order one.
    */
   #withinStationCap(workspace: string, after: LockStations, before: LockStations | null): void {
-    if (after.stations.size <= this.#host.stationCap(workspace)) return;
+    const excluded = this.#host.excludedCapStations?.(workspace);
+    const counted = [...after.stations.keys()].filter((k) => !excluded?.has(k));
+    if (counted.length <= this.#host.stationCap(workspace)) return;
     const prev = before?.stations;
-    for (const k of after.stations.keys()) if (!prev?.has(k)) fail(429, "too_many_stations");
+    for (const k of counted) if (!prev?.has(k)) fail(429, "too_many_stations");
   }
 
   /**
@@ -404,7 +420,10 @@ export class DirectoryLocks {
     replaceMoved?: unknown,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
-    if (replaceMoved !== undefined) return this.#replaceMoved(sub, workspace, entries, replaceMoved);
+    if (replaceMoved !== undefined) {
+      this.#host.beforeLockChange?.(workspace);
+      return this.#replaceMoved(sub, workspace, entries, replaceMoved);
+    }
     try {
       return { head: await this.appendLockInternal(workspace, entries, true) };
     } catch (error) {

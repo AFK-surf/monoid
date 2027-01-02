@@ -193,9 +193,9 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                   (_, Some(u)) if (match u { .Setting(_) | sfbase::Page::Place(_) => true, _ => false }) => Some(sfbase::back_label(u))
                   _ => Option::None
                 },
-                // (the new 远程's machines' page names itself in its own title at its top: under the window's own buttons'
+                // (远程's machines' page names itself in its own title at its top: under the window's own buttons'
                 // band where they are the app's, never under them)
-                top: if page() == sfbase::Page::Place("remote") && sfbase::remote_workspace_on_now() && ui::window_keys_own_now() { sf::window_keys_band_now() } else { 0.0 },
+                top: if page() == sfbase::Page::Place("remote") && ui::window_keys_own_now() { sf::window_keys_band_now() } else { 0.0 },
                 foot: 0.0,
                 named: false,
               }
@@ -273,21 +273,9 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         end: fn() { (ends.end)(false, false) },
         over: ends.over,
       }
-      // (实验性功能's remoteWorkspace off: its workbench, the tabs of the station's views opened from the list beside
-      // it, as it was)
-      a.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
-        b.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
-        if on {
-          sfpages::remote_arc_canvas_node(b, src, fn() { here().workspace }, tips, fn(c) {
-            sfpages::remote_hub_node(c, src, fn() { here().workspace }, on_back=core.pop, frame=frame, width=width, tips=tips)
-          }, bar_ends=bar_ends, width=width, height=fn() { sf::dmax(0.0, a.window_h() - pane_top() - pane_foot()) }, shown=pane_shows(k))
-        } else {
-          sfpages::remote_workbench_node(b, src, fn() { here().workspace }, tips, bar_ends=bar_ends, width=width, height=fn() { sf::dmax(0.0, a.window_h() - pane_top() - pane_foot()) }, shown=pane_shows(k), keep_screen=fn(st, sc) {
-            side_screen_shown(src, st, sc) ||
-            (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
-          })
-        }
-      }, loc="src/sfdesk/page_pane.pion@stillfail")
+      sfpages::remote_arc_canvas_node(a, src, fn() { here().workspace }, tips, fn(c) {
+        sfpages::remote_hub_node(c, src, fn() { here().workspace }, on_back=core.pop, frame=frame, width=width, tips=tips)
+      }, bar_ends=bar_ends, width=width, height=fn() { sf::dmax(0.0, a.window_h() - pane_top() - pane_foot()) }, shown=pane_shows(k))
     })
     // (连接远程 come over from a phone's frame (its window made wide): the machines' page, as 远程's canvas has it while no
     // tab is shown, gone back from to 远程)
@@ -309,32 +297,46 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     })
     sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_on_in_view(src) => Option::None
     sfbase::Page::Place(name) if name.starts_with("plugin:") =>
-    match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
+    match (sfbase::plugin_builtin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
       (Some((id, view)), Some(w)) =>
-      made("place/plugin/" + w.id + "/" + id + "/" + view, fn(a, core, here, _stint, frame, width) {
-        a.pick(at_once=true, fn() {
-          (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_place_is_chat_list(src, w.id, name), sfbase::plugin_views_station(src, w.id))
-        }, fn(slot, state) {
+      made("place/plugin/builtin/" + w.id + "/" + id + "/" + view, fn(a, _core, _here, _stint, _frame, _width) {
+        a.pick(at_once=true, fn() { sfbase::plugin_place_is_chat_list(src, w.id, name) }, fn(slot, is_cl) {
           slot.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
-          if state.1 {
-            plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint)
-          } else if state.0 {
-            plugin_main_node(slot, src, w.id, id, view)
+          if is_cl {
+            plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint, of=sfbase::speech_builtin_station)
           } else {
-            slot.pick(at_once=true, fn() {
-              sfbase::plugin_place_status(src, w.id)
-            }, fn(inner, st) {
-              inner.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
-              if !(st is sfbase::PluginPlaceStatus::Ready(_)) {
-                plugin_place_status_node(inner, src, w.id, st)
-              } else if state.2 != "" {
-                sfpages::plugin_detail_node(inner, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=frame, width=width, tips=tips)
-              }
-            }, loc="src/sfdesk/page_pane.pion@stillfail")
+            sfbase::plugin_view_node(slot, src, fn() { w.id }, id, view, of=sfbase::speech_builtin_station)
           }
         }, loc="src/sfdesk/page_pane.pion@stillfail")
       })
-      _ => Option::None
+      _ =>
+      match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
+        (Some((id, view)), Some(w)) =>
+        made("place/plugin/" + w.id + "/" + id + "/" + view, fn(a, core, here, _stint, frame, width) {
+          a.pick(at_once=true, fn() {
+            (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_place_is_chat_list(src, w.id, name), sfbase::plugin_views_station(src, w.id))
+          }, fn(slot, state) {
+            slot.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+            if state.1 {
+              plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint)
+            } else if state.0 {
+              plugin_main_node(slot, src, w.id, id, view)
+            } else {
+              slot.pick(at_once=true, fn() {
+                sfbase::plugin_place_status(src, w.id)
+              }, fn(inner, st) {
+                inner.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+                if !(st is sfbase::PluginPlaceStatus::Ready(_)) {
+                  plugin_place_status_node(inner, src, w.id, st)
+                } else if state.2 != "" {
+                  sfpages::plugin_detail_node(inner, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=frame, width=width, tips=tips)
+                }
+              }, loc="src/sfdesk/page_pane.pion@stillfail")
+            }
+          }, loc="src/sfdesk/page_pane.pion@stillfail")
+        })
+        _ => Option::None
+      }
     }
     // (待处理: dual-pane main prompt when `inbox` is ON; legacy page when `inbox` is OFF)
     sfbase::Page::Place("attention") =>

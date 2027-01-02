@@ -338,6 +338,8 @@ fn cw_said(flow : core_bus::TypedConnectFlow, seen : Array[String], press : (ui:
   let t = cw_tester(1280.0, ["ws1/st1"], false, [], calls, topics=fn(name, _, got) {
     if name == "connectFlow" { sfbase::Topic::{ ..got, value: Some(mark) } } else { got }
   })
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  if flow.platform == Some("plugin") { sfbase::plugins_feature.set(true) }
   cw_add(t)
   let words = cw_words(t)
   for w in seen {
@@ -345,6 +347,7 @@ fn cw_said(flow : core_bus::TypedConnectFlow, seen : Array[String], press : (ui:
   }
   press(t)
   t.run_for(ui::move_most_ms)
+  sfbase::plugins_feature.set(prev_plugins)
   sfbase::chats_typed_lookup.v = was
   let edits = collections::arr_map(cw_calls(calls, "connect.flow.edit"), fn(c) { match settings::field(Some(c), "input") { Some(i) => i.stringify(), None => "" } })
   for a in asked {
@@ -695,6 +698,7 @@ test "connect wizard: member hides plugins, single-station cold start falls back
 }
 
 test "connect wizard: pluginCreds keeps snapshot during exit to pluginBind when plugin becomes None" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
   let pf = core_bus::TypedPluginConnectFlow::{
     ..core_bus::TypedPluginConnectFlow::blank(),
     plugin_id: "monoid.connect.discord",
@@ -725,6 +729,7 @@ test "connect wizard: pluginCreds keeps snapshot during exit to pluginBind when 
   let t = cw_tester(1280.0, ["ws1/st1"], false, [], [], topics=fn(name, _, got) {
     if name == "connectFlow" { sfbase::Topic::{ ..got, value: Some(mark_sig(flow_sig.get())) } } else { got }
   })
+  sfbase::plugins_feature.set(true)
   cw_add(t)
   if t.find("Discord bot token").is_none() { panic("pluginCreds should render token field") }
   // Transition to pluginBind with plugin=None: departing pluginCreds must NOT mount noSecrets or panic on words_over.
@@ -745,6 +750,7 @@ test "connect wizard: pluginCreds keeps snapshot during exit to pluginBind when 
   t.run_for(ui::move_most_ms)
   if t.words_over_faults() != [] { panic("words_over faults after pluginCreds -> pluginBind transition settled") }
   sfbase::chats_typed_lookup.v = was
+  sfbase::plugins_feature.set(prev_plugins)
 }
 
 test "connect wizard fixture: creating plugin connect from creds-verified opens detail page showing Helper Bot" {
@@ -969,8 +975,8 @@ test "connect detail: disabling or hiding plugins during in-flight credential ve
   if cw_calls(calls2, "connect.put").length() != 0 { panic("must not call connect.put after org hides plugins on same tick") }
   if sf::presenting() { panic("replace dialog must close on same-tick org-hide abort") }
 
-  // 3) P2-1: with plugins off and no stored secret / secretRef, undeclared secretKeys hides credentialsMissing.
-  let patch_detail = fn(orig : Option[codec::Json], keys : Option[Array[String]]) -> Option[codec::Json] {
+  // 3) P2-1: with plugins off, backend `secretKeys` reflects stored keys ([] after clear), never declared manifest keys.
+  let patch_detail = fn(orig : Option[codec::Json], has_secrets : Bool, secret_ref : Option[String], keys : Option[Array[String]]) -> Option[codec::Json] {
     match orig {
       Some(codec::Json::Object(root)) =>
       match root.get("connect") {
@@ -978,8 +984,11 @@ test "connect detail: disabling or hiding plugins during in-flight credential ve
         match conn.get("plugin") {
           Some(codec::Json::Object(pl)) => {
             let pl2 = pl.copy()
-            pl2.set("hasSecrets", codec::Json::False)
-            pl2.remove("secretRef")
+            pl2.set("hasSecrets", if has_secrets { codec::Json::True } else { codec::Json::False })
+            match secret_ref {
+              Some(sr) => pl2.set("secretRef", settings::str(sr))
+              Option::None => pl2.remove("secretRef")
+            }
             match keys {
               Some(ks) => pl2.set("secretKeys", codec::Json::Array(collections::arr_map(ks, settings::str)))
               Option::None => pl2.remove("secretKeys")
@@ -997,26 +1006,437 @@ test "connect detail: disabling or hiding plugins during in-flight credential ve
       _ => orig
     }
   }
-  let check_off_note = fn(keys : Option[Array[String]], expect_missing : Bool, expect_no_secrets : Bool) {
+  let check_off_note = fn(has_secrets : Bool, secret_ref : Option[String], keys : Option[Array[String]], expect_set : Bool, expect_missing : Bool, expect_no_secrets : Bool) {
     let td = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
       sfbase::plugins_feature.set(false)
     }, over=fn(s) {
       sfbase::Source::{ ..s, topic_read: fn(name, params) {
         let got = s.topic(name, params).get().snapshot()
         if name == "connect" {
-          sfbase::Topic::{ ..got, value: patch_detail(got.value, keys) }
+          sfbase::Topic::{ ..got, value: patch_detail(got.value, has_secrets, secret_ref, keys) }
         } else { got }
       } }
     })
+    let has_set = td.find(sf::t("web-pages.connect.plugin.credentialsSet")).is_some()
     let has_missing = td.find(sf::t("web-pages.connect.plugin.credentialsMissing")).is_some()
     let has_no_secrets = td.find(sf::t("web-pages.connect.plugin.noSecrets")).is_some()
+    if has_set != expect_set { panic("credentialsSet mismatch: " + cw_words(td)) }
     if has_missing != expect_missing { panic("credentialsMissing mismatch: " + cw_words(td)) }
     if has_no_secrets != expect_no_secrets { panic("noSecrets mismatch: " + cw_words(td)) }
   }
-  check_off_note(Option::None, false, false)
-  check_off_note(Some([]), false, true)
-  check_off_note(Some(["bot_token"]), true, false)
+  check_off_note(false, Option::None, Option::None, false, false, false)
+  // Cleared credentials: backend emits hasSecrets=false, secretRef=null, secretKeys=[] -> must NOT report noSecrets.
+  check_off_note(false, Option::None, Some([]), false, false, false)
+  // Configured credentials: backend emits hasSecrets=true, secretKeys=["bot_token"].
+  check_off_note(true, Option::None, Some(["bot_token"]), true, false, false)
+  // Configured via secretRef: backend emits hasSecrets=false, secretRef="ref_1", secretKeys=[].
+  check_off_note(false, Some("ref_1"), Some([]), true, false, false)
 
+  sfbase::reset()
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
+test "connect detail: botId mismatch on credential replace shows dedicated error across all 5 locales without leaking secret" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let make_discord = fn(st : String) {
+    settings::obj([
+      ("station", settings::str(st)),
+      ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::True),
+      ("canWrite", codec::Json::True),
+      ("canSign", codec::Json::True),
+      ("headOk", codec::Json::True),
+      ("total", codec::Json::Number(1.0, Option::None)),
+      ("page", codec::Json::Number(0.0, Option::None)),
+      ("pageSize", codec::Json::Number(64.0, Option::None)),
+      ("plugins", codec::Json::Array([
+        settings::obj([
+          ("id", settings::str("monoid.connect.discord")),
+          ("name", settings::str("Discord")),
+          ("version", settings::str("0.2.0")),
+          ("tier", settings::str("Tier2Networked")),
+          ("enabled", codec::Json::True),
+          ("state", settings::str("ready")),
+          ("views", codec::Json::Array([])),
+          ("connect", settings::obj([
+            ("kind", settings::str("discord")),
+            ("label", settings::str("Discord")),
+            ("summary", settings::str("Discord bridge")),
+            ("identityMode", settings::str("claimed")),
+            ("transports", codec::Json::Array([settings::str("ws")])),
+            ("capabilities", codec::Json::Array([settings::str("verify")])),
+            ("supportsVerify", codec::Json::True),
+            ("secrets", codec::Json::Array([settings::obj([("key", settings::str("bot_token")), ("label", settings::str("Discord bot token"))])])),
+          ])),
+        ]),
+      ])),
+    ])
+  }
+  let secret_val = "very-secret-token-xyz"
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
+      sfbase::plugins_feature.set(true)
+    }, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let got = s.topic(name, params).get().snapshot()
+        if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+          sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
+        } else { got }
+      }, call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "connect.pluginVerify" {
+          done(Ok(settings::obj([("ok", codec::Json::True), ("botId", settings::str("9999888877")), ("botName", settings::str("Wrong Bot"))])))
+          return
+        }
+        (s.call)(name, params, done)
+      } }
+    })
+    sf::set_language(Some(lang))
+    t.run_for(ui::move_most_ms)
+    t.tap_text(sf::t("web-pages.connect.plugin.replace"))
+    t.run_for(ui::move_most_ms)
+    t.tap_text("Discord bot token")
+    t.type_text(secret_val)
+    t.run_for(ui::move_most_ms)
+    t.tap_text(sf::t("web-pages.connect.plugin.verifySave"))
+    t.run_for(ui::move_most_ms)
+    let mismatch = sf::t("web-pages.connect.plugin.botMismatch")
+    if mismatch == "" || mismatch == "web-pages.connect.plugin.botMismatch" {
+      sf::set_language(Option::None)
+      panic("\{lang}: botMismatch translation missing or raw key: \{mismatch}")
+    }
+    if t.find(mismatch).is_none() {
+      sf::set_language(Option::None)
+      panic("\{lang}: expected botMismatch error: " + cw_words(t))
+    }
+    if t.find(sf::t("web-pages.connect.plugin.verifyFailed")).is_some() {
+      sf::set_language(Option::None)
+      panic("\{lang}: must not show generic verifyFailed on botId mismatch")
+    }
+    if t.find(secret_val).is_some() {
+      sf::set_language(Option::None)
+      panic("\{lang}: must not leak secret value on botId mismatch")
+    }
+    if cw_calls(calls, "connect.put").length() != 0 {
+      sf::set_language(Option::None)
+      panic("\{lang}: must not call connect.put on botId mismatch")
+    }
+  }
+  sf::set_language(Option::None)
+  sfbase::reset()
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
+test "connect wizard: policy flip closes wizard by its own serial even with stacked overlay" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let pf = core_bus::TypedPluginConnectFlow::{
+    ..core_bus::TypedPluginConnectFlow::blank(),
+    plugin_id: "monoid.connect.discord",
+    kind: "discord",
+    label: "Discord",
+    connect_id: "discord-1",
+    secret_keys: core_bus::Rows::of([core_bus::TypedPluginSecretField::{ key: "bot_token", label: "Discord bot token" }]),
+    can_verify: true,
+    verified: true,
+  }
+  let flow_sig : signals::Signal[core_bus::TypedConnectFlow] = signals::signal({
+    ..core_bus::TypedConnectFlow::blank(),
+    step: "pluginBind",
+    title: sf::t("web-pages.connect.feishu.bind"),
+    back: "pluginCreds",
+    number: 3,
+    total: 3,
+    platform: Some("plugin"),
+    plugin: Some(pf),
+    can_create: true,
+  })
+  let was = sfbase::chats_typed_lookup.v
+  let mark_sig = fn(f : core_bus::TypedConnectFlow) -> codec::Json {
+    let mark = codec::Json::String("flow-serial-" + f.step)
+    sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(core_bus::TypedView::ConnectFlow(f)) } else { was(v) } }
+    mark
+  }
+  let t = cw_tester(1280.0, ["ws1/st1"], false, [], [], topics=fn(name, _, got) {
+    if name == "connectFlow" { sfbase::Topic::{ ..got, value: Some(mark_sig(flow_sig.get())) } } else { got }
+  })
+  sfbase::plugins_feature.set(true)
+  cw_add(t)
+  let wizard_serial = sf::last_presented()
+  if !sf::presented_open_now(wizard_serial) { panic("wizard should be open") }
+  // Simulate a model picker dialog stacked above the wizard.
+  sf::panel_nodes("Stacked Picker", fn(v, _) {
+    sf::words_node(v, fn() { "picker-body" }, fn() { sf::card_body }, loc="src/sfpages/connect_wizard_wbtest_test.pion@stillfail") |> ignore
+  }, from=.Unanchored)
+  t.run_for(ui::move_most_ms)
+  let picker_serial = sf::last_presented()
+  if picker_serial == wizard_serial { panic("stacked picker must have its own serial") }
+  // Policy flip off must close the wizard by its own serial instead of only popping the top picker.
+  sfbase::plugins_feature.set(false)
+  t.run_for(ui::move_most_ms)
+  if sf::presented_open_now(wizard_serial) { panic("wizard must close when plugins flips off even with stacked picker open") }
+  if sf::presented_open_now(picker_serial) { panic("stacked picker should close with its parent wizard") }
+  sfbase::chats_typed_lookup.v = was
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
+test "connect wizard: single-station cold start fallthrough matches direct wizard step 1 without extra back button at 390 and 1280" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let make_empty = fn(st : String) {
+    settings::obj([
+      ("station", settings::str(st)),
+      ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::True),
+      ("canWrite", codec::Json::True),
+      ("canSign", codec::Json::True),
+      ("headOk", codec::Json::True),
+      ("total", codec::Json::Number(0.0, Option::None)),
+      ("page", codec::Json::Number(0.0, Option::None)),
+      ("pageSize", codec::Json::Number(64.0, Option::None)),
+      ("plugins", codec::Json::Array([])),
+    ])
+  }
+  let button_labels = fn(t : ui::Tester) -> Array[String] {
+    collections::arr_map(t.all(.Button), fn(b) { b.label })
+  }
+  let has_back = fn(labels : Array[String]) -> Bool {
+    let back_word = sf::t("common.back")
+    for lbl in labels {
+      if lbl == back_word || lbl == sf::t("common.previous") { return true }
+    }
+    false
+  }
+  for w in [390.0, 1280.0] {
+    let d_calls : Array[(String, codec::Json)] = []
+    let d_t = cw_tester(w, ["ws1/st1"], false, [], d_calls)
+    sfbase::plugins_feature.set(false)
+    cw_add(d_t)
+    let direct_buttons = button_labels(d_t)
+    let direct_back = has_back(direct_buttons)
+
+    let st1_state : signals::Signal[Int] = signals::signal(0)
+    let c_calls : Array[(String, codec::Json)] = []
+    let c_t = cw_tester(w, ["ws1/st1"], false, [], c_calls, topics=fn(name, params, got) {
+      if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+        if st1_state.get() == 0 {
+          sfbase::Topic::{ ..got, value: Option::None, error: Option::None }
+        } else {
+          sfbase::Topic::{ ..got, value: Some(make_empty("st1")) }
+        }
+      } else { got }
+    })
+    sfbase::plugins_feature.set(true)
+    cw_add(c_t)
+    let old_serial = sf::last_presented()
+    if !sf::presented_open_now(old_serial) { panic("\{w}: wizard should be open while plugins loads") }
+    if cw_calls(c_calls, "connect.flow.open").length() != 0 { panic("\{w}: cold start must wait before opening station wizard") }
+    // Deliver empty plugins list inside closing_together so closed_over is deferred as in a real UI/core event frame.
+    sf::closing_together(fn() {
+      st1_state.set(1)
+    })
+    c_t.run_for(ui::move_most_ms)
+    let new_serial = sf::last_presented()
+    if sf::presented_open_now(old_serial) { panic("\{w}: old wizard serial must be closed after fallthrough") }
+    if new_serial == old_serial || !sf::presented_open_now(new_serial) { panic("\{w}: new station wizard serial must be open after fallthrough") }
+    if cw_calls(c_calls, "connect.flow.open").length() != 1 { panic("\{w}: expected 1 connect.flow.open after fallthrough") }
+    if cw_calls(c_calls, "connect.flow.drop").length() != 0 { panic("\{w}: expected 0 connect.flow.drop on fallthrough") }
+    let fall_buttons = button_labels(c_t)
+    if has_back(fall_buttons) != direct_back || fall_buttons.length() != direct_buttons.length() {
+      panic("\{w}: fallthrough step 1 buttons differ from direct wizard: fall=" + fall_buttons.join(", ") + " direct=" + direct_buttons.join(", "))
+    }
+    let cancel_btn = if c_t.find(sf::t("common.cancel")).is_some() { sf::t("common.cancel") } else { sf::t("common.close") }
+    c_t.tap_text(cancel_btn)
+    c_t.run_for(ui::move_most_ms)
+    if cw_calls(c_calls, "connect.flow.drop").length() != 1 { panic("\{w}: expected 1 connect.flow.drop after closing replacement wizard") }
+  }
+  sfbase::reset()
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
+test "connect wizard: plugin policy already off on first frame closes pluginCreds, pluginBind, and replace dialog immediately" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let check_flow_first_frame = fn(step : String) {
+    let pf = core_bus::TypedPluginConnectFlow::{
+      ..core_bus::TypedPluginConnectFlow::blank(),
+      plugin_id: "monoid.connect.discord",
+      kind: "discord",
+      label: "Discord",
+      connect_id: "discord-1",
+      secret_keys: core_bus::Rows::of([core_bus::TypedPluginSecretField::{ key: "bot_token", label: "Discord bot token" }]),
+      can_verify: true,
+      verified: true,
+    }
+    // Start with empty connectFlow so the target plugin step has not mounted yet.
+    let flow_sig : signals::Signal[core_bus::TypedConnectFlow] = signals::signal(core_bus::TypedConnectFlow::blank())
+    let was = sfbase::chats_typed_lookup.v
+    let mark_sig = fn(f : core_bus::TypedConnectFlow) -> codec::Json {
+      let mark = codec::Json::String("flow-atstart-" + f.step)
+      sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(core_bus::TypedView::ConnectFlow(f)) } else { was(v) } }
+      mark
+    }
+    let calls : Array[(String, codec::Json)] = []
+    let t = cw_tester(1280.0, ["ws1/st1"], false, [], calls, topics=fn(name, _, got) {
+      if name == "connectFlow" { sfbase::Topic::{ ..got, value: Some(mark_sig(flow_sig.get())) } } else { got }
+    })
+    let before_serial = sf::last_presented()
+    sfbase::plugins_feature.set(true)
+    cw_add(t)
+    let dialog_serial = sf::last_presented()
+    if dialog_serial <= before_serial { panic(step + ": expected a new dialog serial") }
+    if !sf::presented_open_now(dialog_serial) { panic(step + ": wizard dialog should be open before policy flip") }
+    // Flip plugins off and deliver the plugin step in the same turn so its first frame mounts with plugins off.
+    sfbase::plugins_feature.set(false)
+    flow_sig.set({
+      ..core_bus::TypedConnectFlow::blank(),
+      step,
+      title: "Discord",
+      back: "close",
+      number: 2,
+      total: 3,
+      platform: Some("plugin"),
+      plugin: Some(pf),
+    })
+    t.run_for(ui::move_most_ms)
+    if sf::presented_open_now(dialog_serial) { panic(step + " must close immediately on first frame when plugins is off") }
+    if sf::presenting() { panic(step + " must leave no open overlay after closing on first frame") }
+    if cw_calls(calls, "connect.flow.drop").length() != 1 { panic(step + " must drop flow exactly once, got " + cw_calls(calls, "connect.flow.drop").length().to_string()) }
+    sfbase::chats_typed_lookup.v = was
+  }
+  check_flow_first_frame("pluginCreds")
+  check_flow_first_frame("pluginBind")
+
+  // Replace credentials dialog (connect.pion:984): open directly while on, flip off before first frame renders.
+  let make_discord = fn(st : String) {
+    settings::obj([
+      ("station", settings::str(st)),
+      ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::True),
+      ("canWrite", codec::Json::True),
+      ("canSign", codec::Json::True),
+      ("headOk", codec::Json::True),
+      ("total", codec::Json::Number(1.0, Option::None)),
+      ("page", codec::Json::Number(0.0, Option::None)),
+      ("pageSize", codec::Json::Number(64.0, Option::None)),
+      ("plugins", codec::Json::Array([
+        settings::obj([
+          ("id", settings::str("monoid.connect.discord")),
+          ("name", settings::str("Discord")),
+          ("version", settings::str("0.2.0")),
+          ("tier", settings::str("Tier2Networked")),
+          ("enabled", codec::Json::True),
+          ("state", settings::str("ready")),
+          ("views", codec::Json::Array([])),
+          ("connect", settings::obj([
+            ("kind", settings::str("discord")),
+            ("label", settings::str("Discord")),
+            ("summary", settings::str("Discord bridge")),
+            ("identityMode", settings::str("claimed")),
+            ("transports", codec::Json::Array([settings::str("ws")])),
+            ("capabilities", codec::Json::Array([settings::str("verify")])),
+            ("supportsVerify", codec::Json::True),
+            ("secrets", codec::Json::Array([settings::obj([("key", settings::str("bot_token")), ("label", settings::str("Discord bot token"))])])),
+          ])),
+        ]),
+      ])),
+    ])
+  }
+  let captured_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let td = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
+    sfbase::plugins_feature.set(true)
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let got = s.topic(name, params).get().snapshot()
+      if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+        sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
+      } else { got }
+    } }
+  }, over_pages=fn(s) {
+    captured_src.v = Some(s)
+    s
+  })
+  let src_now = match captured_src.v {
+    Some(s) => s
+    Option::None => panic("source not captured")
+  }
+  let core = sfbase::settings_core(src_now, rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let cv = core_bus::TypedConnect::{
+    ..core_bus::TypedConnect::none(),
+    id: "k1",
+    name: "Discord",
+    kind: "plugin",
+    plugin: Some(core_bus::TypedPluginConnectInfo::{
+      plugin_id: "monoid.connect.discord",
+      label: Some("Discord"),
+      bot_name: Some("Helper Bot"),
+      bot_id: Some("123"),
+      secret_ref: Option::None,
+      has_config: Some(false),
+      has_secrets: Some(true),
+      secret_keys: Some(core_bus::Rows::of(["bot_token"])),
+    }),
+  }
+  let before_replace = sf::last_presented()
+  let mut replace_serial = 0
+  signals::start_batch()
+  cd_plugin_secret_dialog(core, here, "ws1/st1", Some(cv))
+  replace_serial = sf::last_presented()
+  if replace_serial <= before_replace {
+    signals::end_batch()
+    panic("replace dialog must allocate a new serial")
+  }
+  if !sf::presented_open_now(replace_serial) {
+    signals::end_batch()
+    panic("replace dialog must be open before policy flip")
+  }
+  sfbase::plugins_feature.set(false)
+  signals::end_batch()
+  td.run_for(ui::move_most_ms)
+  if sf::presented_open_now(replace_serial) { panic("replace dialog must close immediately on first frame when plugins is off") }
+  if sf::presenting() { panic("replace dialog must leave no open overlay after closing on first frame") }
+  sfbase::reset()
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
+test "connect wizard: late empty plugins after cancel does not reopen station wizard" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let make_empty = fn(st : String) {
+    settings::obj([
+      ("station", settings::str(st)),
+      ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::True),
+      ("canWrite", codec::Json::True),
+      ("canSign", codec::Json::True),
+      ("headOk", codec::Json::True),
+      ("total", codec::Json::Number(0.0, Option::None)),
+      ("page", codec::Json::Number(0.0, Option::None)),
+      ("pageSize", codec::Json::Number(64.0, Option::None)),
+      ("plugins", codec::Json::Array([])),
+    ])
+  }
+  let st1_state : signals::Signal[Int] = signals::signal(0)
+  let c_calls : Array[(String, codec::Json)] = []
+  let c_t = cw_tester(1280.0, ["ws1/st1"], false, [], c_calls, topics=fn(name, params, got) {
+    if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+      if st1_state.get() == 0 {
+        sfbase::Topic::{ ..got, value: Option::None, error: Option::None }
+      } else {
+        sfbase::Topic::{ ..got, value: Some(make_empty("st1")) }
+      }
+    } else { got }
+  })
+  sfbase::plugins_feature.set(true)
+  cw_add(c_t)
+  let old_serial = sf::last_presented()
+  if !sf::presented_open_now(old_serial) { panic("wizard should be open while plugins loads") }
+  // Dismiss before empty plugins arrive, without waiting for the exit animation to finish.
+  sf::close_presented_of(old_serial)
+  if sf::presented_open_of(old_serial) { panic("wizard serial should be closed immediately after cancel") }
+  st1_state.set(1)
+  c_t.run_for(ui::move_most_ms)
+  if sf::last_presented() != old_serial { panic("late empty plugins must not open a new wizard serial") }
+  if sf::presenting() { panic("no ghost wizard overlay should remain open") }
+  if cw_calls(c_calls, "connect.flow.open").length() != 0 { panic("late empty plugins must not call connect.flow.open") }
   sfbase::reset()
   sfbase::plugins_feature.set(prev_plugins)
 }

@@ -1,0 +1,794 @@
+// Deterministic macOS (Spotlight-disabled) tests for `file_sidecar`.
+// Kept separate from `file_sidecar_test.pion` so both files stay under 800 lines.
+
+import "base_codec"
+import "builders_replica"
+import "builders_search"
+import "fs"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+test "file_sidecar_darwin fsevents socketpair kqueue, noise filter, RootChanged, data filter, safe close" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macfs")
+  let watch_dir = root + "/watch"
+  let sub_dir = watch_dir + "/sub"
+  let moved_dir = root + "/watch_moved"
+  let data_dir = watch_dir + "/.stillfail"
+  let dummy_file = root + "/plain.txt"
+  let _ = station_sys::mkdir_p(sub_dir)
+  let _ = station_sys::mkdir_p(data_dir)
+  let _ = station_sys::mkdir_p(watch_dir + "/.git")
+  let _ = station_sys::mkdir_p(watch_dir + "/node_modules/pkg")
+  let _ = station_sys::mkdir_p(watch_dir + "/Library/Caches")
+  let _ = station_sys::write_file_atomic(dummy_file, "x".to_bytes())
+  let stop = host_runtime::CancelToken::new()
+  let ws = FileSidecarWatchSet::open(root_mode=true)
+  debug_assert(ws.fd >= 0, "darwin watch set opens socketpair")
+  let wake_fd = unsafe { hu_file_watch_wake_open() }
+  debug_assert(wake_fd >= 0, "darwin wake fd opens socketpair")
+  let r = match host_runtime::Reactor::open(w, stop) {
+    Ok(rx) => rx
+    Err(e) => panic("darwin reactor open failed: " + e)
+  }
+  debug_assert(r.add(w, ws.fd, 1, FILE_SIDECAR_EV_READ), "kqueue Reactor accepts watch socketpair")
+  debug_assert(r.add(w, wake_fd, 2, FILE_SIDECAR_EV_READ), "kqueue Reactor accepts wake socketpair")
+
+  unsafe { hu_file_watch_wake_signal(wake_fd) }
+  let mut woke = false
+  match r.wait(w, 2000) {
+    Ok(evs) => { for ev in evs { match ev { host_runtime::Ready::Source(2, _) => woke = true; _ => () } } }
+    Err(e) => panic("darwin wake wait failed: " + e)
+  }
+  unsafe { hu_file_watch_wake_drain(wake_fd) }
+  debug_assert(woke, "wake socketpair triggers kqueue Source(2)")
+
+  debug_assert(ws.ensure(root + "/missing") is EnsureWatch::Missing, "missing root returns Missing")
+  debug_assert(ws.ensure(dummy_file) is EnsureWatch::Missing, "non-dir root returns Missing")
+  debug_assert(!ws.capped, "Missing/ENOTDIR never sets capped")
+
+  debug_assert(ws.ensure(watch_dir, is_home=true) is EnsureWatch::WatchedNew, "watch_dir registered")
+  debug_assert(ws.ensure(watch_dir, is_home=true) is EnsureWatch::WatchedExisting, "re-ensure returns WatchedExisting")
+  debug_assert(ws.ensure(data_dir, is_data=true) is EnsureWatch::WatchedNew, "data_dir registered")
+  let _ = ws.drain_paths()
+
+  // P0-1: noise, dot-dirs, Library, and data dir DB/WAL self-writes must NOT enqueue events.
+  let _ = station_sys::write_file_atomic(data_dir + "/files-v1-1.db", "db".to_bytes())
+  let _ = station_sys::write_file_atomic(data_dir + "/files-v1-1.db-wal", "wal".to_bytes())
+  let _ = station_sys::write_file_atomic(watch_dir + "/.git/HEAD", "ref".to_bytes())
+  let _ = station_sys::write_file_atomic(watch_dir + "/node_modules/pkg/index.js", "js".to_bytes())
+  let _ = station_sys::write_file_atomic(watch_dir + "/Library/Caches/cache.bin", "c".to_bytes())
+  // Sentinel file proves stream has flushed past the noise writes without any fixed sleep.
+  let sentinel = sub_dir + "/sentinel.txt"
+  let _ = station_sys::write_file_atomic(sentinel, "s".to_bytes())
+  let mut saw_noise = false
+  let mut bad_rel = ""
+  let mut saw_cfg_noise = false
+  let mut saw_sentinel = false
+  let mut saw_src1 = false
+  for _ in 0..<16 {
+    match r.wait(w, 500) {
+      Ok(evs) => {
+        for ev in evs { match ev { host_runtime::Ready::Source(1, _) => saw_src1 = true; _ => () } }
+        let (dirty, _, cd, _, ft) = ws.drain_paths()
+        debug_assert(!ft, "noise drain not fatal")
+        if cd { saw_cfg_noise = true }
+        for pair in dirty {
+          if pair.1.contains(".stillfail") || pair.1.contains(".git") || pair.1.contains("node_modules/") || pair.1.contains("Library/") {
+            saw_noise = true
+            if bad_rel == "" { bad_rel = pair.1 }
+          }
+          if pair.0 == watch_dir && pair.1 == "sub/sentinel.txt" { saw_sentinel = true }
+        }
+        if saw_sentinel { break }
+      }
+      Err(e) => panic("darwin noise wait failed: " + e)
+    }
+  }
+  debug_assert(saw_src1 && saw_sentinel, "kqueue woke on Source(1) for sub/sentinel.txt")
+  debug_assert(!saw_cfg_noise && !saw_noise, "data DB/WAL, .git, node_modules/, Library/ filtered before queueing (bad_rel=" + bad_rel + ", cfg_noise=" + saw_cfg_noise.to_string() + ")")
+
+  fst_write_cfg(data_dir, [watch_dir])
+  let mut got_cfg = false
+  for _ in 0..<12 {
+    match r.wait(w, 500) {
+      Ok(_) => {
+        let (_, _, cd, _, ft) = ws.drain_paths()
+        debug_assert(!ft, "config drain not fatal")
+        if cd { got_cfg = true; break }
+      }
+      Err(e) => panic("darwin config wait failed: " + e)
+    }
+  }
+  debug_assert(got_cfg, "data dir reports config.json change")
+
+  // Non-dot data_dir must also be filtered at C layer (`h->data_dir`); clear data_wd to inspect raw relative paths.
+  let nd_data_dir = watch_dir + "/station-data"
+  let _ = station_sys::mkdir_p(nd_data_dir)
+  debug_assert(ws.ensure(nd_data_dir, is_data=true) is EnsureWatch::WatchedNew, "non-dot data_dir registered")
+  let _ = ws.drain_paths()
+  let saved_data_wd = ws.data_wd; ws.data_wd = -1
+  debug_assert(station_sys::write_file_atomic(nd_data_dir + "/files-v1-2.db", "db2".to_bytes()), "nd db write ok")
+  debug_assert(station_sys::write_file_atomic(nd_data_dir + "/files-v1-2.db-wal", "wal2".to_bytes()), "nd wal write ok")
+  fst_write_cfg(nd_data_dir, [watch_dir])
+  debug_assert(station_sys::write_file_atomic(sub_dir + "/sentinel_nd.txt", "snd".to_bytes()), "nd sentinel write ok")
+  let mut saw_nd_noise = false; let mut saw_nd_cfg = false; let mut saw_nd_sentinel = false
+  for _ in 0..<16 {
+    match r.wait(w, 500) {
+      Ok(_) => {
+        let (dirty, _, _, ov, ft) = ws.drain_paths()
+        debug_assert(!ft && !ov, "non-dot data_dir drain not fatal/overflow")
+        for pair in dirty {
+          if pair.0 == nd_data_dir { if pair.1 == "config.json" { saw_nd_cfg = true } else { saw_nd_noise = true } }
+          else if pair.1.contains("station-data") { saw_nd_noise = true }
+          if pair.0 == watch_dir && pair.1 == "sub/sentinel_nd.txt" { saw_nd_sentinel = true }
+        }
+        if saw_nd_sentinel && saw_nd_cfg { break }
+      }
+      Err(e) => panic("darwin non-dot data_dir wait failed: " + e)
+    }
+  }
+  ws.data_wd = saved_data_wd
+  debug_assert(saw_nd_sentinel && saw_nd_cfg && !saw_nd_noise, "non-dot data_dir raw stream emits only config.json")
+
+  // Create, rename, and delete inside watched root deliver relative paths over socketpair.
+  let p_a = sub_dir + "/a.txt"
+  let p_b = sub_dir + "/b.txt"
+  let _ = station_sys::write_file_atomic(p_a, "hello\n".to_bytes())
+  let _ = unsafe { rename(p_a.as_cstr(), p_b.as_cstr()) }
+  let _ = p_a.length()
+  let _ = p_b.length()
+  let _ = station_sys::unlink(p_b)
+  let mut saw_a = false
+  let mut saw_b = false
+  for _ in 0..<12 {
+    match r.wait(w, 500) {
+      Ok(_) => {
+        let (dirty, _, _, ov, ft) = ws.drain_paths()
+        debug_assert(!ft, "file event drain not fatal")
+        if ov { saw_a = true; saw_b = true; break }
+        for pair in dirty {
+          if pair.0 == watch_dir && pair.1 == "sub/a.txt" { saw_a = true }
+          if pair.0 == watch_dir && pair.1 == "sub/b.txt" { saw_b = true }
+        }
+        if saw_a && saw_b { break }
+      }
+      Err(e) => panic("darwin event wait failed: " + e)
+    }
+  }
+  debug_assert(saw_a && saw_b, "relative paths sub/a.txt and sub/b.txt delivered")
+
+  // Renaming the watched root emits RootChanged.
+  let _ = unsafe { rename(watch_dir.as_cstr(), moved_dir.as_cstr()) }
+  let _ = watch_dir.length()
+  let _ = moved_dir.length()
+  let mut got_root_changed = false
+  for _ in 0..<12 {
+    match r.wait(w, 500) {
+      Ok(_) => {
+        let (_, rc, _, ov, ft) = ws.drain_paths()
+        debug_assert(!ft, "root changed drain not fatal")
+        if ov || rc.contains(watch_dir) { got_root_changed = true; break }
+      }
+      Err(e) => panic("darwin root changed wait failed: " + e)
+    }
+  }
+  debug_assert(got_root_changed, "renaming watched root reports RootChanged")
+
+  r.close(w)
+  unsafe { hu_file_watch_close(wake_fd) }
+  ws.close()
+
+  for i in 0..<8 {
+    let ws2 = FileSidecarWatchSet::open(root_mode=true)
+    debug_assert(ws2.fd >= 0, "cycle open succeeds")
+    debug_assert(ws2.ensure(moved_dir) is EnsureWatch::WatchedNew, "cycle add succeeds")
+    let _ = station_sys::write_file_atomic(moved_dir + "/c.txt", i.to_string().to_bytes())
+    if i % 2 == 0 { ws2.rm_dir(moved_dir) }
+    ws2.close()
+  }
+
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar_darwin probes, remote fs check, and live reader refcount" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macprobe")
+  let ok_dir = root + "/ok"
+  let no_dir = root + "/no"
+  let ok_file = ok_dir + "/a.txt"
+  let no_file = ok_dir + "/no.txt"
+  let _ = station_sys::mkdir_p(ok_dir)
+  let _ = station_sys::mkdir_p(no_dir)
+  let _ = station_sys::write_file_atomic(ok_file, "ok".to_bytes())
+  let _ = station_sys::write_file_atomic(no_file, "no".to_bytes())
+  let _ = unsafe { chmod(no_dir.as_cstr(), 0) }
+  let _ = no_dir.length()
+  let _ = unsafe { chmod(no_file.as_cstr(), 0) }
+  let _ = no_file.length()
+
+  debug_assert(file_sidecar_probe_dir_errno(ok_dir) == 0, "readable dir probes 0")
+  debug_assert(file_sidecar_probe_dir_errno(no_dir) == FILE_SIDECAR_ERR_EACCES, "chmod 000 dir probes EACCES")
+  debug_assert(file_sidecar_probe_file_errno(ok_dir, "a.txt") == 0, "readable file probes 0")
+  debug_assert(file_sidecar_probe_file_errno(ok_dir, "no.txt") == FILE_SIDECAR_ERR_EACCES, "chmod 000 file probes EACCES")
+  debug_assert(!file_sidecar_path_is_remote(ok_dir), "local APFS temp dir is not remote fs")
+
+  let _ = unsafe { chmod(no_dir.as_cstr(), 493) }
+  let _ = no_dir.length()
+  let _ = unsafe { chmod(no_file.as_cstr(), 420) }
+  let _ = no_file.length()
+
+  let ls = FileSidecarLiveState::new()
+  debug_assert(ls.acquire_reader().is_none(), "not ready yields None")
+  debug_assert(ls.reader_count() == 0 && ls.switch_gen() == 0, "initial refcount/gen are 0")
+  ls.set_active_db("/tmp/files-v1-1.db", true)
+  debug_assert(ls.switch_gen() == 1, "first ready bumps switch_gen")
+  let r1 = ls.acquire_reader()
+  let r2 = ls.acquire_reader()
+  debug_assert(match r1 { Some(t) => t.0 == "/tmp/files-v1-1.db" && t.3 == 1; None => false }, "r1 sees db and gen 1")
+  debug_assert(match r2 { Some(t) => t.0 == "/tmp/files-v1-1.db" && t.3 == 1; None => false }, "r2 sees db and gen 1")
+  debug_assert(ls.reader_count() == 2, "two active readers")
+  ls.set_active_db("", false)
+  debug_assert(ls.switch_gen() == 2, "withdraw bumps switch_gen")
+  debug_assert(ls.acquire_reader().is_none(), "withdrawn state blocks new readers")
+  debug_assert(ls.reader_count() == 2, "existing readers remain counted until released")
+  ls.release_reader()
+  debug_assert(ls.reader_count() == 1, "one reader left")
+  ls.release_reader()
+  ls.release_reader()
+  debug_assert(ls.reader_count() == 0, "reader count clamps at 0")
+  ls.set_active_db("/tmp/files-v1-2.db", true)
+  debug_assert(match ls.acquire_reader() { Some(t) => t.0 == "/tmp/files-v1-2.db" && t.3 == 3; None => false }, "re-enable bumps gen to 3")
+  ls.release_reader()
+  ls.set_active_db("/tmp/files-v1-2.db", true, bump_switch=true)
+  debug_assert(ls.switch_gen() == 4, "explicit bump_switch increments gen")
+
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar_darwin VerifiedFileHit, TCC readable zero-access, P1-3/P1-4/P1-7, APFS renames, P2-6" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macfull")
+  let data = root + "/data"
+  let home = root + "/home"
+  let apps = root + "/apps"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home + "/work")
+  let _ = station_sys::mkdir_p(home + "/dir1")
+  let _ = station_sys::mkdir_p(home + "/dir2")
+  let _ = station_sys::mkdir_p(apps)
+  // P2-8: use READABLE TCC dirs & bundles (no chmod 000) to prove they are genuinely never opened.
+  let tcc_docs = home + "/Documents"
+  let tcc_lower = home + "/desktop"
+  let tcc_bundle = home + "/Pics.photoslibrary"
+  let tcc_trash = home + "/.Trash"
+  for td in [tcc_docs, tcc_lower, tcc_bundle, tcc_trash] {
+    let _ = station_sys::mkdir_p(td)
+    let _ = station_sys::write_file_atomic(td + "/secretmacneedle.txt", "secretmacneedle\n".to_bytes())
+  }
+  let name_file = home + "/work/macnameonlyneedle.txt"
+  let body_file = home + "/work/plain.txt"
+  let same_mtime = home + "/work/same.txt"
+  let case_file = home + "/work/foo.txt"
+  let case_dir = home + "/work/case_foo"
+  let moved_src = home + "/dir1/movedneedle.txt"
+  let moved_dst = home + "/dir2/movedneedle.txt"
+  let proj = home + "/proj"
+  let proj_old = root + "/proj.old"
+  let proj_new = root + "/proj.new"
+  let _ = station_sys::mkdir_p(case_dir)
+  let _ = station_sys::mkdir_p(proj + "/inner")
+  let _ = station_sys::write_file_atomic(name_file, "nothing special\n".to_bytes())
+  let _ = station_sys::write_file_atomic(body_file, "macbodyonlyneedle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(same_mtime, "aaaa1111\n".to_bytes())
+  let fixed_sec = 1700000000.0
+  let _ = builders_replica::c_utimes(same_mtime, fixed_sec)
+  let _ = station_sys::write_file_atomic(case_file, "casefileneedle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(case_dir + "/in.txt", "casedirneedle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(moved_src, "movedfileneedle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj + "/a.txt", "projorig\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj + "/inner/f.txt", "projinnerorig\n".to_bytes())
+  let _ = builders_replica::c_utimes(proj + "/inner", fixed_sec)
+  let _ = builders_replica::c_utimes(proj, fixed_sec)
+
+  let stop = host_runtime::CancelToken::new()
+  // P1-2: missing / case-mismatched home returns None.
+  debug_assert(file_sidecar_darwin_ctx_build(w, root + "/nonexistent_home", [home], [apps], [data], file_sidecar_path_is_remote, fn() { false }).is_none(), "P1-2 missing home yields None")
+  let dctx = match file_sidecar_darwin_ctx_build(w, home, [home], [apps], [data], file_sidecar_path_is_remote, fn() { false }) {
+    Some(c) => c
+    None => panic("darwin ctx build failed")
+  }
+  let db_path = builders_search::file_sidecar_gen_path(data, 1L)
+  let bs = match file_sidecar_build_once(w, db_path, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, darwin_ctx=Some(dctx)) {
+    Ok(s) => s
+    Err(e) => panic("darwin build failed: " + e)
+  }
+  debug_assert(!bs.aborted && bs.files_indexed > 0, "darwin build indexed safe files")
+
+  // TCC zero-access check: readable secretmacneedle must never appear in DB.
+  let tcc_hits = builders_search::query_file_sidecar(db_path, ["secretmacneedle"], [home], true, fn() { false }, fn(_p, _l) { false }, limit=10)
+  debug_assert(match tcc_hits { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.length() == 0; _ => false }, "readable TCC dirs and bundles completely skipped")
+
+  // P0-1 layer 2: expand_dirty drops data/.git/node_modules/Library/TCC events without climbing to $HOME.
+  let (drop_exp, drop_tgt, drop_nf) = file_sidecar_darwin_expand_dirty(
+    db_path,
+    [(home, ".stillfail/files-v1-1.db-wal"), (home, ".git/HEAD"), (home, "node_modules/x/a.js"), (home, "Documents/secretmacneedle.txt"), (home, "Library/Caches/z")],
+    protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(drop_exp.length() == 0 && drop_tgt.length() == 0 && !drop_nf, "P0-1 expand_dirty drops noise/TCC without climbing to home")
+
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db(db_path, true)
+  let viewer = UpkeepViewer::{ workspace: "ws", home: true, scopes: ImmArray::from_array(["write"]), email: "dev@example.com", lang: "en", manage: true }
+  let asker = FileSearchAsker::{ workspace: "ws", home: true, scopes: ["write"], typist: None, again: true }
+  fst_write_cfg(data, [home])
+  let sdeps_off = SpotProbeDeps::{ run_probe: Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing disabled.\n") }), os_name: Some("darwin"), apps_dirs: Some([apps]), privacy_home: Some(home), no_privacy_home: false }
+  let sdeps_on = SpotProbeDeps::{ run_probe: Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing enabled.\n") }), os_name: Some("darwin"), apps_dirs: Some([apps]), privacy_home: Some(home), no_privacy_home: false }
+  let run_serial = fn(qwords : Array[String], sd : SpotProbeDeps) -> (Option[base_codec::Json], FileSearchStats) {
+    let st = FileSearchState::new()
+    file_search_query(st, home, [data], [], true, qwords, asker, 10, stop, fn() { 1000L }, world=Some(w), auto_spotlight=true, spot_deps=Some(sd))
+  }
+  let (sn_res, sn_st) = run_serial(["macnameonlyneedle"], sdeps_off)
+  debug_assert(sn_st.sidecar_used && match sn_res { Some(j) => base_codec::json_stringify(j).contains("macnameonlyneedle.txt"); None => false }, "serial VerifiedFileHit returns filename-only hit")
+  let (sb_res, sb_st) = run_serial(["macbodyonlyneedle"], sdeps_off)
+  debug_assert(sb_st.sidecar_used && match sb_res { Some(j) => base_codec::json_stringify(j).contains("plain.txt"); None => false }, "serial VerifiedFileHit returns content hit")
+  let (_, ss_st) = run_serial(["ab"], sdeps_off)
+  debug_assert(!ss_st.sidecar_used, "short word falls back transparently to walk")
+  let st_on = FileSearchState::new()
+  let (_, on_st) = file_search_query(st_on, home, [data], [], true, ["macnameonlyneedle"], asker, 10, stop, fn() { 1000L }, spotlight=Some(fn(_h, _w, _l, _t) { [] }), world=Some(w), auto_spotlight=true, spot_deps=Some(sdeps_on))
+  debug_assert(!on_st.sidecar_used, "Spotlight ON does not use Darwin sidecar")
+
+  let pst = FileSearchState::new()
+  let gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let dl_now = clock_monotonic_us() / 1000L + 5000L
+  let pre_n = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["macnameonlyneedle"]), 10, stop, dl_now, None, true, gate, state=pst, home_override=Some(home), spot_deps=Some(sdeps_off))
+  let (pn_res, _, pn_st) = file_search_finish_preflight(pre_n, [], false, stop, dl_now, fn() { clock_monotonic_us() / 1000L }, state=pst)
+  debug_assert(pn_st.sidecar_used && match pn_res { Some(j) => base_codec::json_stringify(j).contains("macnameonlyneedle.txt"); None => false }, "parallel VerifiedFileHit returns filename-only hit")
+  let gate2 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_b = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["macbodyonlyneedle"]), 10, stop, dl_now, None, true, gate2, state=pst, home_override=Some(home), spot_deps=Some(sdeps_off))
+  let (pb_res, _, pb_st) = file_search_finish_preflight(pre_b, [], false, stop, dl_now, fn() { clock_monotonic_us() / 1000L }, state=pst)
+  debug_assert(pb_st.sidecar_used && match pb_res { Some(j) => base_codec::json_stringify(j).contains("plain.txt"); None => false }, "parallel VerifiedFileHit returns content hit")
+
+  let ckey = file_search_cache_key(["macnameonlyneedle"], asker, true, 1, true, [], [data])
+  let c_full = base_codec::json_obj([("kind", base_codec::json_str("files"))])
+  file_search_store_cache(pst, ckey, 1000L, Some(base_codec::json_stringify(c_full)), false, req_seq=10L, full_page=true, cap_gen=0, sw_gen=GLOBAL_FILE_SIDECAR_LIVE.switch_gen())
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db(db_path, true, bump_switch=true)
+  let (_, _, hit_after_sw) = file_search_lookup_cache(pst, ckey, 1001L, asker, [data], [data], req_seq=11L, watch_capped=false, cap_gen=0, sw_gen=GLOBAL_FILE_SIDECAR_LIVE.switch_gen())
+  debug_assert(!hit_after_sw, "full-page cache does not hit across switch_gen bump")
+
+  // P1-4: DarwinOpenDir classifies Denied (keeps DB row), Aborted (no delete), and Gone (drops subtree).
+  let denied_dir = home + "/denied_sub"
+  let _ = station_sys::mkdir_p(denied_dir)
+  let _ = station_sys::write_file_atomic(denied_dir + "/keep.txt", "keepdeniedneedle\n".to_bytes())
+  let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([home]), darwin_ctx=Some(dctx))
+  let _ = unsafe { chmod(denied_dir.as_cstr(), 0) }
+  let _ = denied_dir.length()
+  debug_assert(file_sidecar_darwin_open_dir(w, dctx, denied_dir, fn() { false }) is DarwinOpenDir::Denied(_), "P1-4 chmod 000 dir classifies Denied")
+  let ab_tok = host_runtime::CancelToken::new(); host_runtime::cancel(ab_tok)
+  debug_assert(file_sidecar_darwin_open_dir(w, dctx, denied_dir, fn() { host_runtime::cancelled(ab_tok) }) is DarwinOpenDir::Aborted, "P1-4 cancelled token classifies Aborted")
+  let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([denied_dir]), darwin_ctx=Some(dctx))
+  let rdb_d = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut kept_cnt = 0L
+  let _ = rdb_d.each_row_args("SELECT COUNT(*) FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(denied_dir)], fn(cur : sql_db::RowCursor) { kept_cnt = cur.raw_i64(0) })
+  rdb_d.close()
+  debug_assert(kept_cnt == 1L, "P1-4 Denied dir row is retained (not dropped)")
+  let _ = unsafe { chmod(denied_dir.as_cstr(), 493) }
+  let _ = denied_dir.length()
+  fst_rm_tree(w, denied_dir)
+  debug_assert(file_sidecar_darwin_open_dir(w, dctx, denied_dir, fn() { false }) is DarwinOpenDir::Gone, "P1-4 removed dir classifies Gone")
+
+  // Multi-level create, cross-dir move, same-size same-mtime replace, APFS case-only renames, P2-6 mtime-preserving dir replace.
+  let deep_dir = home + "/a/b/c"
+  let _ = station_sys::mkdir_p(deep_dir)
+  let _ = station_sys::write_file_atomic(deep_dir + "/deep.txt", "multileveldeepneedle\n".to_bytes())
+  let _ = fs::rename(w, moved_src, moved_dst)
+  let _ = station_sys::write_file_atomic(same_mtime, "bbbb2222\n".to_bytes())
+  let _ = builders_replica::c_utimes(same_mtime, fixed_sec)
+  let _ = fs::rename(w, case_file, home + "/work/Foo.txt")
+  let _ = fs::rename(w, case_dir, home + "/work/case_Foo")
+  let _ = station_sys::mkdir_p(proj_new + "/inner")
+  let _ = station_sys::write_file_atomic(proj_new + "/b.txt", "projnewafter\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj_new + "/inner/g.txt", "projinnerafter\n".to_bytes())
+  let _ = fs::rename(w, proj, proj_old)
+  let _ = fs::rename(w, proj_new, proj)
+  let _ = builders_replica::c_utimes(proj + "/inner", fixed_sec)
+  let _ = builders_replica::c_utimes(proj, fixed_sec)
+  let (expanded, targets, need_full) = file_sidecar_darwin_expand_dirty(
+    db_path,
+    [(home, "a/b/c/deep.txt"), (home, "dir1/movedneedle.txt"), (home, "dir2/movedneedle.txt"), (home, "work/same.txt"), (home, "work/foo.txt"), (home, "work/Foo.txt"), (home, "work/case_foo"), (home, "work/case_Foo"), (home, "proj")],
+    protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!need_full && expanded.contains(home) && expanded.contains(home + "/work") && expanded.contains(home + "/dir1") && expanded.contains(home + "/dir2"), "expand_dirty walks up to nearest indexed parent")
+  let (root_exp, _, need_full_root) = file_sidecar_darwin_expand_dirty(db_path, [(home, "")])
+  debug_assert(!need_full_root && root_exp == [home], "indexed root empty rel refreshes root only")
+  let tmap : Map[String, Bool] = Map::new(); for tp in targets { tmap.set(tp, true) }
+  let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some(expanded), darwin_ctx=Some(dctx), force_reread=true, force_paths=Some(tmap))
+  let check_q = fn(word : String) -> Array[String] {
+    match builders_search::query_file_sidecar(db_path, [word], [home], true, fn() { false }, fn(_p, _l) { true }, limit=10) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps
+      _ => []
+    }
+  }
+  debug_assert(check_q("multileveldeepneedle").contains(deep_dir + "/deep.txt"), "multi-level create indexed")
+  let mv_ps = check_q("movedfileneedle")
+  debug_assert(!mv_ps.contains(moved_src) && mv_ps.contains(moved_dst), "cross-dir move deletes old and adds new")
+  debug_assert(check_q("bbbb2222").contains(same_mtime), "same-size same-mtime replacement re-indexed")
+  debug_assert(check_q("projnewafter").contains(proj + "/b.txt") && check_q("projinnerafter").contains(proj + "/inner/g.txt"), "P2-6 mtime-preserving dir replace detected by inode")
+  let cdb = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut foo_cnt = 0L; let mut foo_path = ""
+  let _ = cdb.each_row_args("SELECT path FROM files WHERE lower(path) = lower(?)", [sql_db::SqlArg::Str(home + "/work/foo.txt")], fn(cur : sql_db::RowCursor) { foo_cnt = foo_cnt + 1L; foo_path = cur.raw_str(0) })
+  let mut cdir_cnt = 0L; let mut cdir_path = ""
+  let _ = cdb.each_row_args("SELECT path FROM files WHERE lower(path) = lower(?)", [sql_db::SqlArg::Str(home + "/work/case_foo")], fn(cur : sql_db::RowCursor) { cdir_cnt = cdir_cnt + 1L; cdir_path = cur.raw_str(0) })
+  cdb.close()
+  debug_assert(foo_cnt == 1L && foo_path.ends_with("/Foo.txt"), "APFS case-only file rename leaves single Foo.txt row")
+  debug_assert(cdir_cnt == 1L && cdir_path.ends_with("/case_Foo"), "APFS case-only dir rename leaves single case_Foo row")
+
+  // P1-3: meta.capped="1" with 0 hits returns empty Hit ONLY when !live_ov && !live_cap; Skip on overflow/cap!
+  let wdb = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = wdb.exec("INSERT OR REPLACE INTO meta(key, value) VALUES('capped', '1')")
+  wdb.close()
+  let (cap_res, cap_st) = run_serial(["macnameonlyneedle"], sdeps_off)
+  debug_assert(cap_st.sidecar_used && cap_st.cut && !cap_st.complete && match cap_res { Some(j) => base_codec::json_stringify(j).contains("macnameonlyneedle.txt"); None => false }, "meta.capped=1 keeps hit with cut=true and complete=false")
+  let mode_d = file_search_resolve_spot_mode(pst, Some(w), [home], true, stop, fn() { 1000L }, fn() { 1000L }, false, true, None, false, Some(sdeps_off))
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
+  let t_mc_ok = file_search_try_darwin_sidecar(w, home, [data], ["zzznomatch999"], 10, true, fn(_a, _b) { true }, fn() { 1000L }, fn() { 0L }, stop, mode_d, Some(sdeps_off))
+  debug_assert(t_mc_ok is FileSidecarDarwinTry::Hit(_, _, true, true, true), "P1-3 pure meta_capped empty hit stays Hit")
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=false)
+  let t_mc_ov = file_search_try_darwin_sidecar(w, home, [data], ["zzznomatch999"], 10, true, fn(_a, _b) { true }, fn() { 1000L }, fn() { 0L }, stop, mode_d, Some(sdeps_off))
+  debug_assert(t_mc_ov is FileSidecarDarwinTry::Skip, "P1-3 watch_overflow returns Skip on empty meta_capped")
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+  let t_mc_cap = file_search_try_darwin_sidecar(w, home, [data], ["zzznomatch999"], 10, true, fn(_a, _b) { true }, fn() { 1000L }, fn() { 0L }, stop, mode_d, Some(sdeps_off))
+  debug_assert(t_mc_cap is FileSidecarDarwinTry::Skip, "P1-3 watch_capped returns Skip on empty meta_capped")
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
+  // P1-7: remote root returns Skip and releases reader refcount back to 0.
+  let vol_mode = SpotModeDecision::{
+    use_spot: mode_d.use_spot,
+    darwin_spot_fallback: mode_d.darwin_spot_fallback,
+    aborted: mode_d.aborted,
+    hit_deadline: mode_d.hit_deadline,
+    privacy_home: mode_d.privacy_home,
+    resolved_privacy_home: mode_d.resolved_privacy_home,
+    privacy_home_base_segs: mode_d.privacy_home_base_segs,
+    privacy_home_alias_links: mode_d.privacy_home_alias_links,
+    privacy_home_id: mode_d.privacy_home_id,
+    safe_open_pinned: [VerifiedRoot::{ orig: "/Volumes/NetShare", canon: "/Volumes/NetShare", base_segs: ["Volumes", "NetShare"], base_id: (1L, 1L), alias_links: [], rel_segs: [], dir_id: (1L, 1L) }],
+  }
+  let t_rem = file_search_try_darwin_sidecar(w, home, [data], ["zzznomatch999"], 10, false, fn(_a, _b) { true }, fn() { 1000L }, fn() { 0L }, stop, vol_mode, Some(sdeps_off))
+  debug_assert(t_rem is FileSidecarDarwinTry::Skip && GLOBAL_FILE_SIDECAR_LIVE.reader_count() == 0, "P1-7 remote root returns Skip and releases reader")
+
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false)
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar_darwin spotlight three-state switching, reader-drained cleanup, and default ~/.stillfail idle stability" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "mac3state")
+  let home = root + "/home"
+  let data = home + "/.stillfail"
+  let apps = root + "/apps"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home + "/work")
+  let _ = station_sys::mkdir_p(apps)
+  let _ = station_sys::write_file_atomic(home + "/work/tri.txt", "tristateneedle\n".to_bytes())
+  fst_write_cfg(data, [home])
+
+  let vols_unk = [SpotlightVolume::{ mount: "/", state: SpotlightVolState::Unknown }]
+  let vols_en = [SpotlightVolume::{ mount: "/", state: SpotlightVolState::Enabled }]
+  let vols_dis = [SpotlightVolume::{ mount: "/", state: SpotlightVolState::Disabled }]
+  debug_assert(spotlight_roots_state(vols_unk, [home], fn() { false }) is SpotlightVolState::Unknown, "tri-state preserves Unknown")
+  debug_assert(spotlight_roots_state(vols_en, [home], fn() { false }) is SpotlightVolState::Enabled, "tri-state preserves Enabled")
+  debug_assert(spotlight_roots_state(vols_dis, [home], fn() { false }) is SpotlightVolState::Disabled, "tri-state preserves Disabled")
+
+  let st_cell : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let probe_cnt : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 0L, fail: false })
+  let dirty_passes : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 0L, fail: false })
+  let probe = fn(_ms : Int) -> Result[String, String] {
+    probe_cnt.with_lock(fn(c) { c.calls = c.calls + 1 })
+    match st_cell.with_lock(fn(c) { c.calls }) {
+      1 => Ok("/:\n\tIndexing disabled.\n")
+      2 => Ok("/:\n\tIndexing enabled.\n")
+      _ => Ok("/:\n\tError: unknown indexing state.\n")
+    }
+  }
+  let on_pass = fn(kind : String, _chg : Bool, _ms : Int64) -> Unit {
+    if kind == "dirty" { dirty_passes.with_lock(fn(c) { c.calls = c.calls + 1 }) }
+  }
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, os_override=Some("darwin"),
+        home_override=Some(home), now_ms_fn=fn() { st_cell.with_lock(fn(c) { c.now_ms }) },
+        spot_probe_override=Some(probe), apps_override=Some([apps]), on_pass_done=Some(on_pass),
+      )
+      let _ = done.send(true)
+    })
+    let probed_unk = fst_wait_until(stop, 100, 25L, fn() { probe_cnt.with_lock(fn(c) { c.calls >= 1 }) })
+    debug_assert(probed_unk && builders_search::file_sidecar_active_path(data).is_none() && !GLOBAL_FILE_SIDECAR_LIVE.is_ready(), "Unknown creates no DB and stays unready")
+    st_cell.with_lock(fn(c) { c.calls = 1; c.now_ms = c.now_ms + SPOTLIGHT_PROBE_ERR_TTL_MS + 10L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let built = fst_wait_until(stop, 100, 25L, fn() { builders_search::file_sidecar_active_path(data).is_some() && GLOBAL_FILE_SIDECAR_LIVE.is_ready() })
+    debug_assert(built, "Disabled builds DB and activates LIVE")
+
+    // P0-1 regression: default data = home/.stillfail must NOT trigger self-wake dirty loop; prove with a sentinel write.
+    let d_before = dirty_passes.with_lock(fn(c) { c.calls })
+    let _ = station_sys::write_file_atomic(home + "/sentinel_idle.txt", "sentinelneedle\n".to_bytes())
+    let saw_sentinel = fst_wait_until(stop, 200, 25L, fn() { dirty_passes.with_lock(fn(c) { c.calls > d_before }) })
+    debug_assert(saw_sentinel && dirty_passes.with_lock(fn(c) { c.calls == d_before + 1 }), "P0-1 default ~/.stillfail produces only sentinel dirty pass")
+    match builders_search::file_sidecar_active_path(data) {
+      Some(p) => match builders_search::open_file_sidecar_reader(p) {
+        Ok(db) => {
+          let meta = builders_search::file_sidecar_read_meta(db).unwrap_or(Map::new())
+          db.close()
+          debug_assert(meta.get("deleted_files").unwrap_or("0") == "0", "P0-1 deleted_files stays 0 while idle")
+        }
+        Err(_) => ()
+      }
+      None => ()
+    }
+
+    // Unknown withdraws LIVE, keeps DB.
+    st_cell.with_lock(fn(c) { c.calls = 0; c.now_ms = c.now_ms + SPOTLIGHT_PROBE_TTL_MS + 10L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let unk_off = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.is_ready() })
+    debug_assert(unk_off && builders_search::file_sidecar_active_path(data).is_some(), "Unknown withdraws LIVE and keeps DB")
+    // Re-disable restores LIVE.
+    st_cell.with_lock(fn(c) { c.calls = 1; c.now_ms = c.now_ms + SPOTLIGHT_PROBE_ERR_TTL_MS + 10L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let re_on = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() })
+    debug_assert(re_on, "re-disabling Spotlight restores LIVE")
+    // Active reader blocks Enabled cleanup until release.
+    let held = GLOBAL_FILE_SIDECAR_LIVE.acquire_reader()
+    debug_assert(held.is_some(), "active reader acquired before Enabled flip")
+    st_cell.with_lock(fn(c) { c.calls = 2; c.now_ms = c.now_ms + SPOTLIGHT_PROBE_TTL_MS + 10L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let en_off = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.is_ready() })
+    debug_assert(en_off, "Enabled immediately withdraws LIVE")
+    debug_assert(builders_search::file_sidecar_active_path(data).is_some(), "DB retained while active reader holds ref")
+    GLOBAL_FILE_SIDECAR_LIVE.release_reader()
+    let cleaned = fst_wait_until(stop, 80, 25L, fn() { builders_search::file_sidecar_active_path(data).is_none() })
+    debug_assert(cleaned, "DB deleted after last reader releases ref")
+    // Enabled -> Disabled self-restarts.
+    st_cell.with_lock(fn(c) { c.calls = 1; c.now_ms = c.now_ms + SPOTLIGHT_PROBE_TTL_MS + 10L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let rebuilt = fst_wait_until(stop, 100, 25L, fn() { builders_search::file_sidecar_active_path(data).is_some() && GLOBAL_FILE_SIDECAR_LIVE.is_ready() })
+    debug_assert(rebuilt, "re-disabling Spotlight after Enabled rebuilds DB")
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar_darwin epoch-0 directory mtime does not collide with pending sentinel" (w : World) {
+  let _ = w
+  let mk = fn(ms : Int64, nsec : Int) -> fs::Metadata {
+    fs::Metadata::{
+      kind: fs::FileKind::Dir, size: 0L, mode: 448, mtime_ms: ms, readonly: false,
+      is_exec: false, dev: 1L, ino: 1L, nlink: 1L, uid: 501, raw_mode: 0,
+      mtime_nsec: nsec, ctime_ms: 0L, ctime_nsec: 0, atime_ms: 0L, atime_nsec: 0,
+      reparse_tag: 0, is_dir_entry: true,
+    }
+  }
+  debug_assert(file_sidecar_mtime_ns(mk(0L, 0)) == 1L, "epoch-0 mtime maps to 1ns (not pending sentinel 0)")
+  debug_assert(file_sidecar_mtime_ns(mk(1000L, 42)) == 1000000042L, "positive mtime preserved")
+  debug_assert(file_sidecar_mtime_ns(mk(-1000L, 0)) == -1000000000L, "pre-epoch negative mtime preserved")
+}
+
+test "file_sidecar_darwin P1-A/B library & New.app events, non-dot data_dir, unchanged config, and darwin_ctx None" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macr3ev")
+  let home = root + "/home"
+  let data = home + "/station-data"
+  let apps = root + "/apps"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home + "/proj")
+  let _ = station_sys::mkdir_p(apps)
+  let _ = station_sys::write_file_atomic(home + "/proj/init.txt", "initneedle\n".to_bytes())
+  fst_write_cfg(data, [home])
+
+  let dirty_c : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 0L, fail: false })
+  let on_pass = fn(kind : String, _chg : Bool, _ms : Int64) -> Unit {
+    if kind == "dirty" { dirty_c.with_lock(fn(c) { c.calls = c.calls + 1 }) }
+  }
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, os_override=Some("darwin"),
+        home_override=Some(home), spot_probe_override=Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing disabled.\n") }), apps_override=Some([apps]),
+        on_pass_done=Some(on_pass),
+      )
+      let _ = done.send(true)
+    })
+    let ready = fst_wait_until(stop, 200, 25L, fn() {
+      let (ov, _, _, _, _) = GLOBAL_FILE_SIDECAR_LIVE.query_snapshot()
+      builders_search::file_sidecar_active_path(data).is_some() && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !ov
+    })
+    debug_assert(ready, "worker ready with non-dot data_dir and live_ov=false")
+    let d0 = dirty_c.with_lock(fn(c) { c.calls })
+    // Rewriting identical config.json and writing inside non-dot data_dir must not trigger dirty/rebuild.
+    fst_write_cfg(data, [home])
+    let _ = station_sys::write_file_atomic(data + "/noise.db-wal", "noisewalneedle\n".to_bytes())
+    // Real FSEvents: lowercase ~/proj/library/x.rs and apps/New.app must arrive and be searchable.
+    let _ = station_sys::mkdir_p(home + "/proj/library")
+    let _ = station_sys::write_file_atomic(home + "/proj/library/x.rs", "libxneedle\n".to_bytes())
+    let _ = station_sys::mkdir_p(apps + "/New.app/Contents")
+    let _ = station_sys::write_file_atomic(apps + "/New.app/Contents/Info.plist", "appinnerneedle\n".to_bytes())
+    let indexed = fst_wait_until(stop, 200, 25L, fn() {
+      match builders_search::file_sidecar_active_path(data) {
+        Some(p) => {
+          let r_lib = builders_search::query_file_sidecar(p, ["libxneedle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
+          let r_app = builders_search::query_file_sidecar(p, ["New"], [apps], true, fn() { false }, fn(_p, _w) { true }, limit=10)
+          let ok_lib = match r_lib { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(home + "/proj/library/x.rs"); _ => false }
+          let ok_app = match r_app { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(apps + "/New.app"); _ => false }
+          ok_lib && ok_app
+        }
+        None => false
+      }
+    })
+    debug_assert(indexed, "P1-A/B real FSEvents index lowercase proj/library/x.rs and apps/New.app")
+    let dbp = builders_search::file_sidecar_active_path(data).unwrap_or("")
+    let r_inner = builders_search::query_file_sidecar(dbp, ["appinnerneedle"], [apps], true, fn() { false }, file_sidecar_verify_content, limit=10)
+    let r_noise = builders_search::query_file_sidecar(dbp, ["noisewalneedle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
+    debug_assert(match r_inner { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.length() == 0; _ => false }, "New.app inner file skipped")
+    debug_assert(match r_noise { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.length() == 0; _ => false }, "non-dot data_dir file skipped")
+    debug_assert(dirty_c.with_lock(fn(c) { c.calls > d0 }), "real events processed via dirty pass")
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+
+  // Start healthy (is_ready == true), then invalidate home + config so darwin_ctx becomes None and worker withdraws LIVE.
+  let data2 = root + "/data-badhome"
+  let home2 = root + "/home2"
+  let other2 = root + "/other2"
+  let _ = station_sys::mkdir_p(data2)
+  let _ = station_sys::mkdir_p(home2 + "/work")
+  let _ = station_sys::mkdir_p(other2)
+  let _ = station_sys::write_file_atomic(home2 + "/work/ok.txt", "okhome2needle\n".to_bytes())
+  fst_write_cfg(data2, [home2])
+  let stop2 = host_runtime::CancelToken::new()
+  let done2 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s2 : Scope) -> Unit {
+    spawn(s2, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data2, stop2, active_search=fn() { false }, os_override=Some("darwin"),
+        home_override=Some(home2), spot_probe_override=Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing disabled.\n") }), apps_override=Some([apps]),
+      )
+      let _ = done2.send(true)
+    })
+    let live2 = fst_wait_until(stop2, 200, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() && builders_search::file_sidecar_active_path(data2).is_some() })
+    debug_assert(live2, "worker comes online before home invalidation")
+    let _ = fs::rename(w, home2, root + "/home2-gone")
+    fst_write_cfg(data2, [home2, other2])
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let withdrew = fst_wait_until(stop2, 200, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.is_ready() && GLOBAL_FILE_SIDECAR_LIVE.acquire_reader().is_none() })
+    debug_assert(withdrew, "darwin_ctx=None withdraws LIVE after having been online")
+    host_runtime::cancel(stop2)
+    let _ = done2.recv()
+  })
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar_darwin cold-build Denied/Transient rows, upsert Err propagation, dir_inodes prefix drop, post_cfg reload" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macr3p2")
+  let data = root + "/data"
+  let home = root + "/home"
+  let extra = root + "/extra"
+  let apps = root + "/apps"
+  let _ = station_sys::mkdir_p(data); let _ = station_sys::mkdir_p(home + "/denied_cold"); let _ = station_sys::mkdir_p(home + "/work"); let _ = station_sys::mkdir_p(extra); let _ = station_sys::mkdir_p(apps)
+  let _ = station_sys::write_file_atomic(home + "/work/a.txt", "coldworkneedle\n".to_bytes()); let _ = station_sys::write_file_atomic(extra + "/post.txt", "postcfgextneedle\n".to_bytes())
+  let denied_cold = home + "/denied_cold"; let _ = unsafe { chmod(denied_cold.as_cstr(), 0) }; let _ = denied_cold.length()
+  let dctx = match file_sidecar_darwin_ctx_build(w, home, [home], [apps], [data], file_sidecar_path_is_remote, fn() { false }) { Some(c) => c; None => panic("darwin ctx build failed") }
+  // Batch subtree prefix drop clears dirs + descendants without touching sibling prefix.
+  let _ = darwin_dir_inode_record(dctx, home + "/a", 1L, 10L)
+  let _ = darwin_dir_inode_record(dctx, home + "/a/b", 1L, 11L)
+  let _ = darwin_dir_inode_record(dctx, home + "/c", 1L, 13L)
+  let _ = darwin_dir_inode_record(dctx, home + "/ab", 1L, 12L)
+  darwin_dir_inode_drop_prefixes(dctx, [home + "/a", home + "/c"])
+  let (has_a, has_ab, has_c, has_sib) = dctx.dir_inodes.with_lock(fn(m) { (m.contains(home + "/a"), m.contains(home + "/a/b"), m.contains(home + "/c"), m.contains(home + "/ab")) })
+  debug_assert(!has_a && !has_ab && !has_c && has_sib, "dir_inodes batch drop clears dirs+descendants, keeps sibling")
+  // Cold-build Denied(mt) writes persisted non-zero mtime row.
+  let stop = host_runtime::CancelToken::new()
+  let db_d = builders_search::file_sidecar_gen_path(data, 1L)
+  debug_assert(match file_sidecar_build_once(w, db_d, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, darwin_ctx=Some(dctx)) { Ok(s) => !s.aborted; Err(_) => false }, "denied cold build completes")
+  let rdb = match builders_search::open_file_sidecar_reader(db_d) { Ok(d) => d; Err(e) => panic(e) }
+  let mut d_cnt = 0L; let mut d_mt = 0L
+  let _ = rdb.each_row_args("SELECT mtime_ns FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(denied_cold)], fn(cur : sql_db::RowCursor) { d_cnt = d_cnt + 1L; d_mt = cur.raw_i64(0) })
+  rdb.close()
+  debug_assert(d_cnt == 1L && d_mt != 0L, "cold-build Denied(mt) persists non-zero mtime row")
+  // upsert_dir Err on Denied(mt) and Transient closes db and propagates Err (never swallowed).
+  let inject_open = fn(p : String, wms : Int, create : Bool) -> Result[sql_db::Db, sql_db::SqlError] {
+    let db = if create { sql_db::Db::create_isolated(p, wms)? } else { sql_db::Db::attach_isolated(p, wms)? }
+    if create {
+      let _ = db.exec("CREATE TABLE IF NOT EXISTS dirs (dir_id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, mtime_ns INTEGER NOT NULL, depth INTEGER NOT NULL DEFAULT 0)")
+      let _ = db.exec("CREATE TRIGGER deny_upsert_fail BEFORE INSERT ON dirs WHEN NEW.path LIKE '%/denied_cold' OR NEW.path LIKE '%/home_tr' BEGIN SELECT RAISE(ABORT, 'inject_upsert_err'); END")
+    }
+    Ok(db)
+  }
+  let db_e = builders_search::file_sidecar_gen_path(data, 2L)
+  let err_res = file_sidecar_build_once(w, db_e, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, open_db=Some(inject_open), darwin_ctx=Some(dctx))
+  debug_assert(match err_res { Err(e) => e.contains("inject_upsert_err"); Ok(_) => false }, "cold-build Denied upsert_dir Err propagates")
+  let _ = unsafe { chmod(denied_cold.as_cstr(), 493) }; let _ = denied_cold.length()
+  // Cold-build Transient (chmod 000 root after ctx build -> Changed with empty rel_segs) writes pending row & propagates Err.
+  let home_tr = root + "/home_tr"; let _ = station_sys::mkdir_p(home_tr)
+  let dctx_tr = match file_sidecar_darwin_ctx_build(w, home_tr, [home_tr], [], [data], file_sidecar_path_is_remote, fn() { false }) { Some(c) => c; None => panic("transient ctx build failed") }
+  let _ = unsafe { chmod(home_tr.as_cstr(), 0) }; let _ = home_tr.length()
+  let db_tr = builders_search::file_sidecar_gen_path(data, 3L)
+  debug_assert(match file_sidecar_build_once(w, db_tr, [home_tr], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, darwin_ctx=Some(dctx_tr)) { Ok(s) => !s.aborted; Err(_) => false }, "transient cold build completes")
+  let rdb_t = match builders_search::open_file_sidecar_reader(db_tr) { Ok(d) => d; Err(e) => panic(e) }
+  let mut t_cnt = 0L; let mut t_mt = -1L
+  let _ = rdb_t.each_row_args("SELECT mtime_ns FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(home_tr)], fn(cur : sql_db::RowCursor) { t_cnt = t_cnt + 1L; t_mt = cur.raw_i64(0) })
+  rdb_t.close()
+  let db_te = builders_search::file_sidecar_gen_path(data, 4L)
+  let tr_err = file_sidecar_build_once(w, db_te, [home_tr], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, open_db=Some(inject_open), darwin_ctx=Some(dctx_tr))
+  let _ = unsafe { chmod(home_tr.as_cstr(), 493) }; let _ = home_tr.length()
+  debug_assert(t_cnt == 1L && t_mt == 0L, "cold-build Transient persists pending mtime_ns=0 row")
+  debug_assert(match tr_err { Err(e) => e.contains("inject_upsert_err"); Ok(_) => false }, "cold-build Transient upsert_dir Err propagates")
+
+  // post_cfg && reload_cfg(): rewrite config.json during initial build so reconcile picks up extra root.
+  let data3 = root + "/data3"
+  let _ = station_sys::mkdir_p(data3)
+  fst_write_cfg(data3, [home])
+  let flipped : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 0L, fail: false })
+  let flip_open = fn(p : String, wms : Int, create : Bool) -> Result[sql_db::Db, sql_db::SqlError] {
+    if create && p.ends_with("files-v1-1.db") {
+      let first = flipped.with_lock(fn(c) { if c.calls == 0 { c.calls = 1; true } else { false } })
+      if first { fst_write_cfg(data3, [home, extra]) }
+    }
+    if create { sql_db::Db::create_isolated(p, wms) } else { sql_db::Db::attach_isolated(p, wms) }
+  }
+  let stop3 = host_runtime::CancelToken::new()
+  let done3 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s3 : Scope) -> Unit {
+    spawn(s3, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data3, stop3, active_search=fn() { false }, os_override=Some("darwin"),
+        home_override=Some(home), open_db=Some(flip_open),
+        spot_probe_override=Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing disabled.\n") }), apps_override=Some([apps]),
+      )
+      let _ = done3.send(true)
+    })
+    let reloaded = fst_wait_until(stop3, 250, 25L, fn() {
+      match builders_search::file_sidecar_active_path(data3) {
+        Some(p) => match builders_search::query_file_sidecar(p, ["postcfgextneedle"], [extra], true, fn() { false }, file_sidecar_verify_content, limit=10) {
+          builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(extra + "/post.txt")
+          _ => false
+        }
+        None => false
+      }
+    })
+    debug_assert(reloaded, "post_cfg && reload_cfg() picks up added extra root")
+    host_runtime::cancel(stop3)
+    let _ = done3.recv()
+  })
+  fst_rm_tree(w, root)
+}
+test "file_sidecar linux post_cfg reloads before first main-loop pass" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "linpostcfg"); let home = root + "/home"; let extra = root + "/extra"; let data = root + "/data"
+  let _ = station_sys::mkdir_p(home); let _ = station_sys::mkdir_p(extra); let _ = station_sys::mkdir_p(data)
+  if file_sidecar_low_disk(data) { fst_rm_tree(w, root); return }
+  let _ = station_sys::write_file_atomic(home + "/a.txt", "linhome\n".to_bytes()); let _ = station_sys::write_file_atomic(extra + "/post.txt", "linpostneedle\n".to_bytes()); fst_write_cfg(data, [home])
+  let st = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 0L, fail: false }); let stop = host_runtime::CancelToken::new(); let done : Channel[Bool] = Channel::new(1)
+  let flip_open = fn(p : String, wf : Int, cf : Bool) -> Result[sql_db::Db, sql_db::SqlError] {
+    if cf && p.ends_with("files-v1-1.db") && st.with_lock(fn(c) { if c.calls == 0 { c.calls = 1; true } else { false } }) { fst_write_cfg(data, [home, extra]) }
+    else if cf && p.ends_with("files-v1-2.db") { st.with_lock(fn(c) { c.fail = (c.now_ms == 0L) }) }
+    if cf { sql_db::Db::create_isolated(p, wf) } else { sql_db::Db::attach_isolated(p, wf) }
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_file_sidecar_worker(w, data, stop, active_search=fn() { false }, home_override=Some(home), open_db=Some(flip_open), on_pass_done=Some(fn(_k, _c, _m) { st.with_lock(fn(c) { c.now_ms = c.now_ms + 1L }) })); let _ = done.send(true) })
+    let ok = fst_wait_until(stop, 200, 25L, fn() { match builders_search::file_sidecar_active_path(data) { Some(p) => match builders_search::query_file_sidecar(p, ["linpostneedle"], [extra], true, fn() { false }, file_sidecar_verify_content, limit=10) { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(extra + "/post.txt"); _ => false }; None => false } })
+    host_runtime::cancel(stop); let _ = done.recv(); debug_assert(ok && st.with_lock(fn(c) { c.fail }), "linux post_cfg triggers gen2 rebuild before first pass")
+  })
+  fst_rm_tree(w, root)
+}

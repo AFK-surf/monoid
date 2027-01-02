@@ -215,7 +215,7 @@ test "runtime: a committed chat failure updates the held workspace attention lis
       saw.push("station")
       return Some(held)
     }
-    if stmt.starts_with("SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value") {
+    if stmt == views::MARKS_DIRTY || stmt.starts_with("SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value") {
       rgn_must(param_text(args, 0) == "[\"failed\"]" && param_text(args, 1) == station, "only the changed marked row is read")
       saw.push("row")
       return Some(held)

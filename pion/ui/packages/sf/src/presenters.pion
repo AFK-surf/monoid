@@ -1128,6 +1128,17 @@ pub fn panel_depth() -> Int {
 }
 
 ///|
+/// The step that shows of the panel open on top, None where none is open: a mark no other step has, the same one gone on
+/// from and come back to either (its depth says neither). What waits for an answer in a panel tells by it that the
+/// panel stayed as it was.
+pub fn panel_step() -> Option[(Int, Int)] {
+  presented_read(Option::None, fn() {
+    presented_said.v.get() |> ignore
+    collections::opt_map(collections::arr_iter(presented_now.v).filter(fn(p) { p.open }).last(), fn(p) { (p.serial, p.steps_made) })
+  })
+}
+
+///|
 /// Whether what is drawn now is a panel's body (the presenters', in whatever way it shows): what lays itself out as a
 /// page's (a page's column in the window, the room over and under it the frame leaves) lays itself out in the panel's
 /// room instead.

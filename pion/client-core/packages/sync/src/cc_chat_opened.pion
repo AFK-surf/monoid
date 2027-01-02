@@ -1047,7 +1047,7 @@ fn ClientCore::chat_opened_cached(
               let moved = if tail_origins.length() == 0 {
                 Map::new()
               } else {
-                self.moved_stations_cached(tail_origins, failed=Some(patch_failed))
+                self.moved_stations_cached(tail_origins, failed=Some(patch_failed), lazy=true)
               }
               if patch_failed[0] {
                 return entry.items
@@ -1335,7 +1335,7 @@ pub fn ClientCore::chat_opened_stations(self : ClientCore, station : String, row
     }
     origins.push((named, session))
   }
-  let moved = self.moved_stations_cached(origins)
+  let moved = self.moved_stations_cached(origins, lazy=true)
   for origin in origins {
     out.push(moved.get(origin.0 + "\u{1}" + origin.1).unwrap_or(origin.0))
   }
@@ -1380,7 +1380,7 @@ pub fn ClientCore::chat_opened_entries(
     asked.push((o, named, session))
     origins.push((named, session))
   }
-  let moved = self.moved_stations_cached(origins, failed=failed_opt)
+  let moved = self.moved_stations_cached(origins, failed=failed_opt, lazy=true)
   let targets : Array[(String, String)] = []
   let auth_seen : Map[String, Bool] = Map::new()
   for i in 0..<asked.length() {

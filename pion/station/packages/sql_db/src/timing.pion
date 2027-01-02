@@ -24,62 +24,68 @@ let SQL_SLOW_MS : Int64 = 200L
 let SQL_WAITED_MS : Int64 = 20L
 let SQL_SHORT_MAX : Int = 300
 let SQL_WINDOW_MAX_EVENTS : Int = 64
+let SQL_LOCK_WINDOW_MAX_EVENTS : Int = 32
 
-fn is_pure_read_sql(sql : String) -> Bool {
-  if sql.contains(";") {
-    return false
+fn utf8_seq_len(lead : Int) -> Int {
+  if lead < 0x80 {
+    1
+  } else if (lead & 0xE0) == 0xC0 {
+    2
+  } else if (lead & 0xF0) == 0xE0 {
+    3
+  } else if (lead & 0xF8) == 0xF0 {
+    4
+  } else {
+    1
   }
-  if sql.starts_with("SELECT ") || sql.starts_with("WITH ") {
-    return true
-  }
-  let head = sql.trim()
-  head.starts_with("SELECT ") ||
-  head.starts_with("SELECT\n") ||
-  head.starts_with("SELECT\t") ||
-  head.starts_with("select ") ||
-  head.starts_with("WITH ") ||
-  head.starts_with("WITH\n") ||
-  head.starts_with("with ") ||
-  head.starts_with("VALUES ") ||
-  head.starts_with("VALUES(") ||
-  head.starts_with("EXPLAIN ")
 }
 
 fn short_sql_text(sql : String) -> String {
   let b = sql.to_bytes()
+  let n = b.length()
   let sb = StringBuilder::new()
   let mut in_ws = true
   let mut written = 0
   let mut truncated = false
-  for i in 0..<b.length() {
+  let mut i = 0
+  while i < n {
     let c = b[i].to_int() & 0xFF
     let is_ws = c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
     if is_ws {
       if !in_ws {
         in_ws = true
       }
+      i = i + 1
       continue
     }
-    if in_ws && written > 0 {
-      if written >= SQL_SHORT_MAX {
-        truncated = true
-        break
-      }
+    let need_space = in_ws && written > 0
+    let seq_len = utf8_seq_len(c)
+    let end = if i + seq_len <= n { i + seq_len } else { n }
+    let step = end - i
+    let extra = if need_space { 1 } else { 0 }
+    if written + extra + step > SQL_SHORT_MAX {
+      truncated = true
+      break
+    }
+    if need_space {
       sb.write_byte(32 as Byte)
       written = written + 1
     }
     in_ws = false
-    if written >= SQL_SHORT_MAX {
-      truncated = true
-      break
+    for j in i..<end {
+      sb.write_byte(b[j])
     }
-    sb.write_byte(b[i])
-    written = written + 1
+    written = written + step
+    i = end
   }
   if truncated {
     sb.write_string("…")
   }
   sb.to_string()
+}
+
+fn redact_lock_sql(sql : String) -> String {
+  short_sql_text(sqlite_ffi::print_of(sql).text)
 }
 
 pub struct SqlSlowEvent {
@@ -88,6 +94,17 @@ pub struct SqlSlowEvent {
   pub rows : Int
   pub by : String
   pub failed : Option[String]
+}
+
+pub struct SqlLockEvent {
+  pub sql : String
+  pub ms : Int64
+  pub busy_timeout_ms : Int
+  pub ext_code : Int
+  pub by : String
+  pub holder_by : Option[String]
+  pub holder_ms : Option[Int64]
+  pub holder_sql : Option[String]
 }
 
 pub struct SqlWaitBucket {
@@ -101,7 +118,16 @@ pub struct SqlQueryWindow {
   pub mut max_ms : Int64
   pub mut slow_count : Int
   pub slow_events : Array[SqlSlowEvent]
+  pub mut lock_count : Int
+  pub lock_events : Array[SqlLockEvent]
   pub by : Map[String, SqlWaitBucket]
+}
+
+struct ActiveWriteHolder {
+  conn_id : Int64
+  by : String
+  sql : String
+  started_ms : Int64
 }
 
 fn empty_query_window() -> SqlQueryWindow {
@@ -111,11 +137,218 @@ fn empty_query_window() -> SqlQueryWindow {
     max_ms: 0L,
     slow_count: 0,
     slow_events: [],
+    lock_count: 0,
+    lock_events: [],
     by: Map::new(),
   }
 }
 
 let g_sql_window : Mutex[SqlQueryWindow] = Mutex::new(empty_query_window())
+let g_active_writers : Mutex[Map[String, ActiveWriteHolder]] = Mutex::new(Map::new())
+
+struct LockFailureSnap {
+  ext_code : Int
+  busy_timeout_ms : Int
+  holder_by : Option[String]
+  holder_ms : Option[Int64]
+  holder_sql : Option[String]
+}
+
+fn is_sql_lock_code(err_code : Int) -> Bool {
+  let primary = err_code & 0xFF
+  primary == sqlite_ffi::SQLITE_BUSY || primary == sqlite_ffi::SQLITE_LOCKED
+}
+
+fn resolve_lock_ext_code(err_code : Int, raw_ext : Int) -> Int {
+  if raw_ext != 0 && (raw_ext & 0xFF) == (err_code & 0xFF) { raw_ext } else { err_code }
+}
+
+fn Db::writer_key(self : Db) -> Option[String] {
+  let raw_key = match self.opened_file_key {
+    Some(k) if k != "" => k
+    _ => if self.norm_path != "" { self.norm_path } else { self.path }
+  }
+  if raw_key == "" || raw_key == ":memory:" {
+    return None
+  }
+  Some(raw_key)
+}
+
+fn Db::writer_now_ms(self : Db) -> Int64 {
+  match self.timing_clock {
+    Some(clk) => clk()
+    None => clock_monotonic_us() / 1000L
+  }
+}
+
+fn Db::lock_cancelled(self : Db, err_code : Int) -> Bool {
+  if self.stop_said() || self.sticky {
+    return true
+  }
+  if !self.armed && !self.strict_armed {
+    return false
+  }
+  budget_stopped(err_code, self.raw.budget_by())
+}
+
+fn Db::snapshot_lock_failure(self : Db, err_code : Int) -> Option[LockFailureSnap] {
+  if !is_sql_lock_code(err_code) {
+    return None
+  }
+  let key = match self.writer_key() {
+    Some(k) => k
+    None => return None
+  }
+  if self.lock_cancelled(err_code) {
+    return None
+  }
+  let ext_code = resolve_lock_ext_code(err_code, self.raw.extended_errcode())
+  let my_id = self.conn_seq
+  let now_ms = self.writer_now_ms()
+  let (holder_by, holder_ms, holder_sql) = g_active_writers.with_lock(
+    fn(m : Map[String, ActiveWriteHolder]) -> (Option[String], Option[Int64], Option[String]) {
+      match m.get(key) {
+        Some(h) if h.conn_id != my_id => {
+          let held = if now_ms >= h.started_ms { now_ms - h.started_ms } else { 0L }
+          (Some(schema_own_str(h.by)), Some(held), Some(schema_own_str(h.sql)))
+        }
+        _ => (None, None, None)
+      }
+    },
+  )
+  Some(LockFailureSnap::{
+    ext_code: ext_code,
+    busy_timeout_ms: self.busy_ms,
+    holder_by: holder_by,
+    holder_ms: holder_ms,
+    holder_sql: holder_sql,
+  })
+}
+
+fn Db::clear_write_lock(self : Db) -> Unit {
+  if !self.holds_write_lock {
+    return
+  }
+  self.holds_write_lock = false
+  let key = match self.writer_key() {
+    Some(k) => k
+    None => return
+  }
+  let my_id = self.conn_seq
+  g_active_writers.with_lock(fn(m : Map[String, ActiveWriteHolder]) -> Unit {
+    match m.get(key) {
+      Some(h) if h.conn_id == my_id => m.remove(key)
+      _ => ()
+    }
+  })
+}
+
+/// When this connection already holds the main write lock, refresh the active-holder SQL
+/// before stepping a non-read statement so waiters see the in-flight statement.
+/// Expects `norm_sql` already normalized via `print_for` / `kept.print.text`.
+fn Db::note_holding_write_sql(self : Db, _op : String, norm_sql : String) -> Unit {
+  if !self.holds_write_lock {
+    return
+  }
+  let key = match self.writer_key() {
+    Some(k) => k
+    None => return
+  }
+  let my_id = self.conn_seq
+  let short_sql = short_sql_text(norm_sql)
+  let label = self.timing_label
+  let owned_label = if label != "" { schema_own_str(label) } else { "" }
+  g_active_writers.with_lock(fn(m : Map[String, ActiveWriteHolder]) -> Unit {
+    match m.get(key) {
+      Some(h) if h.conn_id == my_id => {
+        let next_by = if owned_label != "" { owned_label } else { h.by }
+        m.set(key, ActiveWriteHolder::{ conn_id: my_id, by: next_by, sql: short_sql, started_ms: h.started_ms })
+      }
+      _ => ()
+    }
+  })
+}
+
+/// Synchronizes `g_active_writers` with SQLite's `"main"` write-txn state after a statement.
+/// Expects `norm_sql` already normalized via `print_for` / `kept.print.text`.
+fn Db::sync_write_lock(
+  self : Db,
+  op : String,
+  norm_sql : String,
+  reads_only~ : Bool = false,
+  failed~ : Bool = false,
+) -> Unit {
+  if reads_only && !failed {
+    return
+  }
+  if !self.raw.in_main_write_txn() {
+    if self.holds_write_lock {
+      self.clear_write_lock()
+    }
+    return
+  }
+  let key = match self.writer_key() {
+    Some(k) => k
+    None => return
+  }
+  let my_id = self.conn_seq
+  let had_lock = self.holds_write_lock
+  let now_ms = if !had_lock { self.writer_now_ms() } else { 0L }
+  let owned_key = schema_own_str(key)
+  let short_sql = short_sql_text(norm_sql)
+  let label = self.timing_label
+  let owned_label = if label != "" { schema_own_str(label) } else { "" }
+  let owned_by = if owned_label != "" { owned_label } else { schema_own_str(op) }
+  self.holds_write_lock = true
+  g_active_writers.with_lock(fn(m : Map[String, ActiveWriteHolder]) -> Unit {
+    match m.get(owned_key) {
+      Some(h) if h.conn_id == my_id => {
+        let next_by = if owned_label != "" { owned_label } else { h.by }
+        m.set(owned_key, ActiveWriteHolder::{ conn_id: my_id, by: next_by, sql: short_sql, started_ms: h.started_ms })
+      }
+      _ => {
+        let started = if !had_lock { now_ms } else { self.writer_now_ms() }
+        m.set(owned_key, ActiveWriteHolder::{ conn_id: my_id, by: owned_by, sql: short_sql, started_ms: started })
+      }
+    }
+  })
+}
+
+fn record_lock_snapshot(op : String, sql : String, ms : Int64, snap : LockFailureSnap) -> Unit {
+  let owned_sql = redact_lock_sql(sql)
+  let owned_by = schema_own_str(op)
+  let safe_ms = if ms < 0L { 0L } else { ms }
+  g_sql_window.with_lock(fn(w : SqlQueryWindow) -> Unit {
+    w.lock_count = w.lock_count + 1
+    if w.lock_events.length() < SQL_LOCK_WINDOW_MAX_EVENTS {
+      w.lock_events.push(SqlLockEvent::{
+        sql: owned_sql,
+        ms: safe_ms,
+        busy_timeout_ms: snap.busy_timeout_ms,
+        ext_code: snap.ext_code,
+        by: owned_by,
+        holder_by: snap.holder_by,
+        holder_ms: snap.holder_ms,
+        holder_sql: snap.holder_sql,
+      })
+    }
+  })
+}
+
+fn Db::record_direct_lock_rc(self : Db, op : String, sql : String, rc : Int, t0_us : Int64) -> Unit {
+  let snap = match self.snapshot_lock_failure(rc) {
+    Some(s) => s
+    None => return
+  }
+  let ms = if t0_us >= 0L {
+    let d = (clock_monotonic_us() - t0_us) / 1000L
+    if d < 0L { 0L } else { d }
+  } else {
+    0L
+  }
+  let who = if self.timing_label != "" { self.timing_label } else { op }
+  record_lock_snapshot(who, sql, ms, snap)
+}
 
 fn record_global_sql_timing(op : String, sql : String, elapsed_ms : Int64, rows : Int, failed : Option[String]) -> Unit {
   let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
@@ -197,15 +430,52 @@ pub fn Db::with_timing_label[T](self : Db, label : String, f : () -> T) -> T {
   res
 }
 
-fn Db::timing_finish(self : Db, op : String, sql : String, t0 : Int64, rows : Int, failed : Option[String]) -> Unit {
-  if !self.timing_global && self.timing.is_none() {
+fn Db::timing_finish(
+  self : Db,
+  op : String,
+  sql : String,
+  t0 : Int64,
+  rows : Int,
+  failed : Option[String],
+  lock_snap~ : Option[LockFailureSnap] = None,
+  preempted~ : Bool = false,
+  ms0~ : Int64 = -1L,
+) -> Unit {
+  let was_preempted = preempted || self.last_budget_preempted
+  self.last_budget_preempted = false
+  let record_lock = match lock_snap {
+    Some(_) if !was_preempted => true
+    _ => false
+  }
+  if !self.timing_global && self.timing.is_none() && !record_lock {
     return
   }
-  let elapsed = self.timing_end() - t0
-  let ms = if elapsed < 0L { 0L } else { elapsed }
+  let ms = if self.timing_global || self.timing.is_some() {
+    let elapsed = self.timing_end() - t0
+    if elapsed < 0L { 0L } else { elapsed }
+  } else if ms0 >= 0L {
+    let start_us = ms0 / 2L
+    let end_us = if self.ended_us >= start_us {
+      let e = self.ended_us
+      self.ended_us = -1L
+      e
+    } else {
+      clock_monotonic_us()
+    }
+    let d = (end_us - start_us) / 1000L
+    if d < 0L { 0L } else { d }
+  } else {
+    0L
+  }
   let who = if self.timing_label != "" { self.timing_label } else { op }
   if self.timing_global {
     record_global_sql_timing(who, sql, ms, rows, failed)
+  }
+  if record_lock {
+    match lock_snap {
+      Some(snap) => record_lock_snapshot(who, sql, ms, snap)
+      None => ()
+    }
   }
   match self.timing {
     Some(cb) => cb(who, sql, ms, rows, failed)

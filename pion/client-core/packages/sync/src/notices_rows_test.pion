@@ -74,6 +74,15 @@ fn nr_kinds(core : ClientCore) -> String {
   s
 }
 
+/// Each thing noticed and the message it is about.
+fn nr_news(core : ClientCore) -> String {
+  let mut s = ""
+  for n in core.notices_items(None) {
+    s = s + n.kind + ":" + n.seq.unwrap_or(0L).to_string() + ";"
+  }
+  s
+}
+
 fn nr_shown(core : ClientCore) -> String {
   let mut s = ""
   for n in core.notify_shown() {
@@ -191,6 +200,48 @@ test "notices: a page that does not listen is shown nothing; rows told before a 
   nr_listed(core, [nr_row("c1", 7, "", 3, true, "agent", "early")])
   nr_listed(core, [nr_row("c1", 7, "", 4, true, "agent", "later")])
   ch_must(nr_kinds(core) == "done;" && core.notices.show.length() == 0, "noticed, no page listening: " + nr_kinds(core))
+}
+
+test "notices: a chat new since its station was first read is heard of as any other: what it says or asks while first seen at work is told as it stops, once" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  let rows : Map[String, String] = Map::new()
+  let now = fn(row : (String, String), told : String, what : String) {
+    rows.set(row.0, row.1)
+    let all = [nr_row("c1", 7, "", 3, true, "agent", "fixed"), nr_row("c2", 8, "run", 3, true, "agent", "on it")]
+    for id in rows.keys() { all.push(rows.get(id).unwrap_or("")) }
+    nr_listed(core, all)
+    ch_must(nr_kinds(core) == told, what + ": " + nr_kinds(core))
+  }
+  // it asked in words, and works on
+  now(("n1", nr_row("n1", 9, "run", 2, true, "agent", "need a key", need_seq=2)), "", "asks, at work")
+  now(("n1", nr_row("n1", 9, "block", 2, true, "agent", "need a key")), "block;", "stops on what it asked")
+  now(("n1", nr_row("n1", 9, "run", 2, true, "agent", "need a key", need_seq=2)), "block;", "woken by a job")
+  now(("n1", nr_row("n1", 9, "block", 2, true, "agent", "need a key")), "block;", "stops on it again")
+  // it said something, and stops with no more; so does somebody else's message with no answer
+  now(("n2", nr_row("n2", 10, "run", 2, true, "agent", "half way")), "block;", "says, at work")
+  now(("n2", nr_row("n2", 10, "", 2, true, "agent", "half way")), "block;done;", "stops with no more said")
+  now(("n3", nr_row("n3", 11, "run", 1, true, "bo@example.com", "look at this")), "block;done;", "asked by another, at work")
+  now(("n3", nr_row("n3", 11, "", 1, true, "bo@example.com", "look at this")), "block;done;message;", "stops with no answer")
+  // what the viewer said, or has read, is no news
+  now(("n4", nr_row("n4", 12, "run", 1, false, "lin@example.com", "fix it")), "block;done;message;", "the viewer's, at work")
+  now(("n4", nr_row("n4", 12, "", 1, false, "lin@example.com", "fix it")), "block;done;message;", "the viewer's, with no answer")
+  now(("n5", nr_row("n5", 13, "run", 2, true, "agent", "half way")), "block;done;message;", "says, at work, to be read")
+  now(("n5", nr_row("n5", 13, "", 2, false, "agent", "half way")), "block;done;message;", "read before it stops")
+  // it asked somebody else: that is not told to the viewer, what is said after it is
+  let of_bo = fn(row : String) -> String { row.replace("\"need\":{", "\"need\":{\"decider\":\"bo@example.com\",") }
+  now(("n6", of_bo(nr_row("n6", 14, "run", 2, true, "agent", "need a key", need_seq=2))), "block;done;message;", "asks another, at work")
+  now(("n6", of_bo(nr_row("n6", 14, "block", 2, true, "agent", "need a key"))), "block;done;message;", "stops on what it asked another")
+  now(("n6", of_bo(nr_row("n6", 14, "block", 3, true, "agent", "the rest is done", need_seq=2))), "block;done;message;done;", "says more")
+  // it asked what the viewer let go of on another device: that is no news, what is said after it is
+  now(("n7", nr_row("n7", 15, "run", 2, true, "agent", "need a key", need_seq=2, need_gone=true)), "block;done;message;done;", "asks what was let go of, at work")
+  now(("n7", nr_row("n7", 15, "block", 2, true, "agent", "need a key", need_gone=true)), "block;done;message;done;", "stops on what was let go of")
+  now(("n7", nr_row("n7", 15, "block", 3, true, "agent", "the rest is done", need_seq=2, need_gone=true)), "block;done;message;done;done;", "says more after it")
+  // the station's first rows are where it starts from
+  let core = ch_core(rt, ChStation::new())
+  nr_listed(core, [nr_row("n1", 9, "run", 2, true, "agent", "need a key", need_seq=2), nr_row("n2", 10, "run", 2, true, "agent", "half way")])
+  nr_listed(core, [nr_row("n1", 9, "block", 2, true, "agent", "need a key"), nr_row("n2", 10, "", 2, true, "agent", "half way")])
+  ch_must(nr_kinds(core) == "", "at first: " + nr_kinds(core))
 }
 
 test "notices: a block told once by what it needs; a session or a thread removed forgets its rows" {
@@ -390,6 +441,7 @@ test "notices: mentioned watermark fires once for muted/non-participating, handl
     nr_mention_row("c-mine", 13, "", 2, false, "alice@example.com", "old", true, false, 0),
     nr_mention_row("c-run", 14, "run", 2, false, "alice@example.com", "old", true, false, 0),
     nr_mention_row("c-gap", 15, "", 3, false, "alice@example.com", "unrelated msg 3", false, true, 0),
+    nr_mention_row("c-ahead", 16, "", 2, false, "alice@example.com", "old", false, false, 3),
   ])
   ch_must(nr_kinds(core) == "" && nr_shown(core) == "", "cold start with mentionedSeq must not notify: " + nr_kinds(core) + " / " + nr_shown(core))
 
@@ -427,15 +479,321 @@ test "notices: mentioned watermark fires once for muted/non-participating, handl
   nr_told(core, [("chat-shared", nr_mention_row("c-run", 14, "", 3, true, "alice@example.com", "while running", true, false, 3))])
   ch_must(core.notices_items(None).length() == 5, "deferred participating chat notifies once when run finishes")
 
-  // 7) last.seq != mentionedSeq: generic preview (never impersonate unrelated last message) and link seq = mentionedSeq
+  // 7) The mark ahead of its message: nothing till the message comes, then once, with its words
   nr_told(core, [("mentioned", "{\"thread\":15,\"n\":6}")])
-  ch_must(core.notices_items(None).length() == 6, "mentioned SSE ahead of last.seq fires once")
-  let gap_n = core.notices_items(None)[5]
-  ch_must(gap_n.seq == Some(6L) && gap_n.url.contains("?message=6"), "gap notice links to mentionedSeq=6")
-  ch_must(!gap_n.body.contains("unrelated msg 3"), "gap notice must not impersonate unrelated msg 3: " + gap_n.body)
-  // When chat-shared for seq=6 arrives later, must NOT double-fire
+  ch_must(core.notices_items(None).length() == 5, "a mark alone tells nothing")
   nr_told(core, [("chat-shared", nr_mention_row("c-gap", 15, "", 6, true, "alice@example.com", "actual msg 6", false, true, 6))])
-  ch_must(core.notices_items(None).length() == 6, "late chat-shared for already-notified mentionedSeq=6 must not duplicate")
+  ch_must(core.notices_items(None).length() == 6, "told once its message comes")
+  let gap_n = core.notices_items(None)[5]
+  ch_must(gap_n.seq == Some(6L) && gap_n.url.contains("?message=6") && gap_n.body.contains("actual msg 6"), "told with its words: " + gap_n.body)
+
+  // 8) last.seq != mentionedSeq: generic preview (never impersonate unrelated last message) and link seq = mentionedSeq
+  nr_told(core, [("chat-shared", nr_mention_row("c-gap", 15, "", 9, true, "alice@example.com", "unrelated msg 9", false, true, 8))])
+  ch_must(core.notices_items(None).length() == 7, "a name before the last message fires once")
+  let past_n = core.notices_items(None)[6]
+  ch_must(past_n.seq == Some(8L) && past_n.url.contains("?message=8"), "past notice links to mentionedSeq=8")
+  ch_must(!past_n.body.contains("unrelated msg 9"), "past notice must not impersonate unrelated msg 9: " + past_n.body)
+
+  // 9) Cold start with a mark ahead of its message: the message is no part of what was there, and is told as it comes
+  nr_told(core, [("chat-shared", nr_mention_row("c-ahead", 16, "", 3, true, "alice@example.com", "ping ahead", false, false, 3))])
+  ch_must(core.notices_items(None).length() == 8 && core.notices_items(None)[7].session == "c-ahead" && core.notices_items(None)[7].body.contains("ping ahead"), "a mark of the first rows, its message after")
+}
+
+test "notices: what names the viewer in a chat they muted is told once: not again as they unmute it and its turn ends on it, nor at all where they let go of what it asks; what is said after it is" {
+  for known in [false, true] {
+    let core = nr_core(effect::Runtime::new())
+    let now = fn(what : String, state : String, seq : Int, by : String, muted : Bool, mentioned : Int, told : String, let_go : Bool) {
+      let row = nr_mention_row("m1", 16, state, seq, true, by, "Lin, look", true, muted, mentioned)
+      let row = if let_go { row.replace("\"need\":{", "\"need\":{\"dismissed\":true,") } else { row }
+      nr_listed(core, [nr_row("c1", 7, "", 3, true, "agent", "fixed"), nr_row("c2", 8, "run", 3, true, "agent", "on it"), row])
+      ch_must(nr_news(core) == told, what + (if known { ", a chat known before: " } else { ", a new chat: " }) + nr_news(core))
+    }
+    if known { now("muted, at work", "run", 2, "agent", true, 0, "", false) }
+    now("named", "run", 3, "bo@example.com", true, 3, "message:3;", false)
+    now("unmuted", "run", 3, "bo@example.com", false, 3, "message:3;", false)
+    now("the turn ends on it", "", 3, "bo@example.com", false, 3, "message:3;", false)
+    now("more is said", "", 4, "agent", false, 3, "message:3;done:4;", false)
+    now("muted again, asked by name, let go of on another device", "block", 5, "agent", true, 5, "message:3;done:4;", true)
+    now("named once more", "", 6, "bo@example.com", true, 6, "message:3;done:4;message:6;", false)
+  }
+}
+
+test "notices: the mark of a name may come before its message: what was told before it is not told again, and it is told as its message comes, once, whatever else is told meanwhile" {
+  for asked in [false, true] {
+    let core = nr_core(effect::Runtime::new())
+    let now = fn(what : String, state : String, seq : Int, by : String, muted : Bool, mentioned : Int, told : String) {
+      let row = nr_mention_row("m1", 16, state, seq, true, by, "Lin, look", true, muted, mentioned)
+      // (`asked`: its agent asks them with a card)
+      let row = if asked { row.slice(0, row.length() - 1) + ",\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":3,\"text\":\"Ship it?\"}}}" } else { row }
+      nr_listed(core, [nr_row("c1", 7, "", 3, true, "agent", "fixed"), nr_row("c2", 8, "run", 3, true, "agent", "on it"), row])
+      ch_must(nr_news(core) == told, what + ": " + nr_news(core))
+    }
+    if asked {
+      now("asked with a card", "run", 3, "agent", false, 0, "wait:3;")
+      now("muted, and the next one's mark comes", "run", 3, "agent", true, 4, "wait:3;")
+      now("unmuted, and the turn ends on the card", "", 3, "agent", false, 4, "wait:3;")
+      now("the next one comes, after the card", "", 4, "bo@example.com", false, 4, "wait:3;message:4;")
+      now("more is said, after the card", "", 5, "agent", false, 4, "wait:3;message:4;done:5;")
+    } else {
+      now("at work", "run", 2, "agent", false, 0, "")
+      now("its turn ends, and the next one's mark comes", "", 3, "agent", false, 4, "done:3;")
+      now("muted, and the next one comes", "", 4, "bo@example.com", true, 4, "done:3;message:4;")
+      now("unmuted", "", 4, "bo@example.com", false, 4, "done:3;message:4;")
+      now("more is said", "", 5, "agent", false, 4, "done:3;message:4;done:5;")
+    }
+  }
+}
+
+/// What Maple tells of a chat (`/events`): a mark of the viewer's own at message `n` (`read`, `mentioned`, `mute`, `unmute`,
+/// `dismiss`, `undismiss`), or the chat's row as everyone is told it, its last message `n` by Bo (`bo`), Lin (` lin`) or its
+/// agent, at work (`run`), asking in words (`asks`; `asks2`, in message 2), or Lin with a card (`card`; `card3`, in message 3) or
+/// Bo (` bo`), or that it left the list, `archived`. `failed`, Maple says its agent failed, at `n` seconds; `failed too`, another agent of it has since,
+/// 2 s after; `failed same`, both at once; `failed both`, the first has again after the other, in the words it failed with before;
+/// `failed again`, it alone has so; `run warned`, something went wrong as it works on; `failed2 warned`, as it stands failed of message 2
+/// since. `mine`: Lin takes part, else Bo alone.
+fn nr_event(id : String, thread : Int, mine : Bool, name : String, n : Int) -> (String, String) {
+  let (th, seq) = (thread.to_string(), n.to_string())
+  if name.ends_with("mute") { return ("muted", "{\"thread\":" + th + ",\"muted\":" + (name == "mute").to_string() + "}") }
+  if name == "read" || name == "mentioned" || name.ends_with("dismiss") { return (name, "{\"thread\":" + th + ",\"n\":" + seq + "}") }
+  if name == "archived" { return ("chat-shared-removed", "{\"id\":\"" + id + "\"}") }
+  let failed = name.starts_with("failed")
+  let warned = failed || name.ends_with("warned")
+  let (kind, by) = if name == "bo" || name.ends_with(" lin") { ("person", (if name == "bo" { "bo" } else { "lin" }) + "@example.com") } else if warned { ("station", "station") } else { ("agent", "agent") }
+  let state = if name.starts_with("run") { "run" } else if name.starts_with("asks") { "block" } else if failed { "failed" } else { "" }
+  // (the message `word` of `name` is in: the one it numbers, else the last; 0 where `name` has none)
+  let at_of = fn(word : String) -> Int {
+    let end = name.index_of(word) + word.length()
+    if !name.contains(word) { 0 } else if end < name.length() && name.code_unit_at(end) >= 48 && name.code_unit_at(end) <= 57 { name.code_unit_at(end) - 48 } else { n }
+  }
+  let mut row = nr_row(id, thread, state, n, false, by, (if warned { "⚠️ " } else { "" }) + "Words of " + seq, need_seq=at_of("asks"))
+  if failed {
+    // (a turn that failed at `s` seconds, as message `m` says)
+    let at = fn(s : Int, m : Int) -> String { "\"outcome\":\"failed\",\"endedAt\":" + (s * 1000).to_string() + ",\"about\":{\"thread\":" + th + ",\"seq\":" + m.to_string() + ",\"ts\":\"" + m.to_string() + ".0\"}}}" }
+    let too = ",{\"key\":\"" + id + "-too\",\"runtime\":\"codex\",\"process\":\"warm\",\"pending\":0,\"lastTurn\":{\"declared\":null," + at(n, n)
+    row = row.replace("\"outcome\":\"failed\"}}", match name { "failed too" => at(n - 2, n - 2) + too; "failed same" => at(n, n - 1) + too; "failed both" => at(n + 1, n - 1) + too; "failed again" => at(n + 2, n); "failed2 warned" => at(2, 2); _ => at(n, n) })
+  }
+  let asks = (if name.ends_with(" bo") { n } else { at_of("card") }).to_string()
+  let card = if asks != "0" { ",\"card\":{\"seq\":" + asks + ",\"card\":{\"type\":\"options\",\"assignee\":\"" + (if name.ends_with(" bo") { "bo" } else { "lin" }) + "@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + asks + ",\"text\":\"Words of " + asks + "\"}}" } else { "" }
+  let whose = ",\"named\":{},\"mineOf\":[{\"email\":\"" + (if mine { "lin@example.com" } else { "bo@example.com" }) + "\"}]"
+  let said = ",\"said\":{\"n\":" + seq + ",\"other\":" + (if name.ends_with(" lin") { n - 1 } else { n }).to_string() + ",\"authorKind\":\"" + kind + "\",\"author\":\"" + by + "\"}}"
+  ("chat-shared", row.slice(0, row.length() - 1).replace("\"mine\":true", "\"mine\":false") + card + whose + said)
+}
+
+/// Tells each of `ways` (what it is, `mine`, what comes a batch after another, what is noticed of it all) in chats of its own,
+/// new to this device and known before, two things that come together in either order. A notice without the words of its
+/// message has a `?`.
+fn nr_each_way(ways : Array[(String, Bool, Array[Array[(String, Int)]], String)]) -> Unit {
+  let rt = effect::Runtime::new()
+  // (what a mark changes of a row is written by SQLite's own reading of it)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sd_db(sh, DK_ACCT)
+  let core = nr_begun(ch_core_db(rt, ChStation::new(), db))
+  let _ = core.events.apply_marks_to_db(nr_json("{\"reads\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}"), true)
+  let mut th = 20
+  for known in [false, true] {
+    for turned in [false, true] {
+      for w in ways {
+        let (what, mine, batches, told) = w
+        th += 1
+        let id = "r" + th.to_string()
+        if known { nr_told(core, [nr_event(id, th, mine, "", 1), nr_event(id, th, mine, "read", 1)]) }
+        for batch in batches {
+          let events : Array[(String, String)] = []
+          for e in batch { events.push(nr_event(id, th, mine, e.0, e.1)) }
+          nr_told(core, if turned && events.length() == 2 { [events[1], events[0]] } else { events })
+        }
+        let mut news = ""
+        for n in core.notices_items(None) {
+          let seq = n.seq.unwrap_or(0L).to_string()
+          if n.session == id { news += n.kind + ":" + seq + (if n.body.contains("Words of " + seq) { ";" } else { "?;" }) }
+        }
+        ch_must(news == told, what + (if known { ", a chat known before" } else { ", a new chat" }) + (if turned { ", the other way around: " } else { ": " }) + news)
+      }
+    }
+  }
+  db.close()
+  sh.dispose()
+}
+
+test "notices: what was read, muted or let go of elsewhere before this device hears of it is no news, as they come together or apart; what is said after it is" {
+  nr_each_way([
+    ("read as its turn ends", true, [[("run", 2)], [("", 2), ("read", 2)], [("", 5)]], "done:5;"),
+    ("read before more is said", true, [[("run", 2)], [("", 2), ("read", 2), ("", 3)]], "done:3;"),
+    ("muted as its turn ends, and not after", true, [[("run", 2)], [("", 2), ("mute", 2)], [("unmute", 2)], [("", 5)]], "done:5;"),
+    ("what it asks in words let go of as its turn ends", true, [[("run asks", 2)], [("asks", 2), ("dismiss", 2)], [("", 5)]], "done:5;"),
+    ("what it asks in words let go of at work, and asked for again", true, [[("run asks", 2)], [("dismiss", 2)], [("undismiss", 2)], [("asks", 2)], [("", 5)]], "done:5;"),
+    ("a card let go of as it comes", true, [[("run", 1)], [("card", 2), ("dismiss", 2)], [("", 5)]], "done:5;"),
+  ])
+}
+
+test "notices: what names the viewer is told once, with its words, as its message comes: the mark of it, which comes before, tells nothing alone" {
+  nr_each_way([
+    ("in a chat of others", false, [[("mentioned", 3)], [("bo", 3)]], "message:3;"),
+    ("in a chat of theirs they muted", true, [[("mute", 2)], [("mentioned", 3)], [("bo", 3)]], "message:3;"),
+    ("the two together", false, [[("mentioned", 3), ("bo", 3)]], "message:3;"),
+    ("its message first", false, [[("bo", 3)], [("mentioned", 3)]], "message:3;"),
+    ("in a card that asks them", false, [[("mentioned", 3)], [("card", 3)]], "wait:3;"),
+    ("in the next card, the one before let go of meanwhile", false, [[("card", 3), ("mentioned", 4)], [("dismiss", 3)], [("card", 4)]], "wait:3;wait:4;"),
+    ("what came before it told, and the chat muted", true, [[("", 3), ("mentioned", 4)], [("mute", 3)], [("bo", 4)]], "done:3;message:4;"),
+    ("read elsewhere before it came", false, [[("mentioned", 3)], [("read", 3)], [("bo", 3)]], ""),
+    ("more said by the time it came", false, [[("mentioned", 3)], [("bo", 4)]], "message:3?;"),
+  ])
+}
+
+test "notices: what shows of a chat is taken off as what it says is read, or what it asks or failed of is let go of or over, here or on another device, and nothing else of it" {
+  let rt = effect::Runtime::new()
+  // (what a mark changes of a row is written by SQLite's own reading of it)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sd_db(sh, DK_ACCT)
+  let core = nr_begun(ch_core_db(rt, ChStation::new(), db))
+  // (all marks as they stand, read whole as this device is back: the chat `th` read as far as `n`)
+  let back = fn(th : Int, n : Int) -> Unit {
+    let _ = core.events.apply_marks_to_db(nr_json("{\"reads\":{\"" + th.to_string() + "\":" + n.to_string() + "},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}"), true)
+  }
+  back(7, 3)
+  // (one made elsewhere, of no message: no read says that it was seen)
+  core.notify_show_now(views::NoticeItemInput::{ ..nc_notice("made", CH_WS), station: ch_st("st1"), seq: None })
+  ch_must(core.notice_claim("made"), "taken")
+  let kinds = core.notify_kinds
+  // (each: what comes a batch after another, and what this device shows and takes off of it, in order: `-says`, what it says;
+  // `-asks`, what it asks or how it failed. `gone`, its failure at `n` seconds let go of in the inbox; `beside`, another chat of
+  // Maple's; `unheard`, no page takes what comes with it; `unshown`, this device shows no ask and no failure meanwhile; `hidden`,
+  // its window is, from then on; `phone`, it is one, whose pushes show things too; `confirmed`, what the viewer may do in its
+  // workspace is confirmed again)
+  let ways : Array[(String, Array[Array[(String, Int)]], String)] = [
+    ("read as far as its turn's end", [[("run", 2)], [("", 2)], [("read", 2)]], "+done:2 -says "),
+    ("read as this device was away", [[("run", 2)], [("", 2)], [("back", 2)]], "+done:2 -says "),
+    ("read short of it", [[("run", 2)], [("", 3)], [("read", 2)]], "+done:3 "),
+    ("read, and more said then", [[("run", 2)], [("", 2)], [("read", 2)], [("", 3)]], "+done:2 -says +done:3 "),
+    ("more said, and read only so far", [[("run", 2)], [("", 2)], [("", 3), ("read", 2)]], "+done:2 -says +done:3 "),
+    ("read before a page takes it, and no further since", [[("run", 2)], [("", 2), ("unheard", 0)], [("read", 2)], [("back", 2)]], "+done:2 "),
+    ("the same, and more read then", [[("run", 2)], [("", 2), ("unheard", 0)], [("read", 2)], [("run", 3)], [("read", 3)]], "+done:2 -says "),
+    ("read as its window is hidden", [[("run", 2)], [("", 2)], [("hidden", 0)], [("read", 2)], [("", 5)], [("read", 5)]], "+done:2 -says +done:5 -says "),
+    ("its card read as it comes", [[("run", 2)], [("card", 3), ("read", 3)]], "-says -asks +wait:3 "),
+    ("its card waits still, and what it said since read", [[("card", 3)], [("run card3", 4)], [("read", 4)]], "+wait:3 "),
+    ("the same, and that told with it", [[("card", 3)], [("run card3", 4), ("read", 4)]], "+wait:3 -says "),
+    ("the same, no page taking its card till then", [[("card", 3), ("unheard", 0)], [("run card3", 4), ("read", 4)]], "-says -asks "),
+    ("its card answered and read, no page taking it till then", [[("card", 3), ("unheard", 0)], [("run lin", 4), ("read", 4)]], "-says -asks "),
+    ("its card waits still as its turn ends, what it said since read, and the card answered then", [[("card", 3)], [("run card3", 4)], [("card3", 4)], [("read", 4)], [("run lin", 5)]], "+wait:3 +done:4 -says -asks "),
+    ("what it said before its card read, then the card let go of", [[("run", 2)], [("", 2)], [("card", 3)], [("read", 2)], [("dismiss", 3)]], "+done:2 +wait:3 -says -asks "),
+    ("the same, what it said before not read", [[("run", 2)], [("", 2)], [("card", 3)], [("dismiss", 3)]], "+done:2 +wait:3 -asks "),
+    ("its card let go of", [[("card", 3)], [("dismiss", 3)]], "+wait:3 -asks "),
+    ("its card waits, and it is archived", [[("card", 3)], [("archived", 3)]], "+wait:3 -says -asks "),
+    ("its card answered", [[("card", 3)], [("run lin", 4)]], "+wait:3 -asks "),
+    ("its card answered, and what it asked in words before asked still", [[("run asks", 2)], [("card", 3)], [("run asks", 2)]], "+wait:3 -asks "),
+    ("the card before the one it asks with let go of", [[("card", 3)], [("card", 4)], [("dismiss", 3)]], "+wait:3 +wait:4 "),
+    ("the card it asks with answered, and the one before waits still", [[("card", 3)], [("card", 4)], [("card3", 5), ("unshown", 0)]], "+wait:3 +wait:4 -asks "),
+    ("the same, and the one before alone shows here", [[("card", 3)], [("card", 4), ("unshown", 0)], [("card3", 5), ("unshown", 0)]], "+wait:3 "),
+    ("a card that does not show here let go of, and the one before waits still", [[("card", 3)], [("card", 4), ("unshown", 0)], [("dismiss", 4)], [("card3", 4), ("unshown", 0)]], "+wait:3 "),
+    ("the same, and the one before let go of then", [[("card", 3)], [("card", 4), ("unshown", 0)], [("dismiss", 4)], [("card3", 4), ("unshown", 0)], [("dismiss", 3)]], "+wait:3 -asks "),
+    ("both answered, and the one before alone shows here", [[("card", 3)], [("card", 4), ("unshown", 0)], [("run", 5)]], "+wait:3 -asks "),
+    ("a card let go of before a page takes it, over its failure, and its chat told then", [[("failed", 4)], [("card", 5), ("unheard", 0)], [("dismiss", 5)], [("run card5", 6)]], "+failed:4 +wait:5 -asks "),
+    ("its card over, and one before it waits still, as the next, which does not show here, is answered", [[("card", 3), ("unshown", 0)], [("card", 4)], [("card", 5), ("unshown", 0)], [("card3", 6), ("unshown", 0)]], "+wait:4 -asks "),
+    ("its card let go of, its failure not taken by a page yet", [[("card", 3)], [("failed card3", 4), ("unheard", 0)], [("dismiss", 3)]], "+wait:3 -asks +failed:4 "),
+    ("its card answered, and its agent failed since", [[("card", 3)], [("failed card3", 4)], [("run", 4)]], "+wait:3 +failed:4 "),
+    ("the same, and no failure shows here", [[("card", 3)], [("failed card3", 4), ("unshown", 0)], [("run", 4)]], "+wait:3 -asks "),
+    ("its agent failed, and a card that does not show here let go of since", [[("failed", 4)], [("card", 5), ("unshown", 0)], [("dismiss", 5)]], "+failed:4 "),
+    ("what it asks in words let go of", [[("run asks", 3)], [("asks", 3)], [("dismiss", 3)]], "+block:3 -asks "),
+    ("what it asks in words, and says more after, let go of", [[("run asks2", 3)], [("asks2", 3)], [("dismiss", 2)]], "+block:3 -asks "),
+    ("what it asks in words answered", [[("run asks", 3)], [("asks", 3)], [("run lin", 4)]], "+block:3 -asks "),
+    ("the same as this device was away, its agent at work since, then done", [[("run asks", 3)], [("asks", 3)], [("run", 5)], [("", 6)]], "+block:3 -asks +done:6 "),
+    ("what it asks in words as Lin writes meanwhile, and a job wakes its agent", [[("run lin", 3)], [("asks2 lin", 3)], [("run lin", 3)]], "+block:3 "),
+    ("the same, and answered then", [[("run lin", 3)], [("asks2 lin", 3)], [("run lin", 3)], [("run lin", 4)]], "+block:3 -asks "),
+    ("what it asks in words asked still, its message read", [[("run asks", 3)], [("asks", 3)], [("read", 3)]], "+block:3 "),
+    ("what it asks in words as its message is read, which was there before", [[("run", 3)], [("read", 3), ("asks", 3)]], "+block:3 "),
+    ("the same, and one read after it that no row tells", [[("run", 3)], [("read", 4), ("asks", 3)]], "+block:3 "),
+    ("what it asks in words asked still, as a job wakes its agent, which says more", [[("run asks", 3)], [("asks", 3)], [("run", 4)], [("read", 4)], [("asks3", 4)]], "+block:3 "),
+    ("what it asked in words over, as its agent says that all is done", [[("run asks", 3)], [("asks", 3)], [("run", 3)], [("", 3)]], "+block:3 -asks "),
+    ("the same, and asked again by the same message", [[("run asks", 3)], [("asks", 3)], [("", 3)], [("run", 3)], [("asks", 3)]], "+block:3 -asks +block:3 "),
+    ("what it asks in words asked still, as Bo answers a card since", [[("run asks2", 3)], [("asks2", 3)], [("asks2 bo", 4)], [("asks2", 4)]], "+block:3 +done:4 "),
+    ("what it asks in words over, and a card of Bo's waits", [[("run asks2", 3)], [("asks2", 3)], [("card3 bo", 4)]], "+block:3 +done:4 "),
+    ("what it asks in words read before it stops, and another chat read then", [[("run", 3)], [("read", 3)], [("asks", 3), ("beside read", 1)]], "+block:3 "),
+    ("the same, and all marks read whole", [[("run", 3)], [("read", 3)], [("asks", 3)], [("back", 3)]], "+block:3 "),
+    ("its failure and what it said since read", [[("failed", 4)], [("read", 4)], [("run", 5)], [("read", 5)]], "+failed:4 "),
+    ("its failure, and what it said since read, told with it", [[("failed", 4)], [("run", 5), ("read", 5)]], "+failed:4 -says "),
+    ("its failure read, and the same again as it is tried again", [[("failed", 4)], [("run", 4)], [("read", 4)], [("failed again", 4)]], "+failed:4 "),
+    ("its failure, and Lin writes after it", [[("failed", 4)], [("run lin", 5)]], "+failed:4 "),
+    ("its failure, and its agent done since", [[("failed", 4)], [("run", 4)], [("", 5)]], "+failed:4 -asks +done:5 "),
+    ("what went wrong as its agent worked on, done since", [[("run", 3)], [("run warned", 4)], [("", 5)]], "+failed:4 +done:5 "),
+    ("the same, and read", [[("run", 3)], [("run warned", 4)], [("read", 4)]], "+failed:4 "),
+    ("the same, and what it said since read, told with it", [[("run", 3)], [("run warned", 4)], [("run", 5), ("read", 5)]], "+failed:4 -says -asks "),
+    ("what else went wrong as its agent stands failed, and all done since", [[("failed", 2)], [("failed2 warned", 4)], [("", 5)]], "+failed:2 +failed:4 +done:5 "),
+    ("the same, and what it said since read, told with it", [[("failed", 2)], [("failed2 warned", 4)], [("run", 5), ("read", 5)]], "+failed:2 +failed:4 -says -asks "),
+    ("its failure as its agent is tried again, the same again then, and the first read", [[("run", 3)], [("failed", 4), ("run warned", 4)], [("failed again", 4)], [("read", 4)]], "+failed:4 "),
+    ("the same, the first read before that", [[("run", 3)], [("failed", 4), ("run warned", 4)], [("read", 4)], [("failed again", 4)]], "+failed:4 "),
+    ("the same, and the last let go of", [[("run", 3)], [("failed", 4), ("run warned", 4)], [("failed again", 4)], [("gone", 6)]], "+failed:4 -asks "),
+    ("both its agents' failures, and all done since", [[("run", 3)], [("failed both", 5)], [("run", 5)], [("", 6)]], "+failed:5 -asks +done:6 "),
+    ("its failure let go of", [[("failed", 4)], [("gone", 4)]], "+failed:4 -asks "),
+    ("its failure, and some let go of whose keys name no chat", [[("failed", 4)], [("gone nowhere", 4)]], "+failed:4 "),
+    ("its failure let go of, and what it said before read", [[("run", 2)], [("", 2)], [("failed", 4)], [("read", 4)], [("gone", 4)]], "+done:2 +failed:4 -says -asks "),
+    ("another failure of it let go of", [[("failed", 4)], [("gone", 3)]], "+failed:4 "),
+    ("its failure let go of before this device hears of it", [[("run", 3)], [("gone", 4)], [("failed", 4)]], ""),
+    ("its failure let go of, a card of it not taken by a page yet", [[("failed", 4)], [("card", 5), ("unheard", 0)], [("gone", 4)]], "+failed:4 +wait:5 "),
+    ("the next failure let go of, in the same words", [[("failed", 4)], [("failed again", 4)], [("gone", 6)]], "+failed:4 -asks "),
+    ("the one before it let go of", [[("failed", 4)], [("failed again", 4)], [("gone", 4)]], "+failed:4 "),
+    ("another agent's failure, which does not show here, let go of", [[("failed", 4)], [("failed too", 6), ("unshown", 0)], [("gone", 6)]], "+failed:4 "),
+    ("the later failure let go of, whose words are not the last", [[("run", 3)], [("failed both", 5)], [("gone", 6)]], "+failed:5 "),
+    ("one of two agents' failures at the same time let go of", [[("run", 3)], [("failed same", 5)], [("gone", 5)]], "+failed:5 "),
+    ("read, where this device is a phone", [[("phone", 0), ("run", 2)], [("", 2)], [("read", 2)]], "+done:2 "),
+    ("a phone's card let go of", [[("phone", 0), ("card", 3)], [("dismiss", 3)]], "+wait:3 "),
+    ("a phone's failure let go of", [[("phone", 0), ("failed", 4)], [("gone", 4)]], "+failed:4 "),
+    ("a phone's card waits, and it is archived", [[("phone", 0), ("card", 3)], [("archived", 3)]], "+wait:3 "),
+    ("a phone's card waits still, and what it said since read, told with it", [[("phone", 0), ("card", 3)], [("run card3", 4), ("read", 4)]], "+wait:3 -says -asks "),
+    ("its card waits still, its workspace confirmed again, and what it said since read", [[("card", 3)], [("confirmed", 0)], [("card3", 4)], [("read", 4)]], "+wait:3 +done:4 -says "),
+  ]
+  let mut th = 20
+  let mut wrong = ""
+  for w in ways {
+    th += 1
+    // (an id may have an `@` of its own, as the key of its failure has after it)
+    let id = "r@" + th.to_string()
+    nr_told(core, [nr_event("b" + id, 100 + th, true, "", 1)])
+    let mut log = ""
+    for batch in w.1 {
+      let mut heard = true
+      let mut shown = true
+      let from = core.notify_rest.withdraw_seq
+      let events : Array[(String, String)] = []
+      for e in batch {
+        match e.0 {
+          "back" => back(th, e.1)
+          "gone" => imt_ok(core, 100 + th, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"fail:" + ch_st("st1") + "/" + id + "@" + (e.1 * 1000).to_string() + "\"}")
+          "gone nowhere" => {
+            for key in ["fail:", "fail:x", "fail:@1"] { imt_ok(core, 100 + th, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"" + key + "\"}") }
+          }
+          "unheard" => heard = false
+          "unshown" => shown = false
+          "phone" => core.device_app = "android"
+          "confirmed" => {
+            ch_must(core.notices.given.contains(nc_notice("made", CH_WS).tag), "the one made elsewhere shows till then")
+            core.notices_drop_workspace(CH_WS)
+          }
+          "hidden" => { let _ = core.focus_window_said(nr_json("{\"visible\":false}")) }
+          "beside read" => events.push(nr_event("b" + id, 100 + th, true, "read", e.1))
+          _ => events.push(nr_event(id, th, true, e.0, e.1))
+        }
+      }
+      core.notify_kinds = views::NotifyKindsInput::{ ..kinds, wait: shown, failed: shown }
+      nr_told(core, events)
+      // (as the app does: what is said since to be taken off, then what it takes to show)
+      let off = core.notify_rest.withdrawn
+      for i in (off.length() - (core.notify_rest.withdraw_seq - from).to_int())..<off.length() {
+        log += if off[i] == ch_st("st1") + "/" + id { "-says " } else if off[i] == ch_st("st1") + "/" + id + "#urgent" { "-asks " } else { "" }
+      }
+      if heard {
+        for n in core.notify_shown() {
+          if n.session == id { log += "+" + n.kind + ":" + n.seq.unwrap_or(0L).to_string() + " " }
+          ch_must(core.notice_claim(n.id), "taken once")
+        }
+      }
+    }
+    if log != w.2 { wrong += w.0 + ": " + log + "\n" }
+    core.device_app = "desktop"
+    let _ = core.focus_window_said(nr_json("{\"closed\":true}"))
+  }
+  ch_must(wrong == "", wrong)
+  db.close()
+  sh.dispose()
 }
 
 test "sync: shared row mentionedSeq watermark projection on cold start, SSE-before-row, same-burst, and read clear" {

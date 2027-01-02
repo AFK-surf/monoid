@@ -16,6 +16,7 @@ enum OutboundReply {
   PostV2WithMedia(Channel[Result[ConnectPostResult, String]], String, String, ImmArray[String])
   PostV2Owned(PostSlot, String, String, ImmArray[String])
   Unit(Channel[Result[Unit, String]])
+  UnitOwned(OutboundSlot[Unit])
   MediaDownload(Channel[Result[ConnectMediaResult, String]], Int64)
   MediaDownloadOwned(MediaDownloadSlot, Int64)
 }
@@ -96,9 +97,13 @@ fn is_outbound_v2_item(it : InboxItem) -> Bool {
     | InboxItem::PostV2WithMedia(_, _, _, _)
     | InboxItem::PostV2Owned(_, _, _, _, _, _)
     | InboxItem::Edit(_, _, _, _, _)
+    | InboxItem::EditOwned(_, _, _, _, _)
     | InboxItem::Delete(_, _, _, _)
+    | InboxItem::DeleteOwned(_, _, _, _)
     | InboxItem::Typing(_, _)
+    | InboxItem::TypingOwned(_, _)
     | InboxItem::CardV2(_, _)
+    | InboxItem::CardV2Owned(_, _)
     | InboxItem::MediaDownload(_, _, _)
     | InboxItem::MediaDownloadOwned(_, _, _) => true
     _ => false
@@ -120,6 +125,9 @@ fn reply_outbound_err(reply : OutboundReply, err : String) -> Unit {
     }
     OutboundReply::Unit(ch) => {
       let _ = ch.send(Err(err))
+    }
+    OutboundReply::UnitOwned(slot) => {
+      slot.deliver(Err(err))
     }
     OutboundReply::MediaDownload(ch, _) => {
       let _ = ch.send(Err(err))
@@ -146,14 +154,26 @@ fn reply_outbound_inbox_err(it : InboxItem, err : String) -> Unit {
     InboxItem::Edit(_, _, _, _, ch) => {
       let _ = ch.send(Err(err))
     }
+    InboxItem::EditOwned(_, _, _, _, slot) => {
+      slot.deliver(Err(err))
+    }
     InboxItem::Delete(_, _, _, ch) => {
       let _ = ch.send(Err(err))
+    }
+    InboxItem::DeleteOwned(_, _, _, slot) => {
+      slot.deliver(Err(err))
     }
     InboxItem::Typing(_, ch) => {
       let _ = ch.send(Err(err))
     }
+    InboxItem::TypingOwned(_, slot) => {
+      slot.deliver(Err(err))
+    }
     InboxItem::CardV2(_, ch) => {
       let _ = ch.send(Err(err))
+    }
+    InboxItem::CardV2Owned(_, slot) => {
+      slot.deliver(Err(err))
     }
     InboxItem::MediaDownload(_, _, ch) => {
       let _ = ch.send(Err(err))
@@ -219,6 +239,14 @@ fn complete_outbound_reply(media_dir : String, staged_handles : Array[String], r
       }
       let _ = ch.send(out)
     }
+    OutboundReply::UnitOwned(slot) => {
+      release_unused_staged(media_dir, staged_handles, "")
+      let out = match res {
+        Ok(_) => Ok(())
+        Err(e) => Err(e)
+      }
+      slot.deliver(out)
+    }
     OutboundReply::MediaDownload(ch, max_bytes) => {
       let out = match res {
         Ok(j) => media_result_of_json(j, max_bytes)
@@ -241,8 +269,15 @@ fn complete_outbound_reply(media_dir : String, staged_handles : Array[String], r
 }
 
 fn ConnectDriver::is_run_stopped(self : ConnectDriver) -> Bool {
-  match self.run_stop {
+  let stopped = match self.run_stop {
     Some(tok) => host_runtime::cancelled(tok)
+    None => false
+  }
+  if stopped {
+    return true
+  }
+  match self.async_inbox {
+    Some(ib) => ib.is_closed()
     None => false
   }
 }
@@ -391,12 +426,36 @@ fn ConnectDriver::start_outbound_item(self : ConnectDriver, it : InboxItem, bg :
     }
     InboxItem::Edit(channel, message_id, text, thread_id, ch) =>
     (proto::OP_CONNECT_EDIT, self.build_edit_req(channel, message_id, text, thread_id), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::Unit(ch))
+    InboxItem::EditOwned(channel, message_id, text, thread_id, slot) => {
+      if !slot.begin() {
+        return true
+      }
+      (proto::OP_CONNECT_EDIT, self.build_edit_req(channel, message_id, text, thread_id), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::UnitOwned(slot))
+    }
     InboxItem::Delete(channel, message_id, thread_id, ch) =>
     (proto::OP_CONNECT_DELETE, self.build_delete_req(channel, message_id, thread_id), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::Unit(ch))
+    InboxItem::DeleteOwned(channel, message_id, thread_id, slot) => {
+      if !slot.begin() {
+        return true
+      }
+      (proto::OP_CONNECT_DELETE, self.build_delete_req(channel, message_id, thread_id), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::UnitOwned(slot))
+    }
     InboxItem::Typing(req, ch) =>
     (proto::OP_CONNECT_TYPING, self.build_typing_req(req.channel, req.thread_id, req.message_id, req.status), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::Unit(ch))
+    InboxItem::TypingOwned(req, slot) => {
+      if !slot.begin() {
+        return true
+      }
+      (proto::OP_CONNECT_TYPING, self.build_typing_req(req.channel, req.thread_id, req.message_id, req.status), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::UnitOwned(slot))
+    }
     InboxItem::CardV2(req, ch) =>
     (proto::OP_CONNECT_CARD, self.build_card_v2_req(req), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::Unit(ch))
+    InboxItem::CardV2Owned(req, slot) => {
+      if !slot.begin() {
+        return true
+      }
+      (proto::OP_CONNECT_CARD, self.build_card_v2_req(req), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::UnitOwned(slot))
+    }
     InboxItem::MediaDownload(file_json, max_bytes_text, ch) =>
     match self.build_media_download_req(file_json, max_bytes_text) {
       Ok((req_j, max_b)) => (proto::OP_CONNECT_MEDIA_DOWNLOAD, Ok(req_j), self.media_op_ms, max_b, OutboundReply::MediaDownload(ch, max_b))
@@ -405,12 +464,16 @@ fn ConnectDriver::start_outbound_item(self : ConnectDriver, it : InboxItem, bg :
         return true
       }
     }
-    InboxItem::MediaDownloadOwned(file_json, max_bytes_text, slot) =>
-    match self.build_media_download_req(file_json, max_bytes_text) {
-      Ok((req_j, max_b)) => (proto::OP_CONNECT_MEDIA_DOWNLOAD, Ok(req_j), self.media_op_ms, max_b, OutboundReply::MediaDownloadOwned(slot, max_b))
-      Err(e) => {
-        slot.deliver(Err(e))
+    InboxItem::MediaDownloadOwned(file_json, max_bytes_text, slot) => {
+      if !slot.begin() {
         return true
+      }
+      match self.build_media_download_req(file_json, max_bytes_text) {
+        Ok((req_j, max_b)) => (proto::OP_CONNECT_MEDIA_DOWNLOAD, Ok(req_j), self.media_op_ms, max_b, OutboundReply::MediaDownloadOwned(slot, max_b))
+        Err(e) => {
+          slot.deliver(Err(e))
+          return true
+        }
       }
     }
     _ => return true

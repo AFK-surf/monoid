@@ -1,0 +1,45 @@
+import "base_codec"
+
+// Node crypto fixture with 0x01 local, 0x02 remote, 0x03 token and 0x04 nonce.
+test "DropPass requires a fresh valid response for each use" {
+  let raw = "{\"origin\":\"https://example.test\",\"vault\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"local_half\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"token\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"nonce\":\"BAQEBAQEBAQEBAQE\",\"ciphertext\":\"m2V4iR5W9LNHjmkCBWOmZBw25TkEW12g02E\"}"
+  let reply = "{\"share\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"expires\":null}"
+  let parse = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; _ => panic("fixture") } }
+  for pair in [("[::1]","[::1]"),("[::1]:8443","[::1]:8443"),("droppass.example/","droppass.example")] {
+    let (input,expected) = pair
+    let url = lease_url(parse(raw.replace("example.test",input))).unwrap_or("")
+    assert(url == "https://" + expected + "/v4/vaults/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/leases/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/claim")
+  }
+  assert(lease_url(parse(raw.replace("example.test","droppass.example/path"))).is_err())
+  let now = fn() -> Int64 { 42L }
+  let mut calls = 0
+  let post = fn(url : String,body : Bytes) -> Result[(Int,Bytes),String] {
+    assert(url == "https://example.test/v4/vaults/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/leases/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/claim")
+    assert(body.to_string() == "{\"claim_token\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\"}")
+    calls = calls + 1
+    if calls == 1 { Ok((200,reply.to_bytes())) } else { Ok((410,"{\"error\":\"lease_unavailable\"}".to_bytes())) }
+  }
+  let j = parse(raw)
+  assert(claim_value(j,post,now) is Ok("test-value"))
+  assert(claim_value(j,post,now) is Err("lease_unavailable"))
+  assert(calls == 2)
+  for invalid in [raw.replace("https:","http:"),raw.replace("example.test","example.test/path"),raw.replace("aaaa","AAAA"),raw.replace("BAQE","")] {
+    assert(claim_value(parse(invalid),post,now).is_err())
+  }
+  assert(calls == 2)
+  let check = fn(s : String,status : Int,r : String) -> Result[String,String] {
+    claim_value(parse(s),fn(_,_) { if status == 0 { Err("offline") } else { Ok((status,r.to_bytes())) } },now)
+  }
+  for status in [0,503,302,410] { assert(check(raw,status,reply).is_err()) }
+  assert(check(raw,410,"{\"error\":\"lease_expired\"}") is Err("lease_expired"))
+  assert(check(raw,200,reply.replace("null","42")) is Err("lease_expired"))
+  for n in ["-1","9007199254740992"] {
+    assert(check(raw,200,reply.replace("null",n)) is Err("lease_unavailable"))
+  }
+  assert(check(raw,200,reply.replace("AgIC","!")) is Err("lease_unavailable"))
+  for r in ["{","{}",reply.replace("null","false"),reply.replace("AgIC",""),reply.replace("null","null,\"expires\":null")] {
+    assert(check(raw,200,r).is_err())
+  }
+  assert(check(raw.replace("BAQE","AAAA"),200,reply).is_err())
+  assert(check(raw.replace("m2V4","AAAA"),200,reply).is_err())
+}

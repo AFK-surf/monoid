@@ -27,7 +27,7 @@ print(json.dumps({"original": original["vars"], "monoid": monoid["vars"]}))
   assert.equal(monoid.STATUS_REPO_ID, original.STATUS_REPO_ID);
 });
 
-test("stillfail drops org.still.fail while monoid keeps one org.monoid.build route and drops guest org", () => {
+test("stillfail and monoid drop enterprise org routes and vars while monoid keeps its own api vars and guests", () => {
   const program = String.raw`
 import copy, importlib.util, json
 
@@ -36,15 +36,11 @@ deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
 original = deploy.read_template()
 monoid = deploy.for_cloud(copy.deepcopy(original), "monoid")
-with_legacy = copy.deepcopy(original)
-with_legacy["routes"].append({"pattern": "org.still.fail/v1/*", "zone_name": "still.fail"})
-monoid_from_legacy = deploy.for_cloud(with_legacy, "monoid")
 print(json.dumps({
     "original_routes": original["routes"],
     "original_vars": original["vars"],
     "monoid_routes": monoid["routes"],
     "monoid_vars": monoid["vars"],
-    "monoid_from_legacy_routes": monoid_from_legacy["routes"],
     "monoid_guests": deploy.CLOUDS["monoid"]["guests"],
 }))
 `;
@@ -60,16 +56,22 @@ print(json.dumps({
     data.original_routes.some((r: { pattern: string }) => r.pattern === "org.still.fail/v1/*"),
     false,
   );
-  assert.equal("ORG_ORIGIN" in data.original_vars, false);
-  const expectedRoute = { pattern: "org.monoid.build/v1/*", zone_name: "monoid.build" };
-  assert.deepEqual(
-    data.monoid_routes.filter((r: { pattern: string }) => r.pattern === expectedRoute.pattern),
-    [expectedRoute],
+  assert.equal(
+    data.monoid_routes.some((r: { pattern: string }) =>
+      r.pattern === "org.monoid.build/v1/*" || r.pattern === "org.still.fail/v1/*"
+    ),
+    false,
   );
-  assert.deepEqual(
-    data.monoid_from_legacy_routes.filter((r: { pattern: string }) => r.pattern === expectedRoute.pattern),
-    [expectedRoute],
-  );
-  assert.equal(data.monoid_vars.ORG_ORIGIN, "https://org.monoid.build");
+  for (const key of ["ORG_ORIGIN", "ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "OAUTH_EXTRA_ORIGINS"]) {
+    assert.equal(key in data.original_vars, false, `stillfail must not set ${key}`);
+    assert.equal(key in data.monoid_vars, false, `monoid must not set ${key}`);
+  }
+  assert.equal(data.monoid_vars.RELEASES_UPSTREAM, "https://app.still.fail/releases");
+  assert.deepEqual(data.monoid_vars.SHORT_ORIGINS, {
+    "https://app.monoid.build": "https://monoid.build",
+    "https://app.monoid.zone": "https://monoid.zone",
+    "https://app.still.fail": "https://still.fail",
+    "https://app.youdid.wtf": "https://youdid.wtf",
+  });
   assert.deepEqual(data.monoid_guests, [{ origin: "https://app.still.fail", beta: "https://app.youdid.wtf" }]);
 });

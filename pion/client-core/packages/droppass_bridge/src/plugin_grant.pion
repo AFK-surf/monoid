@@ -1,0 +1,188 @@
+// Q2: Independent long-term plugin standing authorization (`PluginStandingGrant`).
+// Unified across safe-mode and non-safe-mode workspaces (does NOT depend on safe-mode toggle).
+// - First user approval issues a signed `PluginGrantP4` binding
+//   `(grant_id, vault_id, plugin_id, scope, granted_by, author_signature)`.
+// - Subsequent requests within the granted scope succeed unattended without re-prompting.
+// - Out-of-scope requests or revoked grants fail closed with `Err(.Unauthorized(...))`.
+
+import "base_codec"
+import "droppass_profile4" as p4
+
+pub struct PluginStandingGrant {
+  pub grant : p4::PluginGrantP4
+  pub revoked : Bool
+  pub created_at : UInt64
+}
+
+pub struct PluginGrantStore {
+  pub grants : Map[String, PluginStandingGrant]
+  /// Scoped revocation blacklist keyed by `grant_store_key(vault_id, grant_id)` (`vault_id:grant_id`)
+  /// so revoking a grant ID in one vault never collides with another vault.
+  pub revoked_ids : Array[String]
+}
+
+pub fn new_plugin_grant_store() -> PluginGrantStore {
+  PluginGrantStore::{ grants: Map::new(), revoked_ids: [] }
+}
+
+fn grant_store_key(vault_id : String, grant_id : String) -> String {
+  vault_id + ":" + grant_id
+}
+
+pub fn is_grant_revoked(store : PluginGrantStore, vault_id : String, grant_id : String) -> Bool {
+  let key = grant_store_key(vault_id, grant_id)
+  for rid in store.revoked_ids {
+    if rid == key {
+      return true
+    }
+  }
+  match store.grants.get(key) {
+    Some(e) => e.revoked
+    None => false
+  }
+}
+
+pub fn mark_grant_revoked(store : PluginGrantStore, vault_id : String, grant_id : String) -> Unit {
+  let key = grant_store_key(vault_id, grant_id)
+  let mut already = false
+  for rid in store.revoked_ids {
+    if rid == key {
+      already = true
+    }
+  }
+  if !already {
+    store.revoked_ids.push(key)
+  }
+  if let Some(existing) = store.grants.get(key) {
+    if !existing.revoked {
+      store.grants.set(key, PluginStandingGrant::{ ..existing, revoked: true })
+    }
+  }
+}
+
+/// Exports bare `grant_id` entries revoked for `vault_id` (suitable for `decide_approval_cas`).
+pub fn revoked_grant_ids_for_vault(store : PluginGrantStore, vault_id : String) -> Array[String] {
+  let prefix = vault_id + ":"
+  let out : Array[String] = []
+  for rid in store.revoked_ids {
+    if rid.starts_with(prefix) {
+      out.push(rid.slice(prefix.length(), rid.length()))
+    }
+  }
+  out
+}
+
+/// Matches DropPass Profile 4 & server exact-match semantics (`grant.grant_scope == req_scope`):
+/// no wildcard or prefix expansion, ensuring any grant authorized here also passes `decide_approval_cas`.
+fn scope_contains(granted_scope : String, requested_scope : String) -> Bool {
+  granted_scope != "" && requested_scope != "" && granted_scope == requested_scope
+}
+
+/// Issues and registers a signed standing plugin grant (identical for safe-mode and non-safe-mode).
+/// Refuses to overwrite an active grant or re-issue a revoked `(vault_id, grant_id)`.
+pub fn issue_plugin_standing_grant(
+  store : PluginGrantStore,
+  grant_id : String,
+  vault_id : String,
+  plugin_id : String,
+  grant_scope : String,
+  granted_by : String,
+  author_sign_sk : Bytes,
+  created_at : UInt64,
+  _safe_mode : Bool,
+) -> Result[PluginStandingGrant, BridgeError] {
+  if is_grant_revoked(store, vault_id, grant_id) {
+    return Err(.Unauthorized("grant_revoked"))
+  }
+  let key = grant_store_key(vault_id, grant_id)
+  if store.grants.get(key).is_some() {
+    return Err(.VersionConflict("grant_already_active"))
+  }
+  let grant = match p4::p4_sign_plugin_grant(grant_id, vault_id, plugin_id, grant_scope, granted_by, author_sign_sk) {
+    Ok(g) => g
+    Err(e) => return Err(map_p4_error(e))
+  }
+  let entry = PluginStandingGrant::{ grant, revoked: false, created_at }
+  store.grants.set(key, entry)
+  Ok(entry)
+}
+
+/// Syncs a standing plugin grant to DropPass (`POST /v4/vaults/:vault_id/plugin-grants`).
+pub fn sync_plugin_grant_remote(
+  bridge : DroppassApprovalBridge,
+  entry : PluginStandingGrant,
+) -> Result[PluginGrantDto, BridgeError] {
+  let path = "/v4/vaults/" + entry.grant.vault_id + "/plugin-grants"
+  let resp = send_json(bridge, "POST", path, [], Some(encode_plugin_grant_create_json(entry.grant)), true)?
+  if resp.status != 200 && resp.status != 201 {
+    return Err(status_to_error(resp))
+  }
+  decode_plugin_grant_dto(json_parse_bytes(resp.body)?)
+}
+
+/// Revokes a standing plugin grant locally; immediately invalidates all future checks.
+pub fn revoke_plugin_standing_grant(
+  store : PluginGrantStore,
+  vault_id : String,
+  grant_id : String,
+) -> Result[Unit, BridgeError] {
+  let key = grant_store_key(vault_id, grant_id)
+  if store.grants.get(key).is_none() {
+    return Err(.NotFound)
+  }
+  mark_grant_revoked(store, vault_id, grant_id)
+  Ok(())
+}
+
+/// Revokes a standing plugin grant on DropPass (`DELETE /v4/vaults/:vault_id/plugin-grants/:grant_id`)
+/// and unconditionally records `(vault_id, grant_id)` in the local revocation blacklist on 200/204
+/// even when the grant was not present in the local cache.
+pub fn revoke_plugin_grant_remote(
+  bridge : DroppassApprovalBridge,
+  store : PluginGrantStore,
+  vault_id : String,
+  grant_id : String,
+) -> Result[Unit, BridgeError] {
+  if !p4::p4_is_lower_hex(vault_id, p4::P4_ID_HEX_LEN) || !p4::p4_is_safe_ident(grant_id) {
+    return Err(.InvalidInput("invalid_grant_target"))
+  }
+  let path = "/v4/vaults/" + vault_id + "/plugin-grants/" + grant_id
+  let resp = send_json(bridge, "DELETE", path, [], None, true)?
+  if resp.status != 204 && resp.status != 200 {
+    return Err(status_to_error(resp))
+  }
+  mark_grant_revoked(store, vault_id, grant_id)
+  Ok(())
+}
+
+/// Validates unattended access for `(vault_id, plugin_id, requested_scope)` against an active
+/// signed standing grant and pinned owner/admin public key. Unified for safe-mode and non-safe-mode.
+pub fn authorize_plugin_standing(
+  store : PluginGrantStore,
+  vault_id : String,
+  grant_id : String,
+  plugin_id : String,
+  requested_scope : String,
+  author_sign_pk : Bytes,
+  _safe_mode : Bool,
+) -> Result[PluginStandingGrant, BridgeError] {
+  if is_grant_revoked(store, vault_id, grant_id) {
+    return Err(.Unauthorized("grant_revoked"))
+  }
+  let key = grant_store_key(vault_id, grant_id)
+  let entry = match store.grants.get(key) {
+    Some(e) => e
+    None => return Err(.Unauthorized("grant_not_found"))
+  }
+  let g = entry.grant
+  if g.vault_id != vault_id || g.plugin_id != plugin_id {
+    return Err(.Unauthorized("grant_binding_mismatch"))
+  }
+  if !scope_contains(g.grant_scope, requested_scope) {
+    return Err(.Unauthorized("grant_scope_exceeded"))
+  }
+  if !p4::p4_verify_plugin_grant(g, author_sign_pk) {
+    return Err(.Unauthorized("grant_invalid_signature"))
+  }
+  Ok(entry)
+}

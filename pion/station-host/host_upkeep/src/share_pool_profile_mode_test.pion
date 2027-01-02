@@ -31,6 +31,7 @@ fn spm_peer_req(peer : String, ws : String, body : String) -> (host_mesh::PeerRe
     hub_inbox_required: false,
     inbox: ans,
     cancelled: AtomicInt::new(0),
+    received_ms: 0L,
   }
   (req, ans)
 }

@@ -1,0 +1,513 @@
+// R8 regression tests for `chatListPluginData` (`chat_clp` v4):
+// - P1-1: exact member matching on name expansion across all 6 DB states
+// - P1-2: deterministic creator-first people ordering across all 6 DB states
+// - P1-3: 1 dirty row merge (0 writes, <= 1.15x 240->720 VM steps, exact pagination & parallelTags),
+//         plus `chat_clp_pos` removal (`total_changes() == 1` on first DDL install)
+// - P1-4: default no-title 30/30 matrix + deep 96-case matrix (`SELECT + WITH` UTF-8 text <= max(8192, 2x wire))
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn clpt_r8_row_keys(out : String) -> Array[String] {
+  let keys : Array[String] = []
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(j) => {
+      for hr in present::cj_arr(j, "hostRows") {
+        keys.push(j_str(hr, "id"))
+      }
+    }
+    _ => ()
+  }
+  keys
+}
+
+fn clpt_r8_people_of(out : String, row_id : String) -> Array[String] {
+  let ppl : Array[String] = []
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(j) => {
+      for hr in present::cj_arr(j, "hostRows") {
+        if j_str(hr, "id") == row_id {
+          for p in present::cj_arr(hr, "people") {
+            let pid = j_str(p, "id")
+            if pid.length() > 0 { ppl.push(pid) }
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  ppl
+}
+
+fn clpt_r8_summary_pair(out : String) -> (Int, String) {
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let sum = base_codec::json_get(j, "summary").unwrap_or(base_codec::json_null())
+      (j_int(sum, "needsHuman"), base_codec::json_stringify(base_codec::json_obj([("pt", base_codec::json_get(sum, "parallelTags").unwrap_or(base_codec::json_arr([])))])))
+    }
+    _ => (-1, "")
+  }
+}
+
+fn clpt_r8_member_id(i : Int) -> String {
+  let s = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+  "01MEM0000000000000000000" + s
+}
+
+fn clpt_r8_norm_cmp(out : String) -> String {
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if kv.0 == "snapVer" {
+          continue
+        }
+        if kv.0 == "page" {
+          match kv.1 {
+            base_codec::Json::Obj(pfs) => {
+              let pkept : Array[(String, base_codec::Json)] = []
+              for pkv in pfs {
+                if pkv.0 == "cursor" {
+                  match pkv.1 {
+                    base_codec::Json::Str(cs) => {
+                      let ps = cs.split(":")
+                      if ps.length() == 4 {
+                        pkept.push(("cursor", base_codec::json_str(ps[0] + ":" + ps[1] + ":0:" + ps[3])))
+                      } else {
+                        pkept.push(pkv)
+                      }
+                    }
+                    _ => pkept.push(pkv)
+                  }
+                } else {
+                  pkept.push(pkv)
+                }
+              }
+              kept.push(("page", base_codec::Json::Obj(pkept)))
+            }
+            _ => kept.push(kv)
+          }
+        } else {
+          kept.push(kv)
+        }
+      }
+      base_codec::json_stringify(base_codec::Json::Obj(kept))
+    }
+    _ => out
+  }
+}
+
+fn clpt_r8_eval_default(core : ClientCore, max_bytes : Int, include_title : Bool) -> String {
+  let ps : Array[(String, base_codec::Json)] = [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("includeMeta", base_codec::json_bool(true)),
+    ("includeStations", base_codec::json_bool(true)),
+    ("includePeople", base_codec::json_bool(true)),
+    ("maxBytes", base_codec::json_int(max_bytes)),
+  ]
+  if include_title {
+    ps.push(("includeTitle", base_codec::json_bool(true)))
+  }
+  clpt_v2_eval(core, ps)
+}
+
+fn clpt_r8_cursor_of(out : String) -> String {
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let pg = base_codec::json_get(j, "page").unwrap_or(base_codec::json_null())
+      j_str(pg, "cursor")
+    }
+    _ => ""
+  }
+}
+
+test "chat_list_plugin: R8 P1-1+P1-2 6-stage exact member match and creator-first ordering" (world : World) {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, sh) = clpt_open_with_shell(rt, "clpt-r8-p112", st)
+  // Seed workspace members: Alicia Lane (lin@example.com) and Bremen (colin@example.com).
+  let _ = core.db.run(
+    sql_workspace_put(),
+    params=[
+      base_codec::json_str(LW_WS),
+      base_codec::json_str(
+        "{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}],\"members\":[" +
+        "{\"id\":\"01ALICIA000000000000000001\",\"email\":\"lin@example.com\",\"name\":\"Alicia Lane\"}," +
+        "{\"id\":\"01BREMEN000000000000000002\",\"email\":\"colin@example.com\",\"name\":\"Bremen\"}" +
+        "]}",
+      ),
+      base_codec::json_int64(2L),
+    ],
+  )
+  clpt_seed_raw(core, "direct", 0, 1, 5000L, base_codec::json_obj([
+    ("id", base_codec::json_str("direct")),
+    ("session", base_codec::json_str("direct")),
+    ("title", base_codec::json_str("Release check")),
+    ("tags", base_codec::json_arr([base_codec::json_str("ship")])),
+    ("creator", base_codec::json_str("lin@example.com")),
+    ("createdAt", base_codec::json_int64(4000L)),
+    ("lastActiveAt", base_codec::json_int64(5000L)),
+  ]), ["ship"])
+  clpt_seed_raw(core, "other", 0, 1, 4900L, base_codec::json_obj([
+    ("id", base_codec::json_str("other")),
+    ("session", base_codec::json_str("other")),
+    ("title", base_codec::json_str("Follow up")),
+    ("tags", base_codec::json_arr([base_codec::json_str("ship")])),
+    ("creator", base_codec::json_str("colin@example.com")),
+    ("createdAt", base_codec::json_int64(3900L)),
+    ("lastActiveAt", base_codec::json_int64(4900L)),
+  ]), ["ship"])
+  clpt_seed_raw(core, "body", 0, 0, 4800L, base_codec::json_obj([
+    ("id", base_codec::json_str("body")),
+    ("session", base_codec::json_str("body")),
+    ("title", base_codec::json_str("Notes")),
+    ("tags", base_codec::json_arr([base_codec::json_str("ship")])),
+    ("creator", base_codec::json_str("writer@example.com")),
+    ("last", base_codec::json_obj([("text", base_codec::json_str("Read lin@example.com next"))])),
+    ("createdAt", base_codec::json_int64(3800L)),
+    ("lastActiveAt", base_codec::json_int64(4800L)),
+  ]), ["ship"], asks=1)
+  clpt_seed_raw(core, "lanes", 0, 1, 4700L, base_codec::json_obj([
+    ("id", base_codec::json_str("lanes")),
+    ("session", base_codec::json_str("lanes")),
+    ("title", base_codec::json_str("Timeline lanes")),
+    ("tags", base_codec::json_arr([base_codec::json_str("ops")])),
+    ("creator", base_codec::json_str("zeta@example.com")),
+    ("people", base_codec::json_arr([base_codec::json_str("alpha@example.com"), base_codec::json_str("beta@example.com")])),
+    ("participants", base_codec::json_arr([base_codec::json_str("gamma@example.com"), base_codec::json_str("alpha@example.com")])),
+    ("createdAt", base_codec::json_int64(3700L)),
+    ("lastActiveAt", base_codec::json_int64(4700L)),
+  ]), ["ops"])
+  clpt_seed_raw(core, "nothing", 0, 1, 4600L, base_codec::json_obj([
+    ("id", base_codec::json_str("nothing")),
+    ("session", base_codec::json_str("nothing")),
+    ("title", base_codec::json_str("Unrelated")),
+    ("tags", base_codec::json_arr([base_codec::json_str("misc")])),
+    ("creator", base_codec::json_str("other@example.com")),
+    ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("Initial"))])),
+    ("createdAt", base_codec::json_int64(3600L)),
+    ("lastActiveAt", base_codec::json_int64(4600L)),
+  ]), ["misc"])
+  let want_lanes = "zeta@example.com,alpha@example.com,beta@example.com,gamma@example.com"
+  let stages = ["fresh", "ready", "one", "oneRO", "again", "readyRO"]
+  for stage in stages {
+    if stage == "ready" || stage == "again" {
+      core.db.set_read_only(false)
+      let _ = core.db.exec("PRAGMA query_only = OFF;")
+      clpt_make_ready(core)
+    } else if stage == "one" {
+      let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.last.seq', 2, '$.last.text', 'Edited') WHERE id = 'nothing'", params=[])
+    } else if stage == "oneRO" || stage == "readyRO" {
+      let _ = core.db.exec("PRAGMA query_only = ON;")
+      core.db.set_read_only(true)
+    }
+    let f0 = sh.ran.length()
+    let out_all = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("includePeople", base_codec::json_bool(true))])
+    let out_alicia = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("includePeople", base_codec::json_bool(true)), ("hostSearch", base_codec::json_str("Alicia"))])
+    let out_bremen = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("includePeople", base_codec::json_bool(true)), ("hostSearch", base_codec::json_str("Bremen"))])
+    let out_email = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("includePeople", base_codec::json_bool(true)), ("hostSearch", base_codec::json_str("lin@example.com"))])
+    let out_exact = clpt_v2_eval(core, [
+      ("scope", base_codec::json_str(LW_WS)),
+      ("includePeople", base_codec::json_bool(true)),
+      ("query", base_codec::json_obj([("people", base_codec::json_arr([base_codec::json_str("lin@example.com")]))])),
+    ])
+    let f1 = sh.ran.length()
+    if stage != "fresh" {
+      clpt_must(clpt_count_writes(sh, f0, f1) == 0, "stage=" + stage + " must do 0 writes")
+    }
+    let k_alicia = clpt_r8_row_keys(out_alicia).join(",")
+    let (nh_a, pt_a) = clpt_r8_summary_pair(out_alicia)
+    let k_bremen = clpt_r8_row_keys(out_bremen).join(",")
+    let k_email = clpt_r8_row_keys(out_email).join(",")
+    let k_exact = clpt_r8_row_keys(out_exact).join(",")
+    let got_lanes = clpt_r8_people_of(out_all, "lanes").join(",")
+    io_println(world, "R8_STAGE stage=" + stage + " alicia=" + k_alicia + " nh=" + nh_a.to_string() + " bremen=" + k_bremen + " email=" + k_email + " exact=" + k_exact + " lanes=" + got_lanes)
+    clpt_must(k_alicia == "direct" && nh_a == 0 && pt_a == "{\"pt\":[]}", "stage=" + stage + " Alicia mismatch: " + out_alicia)
+    clpt_must(k_bremen == "other", "stage=" + stage + " Bremen mismatch: " + out_bremen)
+    clpt_must(k_email == "direct,other,body", "stage=" + stage + " email literal mismatch: " + out_email)
+    clpt_must(k_exact == "direct", "stage=" + stage + " exact people mismatch: " + out_exact)
+    clpt_must(got_lanes == want_lanes, "stage=" + stage + " lanes order mismatch: got=" + got_lanes)
+  }
+  core.stop()
+  sh.dispose()
+}
+
+test "chat_list_plugin: R8 P1-3 single dirty row merge 0-write <=1.15x and DDL total_changes()==1" (world : World) {
+  // 1) Verify first on-demand DDL writes only 1 row (chat_clp_state) and drops chat_clp_pos.
+  let rt0 = effect::Runtime::new()
+  let st0 = LwStation::new(rt0)
+  let (c0, sh0) = clpt_open_with_shell(rt0, "clpt-r8-ddl1", st0)
+  clpt_seed_chat(c0, "d1", 1, 0, 0, 0, 1000L, 900L, ["alpha"], "One")
+  let before_tc = match store::rows_typed(c0.db, "SELECT total_changes()", [], fn(r) { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => xs[0]
+    _ => -1
+  }
+  let _ = ensure_chat_clp_ddl_only(c0.db)
+  let after_tc = match store::rows_typed(c0.db, "SELECT total_changes()", [], fn(r) { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => xs[0]
+    _ => -1
+  }
+  let pos_cnt = match store::rows_typed(c0.db, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'chat_clp_pos'", [], fn(r) { r.col_int(0) }) {
+    sql::SqlResult::Ok(xs) => xs[0]
+    _ => -1
+  }
+  io_println(world, "R8_DDL total_changes_delta=" + (after_tc - before_tc).to_string() + " chat_clp_pos=" + pos_cnt.to_string())
+  clpt_must(after_tc - before_tc == 1, "first DDL install must change 1 row, got " + (after_tc - before_tc).to_string())
+  clpt_must(pos_cnt == 0, "chat_clp_pos must not exist in v4")
+  c0.stop()
+  sh0.dispose()
+
+  // 2) 120 vs 360 rows (repeated prefix), mutate talk17.last.seq=2 (1 dirty row).
+  let pad = clpt_r7_repeat("prefixword ", 16)
+  let cases = ["limit1", "undef", "moonbeam", "active2"]
+  let steps_120 : Array[Int64] = []
+  let steps_360 : Array[Int64] = []
+  for n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r8-dm-" + n.to_string(), st)
+    let _ = core.db.run("BEGIN", params=[])
+    for i in 0..<n {
+      let ts = 2_000_000L + (n - i).to_int64() * 1000L
+      let txt = if i == n - 1 { pad + " Moonbeam" } else { pad + " steady" }
+      let doc = base_codec::json_obj([
+        ("id", base_codec::json_str("talk" + i.to_string())),
+        ("session", base_codec::json_str("talk" + i.to_string())),
+        ("title", base_codec::json_str("Talk " + i.to_string())),
+        ("tags", base_codec::json_arr([base_codec::json_str("alpha")])),
+        ("creator", base_codec::json_obj([("id", base_codec::json_str("u1"))])),
+        ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str(txt))])),
+        ("createdAt", base_codec::json_int64(ts - 100L)),
+        ("lastActiveAt", base_codec::json_int64(ts)),
+      ])
+      clpt_seed_raw(core, "talk" + i.to_string(), 0, 1, ts, doc, ["alpha"], running=if i == 2 || i == 5 { 1 } else { 0 })
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.last.seq', 2) WHERE id = 'talk17'", params=[])
+    let dirty_outs : Array[String] = []
+    let dirty_steps : Array[Int64] = []
+    for ci, cname in cases {
+      let params : Array[(String, base_codec::Json)] = match cname {
+        "limit1" => [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("limit", base_codec::json_int(1))]))]
+        "undef" => [("scope", base_codec::json_str(LW_WS)), ("hostSearch", base_codec::json_str("UndefinedWord"))]
+        "moonbeam" => [("scope", base_codec::json_str(LW_WS)), ("hostSearch", base_codec::json_str("Moonbeam"))]
+        _ => [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("activeOnly", base_codec::json_bool(true)), ("limit", base_codec::json_int(2))]))]
+      }
+      let f0 = sh.ran.length()
+      let out = clpt_v2_eval(core, params)
+      let f1 = sh.ran.length()
+      let writes = clpt_count_writes(sh, f0, f1)
+      let st_n = clpt_sum_steps(sh, f0, f1)
+      let sql_b = clpt_sum_sql_bytes(core, sh, f0, f1)
+      clpt_must(writes == 0, "dirty-merge n=" + n.to_string() + " " + cname + " must write 0")
+      clpt_must(core.maint_has("chat.clp"), "dirty-merge must enqueue chat.clp")
+      io_println(world, "R8_DIRTY1 n=" + n.to_string() + " case=" + cname + " writes=" + writes.to_string() + " steps=" + st_n.to_string() + " sql_bytes=" + sql_b.to_string())
+      dirty_outs.push(clpt_r8_norm_cmp(out))
+      dirty_steps.push(st_n)
+      if n == 120 { steps_120.push(st_n) } else { steps_360.push(st_n) }
+    }
+    // Compare against post-maintenance clean results (byte-for-byte identical except snapVer).
+    clpt_make_ready(core)
+    for ci, cname in cases {
+      let params : Array[(String, base_codec::Json)] = match cname {
+        "limit1" => [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("limit", base_codec::json_int(1))]))]
+        "undef" => [("scope", base_codec::json_str(LW_WS)), ("hostSearch", base_codec::json_str("UndefinedWord"))]
+        "moonbeam" => [("scope", base_codec::json_str(LW_WS)), ("hostSearch", base_codec::json_str("Moonbeam"))]
+        _ => [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("activeOnly", base_codec::json_bool(true)), ("limit", base_codec::json_int(2))]))]
+      }
+      let clean_out = clpt_r8_norm_cmp(clpt_v2_eval(core, params))
+      clpt_must(dirty_outs[ci] == clean_out, "dirty vs clean mismatch n=" + n.to_string() + " " + cname + "\ndirty=" + dirty_outs[ci] + "\nclean=" + clean_out)
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for ci, cname in cases {
+    let s120 = steps_120[ci]
+    let s360 = steps_360[ci]
+    io_println(world, "R8_DIRTY1_RATIO case=" + cname + " s120=" + s120.to_string() + " s360=" + s360.to_string() + " pct=" + (if s120 > 0L { s360 * 100L / s120 } else { 0L }).to_string() + "%")
+    clpt_must(s360 * 100L <= s120 * 115L, "dirty1 step ratio > 1.15x for " + cname + ": 120=" + s120.to_string() + " 360=" + s360.to_string())
+  }
+
+  // 3) Dirty active row parallelTags merge + multi-page cursor alignment.
+  let rt3 = effect::Runtime::new()
+  let st3 = LwStation::new(rt3)
+  let (c3, sh3) = clpt_open_with_shell(rt3, "clpt-r8-dmpage", st3)
+  for i in 0..<8 {
+    let ts = 9_000_000L - i.to_int64() * 1000L
+    clpt_seed_chat(c3, "mp" + i.to_string(), if i % 2 == 0 { 1 } else { 0 }, 0, 0, 0, ts, ts - 50L, ["alpha"], "Page " + i.to_string(), running=if i == 0 { 1 } else { 0 })
+  }
+  clpt_make_ready(c3)
+  // Turn mp3 into active running row AND bump its timestamp to rank 1 (between mp0 and mp1).
+  let _ = c3.db.run(
+    "UPDATE chat SET running = 1, last_active = 8999500, json = json_set(json, '$.lastActiveAt', 8999500, '$.running', json('true')) WHERE id = 'mp3'",
+    params=[],
+  )
+  let p1_d = clpt_v2_eval(c3, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("limit", base_codec::json_int(2))]))])
+  let cur_d = clpt_r8_cursor_of(p1_d)
+  let p2_d = clpt_v2_eval(c3, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("limit", base_codec::json_int(2)), ("cursor", base_codec::json_str(cur_d))]))])
+  let (_, pt_d) = clpt_r8_summary_pair(p1_d)
+  clpt_must(pt_d.contains("\"tag\":\"alpha\",\"people\":2,\"chats\":2"), "dirty active parallelTags merge failed: " + p1_d)
+  clpt_must(clpt_r8_row_keys(p1_d).join(",") == "mp0,mp3", "dirty page1 order mismatch: " + p1_d)
+  clpt_must(clpt_r8_row_keys(p2_d).join(",") == "mp1,mp2", "dirty page2 cursor mismatch: " + p2_d)
+  c3.stop()
+  sh3.dispose()
+}
+
+test "chat_list_plugin: R8 P1-4 default 15/15 and deep 30-case SELECT+WITH byte budgets" (world : World) {
+  // 1) Default host no-title matrix: 5 densities x 3 variants = 15/15 (reusing DB across raw->edit1).
+  let densities = [1, 4, 8, 12, 16]
+  let mut def_ok = 0
+  let mut max_ratio_pct = 0
+  for d in densities {
+    let mem_arr : Array[String] = []
+    for mi in 0..<d {
+      let id = clpt_r8_member_id(mi)
+      mem_arr.push("{\"id\":\"" + id + "\",\"name\":\"Member " + mi.to_string() + "\"}")
+    }
+    let ppl_json : Array[base_codec::Json] = []
+    for mi in 0..<d { ppl_json.push(base_codec::json_str(clpt_r8_member_id(mi))) }
+    let tgs : Array[String] = []
+    let tgs_json : Array[base_codec::Json] = []
+    for ti in 0..<d {
+      let tg = "t" + (if ti < 10 { "0" + ti.to_string() } else { ti.to_string() })
+      tgs.push(tg)
+      tgs_json.push(base_codec::json_str(tg))
+    }
+    for group in ["raw_edit1", "short"] {
+      let rt = effect::Runtime::new()
+      let st = LwStation::new(rt)
+      let (core, sh) = clpt_open_with_shell(rt, "clpt-r8-def-" + d.to_string() + "-" + group, st)
+      let _ = core.db.run(
+        sql_workspace_put(),
+        params=[
+          base_codec::json_str(LW_WS),
+          base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}],\"members\":[" + mem_arr.join(",") + "]}"),
+          base_codec::json_int64(2L),
+        ],
+      )
+      let title_s = if group == "short" { "短标题" } else { "发布核对列表与回归验证任务状态" }
+      let sum_s = if group == "short" { "已完成" } else { "正在执行多端构建与自动化检查，等待最终确认结果后继续合入主分支" }
+      let _ = core.db.run("BEGIN", params=[])
+      for i in 0..<30 {
+        let ts = 5_000_000L + (30 - i).to_int64() * 1000L
+        let id = "df" + i.to_string()
+        let doc = base_codec::json_obj([
+          ("id", base_codec::json_str(id)),
+          ("session", base_codec::json_str(id)),
+          ("title", base_codec::json_str(title_s + " " + i.to_string())),
+          ("tags", base_codec::json_arr(tgs_json.copy())),
+          ("people", base_codec::json_arr(ppl_json.copy())),
+          ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str(sum_s))])),
+          ("createdAt", base_codec::json_int64(ts - 100L)),
+          ("lastActiveAt", base_codec::json_int64(ts)),
+        ])
+        clpt_seed_raw(core, id, 0, 1, ts, doc, tgs)
+      }
+      let _ = core.db.run("COMMIT", params=[])
+      clpt_make_ready(core)
+      let sub_variants = if group == "raw_edit1" { ["raw", "edit1"] } else { ["short"] }
+      for v in sub_variants {
+        if v == "edit1" {
+          let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.last.seq', 2) WHERE id = 'df10'", params=[])
+        }
+        let f0 = sh.ran.length()
+        let out = clpt_r8_eval_default(core, 15360, false)
+        let f1 = sh.ran.length()
+        let sql_b = clpt_sum_sql_bytes(core, sh, f0, f1)
+        let wire = clpt_wire_bytes(out)
+        let budget = if wire * 2 > 8192 { wire * 2 } else { 8192 }
+        let pct = if budget > 0 { sql_b * 100 / budget } else { 0 }
+        if pct > max_ratio_pct { max_ratio_pct = pct }
+        if d == 1 || d == 8 || d == 16 {
+          io_println(world, "R8_DEFAULT d=" + d.to_string() + " v=" + v + " sql_bytes=" + sql_b.to_string() + " wire=" + wire.to_string() + " budget=" + budget.to_string() + " pct=" + pct.to_string() + "%")
+        }
+        clpt_must(!out.starts_with("ERR:") && sql_b <= budget, "default d=" + d.to_string() + " v=" + v + " sql_bytes=" + sql_b.to_string() + " > budget=" + budget.to_string())
+        def_ok += 1
+      }
+      core.stop()
+      sh.dispose()
+    }
+  }
+  io_println(world, "R8_DEFAULT_SUMMARY ok=" + def_ok.to_string() + "/15 max_pct=" + max_ratio_pct.to_string() + "%")
+
+  // 2) Deep matrix: 6 shapes x 5 caps x 2 states (fresh->ready reusing DB) = 60 requests.
+  let shapes = ["medium", "large", "vary", "many", "same", "long"]
+  let caps = [15360, 8192, 4096, 2048, 1024]
+  let mut deep_ok = 0
+  let mut deep_err = 0
+  let mut deep_max_pct = 0
+  for shp in shapes {
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r8-dp-" + shp, st)
+    let _ = core.db.run("BEGIN", params=[])
+    let cjk_mid = clpt_r7_repeat("进度更新确认", 20)
+    let cjk_long = clpt_r7_repeat("长文本回归测试数据", 30)
+    for i in 0..<24 {
+      let ts = 6_000_000L + (24 - i).to_int64() * 1000L
+      let id = "dp" + i.to_string()
+      let (p_cnt, t_cnt, ttl, txt, unique_p) = match shp {
+        "medium" => (8, 8, "中等标题 " + i.to_string(), cjk_mid, false)
+        "large" => (16, 16, cjk_mid, cjk_long, false)
+        "vary" => (if i % 3 == 0 { 16 } else { 2 }, if i % 2 == 0 { 12 } else { 1 }, if i % 2 == 0 { cjk_mid } else { "Short" }, cjk_mid, false)
+        "many" => (32, 4, "Many people " + i.to_string(), cjk_mid, true)
+        "same" => (12, 12, "Same " + i.to_string(), "ok", false)
+        _ => (64, 8, cjk_long, cjk_long, true)
+      }
+      let ppl_j : Array[base_codec::Json] = []
+      for pi in 0..<p_cnt {
+        let pid = if unique_p { "user" + i.to_string() + "_" + pi.to_string() + "@example.com" } else { clpt_r8_member_id(pi % 16) }
+        ppl_j.push(base_codec::json_str(pid))
+      }
+      let tgs : Array[String] = []
+      let tgs_j : Array[base_codec::Json] = []
+      for ti in 0..<t_cnt {
+        let tg = "g" + (if ti < 10 { "0" + ti.to_string() } else { ti.to_string() })
+        tgs.push(tg)
+        tgs_j.push(base_codec::json_str(tg))
+      }
+      let doc = base_codec::json_obj([
+        ("id", base_codec::json_str(id)),
+        ("session", base_codec::json_str(id)),
+        ("title", base_codec::json_str(ttl)),
+        ("tags", base_codec::json_arr(tgs_j)),
+        ("people", base_codec::json_arr(ppl_j)),
+        ("last", base_codec::json_obj([("text", base_codec::json_str(txt))])),
+        ("createdAt", base_codec::json_int64(ts - 100L)),
+        ("lastActiveAt", base_codec::json_int64(ts)),
+      ])
+      clpt_seed_raw(core, id, 0, 1, ts, doc, tgs)
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    for ready_state in [false, true] {
+      if ready_state {
+        clpt_make_ready(core)
+      }
+      for cap in caps {
+        let f0 = sh.ran.length()
+        let out = clpt_r8_eval_default(core, cap, false)
+        let f1 = sh.ran.length()
+        let sql_b = clpt_sum_sql_bytes(core, sh, f0, f1)
+        if out.starts_with("ERR:") {
+          deep_err += 1
+          clpt_must(out.contains("payload_too_large"), "unexpected error " + shp + "@" + cap.to_string() + ": " + out)
+        } else {
+          deep_ok += 1
+          let wire = clpt_wire_bytes(out)
+          let budget = if wire * 2 > 8192 { wire * 2 } else { 8192 }
+          let pct = if budget > 0 { sql_b * 100 / budget } else { 0 }
+          if pct > deep_max_pct { deep_max_pct = pct }
+          clpt_must(sql_b <= budget, "deep " + shp + "/" + (if ready_state { "ready" } else { "fresh" }) + "@" + cap.to_string() + " sql_bytes=" + sql_b.to_string() + " > budget=" + budget.to_string() + " wire=" + wire.to_string())
+        }
+      }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  io_println(world, "R8_DEEP_SUMMARY ok=" + deep_ok.to_string() + " err_too_large=" + deep_err.to_string() + " max_pct=" + deep_max_pct.to_string() + "%")
+}

@@ -1004,10 +1004,10 @@ test "file search rank-first: pass-2 skip, rank-first truncation, TOCTOU fail-cl
           }
         }
       })
-      let tq_noop_helper = FileSearchHelper::{
-        granted: fn(_tops : Array[String], _ms : Int) -> Array[String] { [] },
-        search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [] },
-      }
+      let tq_noop_helper = file_search_helper_serial(
+        fn(_tops : Array[String], _ms : Int) -> Array[String] { [] },
+        fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [] },
+      )
       let obs3 = match search_query_with_meta(
         tq_db3, tq_data, stop, tq_viewer, tq_ask3, tq_src3,
         until_ms=Some(60000L),

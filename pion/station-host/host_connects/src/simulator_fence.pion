@@ -1,0 +1,52 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+
+// What a simulator view was sent, done: its Helper takes each input op into one queue (SimulatorView.swift's
+// `SimulatorOpQueue`) and does them one after another behind the write, so a write that got through says only that the
+// bytes are on the socket. A connection closed then ends the view, and the Helper drops what it had not done yet (a
+// paste, the rest of a run of keys). A Helper that says `fence` in its view's info says back `{fenced: id}` (event 4)
+// once it reaches a `{op: "fence", id}` sent after them; an older one says nothing of the kind and is sent none.
+
+/// How long a simulator's Helper is given to say a fence back: behind a long paste (`simctl pbcopy`, at most 8 s in
+/// the Helper) a person's next keys would wait as long, so past this the input is said as not known to be done.
+let SIM_FENCE_MS : Int = 5000
+
+/// Whether what was written to this view is done: `None` where nothing waits behind the write (not a simulator's
+/// view), `Some(false)` where its Helper cannot say (one from before fences: nothing is sent), `Some(true)` once the
+/// Helper said the fence back with no failure. An error: an op before it failed (its `error`: a paste the simulator did
+/// not take, or the simulator taken from another view meanwhile), or the view ended, or the time ran out, before it
+/// did (what was sent may be done in part, or not yet).
+pub fn DesktopFrames::settle(self : DesktopFrames, wait_ms~ : Int = SIM_FENCE_MS) -> Result[Option[Bool],String] {
+  if !(self.wire is Simulator(_)) { return Ok(None) }
+  if !self.fence_ok { return Ok(Some(false)) }
+  self.fences += 1
+  let id = "fence-" + self.fences.to_string()
+  self.write(screen_packet(3,base_codec::json_stringify(base_codec::json_obj([input_word("op","fence"),input_word("id",id)]))))?
+  let until = clock_monotonic_us() + wait_ms.to_int64() * 1000L
+  while !host_runtime::cancelled(self.stop) {
+    let (kind,data) = match self.record(until) {
+      Ok(Some(got)) => got
+      Ok(None) => return Err("the simulator did not say it had done the input within " + wait_ms.to_string() + " ms")
+      Err(e) => return Err(e)
+    }
+    // What comes meanwhile is taken as `video` takes it, a picture asked before dropped (its next one asked again).
+    match kind {
+      1 => self.metadata(data)?
+      2 => if data.length() >= 8 && data.length() <= 65536 { self.dimensions(screen_u32(data,0).to_int(),screen_u32(data,4).to_int(),data.slice(8,data.length()))? }
+      3 => self.asked = false
+      4 => if data.length() <= 65536 {
+        if let Ok(doc) = desktop_meta(data) {
+          if station_common::json_str_field(doc,"fenced") == Some(id) {
+            return match station_common::json_str_field(doc,"error") {
+              Some(e) if e != "" => Err(e)
+              _ => Ok(Some(true))
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Err("station stopping")
+}

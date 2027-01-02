@@ -37,7 +37,7 @@ fn landscape_phone(mode : String, w : Double, h : Double, able : Bool, handed : 
 ///|
 test "landscape_non_duo: an iPhone that is no Duo turned on its side and back: no bars handed to the system, its own drawn" {
   // (a chat, whose places and actions the system's bars would take; a station's screen, which an iPhone is turned for)
-  for page in [("chat", "web-pages.chat.info"), ("screen-live", "android-misc.screen.close")] {
+  for page in [("chat", "web-pages.chat.info"), ("screen-live", "web-pages.screen.backToApp")] {
     for size in [(440.0, 956.0), (375.0, 812.0)] {
       let (mode, own) = page
       let (w, h) = size
@@ -169,14 +169,11 @@ fn run_screen_round_trip(t : ui::Tester, w : Double, h : Double, handed : Array[
 ///|
 test "landscape_non_duo: screen close and bg/fg round-trips stay narrow on non-Duo iPhone" {
   for sz in [(375.0, 812.0), (440.0, 956.0)] {
-    for rw_on in [false, true] {
-      let (t, src, handed, _turns) = turnable_phone("place-remote", sz.0, sz.1, 1, false)
-      (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", if rw_on { codec::Json::True } else { codec::Json::Null })]))]), fn(_) { })
-      t.run_for(ui::move_most_ms)
-      run_screen_round_trip(t, sz.0, sz.1, handed, false, "\{sz.0.to_int()} rw=\{rw_on}")
-      if !bar_tabs(t) { panic("bottom bar missing after remote round-trip") }
-      t.dispose()
-    }
+    let (t, _src, handed, _turns) = turnable_phone("place-remote", sz.0, sz.1, 1, false)
+    t.run_for(ui::move_most_ms)
+    run_screen_round_trip(t, sz.0, sz.1, handed, false, "\{sz.0.to_int()}")
+    if !bar_tabs(t) { panic("bottom bar missing after remote round-trip") }
+    t.dispose()
   }
   let (tc, _sc, handed, _turns) = turnable_phone("chat", 375.0, 812.0, 1, false)
   run_screen_round_trip(tc, 375.0, 812.0, handed, false, "chat")
@@ -206,8 +203,7 @@ test "landscape_non_duo: foldable unfold enters taped_shell and iPhone Duo remot
   tf.run_for(ui::move_most_ms)
   if !sfdesk::is_wide(tf.ctx()) { panic("foldable unfold must enter taped_shell") }
   tf.dispose()
-  let (td, sd, _hd, turns2) = turnable_phone("place-remote-folders", 669.0, 951.0, 1, true)
-  (sd.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
+  let (td, _sd, _hd, turns2) = turnable_phone("place-remote-folders", 669.0, 951.0, 1, true)
   td.post(hostapi::system_channel, safe_port_bars())
   for pose in [(669.0, 951.0, sf::Layout::Medium), (466.0, 951.0, sf::Layout::Small), (951.0, 669.0, sf::Layout::Large)] {
     td.resize(pose.0, pose.1)

@@ -367,3 +367,102 @@ test "self-memory: effective_host_bytes and OS footprint governor regression" {
   let vl3 = g_linux.sample(750000L, total, sm_usage(3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_linux)
   debug_assert(vl1.handover is None && vl2.handover is None && vl3.handover == Some("asked") && ho_linux == 1, "Linux 3.5 GiB RSS hands over on sample 3")
 }
+
+test "self-memory: programs_in skips missing roots, enforces parent_pid, and validates Windows instances strictly" {
+  let mib = SELF_MEM_MIB
+  let gib = SELF_MEM_GIB
+
+  // 1. Missing root PID never follows stale orphan children claiming ppid == missing root.
+  let orphan_table = [
+    sm_entry(1, 0, 1, 200L * mib, "station"),
+    sm_entry(100, 99, 100, 9L * gib, "orphan"),
+  ]
+  let missing = programs_in(Some(orphan_table), [99])
+  debug_assert(missing.bytes == 0L && missing.count == 1, "missing root must not traverse orphan children")
+
+  // 2. When parent_pid > 0, roots belonging to another parent are excluded with their subtrees.
+  let foreign_table = [
+    sm_entry(1, 0, 1, 200L * mib, "station"),
+    sm_entry(20, 99, 20, 9L * gib, "unrelated-helper"),
+    sm_entry(21, 20, 20, 1L * gib, "unrelated-child"),
+  ]
+  let foreign = programs_in(Some(foreign_table), [20], parent_pid=1)
+  debug_assert(foreign.bytes == 0L && foreign.count == 1, "wrong parent_pid excluded")
+
+  // 3. Zero-tolerance Windows instance checks:
+  //    - stale orphan 21 predating helper 20 by 500 ms or 1000 ms (plus its grandchild 23) is rejected;
+  //    - replacement 25 created after sampled_at_ms (7000L > 6000L) is rejected;
+  //    - unreadable child 24 is rejected;
+  //    - valid helper 20 (40 MiB) + true child 22 (15 MiB) yield exact 55 MiB.
+  let win_table = [
+    sm_entry(1, 0, 1, 200L * mib, "station"),
+    sm_entry(20, 1, 20, 40L * mib, "memory"),
+    sm_entry(21, 20, 21, 9L * gib, "stale-orphan"),
+    sm_entry(23, 21, 21, 1L * gib, "stale-grandchild"),
+    sm_entry(22, 20, 20, 15L * mib, "mem-kid"),
+    sm_entry(24, 20, 20, 500L * mib, "unreadable-kid"),
+    sm_entry(25, 20, 20, 700L * mib, "post-sample-kid"),
+  ]
+  for orphan_start in [4500L, 4000L] {
+    let inst = fn(pid : Int) -> Option[(Int64, Int64)] {
+      match pid {
+        1 => Some((1000L, 200L * mib))
+        20 => Some((5000L, 40L * mib))
+        21 => Some((orphan_start, 9L * gib))
+        23 => Some((6000L, 1L * gib))
+        22 => Some((5500L, 15L * mib))
+        25 => Some((7000L, 700L * mib))
+        _ => None
+      }
+    }
+    let got = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(inst))
+    debug_assert(got.bytes == 55L * mib && got.count == 1, "orphan_start=" + orphan_start.to_string() + " got=" + got.bytes.to_string())
+  }
+
+  // 4. Child created strictly before sampled_at_ms uses single-handle bytes (5 MiB), never stale table bytes (9 GiB).
+  let replaced_inst = fn(pid : Int) -> Option[(Int64, Int64)] {
+    match pid {
+      1 => Some((1000L, 200L * mib))
+      20 => Some((5000L, 40L * mib))
+      21 => Some((5200L, 5L * mib))
+      23 => Some((5400L, 1L * mib))
+      22 => Some((5500L, 15L * mib))
+      _ => None
+    }
+  }
+  let replaced = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(replaced_inst))
+  debug_assert(replaced.bytes == 61L * mib && replaced.count == 1, "must sum handle bytes (40+5+1+15=61 MiB), got " + replaced.bytes.to_string())
+
+  // 4b. Child reused at the same millisecond as or after sampled_at_ms is rejected along with its subtree.
+  for repl_start in [6000L, 6001L] {
+    let at_or_after = fn(pid : Int) -> Option[(Int64, Int64)] {
+      match pid {
+        1 => Some((1000L, 200L * mib))
+        20 => Some((5000L, 40L * mib))
+        21 => Some((repl_start, 9L * gib))
+        23 => Some((repl_start + 1L, 1L * gib))
+        22 => Some((5500L, 15L * mib))
+        _ => None
+      }
+    }
+    let rejected = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(at_or_after))
+    debug_assert(rejected.bytes == 55L * mib && rejected.count == 1, "repl_start=" + repl_start.to_string() + " got=" + rejected.bytes.to_string())
+  }
+
+  // 5. Unreadable parent or root instance fails closed when win_instance is enabled.
+  let base_inst = fn(pid : Int) -> Option[(Int64, Int64)] {
+    match pid {
+      1 => Some((1000L, 200L * mib))
+      20 => Some((5000L, 40L * mib))
+      _ => None
+    }
+  }
+  let no_parent = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(fn(pid : Int) -> Option[(Int64, Int64)] {
+    if pid == 1 { None } else { base_inst(pid) }
+  }))
+  debug_assert(no_parent.bytes == 0L, "unreadable parent instance excludes root")
+  let no_root = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(fn(pid : Int) -> Option[(Int64, Int64)] {
+    if pid == 20 { None } else { base_inst(pid) }
+  }))
+  debug_assert(no_root.bytes == 0L, "unreadable root instance excludes root")
+}

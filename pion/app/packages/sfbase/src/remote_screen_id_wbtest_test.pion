@@ -342,7 +342,7 @@ test "screen_explicit_title strips only matching localized fallback titles in zh
 }
 
 ///|
-test "remote_item_page, remote_tab_parse, and window_text strip synthesized fallback titles" {
+test "remote_item_page and window_text strip synthesized fallback titles" {
   sf::presenters_reset()
   reset()
   sf::set_words(fill)
@@ -397,19 +397,6 @@ test "remote_item_page, remote_tab_parse, and window_text strip synthesized fall
         sf::set_language(Option::None)
         panic("[\{lang}->{other_lang}] reopened \{id}: window_title=\{wt} (want \{want_other}), kept=\{kept} (want \{id})")
       }
-      // remote_tab_parse clears legacy 3-tuple prefs.remoteTabs carrying a synthesized fallback title.
-      let raw = "screen:[\"ws1/st1\",\"" + id + "\",\"" + synth + "\"]"
-      match remote_tab_parse(raw) {
-        Some(RemoteTab::Screen(at)) if at.title == "" && at.screen == id => ()
-        Some(RemoteTab::Screen(at)) => {
-          sf::set_language(Option::None)
-          panic("[\{lang}] remote_tab_parse(\{id}, \{synth}) kept title: \{at.title}")
-        }
-        _ => {
-          sf::set_language(Option::None)
-          panic("[\{lang}] remote_tab_parse(\{id}, \{synth}) failed")
-        }
-      }
       // window_text strips synthesized fallback title from serialized INVAR_WINDOW payload.
       let direct = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: id, title: synth, until_gone: false })
       let payload = match window_text(direct) {
@@ -459,14 +446,6 @@ test "remote_item_page, remote_tab_parse, and window_text strip synthesized fall
         _ => {
           sf::set_language(Option::None)
           panic("[\{lang}] remote_item_page(\{id}, \{title}) lost explicit title")
-        }
-      }
-      let raw = "screen:[\"ws1/st1\",\"" + id + "\",\"" + title + "\"]"
-      match remote_tab_parse(raw) {
-        Some(RemoteTab::Screen(at)) if at.title == title => ()
-        _ => {
-          sf::set_language(Option::None)
-          panic("[\{lang}] remote_tab_parse(\{id}, \{title}) lost explicit title")
         }
       }
       let direct = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: id, title: title, until_gone: false })

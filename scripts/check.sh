@@ -783,6 +783,13 @@ if part ts; then
     prep cloud deps cloud
     step "monoid.link Worker deploy & PITR drill guards" after cloud sh -c 'python3 -m unittest cloud/monoid-link/deploy_test.py && python3 -m unittest cloud/monoid-link/web_deploy_test.py && python3 -m unittest cloud/monoid-link/pitr_drill_test.py && python3 -m unittest cloud/monoid-link/bundle_crypto_test.py && python3 -m unittest cloud/monoid-link/cli_release_test.py'
   fi
+  # Cloud deploy script and config tests (stdlib Python + Node; no node_modules needed).
+  if touches '^cloud/(deploy(_test)?\.py$|wrangler.*\.jsonc$)|^test/deploy-cloud\.test\.ts$'; then
+    step "cloud deploy script tests" python3 -m unittest cloud/deploy_test.py
+    if [ $tests_ran = 0 ]; then
+      step "cloud deploy config test" node --test test/deploy-cloud.test.ts
+    fi
+  fi
   if touches '^scripts/(deployed-marker|test_deployed_marker)\.py$|^\.github/workflows/(pipeline|beta-station|stable)\.yml$'; then
     step "CI: release deployment markers" python3 scripts/test_deployed_marker.py
   fi
@@ -835,6 +842,10 @@ if part ts; then
   # A networked pionc fetch, bounded by per-attempt timeout and retried so one stalled git-remote-https cannot hang a job.
   if touches '^scripts/pion-fetch-retry'; then
     step "CI: pionc fetch timeout and retries" node --test scripts/pion-fetch-retry.test.mjs
+  fi
+  # Previous stable pure-Pion release fetch, cache hit, rotation retry, and fail-closed SHA check.
+  if touches '^scripts/last-pion-release'; then
+    step "CI: last stable Pion release fetch and rotation retry" node --test scripts/last-pion-release.test.mjs
   fi
   if touches '^scripts/(check\.sh|workflow-guards\.test\.mjs)$'; then
     step "CI: workflow-only guards" node --test scripts/workflow-guards.test.mjs

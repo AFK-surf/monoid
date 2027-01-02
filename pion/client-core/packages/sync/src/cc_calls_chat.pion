@@ -839,6 +839,7 @@ fn ClientCore::call_jobs_open(self : ClientCore, req : protocol::CoreRequest, id
     self.ensure_confirmed_station_refresh(self.station, "jobs:" + self.station)
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("jobs", base_codec::json_arr([]))]), None))
   }
+  let _ = self.finish_resumed_jobs_hydrate(self.station, push=false)
   let open_list = self.events.open_jobs()
   let items : Array[base_codec::Json] = []
   for i in 0..<open_list.length() {

@@ -13,6 +13,112 @@ import "sql_db"
 let KEY_CARD_POSTS_PREFIX : String = "cp:"
 let KEY_SEARCH_SCOPE : String = "\u{0}search_scope"
 let KEY_SESSION_LIST_AUDIT : String = "\u{0}session_list_audit"
+let KEY_SEARCH_SIDECAR_EPOCH : String = "\u{0}search_sidecar_epoch"
+let KEY_JOBS_SEARCH_SIDECAR_EPOCH : String = "\u{0}jobs_search_sidecar_epoch"
+
+fn is_sidecar_key(k : String) -> Bool { k == KEY_SEARCH_SIDECAR || k == KEY_JOBS_SEARCH_SIDECAR || k == KEY_HISTORY_SIDECAR }
+fn ReadIndexBuilder::wake_sidecar_now(self : ReadIndexBuilder) -> Unit { let _ = self.sidecar_wake.try_send(true) }
+fn ReadIndexBuilder::request_epoch_repair(self : ReadIndexBuilder, repair_key : String) -> Unit { self.pending.with_lock(fn(p) { self.bg_keys.with_lock(fn(bg) { p.set(repair_key, false); bg.set(repair_key, true) }) }); self.wake_now() }
+fn wrap_epoch_install(res : Result[Unit, String]) -> Result[Bool, builders_core::StepError] { match res { Ok(()) => Ok(true); Err(m) if is_busy_msg(m) => Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: m })); Err(m) => Err(builders_core::StepError::App(m)) } }
+fn is_sidecar_interrupt_msg(msg : String) -> Bool { msg == "cancelled" || msg.contains("interrupted") }
+fn run_opt_release(f : Option[() -> Unit]) -> Unit { match f { Some(cb) => cb(); None => () } }
+fn ReadIndexBuilder::check_sidecar_epoch(self : ReadIndexBuilder, db : sql_db::Db, ro : Bool, failed : AtomicInt, key : String, is_ok : (sql_db::Db) -> Result[Bool, String], ensure : (sql_db::Db) -> Result[Unit, String]) -> Option[Result[Unit, String]] {
+  if !ro { return Some(ensure(db)) }
+  if failed.load() != 0 { failed.store(0); return Some(Err("epoch_error")) }
+  match is_ok(db) { Ok(true) => Some(Ok(())); Ok(false) => { self.request_epoch_repair(key); None }; Err(m) => Some(Err(m)) }
+}
+fn ReadIndexBuilder::history_urgent_due(self : ReadIndexBuilder, in_backoff : Bool) -> Bool { !in_backoff && !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) && !host_runtime::cancelled(self.sidecar_stop) && host_upkeep::history_sidecar_env_enabled() && (builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow()) }
+fn ReadIndexBuilder::flush_sidecars(self : ReadIndexBuilder, sc : SearchSidecarWorkerState, jsc : JobsSidecarWorkerState, hsc : HistorySidecarWorkerState, w_opt : Option[World], reason : String, force : Bool) -> Unit {
+  if !self.is_history_cancelled() && (force || !self.sidecar_keep_open_on_idle()) { sc.flush_and_close_db() }; if !self.is_history_cancelled() && (force || !self.jobs_sidecar_keep_open_on_idle()) { jsc.flush_and_close_db() }; if !self.is_history_cancelled() && (force || !self.history_sidecar_keep_open_on_idle()) { hsc.flush_and_close(self.db_path, w_opt=w_opt, reason=reason) }
+}
+fn ReadIndexBuilder::close_sidecars_on_stop(self : ReadIndexBuilder, sc : SearchSidecarWorkerState, jsc : JobsSidecarWorkerState, hsc : HistorySidecarWorkerState, w_opt : Option[World]) -> Unit { sc.close_db_discard(); jsc.close_db_discard(); hsc.flush_and_close(self.db_path, w_opt=w_opt, reason="stop") }
+fn ReadIndexBuilder::yield_sidecar_fg_reads(self : ReadIndexBuilder, stop_tok : host_runtime::CancelToken, hsc : HistorySidecarWorkerState, allow : Bool, check_fg : Bool) -> Unit {
+  if allow {
+    // timer: cooperative short slice yield while foreground member HTTP reads are active (immediately cancelled by stop_tok)
+    let waited = host_upkeep::yield_for_fg_reads(fn() -> Bool { host_runtime::cancelled(stop_tok) || (check_fg && self.has_fg_waiters()) }, fn(ms : Int64) -> Unit { let _ = stop_tok.wait_ms(ms) })
+    hsc.fg_yield_grace_until_ms = if waited >= host_upkeep::BG_READ_YIELD_MAX_MS && host_upkeep::active_fg_reads() > 0 { host_shim::now_ms() + host_upkeep::BG_READ_YIELD_MAX_MS } else { 0L }
+  } else if host_upkeep::active_fg_reads() == 0 { hsc.fg_yield_grace_until_ms = 0L }
+}
+fn ReadIndexBuilder::next_sidecar_work(self : ReadIndexBuilder, history_in_backoff~ : Bool = false) -> ReadIndexWork {
+  self.pending.with_lock(fn(p) { self.bg_keys.with_lock(fn(bg) {
+    if self.handover_open.load() == 0 || self.fg_writes.load() > 0 { ReadIndexWork::NoneWork }
+    else if p.contains(KEY_SEARCH_SIDECAR) && !p.contains(KEY_SEARCH_SIDECAR_EPOCH) { ReadIndexWork::SearchSidecar }
+    else if p.contains(KEY_JOBS_SEARCH_SIDECAR) && !p.contains(KEY_JOBS_SEARCH_SIDECAR_EPOCH) { ReadIndexWork::JobsSearchSidecar }
+    else if p.contains(KEY_HISTORY_SIDECAR) { ReadIndexWork::HistorySidecar }
+    else if self.history_urgent_due(history_in_backoff) { p.set(KEY_HISTORY_SIDECAR, false); bg.set(KEY_HISTORY_SIDECAR, true); ReadIndexWork::HistorySidecar }
+    else { ReadIndexWork::NoneWork }
+  }) })
+}
+fn ReadIndexBuilder::finish_sidecar_step(self : ReadIndexBuilder, work : ReadIndexWork, k : String, stepped : Result[Bool, builders_core::StepError], w_opt : Option[World]) -> Bool {
+  match stepped { Ok(true) => { self.finish_work_with(work, Ok(())); false }; Ok(false) => false; Err(e) if is_step_busy(e) => { let _ = self.busy_retry_count.fetch_add(1); true }; Err(e) => { let msg = step_error_text(e); match w_opt { Some(w) => io_eprintln(w, "sidecar_index_builder: " + k + " failed: " + msg); None => () }; self.finish_work_with(work, Err(msg)); false } }
+}
+fn ReadIndexBuilder::step_sidecar_worker_session(self : ReadIndexBuilder, w_opt : Option[World], ro_db_opt : Array[Option[sql_db::Db]], sc : SearchSidecarWorkerState, jsc : JobsSidecarWorkerState, hsc : HistorySidecarWorkerState, now_us~ : Option[() -> Int64] = None) -> WorkerStepOutcome {
+  if self.is_history_cancelled() { return WorkerStepOutcome::FatalAttach("cancelled") }
+  let work = self.next_sidecar_work(history_in_backoff=hsc.backoff_until_ms > host_shim::now_ms())
+  match work { NoneWork => return WorkerStepOutcome::Idle; _ => () }
+  let release_ro = fn() -> Unit { match ro_db_opt[0] { Some(d) => { d.close(); ro_db_opt[0] = None }; None => () } }
+  let k = work_key(work)
+  let no_db = work is HistorySidecar && !hsc.needs_main_db()
+  if !no_db && (self.db_path == "" || self.db_path == ":memory:") { self.finish_work_with(work, Ok(())); return WorkerStepOutcome::Progressed }
+  let db_opt : Option[sql_db::Db] = if no_db { release_ro(); None } else {
+    match ro_db_opt[0] {
+      Some(d) => Some(d)
+      None => match sql_db::Db::attach_readonly(self.db_path, wait_ms=50) {
+        Ok(d) => if !(unsafe { d.stop_on(sql_db::stop_word_from_id(self.stop_word)) }) { d.close(); return if self.is_history_cancelled() { WorkerStepOutcome::FatalAttach("cancelled") } else { WorkerStepOutcome::RecoverableDrop } } else { ro_db_opt[0] = Some(d); Some(d) }
+        Err(e) if sql_db::is_busy(e) => return WorkerStepOutcome::RecoverableDrop
+        Err(e) => { if self.is_history_cancelled() { return WorkerStepOutcome::FatalAttach("cancelled") }; match w_opt { Some(w) => io_eprintln(w, "sidecar_index_builder: " + k + " attach failed: " + e.message); None => () }; self.finish_work_with(work, Err(e.message)); return WorkerStepOutcome::RecoverableDrop }
+      }
+    }
+  }
+  let _ = self.bg_busy.fetch_add(1)
+  if self.fg_writes.load() > 0 { let _ = self.bg_busy.fetch_add(-1); return WorkerStepOutcome::Progressed }
+  self.begin_work_key(k)
+  let stepped = match (work, db_opt) {
+    (SearchSidecar, Some(db)) => self.step_search_sidecar(db, sc, w_opt=w_opt, ro_epoch_only=true, release_main_db=Some(release_ro), now_us=now_us)
+    (JobsSearchSidecar, Some(db)) => self.step_jobs_search_sidecar(db, jsc, w_opt=w_opt, ro_epoch_only=true, release_main_db=Some(release_ro), now_us=now_us)
+    (HistorySidecar, d) => self.step_history_sidecar(d, hsc, w_opt=w_opt, release_main_db=Some(release_ro), now_us=now_us)
+    _ => Ok(true)
+  }
+  let _ = self.bg_busy.fetch_add(-1)
+  if self.finish_sidecar_step(work, k, stepped, w_opt) { release_ro(); WorkerStepOutcome::RecoverableDrop } else { WorkerStepOutcome::Progressed }
+}
+fn ReadIndexBuilder::wait_history_racy_retry(self : ReadIndexBuilder, hsc : HistorySidecarWorkerState, stop_tok : host_runtime::CancelToken, sidecar : Bool, on_long~ : () -> Unit = fn() {}) -> Int {
+  match hsc.next_racy_retry_wait_ms(host_shim::now_ms()) {
+    Some(0L) => { self.enqueue_keys([KEY_HISTORY_SIDECAR]); 1 }
+    Some(ms) => {
+      if ms >= 5000L { on_long() }
+      let got_late = if sidecar { match self.sidecar_wake.recv_until(stop_tok, ms) { Got(_) => 0; Late => 1; Stopped | Closed => 2 } }
+      else { match self.wake.recv_timeout(ms) { Ok(Some(_)) => { self.woken.store(0); 0 }; Ok(None) => 2; Err(_) => 1 } }
+      if got_late == 1 && !host_runtime::cancelled(stop_tok) && self.handover_open.load() != 0 && self.fg_writes.load() == 0 { self.enqueue_keys([KEY_HISTORY_SIDECAR]) }
+      if got_late == 2 { 2 } else { 1 }
+    }
+    None => 0
+  }
+}
+fn ReadIndexBuilder::run_sidecar_worker_loop(self : ReadIndexBuilder, w_opt : Option[World]) -> Unit {
+  let _ = host_shim::set_thread_background_io(); let ro_db_opt : Array[Option[sql_db::Db]] = [None]
+  let sc = SearchSidecarWorkerState::new(); let jsc = JobsSidecarWorkerState::new(); let hsc = HistorySidecarWorkerState::new()
+  let stop_tok = host_runtime::CancelToken::any(host_runtime::CancelToken::any(self.stop, self.parent_stop), self.sidecar_stop)
+  if !self.wait_start_ready(stop_override=Some(stop_tok)) { let _ = self.sidecar_exited.try_send(true); return }
+  let close_ro = fn() -> Unit { match ro_db_opt[0] { Some(d) => { d.close(); ro_db_opt[0] = None }; None => () } }
+  while !host_runtime::cancelled(stop_tok) {
+    match self.step_sidecar_worker_session(w_opt, ro_db_opt, sc, jsc, hsc) {
+      WorkerStepOutcome::Progressed => { close_ro(); host_runtime::trim_thread_if_due(); self.yield_sidecar_fg_reads(stop_tok, hsc, host_upkeep::active_fg_reads() > 0, false); continue }
+      WorkerStepOutcome::RecoverableDrop => { close_ro(); if host_runtime::cancelled(stop_tok) { break }; self.flush_sidecars(sc, jsc, hsc, w_opt, "recoverable_drop", true); host_runtime::trim_thread_if_due(); let _ = stop_tok.wait_ms(25L); continue }
+      WorkerStepOutcome::FatalAttach(_) => break
+      WorkerStepOutcome::Idle => { close_ro(); if host_runtime::cancelled(stop_tok) { break }; self.flush_sidecars(sc, jsc, hsc, w_opt, "idle", false) }
+    }
+    if self.handover_open.load() != 0 && self.fg_writes.load() == 0 { let r = self.wait_history_racy_retry(hsc, stop_tok, true); if r == 2 { break }; if r == 1 { continue } }
+    match self.sidecar_wake.recv_unless(stop_tok) { Got(_) | Late => continue; Stopped | Closed => break }
+  }
+  close_ro(); self.close_sidecars_on_stop(sc, jsc, hsc, w_opt); let _ = self.sidecar_exited.try_send(true)
+}
+pub fn ReadIndexBuilder::stop_sidecars(self : ReadIndexBuilder) -> Unit {
+  unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(self.stop_word)) }; host_runtime::cancel(self.sidecar_stop)
+  let gone : Array[IndexWaiter] = []
+  self.pending.with_lock(fn(p) { self.bg_keys.with_lock(fn(bg) { self.waiters.with_lock(fn(ws_map) { for k in [KEY_SEARCH_SIDECAR, KEY_JOBS_SEARCH_SIDECAR, KEY_HISTORY_SIDECAR] { let _ = p.remove(k); let _ = bg.remove(k); match ws_map.get(k) { Some(ws) => { for x in ws { gone.push(x) }; let _ = ws_map.remove(k) }; None => () } } }) }) })
+  for x in gone { let _ = x.done.send(Err("cancelled")) }; self.wake_sidecar_now()
+}
 
 fn card_posts_key(thread : Int64) -> String {
   KEY_CARD_POSTS_PREFIX + thread.to_string()
@@ -87,6 +193,11 @@ fn ReadIndexBuilder::take_search_asks(self : ReadIndexBuilder) -> Unit {
       _ => break
     }
   }
+  // Even if the 16-slot queue held no history ask (e.g. filled by scope asks), never drop urgent/overflow wake.
+  if self.started.load() != 0 &&
+  (builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow()) {
+    self.wake_sidecar_now()
+  }
 }
 
 fn unregister_search_index_enqueuer_for(db_path : String) -> Unit {
@@ -122,6 +233,7 @@ fn ReadIndexBuilder::begin_fg_write(self : ReadIndexBuilder) -> Unit {
 fn ReadIndexBuilder::end_fg_write(self : ReadIndexBuilder) -> Unit {
   if self.fg_writes.fetch_add(-1) <= 1 {
     self.wake_now()
+    if self.started.load() != 0 { self.wake_sidecar_now() }
   }
 }
 

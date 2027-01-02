@@ -8693,6 +8693,8 @@ let transient_active : signals::Ref[Option[TransientSlot]] = signals::ref_new(Op
 // origin: transient_overlay.mbt:31:1:49:68
 let transient_tip_active : signals::Ref[Option[TransientTip]] = signals::ref_new(Option::None)
 
+let tip_anchors : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+
 // origin: transient_overlay.mbt:35:1:42:61
 let window_hover_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 
@@ -8717,6 +8719,7 @@ let init_presented_windows : Unit = {
   ui::window_kept_ref(transient_seq, fn() { 0 })
   ui::window_kept_ref(transient_active, fn() { Option::None })
   ui::window_kept_ref(transient_tip_active, fn() { Option::None })
+  ui::window_kept_map(tip_anchors)
   ui::window_kept_ref(window_hover_at, fn() { Option::None })
   ui::window_kept_ref(window_hover_root, fn() { Option::None })
   ui::window_kept_ref(tree_sheet_place, fn() { Option::None })
@@ -8738,6 +8741,7 @@ let init_transient_overlay : Unit = {
     transient_seq.v = 0
     transient_active.v = Option::None
     transient_tip_active.v = Option::None
+    tip_anchors.clear()
     window_hover_at.v = Option::None
     window_hover_root.v = Option::None
   })

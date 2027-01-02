@@ -1,0 +1,155 @@
+import "base_codec"
+import "crypto"
+import "vault_core"
+import "droppass_profile4" as p4
+
+pub struct LeaseClaimClient {
+  pub origin : String
+  pub transport : BridgeTransport
+  pub clock : BridgeClock
+}
+
+pub struct LeaseEnvelope {
+  pub origin : String
+  pub vault : String
+  pub id : String
+  pub local_half : Bytes
+  pub token : Bytes
+  pub nonce : Bytes
+  pub ciphertext : Bytes
+}
+
+fn lease_id_ok(id : String) -> Bool {
+  let b = id.to_bytes()
+  if b.length() != 32 { return false }
+  for i in 0..<32 {
+    let c = b[i] as Int
+    if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+  }
+  true
+}
+
+fn lease_call(c : LeaseClaimClient, vault : String, id : String, method : String, bearer : String, body : Bytes) -> Result[BridgeHttpResponse, BridgeError] {
+  let origin = normalize_origin(c.origin)?
+  if !origin.starts_with("https://") || !lease_id_ok(vault) || (method != "GET" && !lease_id_ok(id)) {
+    return Err(.InvalidInput("lease_address"))
+  }
+  let headers = [BridgeHeader::{name:"Content-Type",value:"application/json"}]
+  if method != "POST" {
+    if bearer == "" { return Err(.Unauthorized("lease")) }
+    headers.push(BridgeHeader::{name:"Authorization",value:"Bearer " + bearer})
+  }
+  let suffix = if method == "GET" { "" } else if method == "POST" { "/" + id + "/claim" } else { "/" + id }
+  let result = (c.transport.send)(BridgeHttpRequest::{method:method,url:origin + "/v4/vaults/" + vault + "/leases" + suffix,headers:headers,body:body,timeout_ms:BRIDGE_HTTP_TIMEOUT_MS})
+  p4::p4_zero_bytes(body)
+  let r = match result {
+    Ok(response) => response
+    Err(_) => return Err(.Unauthorized("lease_unavailable"))
+  }
+  let expected = match method {
+    "PUT" => r.status == 201
+    "DELETE" => r.status == 204
+    "PATCH" => r.status == 200 || r.status == 204
+    _ => r.status == 200
+  }
+  if !expected {
+    let code = match parse_error_code(r.body) {
+      "lease_expired" => "lease_expired"
+      "lease_exists" => "lease_exists"
+      _ => "lease_unavailable"
+    }
+    p4::p4_zero_bytes(r.body)
+    return Err(.HttpError(r.status,code,""))
+  }
+  Ok(r)
+}
+
+fn lease_expiry(expires : Option[UInt64]) -> String {
+  match expires { Some(t) => t.to_string() None => "null" }
+}
+
+pub fn list_leases(c : LeaseClaimClient,vault : String,bearer : String) -> Result[base_codec::Json,BridgeError] {
+  let r = lease_call(c,vault,"","GET",bearer,Bytes::new(0))?
+  json_parse_bytes(r.body)
+}
+
+pub fn patch_lease(c : LeaseClaimClient,vault : String,id : String,bearer : String,expires : Option[UInt64]) -> Result[Unit,BridgeError] {
+  let _ = lease_call(c,vault,id,"PATCH",bearer,("{\"expires\":" + lease_expiry(expires) + "}").to_bytes())?
+  Ok(())
+}
+
+pub fn delete_lease(c : LeaseClaimClient,vault : String,id : String,bearer : String) -> Result[Unit,BridgeError] {
+  let _ = lease_call(c,vault,id,"DELETE",bearer,Bytes::new(0))?
+  Ok(())
+}
+
+let LEASE_PREFIX : String = "droppass/v4-lease/v1:"
+
+fn lease_key(vault : String,id : String,local : Bytes,share : Bytes) -> Result[Bytes,BridgeError] {
+  if local.length() != 32 || share.length() != 32 { return Err(.InvalidKey) }
+  let ikm = vault_core::concat_all([local,share])
+  let k = crypto::hkdf_sha256(vault.to_bytes(),ikm,(LEASE_PREFIX + id).to_bytes(),32)
+  p4::p4_zero_bytes(ikm)
+  match k { Ok(key) => Ok(key) Err(_) => Err(.CryptoFailed) }
+}
+
+pub fn issue_lease(c : LeaseClaimClient,rng : BridgeRng,vault : String,id : String,bearer : String,label : String,expires : Option[UInt64],plaintext : Bytes) -> Result[LeaseEnvelope,BridgeError] {
+  let origin = normalize_origin(c.origin)?
+  if !origin.starts_with("https://") || !lease_id_ok(vault) || !lease_id_ok(id) || bearer == "" { return Err(.InvalidInput("lease")) }
+  if let Some(t) = expires {
+    if t <= (c.clock.now_secs)() { return Err(.RequestExpired) }
+  }
+  let random = next_random_bytes(rng,108)?
+  let local = random.slice(0,32)
+  let token = random.slice(32,64)
+  let share = random.slice(64,96)
+  let nonce = random.slice(96,108)
+  p4::p4_zero_bytes(random)
+  let result = seal_lease(c,origin,vault,id,bearer,label,expires,plaintext,local,token,share,nonce)
+  p4::p4_zero_bytes(share)
+  if let Err(_) = result {
+    p4::p4_zero_bytes(local)
+    p4::p4_zero_bytes(token)
+  }
+  result
+}
+
+fn seal_lease(c : LeaseClaimClient,origin : String,vault : String,id : String,bearer : String,label : String,expires : Option[UInt64],plaintext : Bytes,local : Bytes,token : Bytes,share : Bytes,nonce : Bytes) -> Result[LeaseEnvelope,BridgeError] {
+  let key = lease_key(vault,id,local,share)?
+  let sealed = crypto::aes256_gcm_seal(key,nonce,(LEASE_PREFIX + vault + ":" + id).to_bytes(),plaintext)
+  p4::p4_zero_bytes(key)
+  let ciphertext = match sealed { Ok(b) => b Err(_) => return Err(.CryptoFailed) }
+  let json = "{\"verifier\":\"" + b64url_encode(crypto::sha256(token)) + "\",\"share\":\"" + b64url_encode(share) + "\",\"expires\":" + lease_expiry(expires) + ",\"label\":" + base_codec::json_stringify(base_codec::Json::Str(label)) + "}"
+  let _ = lease_call(c,vault,id,"PUT",bearer,json.to_bytes())?
+  Ok(LeaseEnvelope::{origin:origin,vault:vault,id:id,local_half:local,token:token,nonce:nonce,ciphertext:ciphertext})
+}
+
+// One synchronous delivery per spawn or proxy request. The consumer must not retain
+// the borrowed bytes. Revocation cannot recall an already launched child's environment.
+pub fn open_lease_once(c : LeaseClaimClient,e : LeaseEnvelope,deliver : (Bytes) -> Result[Unit,BridgeError]) -> Result[Unit,BridgeError] {
+  let origin = normalize_origin(c.origin)?
+  if e.local_half.length() != 32 || e.nonce.length() != 12 || e.ciphertext.length() < 16 { return Err(.InvalidKey) }
+  if !origin.starts_with("https://") || origin != e.origin || e.token.length() != 32 || !lease_id_ok(e.id) || !lease_id_ok(e.vault) { return Err(.InvalidKey) }
+  let body = ("{\"claim_token\":\"" + b64url_encode(e.token) + "\"}").to_bytes()
+  let r = lease_call(c,e.vault,e.id,"POST","",body)?
+  let parsed = json_parse_bytes(r.body)
+  p4::p4_zero_bytes(r.body)
+  let j = parsed?
+  match base_codec::json_get(j,"expires") {
+    Some(base_codec::Json::Null) => ()
+    _ => {
+      let t = j_req_u64(j,"expires")?
+      if t <= (c.clock.now_secs)() { return Err(.RequestExpired) }
+    }
+  }
+  let share = j_req_b64url(j,"share")?
+  let derived = lease_key(e.vault,e.id,e.local_half,share)
+  p4::p4_zero_bytes(share)
+  let key = derived?
+  let opened = crypto::aes256_gcm_open(key,e.nonce,(LEASE_PREFIX + e.vault + ":" + e.id).to_bytes(),e.ciphertext)
+  p4::p4_zero_bytes(key)
+  let plaintext = match opened { Ok(b) => b Err(_) => return Err(.CryptoFailed) }
+  let result = deliver(plaintext)
+  p4::p4_zero_bytes(plaintext)
+  result
+}

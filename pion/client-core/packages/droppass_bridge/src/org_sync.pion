@@ -1,0 +1,186 @@
+// Q1: Organization shared-vault auto-join directory sync adapter + `PinnedKeyMismatch` guard.
+// Wraps `droppass_profile4`:
+// - Automatically wraps `VaultEpochKey` (plus optional historical epoch keys) for AFK org members
+//   with NO invite link.
+// - Preserves existing member pins across syncs.
+// - Hard-blocks with `Err(.PinnedKeyMismatch(sub))` whenever a pinned member's `enc_pk`,
+//   `sign_pk`, or `recovery_sign_pk` changes unexpectedly without a valid `RotationProof`.
+
+import "droppass_profile4" as p4
+
+pub struct OrgDirectoryMember {
+  pub sub : String
+  pub role : p4::MemberRole
+  pub user_enc_pk : Bytes
+  pub user_sign_pk : Bytes
+  pub recovery_sign_pk : Bytes
+  pub key_version : UInt64
+  pub rejoin_proof : Option[p4::MemberKeyRotationProof]
+}
+
+pub struct OrgSyncResult {
+  pub manifest : p4::VaultManifest
+  pub head : p4::VaultHeadP4
+  pub pins : Array[p4::PinnedMemberKey]
+  pub added_subs : Array[String]
+}
+
+fn find_manifest_member(manifest : p4::VaultManifest, sub : String) -> Option[p4::VaultMember] {
+  for m in manifest.members {
+    if m.sub == sub {
+      return Some(m)
+    }
+  }
+  None
+}
+
+/// Checks an existing or incoming org member against stored pins.
+/// Hard-returns `Err(.InvalidKey)` if `recovery_sign_pk` has an invalid ML-DSA-87 length,
+/// and `Err(.PinnedKeyMismatch(sub))` on any unendorsed key substitution or mismatch.
+pub fn check_member_pin_guard(
+  pins : Array[p4::PinnedMemberKey],
+  member : OrgDirectoryMember,
+) -> Result[Bool, BridgeError] {
+  if member.recovery_sign_pk.length() != p4::P4_MLDSA87_PK_BYTES {
+    return Err(.InvalidKey)
+  }
+  let rec_hash = p4::p4_pk_hash(member.recovery_sign_pk)
+  match p4::p4_verify_member_pin(pins, member.sub, member.user_enc_pk, member.user_sign_pk, rec_hash, member.key_version) {
+    Ok(is_new_pin) => Ok(is_new_pin)
+    Err(.PinnedKeyMismatch(sub)) => Err(.PinnedKeyMismatch(sub))
+    Err(e) => Err(map_p4_error(e))
+  }
+}
+
+/// Checks an incoming directory member against both the authoritative manifest entry AND
+/// local `pins`. Even if `pins` is empty or missing `member.sub`, any mismatch against the
+/// manifest entry's pinned hashes or `key_version` hard-fails with `Err(.PinnedKeyMismatch)`.
+pub fn check_manifest_member_pin_guard(
+  existing : p4::VaultMember,
+  pins : Array[p4::PinnedMemberKey],
+  member : OrgDirectoryMember,
+) -> Result[Unit, BridgeError] {
+  if member.recovery_sign_pk.length() != p4::P4_MLDSA87_PK_BYTES {
+    return Err(.InvalidKey)
+  }
+  let enc_hash = p4::p4_pk_hash(member.user_enc_pk)
+  let sign_hash = p4::p4_pk_hash(member.user_sign_pk)
+  let rec_hash = p4::p4_pk_hash(member.recovery_sign_pk)
+  if existing.pinned_enc_hash != enc_hash ||
+  existing.pinned_sign_hash != sign_hash ||
+  existing.pinned_recovery_hash != rec_hash ||
+  existing.key_version != member.key_version {
+    return Err(.PinnedKeyMismatch(member.sub))
+  }
+  let _ = check_member_pin_guard(pins, member)?
+  Ok(())
+}
+
+/// Synchronizes an AFK organization directory into a shared Profile 4 vault manifest:
+/// - Existing members are verified against both their manifest pin hashes/version AND local pins;
+///   any unendorsed `enc_pk`/`sign_pk`/`recovery_sign_pk` or `key_version` change immediately
+///   aborts with `Err(.PinnedKeyMismatch(sub))` and preserves original pins.
+/// - New org members automatically receive a wrapped current `VaultEpochKey` (plus any
+///   `historical_keys`) with NO invite link, and their keys are pinned on join.
+pub fn sync_org_directory(
+  manifest : p4::VaultManifest,
+  head : p4::VaultHeadP4,
+  pins : Array[p4::PinnedMemberKey],
+  admin_sub : String,
+  current_epoch_key : Bytes,
+  historical_keys : Array[p4::HistoricalEpochKey],
+  directory : Array[OrgDirectoryMember],
+  rng : BridgeRng,
+) -> Result[OrgSyncResult, BridgeError] {
+  if manifest.org_id.is_none() {
+    return Err(.Unauthorized("vault_has_no_org_id"))
+  }
+  let mut cur_manifest = manifest
+  let mut cur_head = head
+  let mut cur_pins = pins
+  let added_subs : Array[String] = []
+  for member in directory {
+    match find_manifest_member(cur_manifest, member.sub) {
+      Some(existing) => {
+        // Existing member: enforce strict manifest + local pin continuity (never silently overwrite).
+        check_manifest_member_pin_guard(existing, cur_pins, member)?
+      }
+      None => {
+        // New member (or recovery-endorsed rejoin): check pin guard first if no rotation proof.
+        if member.recovery_sign_pk.length() != p4::P4_MLDSA87_PK_BYTES {
+          return Err(.InvalidKey)
+        }
+        if member.rejoin_proof.is_none() {
+          let _ = check_member_pin_guard(cur_pins, member)?
+        }
+        let wrap_count = 1 + historical_keys.length()
+        let mlkem_rands : Array[Bytes] = []
+        let x25519_secrets : Array[Bytes] = []
+        let nonces : Array[Bytes] = []
+        for _ in 0..<wrap_count {
+          let ent = match next_seal_entropy(rng) {
+            Ok(e) => e
+            Err(e) => {
+              for r in mlkem_rands { p4::p4_zero_bytes(r) }
+              for x in x25519_secrets { p4::p4_zero_bytes(x) }
+              return Err(e)
+            }
+          }
+          mlkem_rands.push(ent.mlkem_rand)
+          x25519_secrets.push(ent.x25519_secret)
+          nonces.push(ent.nonce)
+        }
+        let join_res = match member.rejoin_proof {
+          Some(proof) =>
+          p4::p4_auto_join_org_member(
+            cur_manifest,
+            cur_head,
+            cur_pins,
+            admin_sub,
+            current_epoch_key,
+            historical_keys,
+            member.sub,
+            member.role,
+            member.user_enc_pk,
+            member.user_sign_pk,
+            member.recovery_sign_pk,
+            mlkem_rands,
+            x25519_secrets,
+            nonces,
+            new_key_version=member.key_version,
+            rejoin_proof=proof,
+          )
+          None =>
+          p4::p4_auto_join_org_member(
+            cur_manifest,
+            cur_head,
+            cur_pins,
+            admin_sub,
+            current_epoch_key,
+            historical_keys,
+            member.sub,
+            member.role,
+            member.user_enc_pk,
+            member.user_sign_pk,
+            member.recovery_sign_pk,
+            mlkem_rands,
+            x25519_secrets,
+            nonces,
+            new_key_version=member.key_version,
+          )
+        }
+        for r in mlkem_rands { p4::p4_zero_bytes(r) }
+        for x in x25519_secrets { p4::p4_zero_bytes(x) }
+        let (next_m, next_h, next_p) = match join_res {
+          Ok(triple) => triple
+          Err(e) => return Err(map_p4_error(e))
+        }
+        cur_manifest = next_m
+        cur_head = next_h
+        cur_pins = next_p
+        added_subs.push(member.sub)
+      }
+    }
+  }
+  Ok(OrgSyncResult::{ manifest: cur_manifest, head: cur_head, pins: cur_pins, added_subs })
+}

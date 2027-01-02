@@ -219,16 +219,17 @@ pub fn is_profiles_page_kind(kind : String) -> Bool {
 }
 
 ///|
-/// Records a Profiles page open that did not wait for `interaction_now` (warm switch or wide Profiles sidebar entry),
-/// waiting only for the first presented frame (`ui::after_drawn_frame` guarded by `!hostapi::frame_unpresented()`).
-/// Never mutates `interaction_now`. Note: starting the clock here trails the raw click event by ~1-3 ms (negligible
-/// against the 200 ms target).
-pub fn profiles_interaction_open(page : String, via : String, warm : Bool) -> Unit {
-  if interaction_timing.v is Option::None || !is_profiles_page_kind(page) {
+/// Whether `kind` (`page_kind`) is a list page whose back-return from `Chat` records warm first-frame timing.
+pub fn is_chat_back_page_kind(kind : String) -> Bool {
+  kind == "Place attention" || kind == "Home" || kind == "Place chats"
+}
+
+fn warm_first_frame_open(page : String, via : String, warm : Bool, check_profiles_act : Bool) -> Unit {
+  if interaction_timing.v is Option::None {
     return
   }
   let reset_g = interaction_reset_gen.v
-  let act_g = profiles_activation_changed()
+  let act_g = if check_profiles_act { profiles_activation_changed() } else { 0 }
   let stay = signals::untracked(fn() { app.nav.top_stay() })
   let from = telemetry_now_ms()
   ui::after_drawn_frame(fn() {
@@ -239,7 +240,8 @@ pub fn profiles_interaction_open(page : String, via : String, warm : Bool) -> Un
       Some(tell) => {
         let at = telemetry_now_ms()
         let elapsed = if at > from { at - from } else { 0.0 }
-        let cancelled = hostapi::frame_unpresented() || profiles_act_gen.get() != act_g || signals::untracked(fn() { app.nav.top_stay() }) != stay
+        let act_changed = check_profiles_act && profiles_act_gen.get() != act_g
+        let cancelled = hostapi::frame_unpresented() || act_changed || signals::untracked(fn() { app.nav.top_stay() }) != stay
         tell(InteractionTiming::{
           page,
           via,
@@ -254,6 +256,18 @@ pub fn profiles_interaction_open(page : String, via : String, warm : Bool) -> Un
       Option::None => ()
     }
   })
+}
+
+///|
+/// Records a Profiles page open that did not wait for `interaction_now` (warm switch or wide Profiles sidebar entry),
+/// waiting only for the first presented frame (`ui::after_drawn_frame` guarded by `!hostapi::frame_unpresented()`).
+/// Never mutates `interaction_now`. Note: starting the clock here trails the raw click event by ~1-3 ms (negligible
+/// against the 200 ms target).
+pub fn profiles_interaction_open(page : String, via : String, warm : Bool) -> Unit {
+  if interaction_timing.v is Option::None || !is_profiles_page_kind(page) {
+    return
+  }
+  warm_first_frame_open(page, via, warm, true)
 }
 
 ///|
@@ -595,6 +609,7 @@ pub fn stack_waits_timed(v : view::View, src : Source, ready : (Page) -> Bool, m
   let token = stack_timer.v
   let waiting : signals::Ref[Option[(Page, (Int, Int), Double)]] = signals::ref_new(Option::None)
   let seen_stay : signals::Ref[Option[(Int, Int)]] = signals::ref_new(Option::None)
+  let seen_kind : signals::Ref[String] = signals::ref_new("")
   let tops : signals::Ref[Array[Int]] = signals::ref_new([])
   let unheld : signals::Signal[Bool] = signals::signal(false)
   let unheld_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -627,27 +642,31 @@ pub fn stack_waits_timed(v : view::View, src : Source, ready : (Page) -> Bool, m
   // (by the page on top too: one pushed over another still waiting ends that one's wait, given up)
   v.reacts(fn() { (app.nav.top_waits(), app.nav.top_stay()) }, fn(now) {
     let was_seen = seen_stay.v
+    let prev_kind = seen_kind.v
+    let top_page = app.nav.top()
+    let top_kind = page_kind(top_page)
     seen_stay.v = Some(now.1)
+    seen_kind.v = top_kind
     let back = top_come_back(tops)
     if opening.v is Some((_, _, on)) && on != now.1 {
       opened(false, true)
     }
     ended(false)
-    if now.0 && stack_timer.v == token && interaction_wait_began("stack", app.nav.top()) {
+    if now.0 && stack_timer.v == token && interaction_wait_began("stack", top_page) {
       clear_press_opened_stay(now.1)
-      waiting.v = Some((app.nav.top(), now.1, v.cause_at()))
+      waiting.v = Some((top_page, now.1, v.cause_at()))
     } else if !now.0 && stack_timer.v == token {
       let from_press = take_press_opened_stay(now.1)
-      if !from_press && was_seen is Some(prev) && prev != now.1 && !back && (!wide || app.nav.top_over()) {
-        let p = app.nav.top()
-        let kind = page_kind(p)
-        if is_profiles_page_kind(kind) {
-          if signals::untracked(fn() { ready(p) }) {
-            profiles_interaction_open(kind, "stack", true)
+      if was_seen is Some(prev) && prev != now.1 && back && prev_kind == "Chat" && is_chat_back_page_kind(top_kind) && (!wide || app.nav.top_over()) {
+        warm_first_frame_open(top_kind, "back", true, false)
+      } else if !from_press && was_seen is Some(prev) && prev != now.1 && !back && (!wide || app.nav.top_over()) {
+        if is_profiles_page_kind(top_kind) {
+          if signals::untracked(fn() { ready(top_page) }) {
+            profiles_interaction_open(top_kind, "stack", true)
           } else {
             // (shown at once, what it shows not there yet: nothing held)
-            guard opening_began("stack", p) is Some(i) else { return }
-            opening.v = Some((i, p, now.1))
+            guard opening_began("stack", top_page) is Some(i) else { return }
+            opening.v = Some((i, top_page, now.1))
             unheld.set(true)
             unheld_due.v = v.at_moment(v.cause_at() + most(), fn() { opened(true, false) }, loc="src/sfbase/interaction.pion@stillfail")
           }

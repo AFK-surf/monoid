@@ -1,6 +1,7 @@
 import type { Account } from "./account";
 import type { Directory } from "./directory";
-import type { LoginAttempt, LoginLimiter } from "./login";
+import type { LoginAttempt } from "./login";
+import type { LoginLimiter } from "./login-limiter";
 import type { Mailer } from "./mail";
 import type { Pairing } from "./pairing";
 import type { ServiceStatus } from "./status";
@@ -32,7 +33,7 @@ export interface Env {
   CHANGELOG_CACHE_SECONDS?: string;
   LOGINS: DurableObjectNamespace<LoginAttempt>;
   LOGIN_LIMITS: DurableObjectNamespace<LoginLimiter>;
-  /** How many times the sign-ins an address may start (login.ts `LoginLimiter`: 10 a minute, 100 a day) the cloud allows:
+  /** How many times the sign-ins an address may start (login-limiter.ts `LoginLimiter`: 10 a minute, 100 a day) the cloud allows:
    * set only by a local cloud for tests (test/dev.ts `LOGIN_LIMIT_TIMES`, the end to end's devices all signing in from
    * 127.0.0.1); unset, 1. */
   LOGIN_LIMIT_TIMES?: string;
@@ -139,3 +140,15 @@ export interface Env {
    * an email, and a sign-in goes straight to Google, as before there was another way. */
   EMAIL_FROM?: string;
 }
+
+/**
+ * Env without its Directory binding, for modules that never call the Directory: an Env whose DIRECTORY is another
+ * Directory class (one with more methods, so not this one's type) passes to them as it is.
+ */
+export type EnvBase = Omit<Env, "DIRECTORY">;
+
+/**
+ * The Directory binding as a module calls it: the named methods of its objects alone, so an Env whose Directory is
+ * another class with those methods passes as it is.
+ */
+export type DirectoryCalls<K extends keyof DurableObjectStub<Directory>> = { getByName(name: string): Pick<DurableObjectStub<Directory>, K> };

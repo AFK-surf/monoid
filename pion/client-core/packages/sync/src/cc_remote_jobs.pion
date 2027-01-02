@@ -39,9 +39,10 @@ fn ClientCore::has_remote_jobs_for_chat(self : ClientCore, station : String, age
   let keys : Map[String, Bool] = Map::new()
   for agent in agents { keys.set(agent, true) }
   let ws = choose_scope_of(station)
-  if choose_scope_of(self.station) == ws && self.events.has_remote_job_for(self.station, station, keys) { return true }
-  for addr in self.extra_events.keys() {
-    if choose_scope_of(addr) == ws && self.extra_events.get(addr) is Some(ev) && ev.has_remote_job_for(addr, station, keys) { return true }
+  for addr in self.station_event_keys() {
+    if choose_scope_of(addr) != ws { continue }
+    let _ = self.finish_resumed_jobs_hydrate(addr, push=false)
+    if self.station_events(addr) is Some(ev) && ev.has_remote_job_for(addr, station, keys) { return true }
   }
   false
 }

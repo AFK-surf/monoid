@@ -204,6 +204,19 @@ fn InboxMoved::failure_changed(self : InboxMoved) -> Bool {
   false
 }
 
+/// The chats (`<station>/<id>`) of which it says a failure let go of: its key has the chat's before its last `@`, and when.
+fn InboxMoved::failures_gone(self : InboxMoved) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for row in self.puts {
+    if row.kind != "dismissed" || !inbox_failure_key(row.key) { continue }
+    let key = inbox_fail_root(row.key)
+    let mut at = key.length() - 1
+    while at > 0 && key.code_unit_at(at) != 64 { at -= 1 }
+    if at > 0 { out.set(key.slice(0, at), true) }
+  }
+  out
+}
+
 /// The record of `ws` for `sub` kept as `next`, the rows that moved alone, with what `beside` writes in the same
 /// transaction (its answer handed back); what is held of the record in memory follows only once it is written.
 fn ClientCore::inbox_record_put[T](self : ClientCore, ws : String, sub : String, next : InboxHeld, beside : (sql::Burst) -> sql::SqlResult[T], immediate : Bool = false) -> Result[(T, InboxMoved), String] {

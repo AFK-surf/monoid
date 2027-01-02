@@ -66,6 +66,8 @@ the same.
     TypeScript (`devicekit-chrome.ts`, `device-displays.ts`), laid out for one picture a client draws; where it differs, it says.
   - FrameCapture re-emits a still screen's picture at its 5 fps idle floor only when asked (`setReemitsIdle`): the
     helper encodes a picture only when it is new.
+  - FrameCapture's `sampleNow`: the framebuffer read at the moment it is asked (its source resolved again, its seed not
+    looked at), for an agent's picture that must be of the screen as it is when asked.
 
 - **swarm-discovery 0.6.3**
   - src/receiver.rs: a peer's addresses are read from the answers as well as the additionals, and records with

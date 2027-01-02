@@ -117,7 +117,9 @@ fn handoff_waits_back(owner : TurnOwner, key : String) -> Result[Bool, String] {
 fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String) -> Unit {
   let given = to != "" && handoff_id != ""
   if given && !(handoff_waits_back(owner, key) is Ok(false)) { handoff_schedule_recover_backoff(owner, owner.mono_ms()); return }
-  let _ = station_sys::unlink(handoff_out_path(owner.data, key))
+  if handoff_id != "" && handoff_unlink_if_id(handoff_out_path(owner.data, key), handoff_id) is HandoffUnlinkResult::Failed {
+    handoff_schedule_recover_backoff(owner, owner.mono_ms())
+  }
   if !given { return }
   match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
     (Some(pool), Some(plane)) => {
@@ -131,7 +133,7 @@ fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, h
 /// has of it, at once first (handoff_recover.pion). An error: not yet, it is held still.
 fn handoff_threads_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String, now_ms : Int64) -> Result[Unit, String] {
   handoff_keep_abandoned(owner.data, handoff_id, key, now_ms, to~, ws~)?
-  let _ = station_sys::unlink(handoff_out_path(owner.data, key))
+  let _ = handoff_unlink_if_id(handoff_out_path(owner.data, key), handoff_id)
   owner.failover.handoff_recover_next_mono = 1L
   Ok(())
 }

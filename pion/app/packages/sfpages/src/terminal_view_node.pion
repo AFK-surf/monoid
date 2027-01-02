@@ -1286,7 +1286,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     // screen it did not know is left out this once, there as it opens again; what may be done here (新建终端, 只看,
     // 结束会话) stands in its place from the start, quiet until the answer lets it, and stays so where it does not)
     let at_open = screens_topic.untracked()
-    let screens_known = settings::flag(at_open.value, "known")
+    let screens_known = match sfbase::screens_view_of(at_open.value) { Some(sv) => sv.known; None => false }
     let tab_at_open = sfbase::new_tab_offered(at_open)
     let terms_at_open = listed.untracked()
     let terms_known = match sfbase::terminals_view(terms_at_open.value) {
@@ -1306,7 +1306,16 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           []
         }
       }
-      let scs = fn() { if screens_known { settings::items(screens_topic.get().value, "screens") } else { [] } }
+      let scs = fn() -> Array[core_bus::TypedScreenItem] {
+        if screens_known {
+          match sfbase::screens_view_of(screens_topic.get().value) {
+            Some(sv) => sv.screens.items.to_array()
+            None => []
+          }
+        } else {
+          []
+        }
+      }
       let can_browser = fn() { tab_at_open && sfbase::new_tab_offered(screens_topic.get()) }
       let can_term = fn() {
         match sfbase::terminals_said(listed.get()) {
@@ -1314,20 +1323,19 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           None => false
         }
       }
-      let other_scs = fn() { collections::arr_filter(scs(), fn(sc) { settings::text(Some(sc), "kind") != "browser" }) }
+      let other_scs = fn() { collections::arr_filter(scs(), fn(sc) { sc.kind != "browser" }) }
       let user_browser_ids = fn() {
-        collections::arr_map(collections::arr_filter(scs(), fn(sc) { settings::flag(Some(sc), "userTab") || settings::text(Some(sc), "id").starts_with("browser:u_") }), fn(sc) { settings::text(Some(sc), "id") })
+        collections::arr_map(collections::arr_filter(scs(), fn(sc) { sc.user_tab.unwrap_or(false) || sc.id.starts_with("browser:u_") }), fn(sc) { sc.id })
       }
       p.show(fn() { terms().length() > 0 || term_waits || can_term() || !other_scs().is_empty() || !user_browser_ids().is_empty() || can_browser() }, fn(sec) {
         sf::panel_group_node(sec, fn() { sf::t("web-pages.remote.switchSession") }, fn(g) {
           // The New row stays lit while its submenu is open. Keep adjacent hover grounds apart, the one under the group too.
           g.gap(.Is(2.0), loc="src/sfpages/terminal_view_node.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, 2.0)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-          g.each(other_scs, fn(sc) { settings::text(Some(sc), "id") }, fn(row, sc) {
-            let sv = fn() { Some(sc.get()) }
-            let sid = settings::text(signals::untracked(sv), "id")
-            let stitle = settings::text(signals::untracked(sv), "title")
-            let kind = settings::text(signals::untracked(sv), "kind")
-            sf::panel_row_node(row, fn() { settings::text(sv(), "title") }, fn() {
+          g.each(other_scs, fn(sc) { sc.id }, fn(row, sc) {
+            let sid = signals::untracked(fn() { sc.get().id })
+            let stitle = signals::untracked(fn() { sc.get().title })
+            let kind = signals::untracked(fn() { sc.get().kind })
+            sf::panel_row_node(row, fn() { sc.get().title }, fn() {
               done()
               switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: sid, title: sfbase::screen_explicit_title(sid, stitle), until_gone: false }))
             }, icon=fn() { if kind == "simulator" { "phone" } else { "monitor" } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
@@ -1620,7 +1628,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         } else {
           sf::t("web-pages.screen.look")
         }
-      }, take_label, take, act_in_turn=take_says, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, back_to_main_label=fn() { if sfbase::remote_workspace_on_now() { sf::t("web-pages.remote.arc.toTab") } else { sf::t("web-pages.window.backToMain") } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+      }, take_label, take, act_in_turn=take_says, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, back_to_main_label=fn() { sf::t("web-pages.remote.arc.toTab") }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }
   }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   let last_kb : signals::Ref[Double] = signals::ref_new(signals::untracked(fn() { v.keyboard_inset() }))

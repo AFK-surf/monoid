@@ -1,9 +1,11 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "text"
 import "ui"
@@ -21,11 +23,11 @@ import "view"
 /// Its 进程 (station_processes', online): what is counted over the page, then the body; nothing read yet, its bones.
 /// `table`: its page's, whose blocks its rows and its foot are (rs_block_node); none, all of it here.
 fn resources_node(p : view::View, core : settings::Core, here : () -> settings::Here, address : String, table? : RsTable) -> Unit {
-  let v = fn() { station_part_read(core, address, resources_ask(here(), address)).value }
+  let v = fn() { sfbase::resources_view_of(station_part_read(core, address, resources_ask(here(), address)).value) }
   p.box(fn(k) {
     sf::style_node(k, fn() { rs_processes() }, loc="src/sfpages/resources_node.pion@stillfail")
     sf::words_node(k, fn() { sf::t("web-pages.stations.processesLead") }, fn() { st_memory }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
-    k.pick(fn() { v() is Some(codec::Json::Object(_)) }, fn(b, read) {
+    k.pick(fn() { v() is Some(_) }, fn(b, read) {
       if read {
         resources_body_node(b, core, address, v, table?=table)
       } else {
@@ -41,12 +43,10 @@ fn resources_node(p : view::View, core : settings::Core, here : () -> settings::
 
 ///|
 /// What a body (resources_body's) shows by what is read `v`: 0, seen; 1, nothing yet, read; 2, nothing to see.
-fn rs_state(v : Option[codec::Json]) -> Int {
-  if !settings::flag(v, "empty") {
-    0
-  } else {
-    let wait = settings::field(v, "wait")
-    if settings::flag(wait, "reading") || settings::items(wait, "failing").length() > 0 { 1 } else { 2 }
+fn rs_state(v : Option[core_bus::TypedResourcesView]) -> Int {
+  match v {
+    Some(rv) => if !rv.empty { 0 } else if rv.wait.reading || rv.wait.failing.items.length() > 0 { 1 } else { 2 }
+    None => 2
   }
 }
 
@@ -54,7 +54,7 @@ fn rs_state(v : Option[codec::Json]) -> Int {
 /// The body (resources_body's): empty, a wait (or that there is nothing to see); else its totals, the choice of whose
 /// and of how, the table; how it is read under either (where its page has its rows and foot its blocks, `table`, that
 /// is one of them).
-fn resources_body_node(b : view::View, core : settings::Core, address : String, v : () -> Option[codec::Json], table? : RsTable) -> Unit {
+fn resources_body_node(b : view::View, core : settings::Core, address : String, v : () -> Option[core_bus::TypedResourcesView], table? : RsTable) -> Unit {
   b.pick(fn() { rs_state(v()) }, fn(r, k) {
     sf::style_node(r, fn() { rs_page() }, loc="src/sfpages/resources_node.pion@stillfail")
     match k {
@@ -71,10 +71,12 @@ fn resources_body_node(b : view::View, core : settings::Core, address : String, 
 ///|
 /// What is seen of the machine (rs_figures_of's): its totals in pairs, the choice of whose and of how on a line apart
 /// at its ends, the table (where its page has its rows blocks of their own, `table`, its heads alone).
-fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : () -> Option[codec::Json], table? : RsTable) -> Unit {
+fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : () -> Option[core_bus::TypedResourcesView], table? : RsTable) -> Unit {
   // (what is counted, and each tile, worked out once as the value changes: a sample that leaves a tile as it was tells
   // none of what that tile draws)
-  let tiles_now = signals::computed(fn(_) { settings::items(v(), "tiles") }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
+  let tiles_now = signals::computed(fn(_) {
+    match v() { Some(rv) => rv.tiles.items.to_array(); None => [] }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
   let tiles = fn() { tiles_now.get() }
   r.box(fn(ts) {
     sf::style_node(ts, fn() { rs_tiles() }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -105,9 +107,10 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
   r.box(fn(bar) {
     sf::style_node(bar, fn() { rs_bar() }, loc="src/sfpages/resources_node.pion@stillfail")
     bar.wraps(.Is(Some(rs_flow_lines)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
-    let keys = fn() { collections::arr_concat(["all"], collections::arr_map(settings::items(v(), "kinds"), fn(k) { settings::text(Some(k), "key") })) }
+    let kinds_of = fn() { match v() { Some(rv) => rv.kinds.items.to_array(); None => [] } }
+    let keys = fn() { collections::arr_concat(["all"], collections::arr_map(kinds_of(), fn(k) { k.key })) }
     bar.box(fn(slot) {
-      sf::segmented_node(slot, fn() { collections::arr_concat([sf::t("web-main.resources.all")], collections::arr_map(settings::items(v(), "kinds"), fn(k) { settings::text(Some(k), "label") })) }, fn() { collections::arr_search(keys(), shown().kind).unwrap_or(0) }, fn(i) {
+      sf::segmented_node(slot, fn() { collections::arr_concat([sf::t("web-main.resources.all")], collections::arr_map(kinds_of(), fn(k) { k.label })) }, fn() { collections::arr_search(keys(), shown().kind).unwrap_or(0) }, fn(i) {
         match collections::arr_get(keys(), i) {
           Option::Some(kind) => rs_shown.put(address, RsShown::{ ..rs_shown_of(address), kind: kind })
           Option::None => ()
@@ -123,7 +126,6 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
   }, loc="src/sfpages/resources_node.pion@stillfail")
   |> ignore
   match table {
-    // (its rows blocks of their own: its heads alone here, laid out as its rows are, rs_block_node)
     // (its rows blocks of their own: its heads alone here, laid out as its rows are, rs_block_node)
     Some(t) =>
     r.pick(fn() { shown().flat }, fn(tt, flat) {
@@ -145,26 +147,29 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
 
 ///|
 /// The groups of what is read `v` of station `address` of the kind of whose shown, worked out once as either changes.
-fn rs_groups_of(address : String, v : () -> Option[codec::Json]) -> () -> Array[codec::Json] {
+fn rs_groups_of(address : String, v : () -> Option[core_bus::TypedResourcesView]) -> () -> Array[core_bus::TypedResourceGroup] {
   let groups_now = signals::computed(fn(_) {
     let kind = rs_shown_of(address).kind
-    collections::arr_filter(settings::items(v(), "groups"), fn(g) { kind == "all" || settings::text(Some(g), "kind") == kind })
+    match v() {
+      Some(rv) => collections::arr_filter(rv.groups.items.to_array(), fn(g) { kind == "all" || g.kind == kind })
+      None => []
+    }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
   fn() { groups_now.get() }
 }
 
 ///|
 /// A total, said, with the last minutes' line under it (rs_tile's), the line as wide as the tile is laid out.
-fn rs_tile_node(t : view::View, tv : () -> Option[codec::Json]) -> Unit {
+fn rs_tile_node(t : view::View, tv : () -> Option[core_bus::TypedResourceTile]) -> Unit {
   t.box(fn(b) {
     sf::style_node(b, fn() { rs_tile_box() }, loc="src/sfpages/resources_node.pion@stillfail")
     b.box(fn(h) {
       sf::style_node(h, fn() { rs_tile_head() }, loc="src/sfpages/resources_node.pion@stillfail")
-      sf::words_node(h, fn() { settings::text(tv(), "label") }, fn() { rs_tile_label }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
-      sf::words_node(h, fn() { settings::text(tv(), "sub") }, fn() { rs_tile_sub }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+      sf::words_node(h, fn() { match tv() { Some(x) => x.label; None => "" } }, fn() { rs_tile_label }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+      sf::words_node(h, fn() { match tv() { Some(x) => x.sub; None => "" } }, fn() { rs_tile_sub }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/resources_node.pion@stillfail")
     |> ignore
-    sf::words_node(b, fn() { settings::text(tv(), "value") }, fn() { rs_tile_value }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+    sf::words_node(b, fn() { match tv() { Some(x) => x.value; None => "" } }, fn() { rs_tile_value }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     b.box(fn(s) {
       sf::style_node(s, fn() { rs_spark() }, loc="src/sfpages/resources_node.pion@stillfail")
       // (drawn across the room it is given)
@@ -174,7 +179,10 @@ fn rs_tile_node(t : view::View, tv : () -> Option[codec::Json]) -> Unit {
         .shapes(.By(fn() {
           let w = room.width()
           if w > 0.0 {
-            rs_spark_shapes(number_list(tv(), "points"), w, rs_spark_ink(settings::text(tv(), "key")))
+            match tv() {
+              Some(x) => rs_spark_shapes(x.points.items.to_array(), w, rs_spark_ink(x.key))
+              None => []
+            }
           } else {
             []
           }
@@ -227,8 +235,8 @@ impl collections::MapKey for RsRow {
 /// sorted column, its rows in order.
 struct RsRead {
   by : () -> String
-  group_of : (String) -> Option[codec::Json]
-  process_of : (String, String) -> Option[codec::Json]
+  group_of : (String) -> Option[core_bus::TypedResourceGroup]
+  process_of : (String, String) -> Option[core_bus::TypedResourceProcess]
   most : () -> Double
   rows : () -> Array[RsRow]
 }
@@ -236,32 +244,34 @@ struct RsRead {
 ///|
 /// RsRead's of `groups` of station `address`, laid out as `flat` says (rs_table_node's: as it was made; its page's: as
 /// it is shown now).
-fn rs_read(address : String, groups : () -> Array[codec::Json], flat : () -> Bool) -> RsRead {
+fn rs_read(address : String, groups : () -> Array[core_bus::TypedResourceGroup], flat : () -> Bool) -> RsRead {
   let by = fn() { rs_shown_of(address).by }
-  let group_of = fn(key : String) -> Option[codec::Json] {
+  let group_of = fn(key : String) -> Option[core_bus::TypedResourceGroup] {
     let gs = groups()
     for let mut i = 0; i < gs.length(); i = i + 1 {
-      if settings::text(Some(gs[i]), "key") == key {
+      if gs[i].key == key {
         return Some(gs[i])
       }
     }
     Option::None
   }
-  let process_of = fn(gkey : String, key : String) -> Option[codec::Json] {
-    let ps = settings::items(group_of(gkey), "processes")
-    for let mut i = 0; i < ps.length(); i = i + 1 {
-      if settings::text(Some(ps[i]), "key") == key {
-        return Some(ps[i])
+  let process_of = fn(gkey : String, key : String) -> Option[core_bus::TypedResourceProcess] {
+    match group_of(gkey) {
+      Some(g) => {
+        for p in g.processes.items {
+          if p.key == key { return Some(p) }
+        }
+        Option::None
       }
+      None => Option::None
     }
-    Option::None
   }
-  let use_of = fn(j : Option[codec::Json]) { rs_use(settings::field(j, "use"), by()) }
+  let use_of = fn(u : core_bus::TypedResourceUse) { rs_use(Some(u), by()) }
   let most_now = signals::computed(fn(_) {
     if flat() {
-      collections::arr_fold(groups(), 0.0, fn(m, g) { collections::arr_fold(settings::items(Some(g), "processes"), m, fn(m, p) { collections::cmp_maximum(m, use_of(Some(p))) }) })
+      collections::arr_fold(groups(), 0.0, fn(m, g) { collections::arr_fold(g.processes.items.to_array(), m, fn(m, p) { collections::cmp_maximum(m, use_of(p.use_)) }) })
     } else {
-      collections::arr_fold(groups(), 0.0, fn(m, g) { collections::cmp_maximum(m, use_of(Some(g))) })
+      collections::arr_fold(groups(), 0.0, fn(m, g) { collections::cmp_maximum(m, use_of(g.use_)) })
     }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
   // (which rows there are and in what order, worked out once as the groups or what is chosen change: a sample that
@@ -269,29 +279,28 @@ fn rs_read(address : String, groups : () -> Array[codec::Json], flat : () -> Boo
   let rows_now = signals::computed(fn(_) {
     let out : Array[RsRow] = []
     if flat() {
-      let all : Array[(codec::Json, String)] = []
+      let all : Array[(core_bus::TypedResourceProcess, String)] = []
       for g in groups() {
-        for p in settings::items(Some(g), "processes") {
-          all.push((p, settings::text(Some(g), "key")))
+        for p in g.processes.items {
+          all.push((p, g.key))
         }
       }
-      collections::arr_sort_by(all, fn(a, b) { use_of(Some(b.0)).compare(use_of(Some(a.0))) })
+      collections::arr_sort_by(all, fn(a, b) { use_of(b.0.use_).compare(use_of(a.0.use_)) })
       for r in all {
-        out.push(.RsFlat(r.1, settings::text(Some(r.0), "key")))
+        out.push(.RsFlat(r.1, r.0.key))
       }
     } else {
       let shown = rs_shown_of(address)
       let gs = groups()
       let sorted = gs.copy()
-      collections::arr_sort_by(sorted, fn(a, b) { use_of(Some(b)).compare(use_of(Some(a))) })
+      collections::arr_sort_by(sorted, fn(a, b) { use_of(b.use_).compare(use_of(a.use_)) })
       for g in sorted {
-        let key = settings::text(Some(g), "key")
-        out.push(.RsGroup(key))
-        if rs_open(shown, gs, key) {
-          let ps = settings::items(Some(g), "processes").copy()
-          collections::arr_sort_by(ps, fn(a, b) { use_of(Some(b)).compare(use_of(Some(a))) })
+        out.push(.RsGroup(g.key))
+        if rs_open(shown, gs, g.key) {
+          let ps = g.processes.items.to_array().copy()
+          collections::arr_sort_by(ps, fn(a, b) { use_of(b.use_).compare(use_of(a.use_)) })
           for p in ps {
-            out.push(.RsUnder(key, settings::text(Some(p), "key")))
+            out.push(.RsUnder(g.key, p.key))
           }
         }
       }
@@ -305,8 +314,8 @@ fn rs_read(address : String, groups : () -> Array[codec::Json], flat : () -> Boo
 /// How a table of `groups` with `columns` is laid out (rs_layout_of's) by the room it is given and the sizes of its heads'
 /// and figures' words, as `by` and `flat` say: worked out once for all that ask it of the same (each row of its page's
 /// blocks laid out by its own room, of one width), again as any of it changes.
-fn rs_lay_memo(groups : () -> Array[codec::Json], columns : () -> Array[(String, String)], by : () -> String, flat : () -> Bool) -> (Double, Double, Double, Int) -> RsLayout {
-  let kept : signals::Ref[Option[(Double, Double, Double, Int, Array[codec::Json], Array[(String, String)], String, Bool, RsLayout)]] = signals::ref_new(Option::None)
+fn rs_lay_memo(groups : () -> Array[core_bus::TypedResourceGroup], columns : () -> Array[(String, String)], by : () -> String, flat : () -> Bool) -> (Double, Double, Double, Int) -> RsLayout {
+  let kept : signals::Ref[Option[(Double, Double, Double, Int, Array[core_bus::TypedResourceGroup], Array[(String, String)], String, Bool, RsLayout)]] = signals::ref_new(Option::None)
   fn(w, head, figure, redone) {
     let gs = groups()
     let cols = columns()
@@ -317,13 +326,13 @@ fn rs_lay_memo(groups : () -> Array[codec::Json], columns : () -> Array[(String,
       k.8
       _ => {
         // (every figure it says, a group's processes' too, open or not: none moves as a group opens)
-        let figures : Array[(Option[codec::Json], Bool)] = []
+        let figures : Array[(Option[core_bus::TypedResourceUse], Bool)] = []
         for g in gs {
           if !f {
-            figures.push((settings::field(Some(g), "use"), true))
+            figures.push((Some(g.use_), true))
           }
-          for p in settings::items(Some(g), "processes") {
-            figures.push((settings::field(Some(p), "use"), f))
+          for p in g.processes.items {
+            figures.push((Some(p.use_), f))
           }
         }
         let lay = rs_layout_of(w, head, figure, figures, cols, b, if f { 2 } else { 1 })
@@ -349,7 +358,7 @@ fn rs_lay_in(t : view::View, room : view::Room, lay_at : (Double, Double, Double
 ///|
 /// The table (rs_grouped's, `flat` rs_flat's): its heads, then its rows, the most of the column sorted by first; laid
 /// out by how wide it is given to be (rs_layout_of, by its room: View::by_room).
-fn rs_table_node(t : view::View, core : settings::Core, address : String, groups : () -> Array[codec::Json], columns : () -> Array[(String, String)], flat : Bool) -> Unit {
+fn rs_table_node(t : view::View, core : settings::Core, address : String, groups : () -> Array[core_bus::TypedResourceGroup], columns : () -> Array[(String, String)], flat : Bool) -> Unit {
   let read = rs_read(address, groups, fn() { flat })
   let lay_at = rs_lay_memo(groups, columns, read.by, fn() { flat })
   // (its heads and rows by how wide it is given to be, laid out in that same layout)
@@ -372,7 +381,7 @@ fn rs_table_node(t : view::View, core : settings::Core, address : String, groups
 /// Row `r` of a table of station `address`'s 进程 (rs_table_node's, or a block of its page's: rs_block_node) in `row`,
 /// as `read` reads its `groups` and `columns`, laid out as `lay` says; read out a row of `tb` where it is one of its
 /// rows (a group's row a button that opens it, as ever).
-fn rs_row_of(row : view::View, core : settings::Core, address : String, read : RsRead, groups : () -> Array[codec::Json], columns : () -> Array[(String, String)], lay : () -> RsLayout, r : RsRow, tb? : sf::GridTable) -> Unit {
+fn rs_row_of(row : view::View, core : settings::Core, address : String, read : RsRead, groups : () -> Array[core_bus::TypedResourceGroup], columns : () -> Array[(String, String)], lay : () -> RsLayout, r : RsRow, tb? : sf::GridTable) -> Unit {
   match (tb, r) {
     (Some(_), RsGroup(_)) | (None, _) => ()
     (Some(tb), _) => tb.row(row, in_node=true, fn(_, _) { }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
@@ -388,7 +397,7 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
       let g_now = signals::computed(fn(_) { group_of(key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
       let g = fn() { g_now.get() }
       let on = fn() { rs_open(rs_shown_of(address), groups(), key) }
-      rs_row_node(row, lay, opens=(fn() { settings::text(g(), "title") }, on, fn() { rs_open_or_shut(address, groups(), key) }), fn(n) {
+      rs_row_node(row, lay, opens=(fn() { match g() { Some(x) => x.title; None => "" } }, on, fn() { rs_open_or_shut(address, groups(), key) }), fn(n) {
         n.box(fn(cell) {
           sf::style_node(cell, fn() { rs_name_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
           cell.box(fn(name) {
@@ -396,13 +405,13 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
             sf::icon_node(name, if signals::untracked(on) { "chevron-down" } else { "chevron-right" }, rs_toggle, .By(fn() { sf::theme().p.subtle }), name_now=fn() { if on() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/resources_node.pion@stillfail")
             |> ignore
             rs_title_node(name, core, g, rs_name_text)
-            sf::words_node(name, fn() { settings::join([settings::text(g(), "kindText"), settings::items(g(), "processes").length().to_string()], " · ") }, fn() { rs_meta }, loc="src/sfpages/resources_node.pion@stillfail")
+            sf::words_node(name, fn() { match g() { Some(x) => settings::join([x.kind_text, x.processes.items.length().to_string()], " · "); None => "" } }, fn() { rs_meta }, loc="src/sfpages/resources_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/resources_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
-      }, fn(f) { rs_figures_node_of(f, fn() { settings::field(g(), "use") }, columns, by, most, lay, false) }, fn(_) { })
+      }, fn(f) { rs_figures_node_of(f, fn() { match g() { Some(x) => Some(x.use_); None => None } }, columns, by, most, lay, false) }, fn(_) { })
     }
     .RsUnder(gkey, key) => {
       let p_now = signals::computed(fn(_) { process_of(gkey, key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -410,11 +419,11 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
       rs_row_node(row, lay, fn(n) {
         n.box(fn(cell) {
           sf::style_node(cell, fn() { rs_process_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
-          sf::words_node(cell, fn() { settings::text(p(), "name") }, fn() { rs_process_name }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
-          sf::words_node(cell, fn() { settings::number(p(), "pid").to_int().to_string() }, fn() { rs_meta }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+          sf::words_node(cell, fn() { match p() { Some(x) => x.name; None => "" } }, fn() { rs_process_name }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+          sf::words_node(cell, fn() { match p() { Some(x) => x.pid.to_int().to_string(); None => "0" } }, fn() { rs_meta }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
-      }, fn(f) { rs_figures_node_of(f, fn() { settings::field(p(), "use") }, columns, by, most, lay, true) }, fn(e) { rs_end_node(e, core, p, fn() { group_of(gkey) }, row) })
+      }, fn(f) { rs_figures_node_of(f, fn() { match p() { Some(x) => Some(x.use_); None => None } }, columns, by, most, lay, true) }, fn(e) { rs_end_node(e, core, p, fn() { group_of(gkey) }, row) })
     }
     .RsFlat(gkey, key) => {
       let p_now = signals::computed(fn(_) { process_of(gkey, key) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -426,8 +435,8 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
           sf::style_node(cell, fn() { rs_name_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
           cell.box(fn(name) {
             sf::style_node(name, fn() { rs_name() }, loc="src/sfpages/resources_node.pion@stillfail")
-            sf::words_node(name, fn() { settings::text(p(), "name") }, fn() { rs_cell_words }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
-            sf::words_node(name, fn() { settings::number(p(), "pid").to_int().to_string() }, fn() { rs_meta }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+            sf::words_node(name, fn() { match p() { Some(x) => x.name; None => "" } }, fn() { rs_cell_words }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+            sf::words_node(name, fn() { match p() { Some(x) => x.pid.to_int().to_string(); None => "0" } }, fn() { rs_meta }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/resources_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -437,7 +446,7 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
           rs_title_node(cell, core, g, rs_whose)
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
-      }, fn(f) { rs_figures_node_of(f, fn() { settings::field(p(), "use") }, columns, by, most, lay, false) }, fn(e) { rs_end_node(e, core, p, g, row) })
+      }, fn(f) { rs_figures_node_of(f, fn() { match p() { Some(x) => Some(x.use_); None => None } }, columns, by, most, lay, false) }, fn(e) { rs_end_node(e, core, p, g, row) })
     }
   }
 }
@@ -447,9 +456,9 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
 /// rs_block_keys, rs_block_node), held by its page as long as it is: what is read, what the body shows (rs_state's; -1
 /// none read yet), the groups of the kind shown, the columns, whether flat, its rows, how it is laid out by width.
 struct RsTable {
-  v : () -> Option[codec::Json]
+  v : () -> Option[core_bus::TypedResourcesView]
   state : () -> Int
-  groups : () -> Array[codec::Json]
+  groups : () -> Array[core_bus::TypedResourceGroup]
   columns : () -> Array[(String, String)]
   read : RsRead
   lay_at : (Double, Double, Double, Int) -> RsLayout
@@ -458,7 +467,7 @@ struct RsTable {
 ///|
 /// Station `address`'s 进程 as its page reads it (RsTable), made as the page is: nothing read till a block reads it.
 fn rs_table_of(core : settings::Core, here : () -> settings::Here, address : String) -> RsTable {
-  let v = fn() { station_part_read(core, address, resources_ask(here(), address)).value }
+  let v = fn() { sfbase::resources_view_of(station_part_read(core, address, resources_ask(here(), address)).value) }
   let groups = rs_groups_of(address, v)
   let columns_now = signals::computed(fn(_) { rs_columns_of(v()) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
   let columns = fn() { columns_now.get() }
@@ -466,7 +475,7 @@ fn rs_table_of(core : settings::Core, here : () -> settings::Here, address : Str
   let read = rs_read(address, groups, flat)
   RsTable::{
     v: v,
-    state: fn() { if v() is Some(codec::Json::Object(_)) { rs_state(v()) } else { -1 } },
+    state: fn() { if v() is Some(_) { rs_state(v()) } else { -1 } },
     groups: groups,
     columns: columns,
     read: read,
@@ -670,7 +679,7 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
 ///|
 /// A row's figures (rs_figures'), each in its column: the sorted column's bold, with how much of the most it is
 /// before it where the layout has room for it; `plain`, none so.
-fn rs_figures_node_of(f : view::View, u : () -> Option[codec::Json], columns : () -> Array[(String, String)], by : () -> String, most : () -> Double, lay : () -> RsLayout, plain : Bool) -> Unit {
+fn rs_figures_node_of(f : view::View, u : () -> Option[core_bus::TypedResourceUse], columns : () -> Array[(String, String)], by : () -> String, most : () -> Double, lay : () -> RsLayout, plain : Bool) -> Unit {
   f.each(fn() { collections::arr_mapi(columns(), fn(k, col) { (k, col) }) }, fn(c) { c.1 .0 }, fn(cell, c) {
     let key = c.untracked().1 .0
     let strong = fn() { !plain && key == by() }
@@ -695,7 +704,7 @@ fn rs_figures_node_of(f : view::View, u : () -> Option[codec::Json], columns : (
       }, loc="src/sfpages/resources_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/resources_node.pion@stillfail")
-    sf::words_node(cell, fn() { settings::text(u(), c.get().1 .1) }, fn() { if strong() { rs_figure_strong } else { rs_figure } }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::words_node(cell, fn() { rs_use_text(u(), c.get().1 .1) }, fn() { if strong() { rs_figure_strong } else { rs_figure } }, loc="src/sfpages/resources_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/resources_node.pion@stillfail")
 }
@@ -703,19 +712,22 @@ fn rs_figures_node_of(f : view::View, u : () -> Option[codec::Json], columns : (
 ///|
 /// Whose a row is (rs_title's): a chat's, its chat opened from its title, underlined under the pointer, cut short where
 /// its row has less room; a station's own group has the station mark after its title.
-fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[codec::Json], style : ui::TextStyle) -> Unit {
-  let chat = fn() { settings::field(g(), "chat") }
-  let session = fn() { settings::text(chat(), "session") }
+fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[core_bus::TypedResourceGroup], style : ui::TextStyle) -> Unit {
+  let chat = fn() { match g() { Some(x) => x.chat; None => None } }
+  let session = fn() { match chat() { Some(c) => c.session; None => "" } }
+  let g_title = fn() { match g() { Some(x) => x.title; None => "" } }
   p.box(fn(title) {
     title.row(.Is(true), loc="src/sfpages/resources_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/resources_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/resources_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/resources_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
-    title.pick(fn() { chat() is Some(codec::Json::Object(_)) && session() != "" }, fn(x, link) {
+    title.pick(fn() { chat() is Some(_) && session() != "" }, fn(x, link) {
       x.cuts(.Is(true), loc="src/sfpages/resources_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
       if link {
-        sf::presses_node(x, fn() { (core.open_chat)(settings::text(chat(), "station"), session(), settings::text(g(), "title")) })
-        x.says(.By(fn() { Some(view::said(view::Role::Link, label=settings::text(g(), "title"))) }), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+        sf::presses_node(x, fn() {
+          match chat() { Some(c) => (core.open_chat)(c.station, c.session, g_title()); None => () }
+        })
+        x.says(.By(fn() { Some(view::said(view::Role::Link, label=g_title())) }), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         x.box(fn(w) {
           w
-          .words_runs(.By(fn() { [text::span(settings::text(g(), "title"), underline=sf::lit_node(x))] }), loc="src/sfpages/resources_node.pion@stillfail")
+          .words_runs(.By(fn() { [text::span(g_title(), underline=sf::lit_node(x))] }), loc="src/sfpages/resources_node.pion@stillfail")
           .words_look(.By(fn() { ui::style_words(style) }), loc="src/sfpages/resources_node.pion@stillfail")
           .ink(.By(fn() { ui::style_ink(style) }), loc="src/sfpages/resources_node.pion@stillfail")
           .cuts(.Is(true), loc="src/sfpages/resources_node.pion@stillfail")
@@ -725,10 +737,10 @@ fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[codec::
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
       } else {
-        sf::words_node(x, fn() { settings::text(g(), "title") }, fn() { style }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+        sf::words_node(x, g_title, fn() { style }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
       }
     }, loc="src/sfpages/resources_node.pion@stillfail")
-    title.show(fn() { settings::text(g(), "kind") == "station" }, fn(mark) {
+    title.show(fn() { match g() { Some(x) => x.kind == "station"; None => false } }, fn(mark) {
       sf::icon_node(mark, "server", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/resources_node.pion@stillfail")
   }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -739,25 +751,26 @@ fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[codec::
 /// Its row's end (rs_end's): a way to end the process where it may be ended, asked first: a stop of its own for the
 /// keyboard (Tab reaches it, no row taking the focus), said by what it ends (结束 …); seen as its row is pointed at or
 /// it has the focus (clear till then), always where the hand is a finger (more_held: no pointer hovers).
-fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[codec::Json], g : () -> Option[codec::Json], row : view::View) -> Unit {
+fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[core_bus::TypedResourceProcess], g : () -> Option[core_bus::TypedResourceGroup], row : view::View) -> Unit {
   // (its end on its way: a ring in its place, seen whether or not the row is pointed at, till the station answers)
-  let ending_doing = fn() { rs_end_doing(core, g(), settings::number(p(), "pid")) }
+  let ending_doing = fn() { rs_end_doing(core, g(), match p() { Some(x) => x.pid; None => 0.0 }) }
   let ring = 14.0
   let ring_in = (rs_end_size - ring) / 2.0
   e.show(ending_doing, fn(s) {
     s.padding(.Is((ring_in, ring_in, ring_in, ring_in)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     sf::spinner_node(s, size=ring, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/resources_node.pion@stillfail")
-  e.show(fn() { settings::flag(p(), "endable") && !ending_doing() }, fn(x) {
-    let name = fn() { settings::text(p(), "name") }
+  e.show(fn() { (match p() { Some(x) => x.endable; None => false }) && !ending_doing() }, fn(x) {
+    let name = fn() { match p() { Some(x) => x.name; None => "" } }
     let b = sf::icon_button_node(x, "stop", fn() { sf::t("web-main.resources.endLabel", args=[("name", name())]) }, fn() {
       if signals::untracked(ending_doing) {
         return
       }
       let name = name()
-      let pid = settings::number(p(), "pid")
+      let pid = match p() { Some(x) => x.pid; None => 0.0 }
       let gv = g()
-      sf::confirm(sf::t("web-main.resources.endTitle"), sf::t("web-main.resources.endBody"), sf::t("web-main.resources.end"), danger=true, facts=[(sf::t("common.confirmFact.process"), name), (sf::t("common.confirmFact.pid"), pid.to_int().to_string()), (sf::t("common.confirmFact.chat"), settings::text(gv, "title"))], fn() { rs_end_now(core, gv, pid, name) })
+      let g_title = match gv { Some(x) => x.title; None => "" }
+      sf::confirm(sf::t("web-main.resources.endTitle"), sf::t("web-main.resources.endBody"), sf::t("web-main.resources.end"), danger=true, facts=[(sf::t("common.confirmFact.process"), name), (sf::t("common.confirmFact.pid"), pid.to_int().to_string()), (sf::t("common.confirmFact.chat"), g_title)], fn() { rs_end_now(core, gv, pid, name) })
     }, size=rs_end_size, disabled=ending_doing, loc="src/sfpages/resources_node.pion@stillfail")
     x.alpha(.By(fn() { if sf::more_held() || sf::lit_in_node(row) || sf::lit_node(b) { 1.0 } else { 0.0 } }), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -765,27 +778,23 @@ fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[codec::Js
 
 ///|
 /// How it is read, what is missing, how it is counted (rs_foot's).
-fn rs_foot_node(r : view::View, v : () -> Option[codec::Json], basis : Bool) -> Unit {
+fn rs_foot_node(r : view::View, v : () -> Option[core_bus::TypedResourcesView], basis : Bool) -> Unit {
   r.box(fn(f) {
     sf::style_node(f, fn() { rs_foot_box() }, loc="src/sfpages/resources_node.pion@stillfail")
-    f.show(fn() { settings::number(v(), "everyMs") > 0.0 }, fn(x) {
-      sf::words_node(x, fn() { sf::t("web-main.resources.every", args=[("n", dmath::round_half_up((settings::number(v(), "everyMs") / 1000.0)).to_int().to_string())]) }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.pion@stillfail")
+    f.show(fn() { match v() { Some(rv) => rv.every_ms > 0.0; None => false } }, fn(x) {
+      sf::words_node(x, fn() {
+        let every_ms = match v() { Some(rv) => rv.every_ms; None => 0.0 }
+        sf::t("web-main.resources.every", args=[("n", dmath::round_half_up((every_ms / 1000.0)).to_int().to_string())])
+      }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/resources_node.pion@stillfail")
-    let notes = fn() {
-      collections::arr_filter_map(settings::items(v(), "notes"), fn(n) {
-        match n {
-          codec::Json::String(w) => Some(w)
-          _ => Option::None
-        }
-      })
-    }
+    let notes = fn() { match v() { Some(rv) => rv.notes.items.to_array(); None => [] } }
     f.each(fn() { collections::arr_mapi(notes(), fn(i, _) { i }) }, fn(i) { i }, fn(x, i) {
       let i = i.untracked()
       sf::words_node(x, fn() { collections::arr_get(notes(), i).unwrap_or("") }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/resources_node.pion@stillfail")
     if basis {
-      sf::words_node(f, fn() { settings::text(v(), "basis") }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+      sf::words_node(f, fn() { match v() { Some(rv) => rv.basis; None => "" } }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     }
   }, loc="src/sfpages/resources_node.pion@stillfail")
   |> ignore
@@ -823,7 +832,7 @@ fn rs_uses_floors(room : Double, size : Double, metrics : Array[(String, String)
 /// What still.fail uses of the machine (station_uses'): a quiet line, the whole of it opening its 进程; its name beside
 /// its figures where the line has the room for all of them, else over them; the network's figure where the station
 /// reads it. Pressed, `processes` (its page's choice's press of 进程).
-fn station_uses_node(p : view::View, uv : () -> Option[codec::Json], processes : () -> Unit) -> Unit {
+fn station_uses_node(p : view::View, uv : () -> Option[core_bus::TypedResourceStation], processes : () -> Unit) -> Unit {
   let name = fn() { sf::t("web-pages.stations.uses", args=[("name", sf::product())]) }
   // Measure card inner width in column `p` (never inside a flex row) so live resource ticks never probe `room.width()`
   // twice or re-evaluate `floors` / `min_width` bindings.
@@ -835,10 +844,12 @@ fn station_uses_node(p : view::View, uv : () -> Option[codec::Json], processes :
     // (its figures worked out once a sample, both ways of the line reading them: as they were where the sample
     // changed none of them; `has_net` separated so figure-only ticks never invalidate `floors` or `min_width`)
     let shown = signals::computed(fn(_) {
-      let u = settings::field(uv(), "use")
-      (settings::text(u, "cpuText"), settings::text(u, "memoryText"), settings::text(u, "netText"))
+      match uv() {
+        Some(s) => (s.use_.cpu_text, s.use_.memory_text, s.use_.net_text)
+        None => ("", "", "")
+      }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
-    let has_net = signals::computed(fn(_) { settings::flag(uv(), "net") }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
+    let has_net = signals::computed(fn(_) { match uv() { Some(s) => s.net; None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
     let floors = signals::computed(fn(_) {
       b.words_redone() |> ignore
       let size = sf::node_sp(b, ui::tree_theme().text_size(.Meta).0)

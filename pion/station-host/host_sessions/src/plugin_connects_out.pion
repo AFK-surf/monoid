@@ -205,6 +205,32 @@ fn plugin_connect_notice_enqueue(
   Ok(())
 }
 
+fn combine_plugin_stop(outer : Option[host_runtime::CancelToken], inner : host_runtime::CancelToken) -> host_runtime::CancelToken {
+  match outer {
+    Some(s) => if physical_equal(s, inner) { inner } else { host_runtime::CancelToken::any(s, inner) }
+    None => inner
+  }
+}
+
+fn plugin_connect_rem_ms(deadline_ms : Int64, fallback_ms : Int64, pid : String) -> Result[Int64, String] {
+  if deadline_ms <= 0L {
+    return Ok(fallback_ms)
+  }
+  let rem = deadline_ms - clock_monotonic_us() / 1000L
+  if rem <= 0L {
+    Err("the plugin " + pid + "'s connect did not answer in time")
+  } else {
+    Ok(rem)
+  }
+}
+
+fn plugin_req_is_cancelled(req_cancelled : Option[AtomicInt]) -> Bool {
+  match req_cancelled {
+    Some(f) => f.load() != 0
+    None => false
+  }
+}
+
 /// Dispatches an outbound post through a running plugin driver (v2 when `is_v2`, else v1alpha1 `inbox.post`).
 /// Returns `(message_id, thread_id)`.
 fn plugin_connect_post_v2(
@@ -218,6 +244,10 @@ fn plugin_connect_post_v2(
   staged_files : Array[String],
   data~ : String = "",
   surface~ : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
+  wait_ms~ : Int64 = 0L,
+  deadline_ms~ : Int64 = 0L,
+  req_cancelled~ : Option[AtomicInt] = None,
 ) -> Result[(String, String), String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
@@ -227,7 +257,14 @@ fn plugin_connect_post_v2(
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
-  let (is_v2, caps) = plugin_connect_meta_wait(run)?
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L { wait_ms } else { host_plugins::CONNECT_OP_MS + 5000L }
+  let meta_rem = plugin_connect_rem_ms(deadline_ms, host_plugins::CONNECT_OP_MS, pid)?
+  let meta_wait_ms = if meta_rem < host_plugins::CONNECT_OP_MS { meta_rem } else { host_plugins::CONNECT_OP_MS }
+  let (is_v2, caps) = plugin_connect_meta_wait(run, timeout_ms=meta_wait_ms)?
   let (send_text, send_card) = apply_plugin_card_fallback(text, card, is_v2, caps)
   if !is_v2 {
     if staged_files.length() > 0 {
@@ -235,12 +272,16 @@ fn plugin_connect_post_v2(
     }
     let reply : Channel[Result[String, String]] = Channel::new(1)
     run.inbox.post(channel, send_text, send_card.unwrap_or(""), reply)
-    return match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
+    return match reply.recv_timeout(eff_wait_ms) {
       Ok(Some(Ok(ts))) => Ok((ts, ""))
       Ok(Some(Err(e))) => Err(e)
       _ => Err("the plugin " + pid + "'s connect did not answer in time")
     }
   }
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
+  let _ = plugin_connect_rem_ms(deadline_ms, eff_wait_ms, pid)?
   let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
   let send_reply = if caps.contains("reply_to") { reply_to } else { "" }
   let (attachments, staged_handles) : (Array[String], Array[String]) = if staged_files.length() > 0 {
@@ -252,6 +293,17 @@ fn plugin_connect_post_v2(
   } else {
     ([], [])
   }
+  if plugin_req_is_cancelled(req_cancelled) {
+    release_staged_media_handles(run.media_dir, staged_handles)
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
+  let send_wait_ms = match plugin_connect_rem_ms(deadline_ms, eff_wait_ms, pid) {
+    Ok(ms) => ms
+    Err(e) => {
+      release_staged_media_handles(run.media_dir, staged_handles)
+      return Err(e)
+    }
+  }
   let req = host_plugins::ConnectPostReq::{
     channel,
     thread_id: send_thread,
@@ -260,21 +312,24 @@ fn plugin_connect_post_v2(
     card: send_card.unwrap_or(""),
     attachments: attachments.to_imm(),
   }
-  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
-  if staged_handles.length() > 0 {
-    run.inbox.post_v2_with_media(req, reply, run.media_dir, staged_handles.to_imm())
-  } else {
-    run.inbox.post_v2(req, reply)
-  }
-  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(Ok(res))) => Ok((res.message_id, res.thread_id))
-    Ok(Some(Err(e))) => Err(e)
-    // On timeout, `on_done` attached to the inbox item releases handles once the driver finishes or closes (P1-10).
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
+  match host_plugins::post_v2_owned(
+    run.inbox,
+    req,
+    run.media_dir,
+    staged_handles.to_imm(),
+    send_wait_ms,
+    stop=Some(eff_stop),
+    req_cancelled=req_cancelled,
+    deadline_ms=deadline_ms,
+    stopped_msg="the plugin " + pid + "'s connect stopped",
+    timeout_msg="the plugin " + pid + "'s connect did not answer in time",
+  ) {
+    Ok(res) => Ok((res.message_id, res.thread_id))
+    Err(e) => Err(e)
   }
 }
 
-fn plugin_connect_edit(ws : String, connect_id : String, channel : String, message_id : String, text : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
+fn plugin_connect_edit(ws : String, connect_id : String, channel : String, message_id : String, text : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "", stop~ : Option[host_runtime::CancelToken] = None, wait_ms~ : Int64 = 0L, deadline_ms~ : Int64 = 0L, req_cancelled~ : Option[AtomicInt] = None) -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
     None => return Err("not a plugin's connect")
@@ -283,20 +338,38 @@ fn plugin_connect_edit(ws : String, connect_id : String, channel : String, messa
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
-  let (is_v2, caps) = plugin_connect_meta_wait(run)?
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L { wait_ms } else { host_plugins::CONNECT_OP_MS + 5000L }
+  let meta_rem = plugin_connect_rem_ms(deadline_ms, host_plugins::CONNECT_OP_MS, pid)?
+  let meta_wait_ms = if meta_rem < host_plugins::CONNECT_OP_MS { meta_rem } else { host_plugins::CONNECT_OP_MS }
+  let (is_v2, caps) = plugin_connect_meta_wait(run, timeout_ms=meta_wait_ms)?
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
   if !is_v2 || !caps.contains("edit") {
     return Err("capability_missing: connect does not declare `edit`")
   }
+  let send_wait_ms = plugin_connect_rem_ms(deadline_ms, eff_wait_ms, pid)?
   let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.edit(channel, message_id, text, reply, thread_id=send_thread)
-  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(r)) => r
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
-  }
+  host_plugins::edit_owned(
+    run.inbox,
+    channel,
+    message_id,
+    text,
+    send_wait_ms,
+    thread_id=send_thread,
+    stop=Some(eff_stop),
+    req_cancelled=req_cancelled,
+    deadline_ms=deadline_ms,
+    stopped_msg="the plugin " + pid + "'s connect stopped",
+    timeout_msg="the plugin " + pid + "'s connect did not answer in time",
+  )
 }
 
-fn plugin_connect_delete(ws : String, connect_id : String, channel : String, message_id : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
+fn plugin_connect_delete(ws : String, connect_id : String, channel : String, message_id : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "", stop~ : Option[host_runtime::CancelToken] = None, wait_ms~ : Int64 = 0L, deadline_ms~ : Int64 = 0L, req_cancelled~ : Option[AtomicInt] = None) -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
     None => return Err("not a plugin's connect")
@@ -305,20 +378,37 @@ fn plugin_connect_delete(ws : String, connect_id : String, channel : String, mes
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
-  let (is_v2, caps) = plugin_connect_meta_wait(run)?
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L { wait_ms } else { host_plugins::CONNECT_OP_MS + 5000L }
+  let meta_rem = plugin_connect_rem_ms(deadline_ms, host_plugins::CONNECT_OP_MS, pid)?
+  let meta_wait_ms = if meta_rem < host_plugins::CONNECT_OP_MS { meta_rem } else { host_plugins::CONNECT_OP_MS }
+  let (is_v2, caps) = plugin_connect_meta_wait(run, timeout_ms=meta_wait_ms)?
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
   if !is_v2 || !caps.contains("delete") {
     return Err("capability_missing: connect does not declare `delete`")
   }
+  let send_wait_ms = plugin_connect_rem_ms(deadline_ms, eff_wait_ms, pid)?
   let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.delete(channel, message_id, reply, thread_id=send_thread)
-  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(r)) => r
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
-  }
+  host_plugins::delete_owned(
+    run.inbox,
+    channel,
+    message_id,
+    send_wait_ms,
+    thread_id=send_thread,
+    stop=Some(eff_stop),
+    req_cancelled=req_cancelled,
+    deadline_ms=deadline_ms,
+    stopped_msg="the plugin " + pid + "'s connect stopped",
+    timeout_msg="the plugin " + pid + "'s connect did not answer in time",
+  )
 }
 
-fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thread_id : String, message_id : String, status : String, data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
+fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thread_id : String, message_id : String, status : String, data~ : String = "", surface~ : String = "", stop~ : Option[host_runtime::CancelToken] = None, wait_ms~ : Int64 = 0L, deadline_ms~ : Int64 = 0L, req_cancelled~ : Option[AtomicInt] = None) -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
     None => return Err("not a plugin's connect")
@@ -327,13 +417,28 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
     Some(r) => r
     None => return Ok(())
   }
-  let (is_v2, caps) = match plugin_connect_meta_wait(run, timeout_ms=2000L) {
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Ok(())
+  }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L && wait_ms < 5000L { wait_ms } else { 5000L }
+  let meta_rem = match plugin_connect_rem_ms(deadline_ms, 2000L, pid) {
+    Ok(ms) => ms
+    Err(_) => return Ok(())
+  }
+  let meta_wait_ms = if meta_rem < 2000L { meta_rem } else { 2000L }
+  let (is_v2, caps) = match plugin_connect_meta_wait(run, timeout_ms=meta_wait_ms) {
     Ok(x) => x
     Err(_) => return Ok(())
   }
-  if !is_v2 || !caps.contains("typing") {
+  if plugin_req_is_cancelled(req_cancelled) || !is_v2 || !caps.contains("typing") {
     return Ok(())
   }
+  let send_rem = match plugin_connect_rem_ms(deadline_ms, eff_wait_ms, pid) {
+    Ok(ms) => ms
+    Err(_) => return Ok(())
+  }
+  let send_wait_ms = if send_rem < eff_wait_ms { send_rem } else { eff_wait_ms }
   let eff_message_id = if is_plugin_fallback_msg_ts(message_id) {
     plugin_lookup_ext_msg_id(pid, channel, message_id)
   } else {
@@ -341,11 +446,11 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
   }
   let send_thread = plugin_outbound_thread_id(channel, thread_id, false)
   let req = host_plugins::ConnectTypingReq::{ channel, thread_id: send_thread, message_id: eff_message_id, status }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.typing(req, reply)
-  match reply.recv_timeout(5000L) {
-    Ok(Some(r)) => r
-    _ => Ok(())
+  let timeout_msg = "the plugin " + pid + "'s typing timed out"
+  let stopped_msg = "the plugin " + pid + "'s connect stopped"
+  match host_plugins::typing_owned(run.inbox, req, send_wait_ms, stop=Some(eff_stop), req_cancelled=req_cancelled, deadline_ms=deadline_ms, stopped_msg~, timeout_msg~) {
+    Ok(()) => Ok(())
+    Err(e) => if e == timeout_msg || e == stopped_msg { Ok(()) } else { Err(e) }
   }
 }
 
@@ -362,6 +467,10 @@ fn plugin_connect_card_v2(
   by_name~ : String = "",
   data~ : String = "",
   surface~ : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
+  wait_ms~ : Int64 = 0L,
+  deadline_ms~ : Int64 = 0L,
+  req_cancelled~ : Option[AtomicInt] = None,
 ) -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
@@ -371,7 +480,14 @@ fn plugin_connect_card_v2(
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
-  let (is_v2, caps) = plugin_connect_meta_wait(run)?
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L { wait_ms } else { host_plugins::CONNECT_OP_MS + 5000L }
+  let meta_rem = plugin_connect_rem_ms(deadline_ms, host_plugins::CONNECT_OP_MS, pid)?
+  let meta_wait_ms = if meta_rem < host_plugins::CONNECT_OP_MS { meta_rem } else { host_plugins::CONNECT_OP_MS }
+  let (is_v2, caps) = plugin_connect_meta_wait(run, timeout_ms=meta_wait_ms)?
   if !plugin_card_supported(card, is_v2, caps) {
     return Ok(())
   }
@@ -381,17 +497,25 @@ fn plugin_connect_card_v2(
     if run.inbox.card(channel, card, choice) { return Ok(()) }
     return Err("the plugin " + pid + "'s connect is not running on this station")
   }
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err("the plugin " + pid + "'s connect stopped")
+  }
   if action == "ended" && !caps.contains("cards.close") {
     return Ok(())
   }
+  let send_wait_ms = plugin_connect_rem_ms(deadline_ms, eff_wait_ms, pid)?
   let send_thread = plugin_outbound_thread_id(channel, thread_id, false)
   let req = host_plugins::ConnectCardReq::{ channel, thread_id: send_thread, message_id, action, card, choice, reason, by_name, body_text: "", body_v2: false }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.card_v2(req, reply)
-  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(r)) => r
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
-  }
+  host_plugins::card_v2_owned(
+    run.inbox,
+    req,
+    send_wait_ms,
+    stop=Some(eff_stop),
+    req_cancelled=req_cancelled,
+    deadline_ms=deadline_ms,
+    stopped_msg="the plugin " + pid + "'s connect stopped",
+    timeout_msg="the plugin " + pid + "'s connect did not answer in time",
+  )
 }
 
 // ---- secretRef merging helper (shared by verify and driver startup) ----
@@ -565,7 +689,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
   }
   let mut exists = false
   for f in tools.connect_plugins(ws, policy) {
-    if f.0 == plugin_id {
+    if f.id == plugin_id {
       exists = true
       break
     }

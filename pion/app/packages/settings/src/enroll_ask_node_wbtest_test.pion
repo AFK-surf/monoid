@@ -107,6 +107,7 @@ fn enroll_ask_test_core(
 
 ///|
 test "enroll_viewer enforces full manager RBAC and tasks personal-lock gating" {
+  let ws_read_was = bind_workspace_read()
   bind_rigs_read()
   let role = signals::signal("owner")
   let rigs = signals::signal(obj([("app", codec::Json::True), ("personal", str("ok"))]))
@@ -134,10 +135,12 @@ test "enroll_viewer enforces full manager RBAC and tasks personal-lock gating" {
   let other = EnrollCard::{ ..base, mine: false }
   role.set("owner")
   if enroll_viewer(core, "ws1/st1", other) != EnrollStanding::NotAssignee { panic("non-assignee should see NotAssignee") }
+  workspace_view_read.v = ws_read_was
 }
 
 ///|
 test "enroll_card_node dispatches station.decideEnroll on approve, gates non-managers, and passes look audit" {
+  let ws_read_was = bind_workspace_read()
   sf::presenters_reset()
   sf::set_words(enroll_ask_test_words)
   vault_pending.remove("enroll/en_ui_1", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
@@ -259,10 +262,12 @@ test "enroll_card_node dispatches station.decideEnroll on approve, gates non-man
   sf::set_comma_look(false)
   vault_pending.remove("enroll/en_ui_1", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
   vault_typed.remove("enroll/en_ui_1/name", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+  workspace_view_read.v = ws_read_was
 }
 
 ///|
 test "in Comma's look the station's name field begins where the card's words do and ends where its buttons do" {
+  let ws_read_was = bind_workspace_read()
   sf::presenters_reset()
   sf::set_words(enroll_ask_test_words)
   let core = enroll_ask_test_core(signals::signal("owner"), signals::signal(obj([("app", codec::Json::True), ("personal", str("ok"))])), [])
@@ -294,6 +299,7 @@ test "in Comma's look the station's name field begins where the card's words do 
     if rx != w - (bx + bw) { panic("in by " + rx.to_string() + " at the start, " + (w - bx - bw).to_string() + " at the end" + at) }
   }
   sf::set_comma_look(false)
+  workspace_view_read.v = ws_read_was
 }
 
 ///|

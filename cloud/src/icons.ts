@@ -27,7 +27,7 @@ export const isIconUrl = (origin: string, value: string) => value.startsWith(`${
  * A picture sent as a data URL, put in the bucket: its address. Fails (invalid_icon) for one that is not a PNG, WebP,
  * JPEG or GIF of up to ICON_FILE_BYTES, and (Unavailable) while the bucket cannot keep it. Without a bucket the data URL is given back (directory.ts cleanIcon takes a small one).
  */
-export async function keptIcon(env: Env, icon: string): Promise<string> {
+export async function keptIcon(env: Pick<Env, "RELEASES" | "PUBLIC_ORIGIN">, icon: string): Promise<string> {
   const bucket = env.RELEASES as IconBucket | undefined;
   if (!bucket) return icon;
   const m = icon.length <= ICON_URL_CHARS ? /^data:image\/(png|webp|jpeg|gif);base64,([A-Za-z0-9+/]+={0,2})$/.exec(icon) : null;
@@ -50,7 +50,7 @@ export async function keptIcon(env: Env, icon: string): Promise<string> {
 }
 
 /** GET /v1/icons/<hash>.<kind>: a picture kept here, to anyone with its address (it never changes). */
-export async function serveIcon(env: Env, name: string): Promise<Response | null> {
+export async function serveIcon(env: Pick<Env, "RELEASES">, name: string): Promise<Response | null> {
   const m = /^[0-9a-f]{32}\.(png|webp|jpeg|gif)$/.exec(name);
   const bucket = env.RELEASES as IconBucket | undefined;
   if (!m || !bucket) return null;

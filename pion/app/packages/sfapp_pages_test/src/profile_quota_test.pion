@@ -494,3 +494,158 @@ test "profiles list and sidebar show non-window quota explanations and uninspect
   let willows = collections::arr_filter(runs, fn(r) { r.text == "Willow" })
   if !(willows.length() == 0) { panic("no station named on a workspace's row: \{repr_array(collections::arr_map(willows, fn(x) { invar_dbg_text_run(x) }))}") }
 }
+
+///|
+test "Grok third-party bonus window renders only on accounts that have it, with zero squeeze faults" {
+  let grok_ultra_profile : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("grok-ultra")),
+    ("name", codec::Json::String("grok-ultra@example.com")),
+    ("runtime", codec::Json::String("grok")),
+    ("runtimes", codec::Json::Array([codec::Json::String("grok")])),
+    ("enabled", codec::Json::True),
+    ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))),
+    ("check", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("detail", codec::Json::String("已登录，grok-ultra@example.com"))]))),
+    ("checkText", codec::Json::String("可用")),
+    ("checkTone", codec::Json::String("green")),
+    ("usesText", codec::Json::String("Grok Build")),
+    ("kindText", codec::Json::String("SuperGrok 订阅")),
+    ("planText", codec::Json::String("Ultra")),
+    ("quota", codec::Json::Object(collections::ordered_map_from_array([
+      ("state", codec::Json::String("ok")),
+      ("plan", codec::Json::String("Ultra")),
+      ("windows", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("label", codec::Json::String("每周")),
+          ("kind", codec::Json::String("weekly")),
+          ("mark", codec::Json::String("W")),
+          ("order", codec::Json::Number(2.0, Option::None)),
+          ("usedPercent", codec::Json::Number(1.0, Option::None)),
+          ("left", codec::Json::Number(99.0, Option::None)),
+          ("level", codec::Json::String("ok")),
+          ("refills", codec::Json::String("5 天 20 小时后刷新")),
+        ])),
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("label", codec::Json::String("第三方赠送")),
+          ("kind", codec::Json::String("bonus")),
+          ("scope", codec::Json::String("grok-3p")),
+          ("mark", codec::Json::String("第三方")),
+          ("order", codec::Json::Number(4.0, Option::None)),
+          ("usedPercent", codec::Json::Number(14.0, Option::None)),
+          ("left", codec::Json::Number(86.0, Option::None)),
+          ("level", codec::Json::String("ok")),
+          ("refills", codec::Json::String("29 天 14 小时后到期")),
+        ])),
+      ])),
+    ]))),
+  ]))
+  let grok_with_3p : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("ws1/st1/grok-ultra")),
+    ("group", codec::Json::String("grok")),
+    ("groupTitle", codec::Json::String("SuperGrok 订阅")),
+    ("title", codec::Json::String("grok-ultra@example.com")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("usable", codec::Json::True),
+    ("look", codec::Json::False),
+    ("state", codec::Json::Null),
+    ("where", codec::Json::String("Willow 可用")),
+    ("members", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("role", codec::Json::String("own"))]))])),
+    ("profile", grok_ultra_profile),
+  ]))
+  let grok_plain : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("ws1/st1/grok-pro")),
+    ("group", codec::Json::String("grok")),
+    ("groupTitle", codec::Json::String("SuperGrok 订阅")),
+    ("title", codec::Json::String("grok-pro@example.com")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("usable", codec::Json::True),
+    ("look", codec::Json::False),
+    ("state", codec::Json::Null),
+    ("where", codec::Json::String("Willow 可用")),
+    ("members", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("role", codec::Json::String("own"))]))])),
+    ("profile", codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("grok-pro")),
+      ("name", codec::Json::String("grok-pro@example.com")),
+      ("runtime", codec::Json::String("grok")),
+      ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))),
+      ("checkText", codec::Json::String("可用")),
+      ("checkTone", codec::Json::String("green")),
+      ("usesText", codec::Json::String("Grok Build")),
+      ("kindText", codec::Json::String("SuperGrok 订阅")),
+      ("planText", codec::Json::String("Pro")),
+      ("quota", codec::Json::Object(collections::ordered_map_from_array([
+        ("state", codec::Json::String("ok")),
+        ("windows", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("label", codec::Json::String("每周")),
+            ("kind", codec::Json::String("weekly")),
+            ("mark", codec::Json::String("W")),
+            ("order", codec::Json::Number(2.0, Option::None)),
+            ("usedPercent", codec::Json::Number(28.0, Option::None)),
+            ("left", codec::Json::Number(72.0, Option::None)),
+            ("level", codec::Json::String("ok")),
+            ("refills", codec::Json::String("3 天 4 小时后刷新")),
+          ])),
+        ])),
+      ]))),
+    ]))),
+  ]))
+  let shaped = settings::profiles_rows(Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array([grok_with_3p, grok_plain])),
+    ("attention", codec::Json::Number(0.0, Option::None)),
+    ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))),
+  ]))))
+  let detail_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("state", codec::Json::String("ok")),
+    ("station", codec::Json::Object(collections::ordered_map_from_array([
+      ("address", codec::Json::String("ws1/st1")),
+      ("name", codec::Json::String("Willow")),
+      ("online", codec::Json::True),
+      ("overview", codec::Json::Object(collections::ordered_map_from_array([
+        ("runtimes", codec::Json::Array([codec::Json::String("grok")])),
+        ("connects", codec::Json::Array([])),
+      ]))),
+    ]))),
+    ("profile", grok_ultra_profile),
+  ]))
+  let make_src = fn() -> sfbase::Source {
+    let base = sffixture::fixture("settings")
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "profiles" {
+        sfbase::Topic::{ value: shaped, error: Option::None, version: 1 }
+      } else if name == "profileDetail" {
+        sfbase::Topic::{ value: Some(detail_val), error: Option::None, version: 1 }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    } }
+  }
+  // 1. Desktop sidebar (default + narrowest width): grok-ultra shows [周 99%, 第三方 86%];
+  //    grok-pro shows ONLY [周 72%] with no trailing dashed slot for the absent 3P window.
+  sfapp::new_run()
+  let src_desk = make_src()
+  let t_desk = ui::Tester::new(fn(c) { sfapp::view(c, src_desk) }, tree=sfapp::app_tree(src_desk), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/profile_quota_test.pion:620:16-620:106@stillfail")
+  sfbase::app.nav.replace(.Place("profiles"))
+  t_desk.run_for(ui::move_most_ms)
+  let side_runs = collections::arr_filter(t_desk.text_runs(), fn(r) { r.x0 < 300.0 })
+  let side_texts = collections::arr_map(side_runs, fn(r) { r.text })
+  for want in ["grok-ultra@example.com", "周", "99%", "第三方", "86%", "grok-pro@example.com", "72%"] {
+    if !(side_texts.contains(want)) { panic("desktop sidebar missing \{want}: \{repr_array(collections::arr_map(side_texts, fn(x) { utf16::debug_quote(x) }))}") }
+  }
+  if collections::arr_filter(side_texts, fn(s) { s == "第三方" }).length() != 1 { panic("only account with grant shows 第三方 chip") }
+  if collections::arr_filter(side_texts, fn(s) { s == "—" }).length() != 0 { panic("sibling without grant must not show dashed absent slot") }
+  if !(t_desk.squeeze_faults() == []) { panic("desktop sidebar squeeze faults") }
+  sfdesk::wide.side_w.set(sfdesk::side_min)
+  t_desk.draw()
+  if !(t_desk.squeeze_faults() == []) { panic("narrow sidebar squeeze faults") }
+  // 2. Account detail page on phone (390x844): shows both dials (每周 + 第三方赠送) with expiry subtitle.
+  sfapp::new_run()
+  let src_phone = make_src()
+  let t_phone = ui::Tester::new(fn(c) { sfapp::view(c, src_phone) }, tree=sfapp::app_tree(src_phone), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/profile_quota_test.pion:639:17-639:106@stillfail")
+  sfbase::app.nav.replace(sfbase::Page::Setting(.Profile("ws1/st1", "grok-ultra")))
+  t_phone.run_for(ui::move_most_ms)
+  let detail_texts = collections::arr_map(t_phone.text_runs(), fn(r) { r.text })
+  for want in ["每周", "99%", "第三方赠送", "86%", "29 天 14 小时后到期"] {
+    if !(detail_texts.contains(want)) { panic("profile detail missing \{want}: \{repr_array(collections::arr_map(detail_texts, fn(x) { utf16::debug_quote(x) }))}") }
+  }
+  if !(t_phone.squeeze_faults() == []) { panic("profile detail phone squeeze faults") }
+}

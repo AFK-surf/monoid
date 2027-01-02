@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ulid } from "ulid";
-import { ACCESS_TTL_SEC, bearerToken, etagMatches, normalizeEtag, nowSeconds, randomSecret, readText, signToken, validRedirect, verifyToken } from "../src/auth.ts";
+import { ACCESS_TTL_SEC, addWebRedirectPath, bearerToken, etagMatches, normalizeEtag, nowSeconds, randomSecret, readText, signToken, validRedirect, verifyToken } from "../src/auth.ts";
 import type { Env } from "../src/env.ts";
 
 const env = { AUTH_SIGNING_KEY: randomSecret(), PUBLIC_ORIGIN: "https://relay.example", PUBLIC_ORIGIN_ALIASES: "https://old.relay.example", ADMIN_ORIGIN: "https://admin.relay.example", ADMIN_ORIGIN_ALIASES: "https://admin.old.relay.example" } as Env;
@@ -45,6 +45,22 @@ test("OAUTH_EXTRA_ORIGINS accepts only exact configured https origins at /oauth/
     assert.equal(validRedirect(extra, url), false, url);
   }
   assert.equal(validRedirect(env, "https://pool.monoid.build/oauth/callback"), false);
+});
+test("addWebRedirectPath accepts exactly that path on the web app's origins and the test channel's, not the consoles'", () => {
+  const beta = { ...env, BETA_ORIGIN: "https://beta.relay.example" } as Env;
+  assert.equal(validRedirect(beta, "https://relay.example/sign-in/done"), false);
+  addWebRedirectPath("/sign-in/done");
+  for (const url of ["https://relay.example/sign-in/done", "https://old.relay.example/sign-in/done", "https://beta.relay.example/sign-in/done"]) assert.equal(validRedirect(beta, url), true, url);
+  for (const url of [
+    "https://admin.relay.example/sign-in/done",
+    "https://relay.example/sign-in/done?next=https://evil.example",
+    "https://relay.example/sign-in/done/",
+    "https://relay.example/sign-in/done#x",
+    "https://relay.example.evil/sign-in/done",
+    "https://evil.example/sign-in/done",
+    "https://relay.example/sign-in",
+  ]) assert.equal(validRedirect(beta, url), false, url);
+  for (const path of ["sign-in", "//evil.example", "/a?b", "/a#b", ""]) assert.throws(() => addWebRedirectPath(path), path);
 });
 test("JWTs separate access/refresh, audience, signature, expiry and malformed inputs", async () => {
   const claims = { sub: "google-sub", email: "user@example.test", sid: ulid() };

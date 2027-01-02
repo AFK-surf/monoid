@@ -264,7 +264,7 @@ test "secrets a vault does not name, unlocked at their row: a ring where 解锁 
 }
 
 ///|
-test "a terminal's row in 远程's list, its × pressed under the pointer: a spinner where that was, it and the row's words where they were on every frame; pressed again nothing more is asked, nor is the row opened; done, its × again" {
+test "a terminal's row in 远程's list, ended through its menu: a spinner appears at its end without moving its words; done, the spinner goes" {
   sf::set_words(sfbase::fill)
   sfbase::reset()
   let asked : Array[String] = []
@@ -280,42 +280,62 @@ test "a terminal's row in 远程's list, its × pressed under the pointer: a spi
   let src : sfbase::Source = sfbase::Source::{ ..core, topic_read: fn(name, params) {
     if name == "terminals" { sfbase::Topic::{ value: Some(terminals), error: Option::None, version: 1 } } else { (core.topic_read)(name, params) }
   } }
-  let row : RemoteRow = RemoteRow::{ key: "t/ws1/st1/term-1", station: "ws1/st1", kind: "terminal", id: "term-1", icon: "terminal", title: "work", under: "周知远", machine: "", status: "", agent: false, lit: false, mine: false, closable: true, cwd: "/work", watch: false, last: true }
+  let row : RemoteRow = RemoteRow::{ key: "t/ws1/st1/term-1", station: "ws1/st1", kind: "terminal", id: "term-1", icon: "terminal", title: "work", under: "周知远", machine: "Willow", status: "", agent: false, lit: false, mine: false, closable: true, cwd: "/work", watch: false }
   let opened = signals::ref_new(0)
   let t = aw_case(platform=0, fn(root) {
     root.box(fn(list) {
       list.width(.Is(Some(280.0)), loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
-      remote_row_node(list, src, fn() { "ws1" }, .Side, sf::TipLayer::new(fn() { Option::None }), fn() { row }, fn() { false }, fn() { opened.v += 1 })
+      remote_line_row_node(list, src, fn() { "ws1" }, sf::TipLayer::new(fn() { Option::None }), fn() { row }, fn() { opened.v += 1 }, at=.Side)
     }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
     |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
   })
-  let (x, y, w, h) = collections::opt_unwrap(t.rect_of("work"))
-  t.move_to(x + w / 2.0, y + h / 2.0)
-  t.run_for(ui::move_most_ms)
-  let label = sf::t("web-pages.terminal.end") + " work"
-  guard aw_key_shows(t, label) is (Some(icon), Option::None) else { panic("at rest, not its × alone") }
-  let places = fn() { aw_places(t, ["work", "周知远"]) }
+  let places = fn() { aw_places(t, ["work", "Willow"]) }
   let at = places()
-  // (whether the ×'s own ground shows, or its ink is that of one the pointer is on)
-  let lit = fn() {
-    let r = t.get(.Button, label=label).rect
-    let ink = sf::theme().p.text
-    collections::arr_any(t.drawn_rects(), fn(g) { g.2 == r.2 && g.3 == r.3 && (g.4 & 0xFFL) > 0L }) || collections::arr_any(t.drawn_arcs(), fn(a) { a.6 == ink })
+  if collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L }) { panic("at rest, unexpected spinner") }
+  // Ending through its context menu triggers terminal.end and shows a spinner at the row's trailing end without shifting text on any frame.
+  let (x, y, w, h) = collections::opt_unwrap(t.rect_of("work"))
+  t.right_click(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.terminal.end"))
+  let asked_places = {
+    let end = t.time() + ui::move_most_ms
+    let mut first_asked : Option[Array[(Double, Double, Double, Double)]] = Option::None
+    while t.time() < end {
+      t.frame()
+      let cur = places()
+      if cur[0].0 != at[0].0 || cur[0].1 != at[0].1 || cur[1].1 != at[1].1 {
+        panic("asked: row moved vertically or left edge shifted from \{at[0].0},\{at[0].1} to \{cur[0].0},\{cur[0].1}")
+      }
+      if first_asked is Option::None { first_asked = Some(cur) }
+    }
+    first_asked.unwrap_or(at)
   }
-  t.move_to(icon.0, icon.1)
+  ignore(asked_places)
+  let tail_arcs = collections::arr_filter(t.drawn_arcs(), fn(a) {
+    (a.6 & 0xFFL) > 0L && a.0 > x + w && a.0 <= 280.0 && a.1 >= y - 4.0 && a.1 <= y + h + 18.0
+  })
+  if tail_arcs.is_empty() {
+    panic("at work, no spinner shown at row trailing end (work=\{x},\{y} \{w}x\{h})")
+  }
+  if asked != ["terminal.end"] || opened.v != 0 { panic("menu end asked \{asked.join("|")}, opened \{opened.v}") }
+  // Reopening the context menu while waiting keeps the end action disabled and sends no duplicate terminal.end call.
+  t.right_click(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  if !lit() { panic("at rest, the pointer on its ×: not lit") }
-  t.click(.Button, label=label)
-  aw_still(t, at, places, "asked")
-  guard aw_key_shows(t, label) is (Option::None, Some(turning)) else { panic("at work, not a spinner alone") }
-  aw_there(icon, turning, "at work")
-  if !t.get(.Button, label=label).disabled || lit() { panic("at work, not said so, or lit under the pointer") }
-  t.click(.Button, label=label)
-  t.run_for(ui::move_most_ms)
-  if asked != ["terminal.end"] || opened.v != 0 { panic("at work, pressed again: asked \{asked.join("|")}, its row opened \{opened.v} times") }
+  let end_item = t.query(.MenuItem, label=sf::t("web-pages.terminal.end"))
+  match end_item {
+    Some(item) => {
+      if !item.disabled { panic("while ending, menu item must be disabled") }
+      t.tap_text(sf::t("web-pages.terminal.end"))
+      t.run_for(ui::move_most_ms)
+    }
+    Option::None => panic("while ending, context menu missing 结束会话 item")
+  }
+  if asked != ["terminal.end"] { panic("duplicate terminal.end asked: \{asked.join("|")}") }
   doing.set(Option::None)
-  aw_still(t, at, places, "answered")
-  if !(aw_key_shows(t, label) is (Some(_), Option::None)) { panic("answered, not its × alone") }
+  t.run_for(ui::move_most_ms)
+  if collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L }) { panic("answered, spinner still shown") }
+  if places() != at { panic("answered: row did not return to rest layout") }
   sfbase::reset()
 }
 

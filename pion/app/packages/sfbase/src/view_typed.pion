@@ -438,6 +438,11 @@ pub fn terminals_typed_only(v : Option[codec::Json]) -> Option[core_bus::TypedTe
   match view_typed_existing(v) { Some(core_bus::TypedView::Terminals(x)) => Some(x); _ => Option::None }
 }
 
+/// Existing typed `screens` view for `v` without JSON parsing (native `view_mark` or `last_said` only).
+pub fn screens_typed_only(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+  match view_typed_existing(v) { Some(core_bus::TypedView::Screens(x)) => Some(x); _ => Option::None }
+}
+
 /// A station's terminals (`terminals`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn terminals_view(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalsView] {
   match view_said("terminals", v) { Some(core_bus::TypedView::Terminals(x)) => Some(x); _ => Option::None }
@@ -639,4 +644,64 @@ pub fn plugin_detail_of(v : Option[codec::Json]) -> Option[core_bus::TypedPlugin
 /// This phone's adb sharing state (`adbShare`) from the native bus or JSON wire/fixture.
 pub fn adb_share_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAdbShareView] {
   if view_said("adbShare", v) is Some(core_bus::TypedView::AdbShare(x)) { Some(x) } else { None }
+}
+
+/// A web link's preview card (`linkPreview`) from the native bus or JSON wire/fixture.
+pub fn link_preview_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLinkPreviewView] {
+  if view_said("linkPreview", v) is Some(core_bus::TypedView::LinkPreview(x)) { Some(x) } else { None }
+}
+
+/// A workspace's or station's machine resource usage (`resources`) from the native bus or JSON wire/fixture.
+pub fn resources_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedResourcesView] {
+  if view_said("resources", v) is Some(core_bus::TypedView::Resources(x)) { Some(x) } else { None }
+}
+
+/// A station's command-line tool logins (`machineLogins`, sensitive: never in `last_said`) from the native bus or JSON wire/fixture.
+pub fn machine_logins_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedMachineLoginsView] {
+  if view_said("machineLogins", v) is Some(core_bus::TypedView::MachineLogins(x)) { Some(x) } else { None }
+}
+
+/// One login on a station (`machineLogin`, sensitive: never in `last_said`) from the native bus or JSON wire/fixture.
+pub fn machine_login_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedMachineLoginShown] {
+  if view_said("machineLogin", v) is Some(core_bus::TypedView::MachineLogin(x)) { Some(x) } else { None }
+}
+
+/// A login's terminal screen (`machineLoginScreen`, sensitive: never in `last_said`) from the native bus or JSON wire/fixture.
+pub fn machine_login_screen_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedMachineLoginScreenView] {
+  if view_said("machineLoginScreen", v) is Some(core_bus::TypedView::MachineLoginScreen(x)) { Some(x) } else { None }
+}
+
+/// An account's active sign-ins (`loginSessions`, sensitive: never in `last_said`) from the native bus or JSON wire/fixture.
+pub fn login_sessions_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLoginSessionsView] {
+  if view_said("loginSessions", v) is Some(core_bus::TypedView::LoginSessions(x)) { Some(x) } else { None }
+}
+
+/// A station's live search results (`stationSearch`) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn station_search_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationSearchView] {
+  if view_said("stationSearch", v) is Some(core_bus::TypedView::StationSearch(x)) { Some(x) } else { None }
+}
+
+/// Legacy `letters` topic view from the native bus, `last_said`, or JSON wire/fixture.
+pub fn letters_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLettersView] {
+  if view_said("letters", v) is Some(core_bus::TypedView::Letters(x)) { Some(x) } else { None }
+}
+
+/// A station's screens (`screens`) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn screens_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+  if view_said("screens", v) is Some(core_bus::TypedView::Screens(x)) { Some(x) } else { None }
+}
+
+/// A station's agents' memory (`memory`) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn memory_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationMemory] {
+  if view_said("memory", v) is Some(core_bus::TypedView::Memory(x)) { Some(x) } else { None }
+}
+
+/// A station's raw resource snapshot (`stationResources`) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn station_resources_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationResourcesView] {
+  if view_said("stationResources", v) is Some(core_bus::TypedView::StationResources(x)) { Some(x) } else { None }
+}
+
+/// One workspace's detail view (`workspace`) from the native bus, `last_said`, or JSON wire/fixture.
+pub fn workspace_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceView] {
+  if view_said("workspace", v) is Some(core_bus::TypedView::Workspace(x)) { Some(x) } else { None }
 }

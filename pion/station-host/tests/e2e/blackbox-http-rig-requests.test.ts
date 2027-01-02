@@ -126,7 +126,9 @@ test("blackbox: station_use asks the rig's person on a card; only they decide, o
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
-    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    // Synthetic HTTP /mcp calls run beside binOf's fake Claude, which sends no read acks; keep incoming
+    // notices from moving slow station_use calls to the background (message_first.pion).
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"], backgroundOnMessage: false }],
   });
   const rigs = [{ id: RIG_ID, name: "build-box", owner: "pat", owner_email: "Pat@Example.com", owner_name: "Pat" }];
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
@@ -304,7 +306,9 @@ test("blackbox: station_use asks the rig's person on a card; only they decide, o
 /// its address. `start`/`stop` each. `extra`: more stations the full ones take as the workspace's (the test's own).
 async function rigPair(pat: Log, withC = false, extra: { id: string; name: string; ips: string[] }[] = [], extraRigs: { id: string; name: string; ips: string[] }[] = []) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }];
+  // Synthetic HTTP /mcp calls run beside binOf's fake Claude, which sends no read acks; keep incoming
+  // notices from moving slow station_use calls to the background (message_first.pion).
+  const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"], backgroundOnMessage: false }];
   const a = stationDir({ language: "en", profiles });
   const b = stationDir({ language: "en" });
   const c = withC ? stationDir({ language: "en", profiles }) : null;
@@ -885,7 +889,9 @@ const commaTask = laneD(async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
-    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    // Synthetic HTTP /mcp calls run beside binOf's fake Claude, which sends no read acks; keep incoming
+    // notices from moving slow station_use calls to the background (message_first.pion).
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"], backgroundOnMessage: false }],
     connects: [{ id: "cm", kind: "comma", enabled: true, bind: { runtime: "claude", profile: "cc" }, comma: { server: fake.base, token: "salix_conn_rig" }, createdBy: { id: "pat@example.com", name: "Pat" } }],
   });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];

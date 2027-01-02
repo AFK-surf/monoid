@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -14,14 +15,17 @@ import "view"
 
 ///|
 /// The workspace's serverless stations, as its view lists them.
-fn managed_of(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
-  settings::items(settings::workspace_view(core, here).value, "managed")
+fn managed_of(core : settings::Core, here : settings::Here) -> Array[core_bus::BusJson] {
+  match settings::workspace_typed_of(core, here) {
+    Some(w) => match w.managed { Some(rs) => rs.items.to_array(), None => [] }
+    None => []
+  }
 }
 
 ///|
 /// The serverless station that is station `id` of the workspace, None for any other.
-pub fn managed_station(core : settings::Core, here : settings::Here, id : String) -> Option[codec::Json] {
-  let found = collections::arr_filter(managed_of(core, here), fn(m) { id != "" && settings::text(Some(m), "station") == id })
+pub fn managed_station(core : settings::Core, here : settings::Here, id : String) -> Option[core_bus::BusJson] {
+  let found = collections::arr_filter(managed_of(core, here), fn(m) { id != "" && core_bus::bus_obj_str(m, "station") == id })
   if found.length() > 0 { Some(found[0]) } else { Option::None }
 }
 
@@ -29,36 +33,43 @@ pub fn managed_station(core : settings::Core, here : settings::Here, id : String
 /// The workspace's first serverless station that joined it and has not failed, in the order the cloud lists them: with
 /// none of its stations up, what a new chat offers to wake (the core asks the Hub only where it keeps it asleep; the
 /// others are woken from their own pages' 重试).
-pub fn serverless_down(core : settings::Core, here : settings::Here) -> Option[codec::Json] {
-  let found = collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") != "" && !settings::flag(Some(m), "failed") })
+pub fn serverless_down(core : settings::Core, here : settings::Here) -> Option[core_bus::BusJson] {
+  let found = collections::arr_filter(managed_of(core, here), fn(m) { core_bus::bus_obj_str(m, "station") != "" && !core_bus::bus_obj_bool(m, "failed") })
   if found.length() > 0 { Some(found[0]) } else { Option::None }
 }
 
 ///|
 /// The workspace's first serverless station still starting (no `station` id yet and not failed).
-pub fn serverless_starting(core : settings::Core, here : settings::Here) -> Option[codec::Json] {
-  let found = collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") == "" && !settings::flag(Some(m), "failed") })
+pub fn serverless_starting(core : settings::Core, here : settings::Here) -> Option[core_bus::BusJson] {
+  let found = collections::arr_filter(managed_of(core, here), fn(m) { core_bus::bus_obj_str(m, "station") == "" && !core_bus::bus_obj_bool(m, "failed") })
   if found.length() > 0 { Some(found[0]) } else { Option::None }
 }
 
 ///|
 /// Whether the workspace has an L4ES workspace bound.
 fn l4es_bound(core : settings::Core, here : settings::Here) -> Bool {
-  settings::text(settings::field(settings::workspace_view(core, here).value, "l4es"), "org_name") != ""
+  match settings::workspace_typed_of(core, here) {
+    Some(w) => match w.l4es { Some(l) => core_bus::bus_obj_str(l, "org_name") != "", None => false }
+    None => false
+  }
 }
 
 ///|
 /// Whether the workspace offers L4ES compute (allowlisted, bound, or already has a serverless station).
-pub fn ws_l4es_offered(w : Option[codec::Json]) -> Bool {
-  settings::flag(w, "l4es_allowed")
-  || settings::text(settings::field(w, "l4es"), "org_name") != ""
-  || !settings::items(w, "managed").is_empty()
+pub fn ws_l4es_offered(w : Option[core_bus::TypedWorkspaceView]) -> Bool {
+  match w {
+    Some(v) =>
+    v.l4es_allowed.unwrap_or(false)
+    || (match v.l4es { Some(l) => core_bus::bus_obj_str(l, "org_name") != "", None => false })
+    || (match v.managed { Some(rs) => !rs.items.is_empty(), None => false })
+    None => false
+  }
 }
 
 ///|
 /// All serverless stations in the workspace that have not joined yet (starting or failed).
-fn serverless_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
-  collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") == "" })
+fn serverless_pending(core : settings::Core, here : settings::Here) -> Array[core_bus::BusJson] {
+  collections::arr_filter(managed_of(core, here), fn(m) { core_bus::bus_obj_str(m, "station") == "" })
 }
 
 ///|
@@ -84,7 +95,7 @@ pub fn asleep_of(core : settings::Core, here : settings::Here, id : String) -> S
 
 ///|
 fn l4es_manager(core : settings::Core, here : settings::Here) -> Bool {
-  let role = settings::text(settings::workspace_view(core, here).value, "role")
+  let role = settings::ws_role(settings::workspace_typed_of(core, here))
   role == "owner" || role == "admin"
 }
 
@@ -112,9 +123,9 @@ fn l4es_connect(core : settings::Core, here : settings::Here) -> Unit {
 /// L4ES 算力 (the workspace page's row): connected, the L4ES workspace and its serverless stations; else what
 /// connecting gives and the way to.
 pub fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
-  let view = fn() { settings::workspace_view(core, here).value }
-  let binding = fn() { settings::field(view(), "l4es") }
-  let bound = fn() { settings::text(binding(), "org_name") != "" }
+  let view = fn() { settings::workspace_typed_of(core, here) }
+  let binding = fn() -> Option[core_bus::BusJson] { match view() { Some(w) => w.l4es, None => None } }
+  let bound = fn() { match binding() { Some(l) => core_bus::bus_obj_str(l, "org_name") != "", None => false } }
   let manager = fn() { l4es_manager(core, here) }
   let connecting = fn() { settings::is_doing(core, ["workspace.connectL4es"], [("workspace", here.workspace)]) }
   let removing = fn() { settings::is_doing(core, ["workspace.deleteL4es"], [("workspace", here.workspace)]) }
@@ -125,9 +136,9 @@ pub fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::An
         match binding() { Some(value) => [value]; None => [] }
       }, fn(card, value) {
         sf::dialog_facts_card_node(card, [
-          (sf::t("web-pages.settings.l4es.org"), settings::text(Some(value), "org_name")),
-          (sf::t("web-pages.settings.l4es.url"), settings::text(Some(value), "url")),
-          (sf::t("web-pages.settings.l4es.updated"), settings::short_date_time(settings::number(Some(value), "updated_at") * 1000.0)),
+          (sf::t("web-pages.settings.l4es.org"), core_bus::bus_obj_str(value, "org_name")),
+          (sf::t("web-pages.settings.l4es.url"), core_bus::bus_obj_str(value, "url")),
+          (sf::t("web-pages.settings.l4es.updated"), settings::short_date_time(core_bus::bus_obj_num(value, "updated_at") * 1000.0)),
         ])
       }) |> ignore
       serverless_group_node(body, core, here, from)
@@ -162,7 +173,7 @@ fn serverless_group_node(body : view::View, core : settings::Core, here : settin
   sf::dialog_group_node(body, fn(rows) {
     rows.each_of(fn() { managed_of(core, here) }, fn(row, m) {
       let deleting = fn() { serverless_deleting(core, here, m) }
-      sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() { }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
+      sf::link_row_node(row, fn() { core_bus::bus_obj_str(m, "name") }, fn() { }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
         c.show(fn() { l4es_manager(core, here) }, fn(btn) {
           sf::row_end_button_node(btn, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, here, m) }, tone=.GhostDanger, busy=deleting, disabled=deleting) |> ignore
         }) |> ignore
@@ -178,29 +189,29 @@ fn serverless_group_node(body : view::View, core : settings::Core, here : settin
 /// What a serverless station's row says at its end: its size (after macOS for a macOS one), and 启动中 until it joins
 /// (启动失败 where its create went wrong and what it may have made at L4ES is not deleted yet, or its sandbox ended
 /// before it joined: why is under it, serverless_why).
-fn serverless_state(m : codec::Json) -> String {
-  if settings::flag(Some(m), "failed") {
+fn serverless_state(m : core_bus::BusJson) -> String {
+  if core_bus::bus_obj_bool(m, "failed") {
     return sf::t("web-pages.settings.serverless.failedTitle")
   }
-  let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
-  let size = if settings::text(Some(m), "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " · " + size } else { size }
-  if settings::text(Some(m), "station") == "" { size + " · " + sf::t("web-pages.settings.serverless.starting") } else { size }
+  let size = sf::t(if core_bus::bus_obj_str(m, "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
+  let size = if core_bus::bus_obj_str(m, "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " · " + size } else { size }
+  if core_bus::bus_obj_str(m, "station") == "" { size + " · " + sf::t("web-pages.settings.serverless.starting") } else { size }
 }
 
 ///|
 /// Why a serverless station did not start, under its row: the cloud's code for it in the app's words (`failed_code`),
 /// then its sandbox as L4ES says it (`failed_why`); none for one that did not fail, or from a cloud that does not say.
-fn serverless_why(m : codec::Json) -> String {
-  if !settings::flag(Some(m), "failed") {
+fn serverless_why(m : core_bus::BusJson) -> String {
+  if !core_bus::bus_obj_bool(m, "failed") {
     return ""
   }
-  let words = match settings::text(Some(m), "failed_code") {
+  let words = match core_bus::bus_obj_str(m, "failed_code") {
     "ended" => sf::t("web-pages.settings.serverless.failedEnded")
     "gone" => sf::t("web-pages.settings.serverless.failedGone")
     "late" => sf::t("web-pages.settings.serverless.failedLate")
     _ => ""
   }
-  let why = settings::text(Some(m), "failed_why")
+  let why = core_bus::bus_obj_str(m, "failed_why")
   if words != "" && why != "" { words + " — " + why } else { words + why }
 }
 
@@ -211,7 +222,10 @@ pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : 
   let macos = signals::signal(false)
   let large = signals::signal(false)
   let busy = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here.workspace)]) }
-  let org = settings::text(settings::field(settings::workspace_view(core, here).value, "l4es"), "org_name")
+  let org = match settings::workspace_typed_of(core, here) {
+    Some(w) => match w.l4es { Some(l) => core_bus::bus_obj_str(l, "org_name"), None => "" }
+    None => ""
+  }
   sf::panel_nodes(sf::t("web-pages.settings.serverless.add"), from=from, form=true, fn(panel, _close) {
     panel.box(fn(v) {
       sf::style_node(v, fn() { sf::panel_words_in_node(v).then(ui::style(gap=.S3)) })
@@ -243,16 +257,16 @@ pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : 
 
 ///|
 /// Deleting serverless station `m`, asked first: its L4ES sandbox and data go with it.
-pub fn serverless_delete_ask(core : settings::Core, here : settings::Here, m : codec::Json, then? : () -> Unit) -> Unit {
+pub fn serverless_delete_ask(core : settings::Core, here : settings::Here, m : core_bus::BusJson, then? : () -> Unit) -> Unit {
   let then = match then { Some(f) => f, None => fn() { } }
   // (pressed again while its delete is on its way: nothing, its row turning meanwhile)
   if serverless_deleting(core, here, m) {
     return
   }
   let action = sf::t("web-pages.settings.serverless.delete")
-  settings::confirm(action, sf::t("web-pages.settings.serverless.deleteConfirm"), action, danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(Some(m), "name"))], fn() {
+  settings::confirm(action, sf::t("web-pages.settings.serverless.deleteConfirm"), action, danger=true, facts=[(sf::t("common.confirmFact.station"), core_bus::bus_obj_str(m, "name"))], fn() {
     then()
-    let id = settings::str(settings::text(Some(m), "id"))
+    let id = settings::str(core_bus::bus_obj_str(m, "id"))
     (core.call)("workspace.deleteServerless", l4es_params(here, [("id", id)]), fn(r) {
       match r {
         Ok(_) => (core.say)(sf::t("web-pages.settings.serverless.deleted"))
@@ -267,8 +281,8 @@ pub fn serverless_delete_ask(core : settings::Core, here : settings::Here, m : c
 
 ///|
 /// Whether serverless station `m`'s delete (or what Monoid keeps of it removed alone) is on its way.
-fn serverless_deleting(core : settings::Core, here : settings::Here, m : codec::Json) -> Bool {
-  settings::is_doing(core, ["workspace.deleteServerless"], [("workspace", here.workspace), ("id", settings::text(Some(m), "id"))])
+fn serverless_deleting(core : settings::Core, here : settings::Here, m : core_bus::BusJson) -> Bool {
+  settings::is_doing(core, ["workspace.deleteServerless"], [("workspace", here.workspace), ("id", core_bus::bus_obj_str(m, "id"))])
 }
 
 ///|
@@ -284,7 +298,7 @@ fn station_serverless_deleting(core : settings::Core, here : settings::Here, id 
 /// Why station `id`'s delete as a serverless one failed a moment ago, if it did.
 fn station_serverless_failed(core : settings::Core, here : settings::Here, id : String) -> Option[String] {
   match managed_station(core, here, id) {
-    Some(m) => settings::failed_of(core, ["workspace.deleteServerless"], [("workspace", here.workspace), ("id", settings::text(Some(m), "id"))])
+    Some(m) => settings::failed_of(core, ["workspace.deleteServerless"], [("workspace", here.workspace), ("id", core_bus::bus_obj_str(m, "id"))])
     Option::None => Option::None
   }
 }
@@ -292,8 +306,8 @@ fn station_serverless_failed(core : settings::Core, here : settings::Here, id : 
 ///|
 /// Whether the stations' list has a serverless block: its managers' while L4ES is connected, anyone's while one starts.
 pub fn serverless_listed(core : settings::Core, here : settings::Here) -> Bool {
-  let starting = collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") == "" })
-  starting.length() > 0 || (l4es_manager(core, here) && settings::text(settings::field(settings::workspace_view(core, here).value, "l4es"), "org_name") != "")
+  let starting = collections::arr_filter(managed_of(core, here), fn(m) { core_bus::bus_obj_str(m, "station") == "" })
+  starting.length() > 0 || (l4es_manager(core, here) && l4es_bound(core, here))
 }
 
 ///|
@@ -302,15 +316,15 @@ pub fn serverless_listed(core : settings::Core, here : settings::Here) -> Bool {
 /// then 新建 serverless station while L4ES is connected.
 fn serverless_block_node(b : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   sf::group_node(b, fn(g) {
-    g.each_of(fn() { collections::arr_filter(managed_of(core, here()), fn(m) { settings::text(Some(m), "station") == "" }) }, fn(row, m) {
+    g.each_of(fn() { collections::arr_filter(managed_of(core, here()), fn(m) { core_bus::bus_obj_str(m, "station") == "" }) }, fn(row, m) {
       let deleting = fn() { serverless_deleting(core, here(), m) }
-      sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() { }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
+      sf::link_row_node(row, fn() { core_bus::bus_obj_str(m, "name") }, fn() { }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
         c.show(fn() { l4es_manager(core, here()) }, fn(btn) {
           sf::row_end_button_node(btn, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, signals::untracked(here), m) }, tone=.GhostDanger, busy=deleting, disabled=deleting) |> ignore
         }) |> ignore
       }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }) |> ignore
-    g.show(fn() { l4es_manager(core, here()) && settings::text(settings::field(settings::workspace_view(core, here()).value, "l4es"), "org_name") != "" }, fn(r) {
+    g.show(fn() { l4es_manager(core, here()) && l4es_bound(core, here()) }, fn(r) {
       sf::link_row_node(r, fn() { sf::t("web-pages.settings.serverless.add") }, fn() { open_new_serverless(core, signals::untracked(here), .Node(r)) }, adds=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   }, loc="src/sfpages/workspace_l4es.pion@stillfail")
@@ -319,10 +333,10 @@ fn serverless_block_node(b : view::View, core : settings::Core, here : () -> set
 ///|
 /// L4ES cannot be reached for serverless station `m`: what Monoid keeps of it removed alone, as its manager confirms,
 /// its sandbox and volume theirs to delete at L4ES (cloud l4es.ts `force`).
-pub fn serverless_remove_only_ask(core : settings::Core, here : settings::Here, m : codec::Json) -> Unit {
+pub fn serverless_remove_only_ask(core : settings::Core, here : settings::Here, m : core_bus::BusJson) -> Unit {
   let only = sf::t("web-pages.settings.serverless.removeOnly")
-  settings::confirm(only, sf::t("web-pages.settings.serverless.removeOnlyConfirm"), only, danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(Some(m), "name"))], fn() {
-    settings::act(core, only, "workspace.deleteServerless", l4es_params(here, [("id", settings::str(settings::text(Some(m), "id"))), ("force", codec::Json::True)]), done=sf::t("web-pages.settings.serverless.removed"))
+  settings::confirm(only, sf::t("web-pages.settings.serverless.removeOnlyConfirm"), only, danger=true, facts=[(sf::t("common.confirmFact.station"), core_bus::bus_obj_str(m, "name"))], fn() {
+    settings::act(core, only, "workspace.deleteServerless", l4es_params(here, [("id", settings::str(core_bus::bus_obj_str(m, "id"))), ("force", codec::Json::True)]), done=sf::t("web-pages.settings.serverless.removed"))
   })
 }
 
@@ -405,9 +419,9 @@ let l4es_card_meta_inline : ui::TextStyle = ui::text_style(size=.Meta, color=.Mu
 let l4es_card_danger_inline : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, leading=.L5)
 
 ///|
-fn l4es_spec_label(m : codec::Json) -> String {
-  let sys = sf::t(if settings::text(Some(m), "system") == "macos" { "web-pages.settings.serverless.macos" } else { "web-pages.settings.serverless.linux" })
-  let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
+fn l4es_spec_label(m : core_bus::BusJson) -> String {
+  let sys = sf::t(if core_bus::bus_obj_str(m, "system") == "macos" { "web-pages.settings.serverless.macos" } else { "web-pages.settings.serverless.linux" })
+  let size = sf::t(if core_bus::bus_obj_str(m, "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
   sys + " / " + size
 }
 
@@ -426,7 +440,12 @@ fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> set
   let macos = signals::signal(false)
   let large = signals::signal(false)
   let creating = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here().workspace)]) }
-  let org = fn() { settings::text(settings::field(settings::workspace_view(core, here()).value, "l4es"), "org_name") }
+  let org = fn() {
+    match settings::workspace_typed_of(core, here()) {
+      Some(w) => match w.l4es { Some(l) => core_bus::bus_obj_str(l, "org_name"), None => "" }
+      None => ""
+    }
+  }
   v.box(fn(c) {
     let narrow = sf::look_node(c) is .Narrow
     sf::style_node(c, fn() { l4es_card_shell() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
@@ -514,7 +533,7 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
   let mode = fn() {
     let items = pending()
     if !items.is_empty() {
-      let all_failed = collections::arr_iter(items).all(fn(m) { settings::flag(Some(m), "failed") })
+      let all_failed = collections::arr_iter(items).all(fn(m) { core_bus::bus_obj_bool(m, "failed") })
       if all_failed && manager() && bound() { 3 } else { 2 }
     } else if !manager() {
       -1
@@ -571,7 +590,7 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
           c.clips(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
           sf::settings_rows_rule_node(c, 0.0)
           c.each_of(pending, fn(item, m) {
-            let failed = settings::flag(Some(m), "failed")
+            let failed = core_bus::bus_obj_bool(m, "failed")
             sf::style_node(item, fn() { if narrow { l4es_pending_item_narrow() } else { l4es_pending_item_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
             item.box(fn(head) {
               sf::style_node(head, fn() { l4es_pending_head() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
@@ -591,12 +610,12 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
                     // Compact single-line header for failed state: name + failed status + spec (native baseline alignment)
                     info.box(fn(title_row) {
                       title_row.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up_baseline(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                      sf::words_node(title_row, fn() { settings::text(Some(m), "name") }, fn() { l4es_card_title_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                      sf::words_node(title_row, fn() { core_bus::bus_obj_str(m, "name") }, fn() { l4es_card_title_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                       sf::words_node(title_row, fn() { sf::t("web-pages.settings.serverless.failedTitle") }, fn() { l4es_card_danger_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                       sf::words_node(title_row, fn() { l4es_spec_label(m) }, fn() { l4es_card_meta_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                   } else {
-                    sf::words_node(info, fn() { settings::text(Some(m), "name") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                    sf::words_node(info, fn() { core_bus::bus_obj_str(m, "name") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                     sf::words_node(info, fn() { l4es_spec_label(m) }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                   }
                 }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore

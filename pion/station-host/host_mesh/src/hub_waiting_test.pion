@@ -218,7 +218,7 @@ test "a service whose queue is full holds back only its own messages" (w : World
   station_sys::set_world(w)
   let (p, events, mail) = hw_mail_plane("/hub-wait-services")
   for i in 0..<PEER_QUEUED_MOST {
-    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) , received_ms: 0L}
     debug_assert(dispatch_peer_request(p.net.sinks, "connect.event", move req) is DispatchPeer::Queued, "fill queue")
   }
   hw_event(p, 1, 10L)
@@ -299,7 +299,7 @@ test "messages past what may wait come again though others keep coming, or one t
     let (p, _, mail) = hw_mail_plane("/hub-wait-mail-late")
     if stuck {
       for i in 0..<PEER_QUEUED_MOST {
-        let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+        let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) , received_ms: 0L}
         debug_assert(dispatch_peer_request(p.net.sinks, "connect.event", move req) is DispatchPeer::Queued, "fill queue")
       }
     }

@@ -77,9 +77,10 @@ pub fn TopicState::is_confirmed(self : TopicState) -> Bool {
 /// in the current auth generation (`version >= 0`, `value is Some(_)`, `known == true`, `confirmed == true`, and `!outdated`).
 pub fn TopicState::is_confirmed_known(self : TopicState) -> Bool {
   if !self.is_confirmed() { return false }
-  match terminals_typed_only(self.value) {
-    Some(tv) => tv.known && tv.confirmed && !tv.outdated
-    None => settings::flag(self.value, "known") && settings::flag(self.value, "confirmed") && !settings::flag(self.value, "outdated")
+  match view_typed_existing(self.value) {
+    Some(core_bus::TypedView::Terminals(tv)) => tv.known && tv.confirmed && !tv.outdated
+    Some(core_bus::TypedView::Screens(sv)) => sv.known && sv.confirmed && !sv.outdated
+    _ => settings::flag(self.value, "known") && settings::flag(self.value, "confirmed") && !settings::flag(self.value, "outdated")
   }
 }
 

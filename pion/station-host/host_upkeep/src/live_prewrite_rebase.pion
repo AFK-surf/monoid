@@ -317,6 +317,7 @@ fn live_reverify_moved_bundles(
   reverified_small_out : Option[Map[String, String]],
   is_stale_snapshot : () -> Bool = fn() { false },
 ) -> Result[Bool, String] {
+  let evict_cursor = VpEvictCursor::new(None)
   for new_loc in reverify_by_loc.keys() {
     if stop() { return Err(S3_STOPPED) }
     if is_stale_snapshot() { return Err(s3_error_text(station_replica::S3ErrorKind::NotFound)) }
@@ -359,7 +360,7 @@ fn live_reverify_moved_bundles(
     let mono = now_mono_ms()
     let wall = cat.client.catalog_time()
     if let Some(vp) = verified_packs {
-      let _ = vp.record(new_loc, entries, mono, now_wall_ms=wall)
+      let _ = vp.record(new_loc, entries, mono, now_wall_ms=wall, evict_cursor=Some(evict_cursor))
     }
     for h in hashes {
       inv.present.set(h, true)

@@ -494,6 +494,47 @@ test "present reflects Kiro poolExpiries, stepped credits, kept rows, and suppre
   let row_trial = wp_row_quota(q_trial, PresentClock::{ now: 0L, offset_min: 0, lang: "en", origin: "" })
   let kw_trial = kept_window_at(row_trial, cj_arr(row_trial, "windows")[0], PresentClock::{ now: 1900L, offset_min: 0, lang: "en", origin: "" })
   cpt_must(cj_string(kw_trial, "refills") is None && cj_string(kw_trial, "refillShort") is None, "kept_window_refills omits refills/refillShort on one-shot trial")
+
+  // Active Grok third-party bonus window shows localized expiry (never refillShort), sorts after weekly,
+  // scopes away from first-party Grok models, and drops cleanly once expired at wall clock.
+  let now_g = 1798880000000L
+  let week_reset = now_g + 5L * 86400000L
+  let grant_exp = now_g + 29L * 86400000L + 14L * 3600000L
+  let q_grok = cpj("{\"state\":\"ok\",\"windows\":[{\"label\":\"赠送 · 第三方\",\"kind\":\"bonus\",\"scope\":\"grok-3p\",\"usedPercent\":14,\"resetsAt\":" + grant_exp.to_string() + "},{\"label\":\"每周\",\"kind\":\"weekly\",\"usedPercent\":1,\"resetsAt\":" + week_reset.to_string() + ",\"minutes\":10080}]}")
+  let timed_zh = present_times(q_grok, PresentClock::{ now: now_g, offset_min: 480, lang: "zh", origin: "" })
+  match quota_of(Some(timed_zh)) {
+    Some(tq) => {
+      let ws = tq.windows.items
+      cpt_must(ws.length() == 2 && ws[0].mark == "W" && ws[1].mark == "第三方", "weekly sorts before grok-3p bonus")
+      cpt_must(ws[1].label == "第三方赠送" && ws[1].left == 86L, "zh label and left percent")
+      cpt_must(ws[1].refills.unwrap_or("").contains("到期") && ws[1].refill_short is None, "active bonus shows expiry without refillShort: " + ws[1].refills.unwrap_or(""))
+    }
+    None => panic("expected TypedQuota for grok")
+  }
+  let timed_en = present_times(q_grok, PresentClock::{ now: now_g, offset_min: 0, lang: "en", origin: "" })
+  match quota_of(Some(timed_en)) {
+    Some(tq) => {
+      let ws = tq.windows.items
+      cpt_must(ws[1].label == "Third-Party Bonus" && ws[1].mark == "3P" && ws[1].refills.unwrap_or("").contains("Expiry"), "en label/mark/expiry: " + ws[1].refills.unwrap_or(""))
+    }
+    None => panic("expected TypedQuota for grok en")
+  }
+  let row_grok = wp_row_quota(q_grok, PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" })
+  let kw_grok = kept_window_at(row_grok, cj_arr(row_grok, "windows")[1], PresentClock::{ now: now_g, offset_min: 480, lang: "zh", origin: "" })
+  cpt_must(cj_string(kw_grok, "refills").unwrap_or("").contains("到期") && cj_string(kw_grok, "refillShort") is None, "kept row bonus shows expiry without refillShort")
+  // Exhausted grok-3p bonus scopes to 3P models only, omits expiry text when 0% left, and leaves first-party Grok unaffected.
+  let q_grok_spent = cpj("{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"kind\":\"weekly\",\"usedPercent\":1,\"resetsAt\":" + week_reset.to_string() + ",\"minutes\":10080},{\"label\":\"赠送 · 第三方\",\"kind\":\"bonus\",\"scope\":\"grok-3p\",\"usedPercent\":100,\"resetsAt\":" + grant_exp.to_string() + "}]}")
+  cpt_must(cj_arr(quota_for(q_grok_spent, Some("grok-4.7")), "windows").length() == 1, "first-party Grok hides grok-3p window")
+  cpt_must(spent_until(quota_for(q_grok_spent, Some("grok-4.7")), now_g) is None, "first-party Grok not spent when grok-3p is 100%")
+  cpt_must(spent_until(quota_for(q_grok_spent, Some("claude-fable-5-2")), now_g) == Some(CH_FOREVER), "3P model spent when grok-3p is 100%")
+  let timed_spent = present_times(q_grok_spent, PresentClock::{ now: now_g, offset_min: 0, lang: "en", origin: "" })
+  match quota_of(Some(timed_spent)) {
+    Some(tq) => cpt_must(tq.windows.items[1].refills is None && tq.windows.items[1].refill_short is None, "exhausted bonus omits expiry text")
+    None => panic("expected TypedQuota for spent grok")
+  }
+  // Once active grok-3p bonus expires at wall clock, quota_known drops it cleanly while preserving weekly.
+  let q_grok_after = quota_known(q_grok, grant_exp + 1000L)
+  cpt_must(cj_arr(q_grok_after, "windows").length() == 1, "expired active grok-3p bonus dropped by quota_known")
 }
 
 test "Grok choices retain Fast and explicit Standard separately" {

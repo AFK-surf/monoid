@@ -6,6 +6,9 @@ import "station_sys"
 
 let HELPER_SEARCH_GRANT_TTL_MS : Int64 = 30000L
 let HELPER_SEARCH_BACKOFF_MIN_BUDGET_MS : Int = 500
+let HELPER_SEARCH_TIMEOUT_MSG : String = "still.fail Helper did not answer in time" // brand: internal helper transport error match
+let HELPER_SEARCH_ABSENT_MSG : String = "still.fail Helper did not answer" // brand: internal helper transport error match
+let HELPER_SEARCH_NO_TOKEN_MSG : String = "still.fail Helper's token is unavailable" // brand: internal helper transport error match
 
 /// Strips trailing `/` from non-root paths so cache lookups and wire matching agree across slash variants.
 fn helper_search_clean_path(p : String) -> String {
@@ -39,37 +42,38 @@ pub fn parse_helper_access_granted(doc : base_codec::Json, dirs : Array[String])
   out
 }
 
-/// Parses `files.access` rows into `(path, top, grant, state)` tuples so `grant_of` stores `top` when present.
-fn parse_helper_access_rows_with_top(doc : base_codec::Json) -> Array[(String, String, String, String)] {
-  let out : Array[(String, String, String, String)] = []
+/// Parses `files.access` rows into `(path, top, grant, state)` tuples; returns `None` if `"access"` is missing, not an array, or has an invalid row.
+fn parse_helper_access_rows_with_top(doc : base_codec::Json) -> Option[Array[(String, String, String, String)]] {
   match base_codec::json_get(doc, "access") {
     Some(Arr(rows)) => {
+      let out : Array[(String, String, String, String)] = []
       for row in rows {
-        let p = station_common::json_str_field(row, "path").unwrap_or("")
-        let top = station_common::json_str_field(row, "top").unwrap_or("")
-        let g = station_common::json_str_field(row, "grant").unwrap_or("")
-        let s = station_common::json_str_field(row, "state").unwrap_or("unknown")
-        if p != "" { out.push((p, top, g, s)) }
+        if !(row is Obj(_)) { return None }
+        let p = match base_codec::json_get(row, "path") { Some(Str(v)) if v != "" => v; _ => return None }
+        let s = match base_codec::json_get(row, "state") { Some(Str(v)) if v != "" => v; _ => return None }
+        let top = match base_codec::json_get(row, "top") { None | Some(Null) => ""; Some(Str(v)) => v; _ => return None }
+        let g = match base_codec::json_get(row, "grant") { None | Some(Null) => ""; Some(Str(v)) => v; _ => return None }
+        out.push((p, top, g, s))
       }
+      Some(out)
     }
-    _ => ()
+    _ => None
   }
-  out
+}
+
+fn parse_helper_search_paths_strict(doc : base_codec::Json) -> Option[Array[String]] {
+  match base_codec::json_get(doc, "paths") {
+    Some(Arr(items)) => {
+      let out : Array[String] = []
+      for item in items { match item { Str(s) => out.push(s); _ => return None } }
+      Some(out)
+    }
+    _ => None
+  }
 }
 
 /// Parses Swift Helper `files.search` response (`{"paths": [...]}`).
-pub fn parse_helper_search_paths(doc : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(doc, "paths") {
-    Some(Arr(items)) => {
-      for item in items {
-        match item { Str(s) => out.push(s); _ => () }
-      }
-    }
-    _ => ()
-  }
-  out
-}
+pub fn parse_helper_search_paths(doc : base_codec::Json) -> Array[String] { parse_helper_search_paths_strict(doc).unwrap_or([]) }
 
 /// Builds a `host_upkeep::FileSearchHelper` backed by the station's shared macOS Desktop Helper
 /// (`files.access` for known-granted folder discovery + `files.search` for Spotlight inside
@@ -129,16 +133,58 @@ fn grant_stamp_eq(a : Option[(Int64, Int)], b : Option[(Int64, Int)]) -> Bool {
   }
 }
 
-/// Propagates a `files.search` permission refusal into `hf` so later searches recheck right away.
-fn helper_file_search_note_error(hf : HelperFiles, top : String, r : HelperRefusal) -> Unit {
+fn helper_access_err_flags(msg : String) -> (Bool, Bool) {
+  if msg == HELPER_SEARCH_TIMEOUT_MSG { (true, false) }
+  else if msg == HELPER_SEARCH_ABSENT_MSG || msg == HELPER_SEARCH_NO_TOKEN_MSG { (false, false) }
+  else { (false, true) }
+}
+
+fn helper_search_grant_snap(hf : HelperFiles) -> Map[String, (Int64, Int)] {
+  let out : Map[String, (Int64, Int)] = Map::new()
+  hf.grant_at.with_lock(fn(gat) {
+    for k in gat.keys() { if let Some(v) = gat.get(k) { out.set(k, v) } }
+  })
+  out
+}
+
+/// Propagates a `files.search` permission refusal into `hf` without overwriting a newer grant stamp.
+fn helper_file_search_note_error(
+  hf : HelperFiles,
+  top : String,
+  r : HelperRefusal,
+  snap : Option[Map[String, (Int64, Int)]] = None,
+  is_cancelled : () -> Bool = fn() -> Bool { false },
+) -> Unit {
   if r.code == "grant" {
-    hf.learn_refusal(r)
+    if r.grant == "" || r.state == "" { return }
+    let now = hf.now_ms()
+    let changed = hf.grant_of.with_lock(fn(gmap) {
+      hf.states.with_lock(fn(smap) {
+        hf.grant_at.with_lock(fn(gat) {
+          if let Some(seen) = snap {
+            if !grant_stamp_eq(gat.get(r.grant), seen.get(r.grant)) { return false }
+          }
+          if is_cancelled() { return false }
+          let gen = hf.state_gen.fetch_add(1)
+          if r.top != "" { gmap.set(r.top, r.grant) }
+          gat.set(r.grant, (now, gen))
+          let changed = smap.get(r.grant) != Some(r.state)
+          if changed { smap.set(r.grant, r.state) }
+          changed
+        })
+      })
+    })
+    if changed { hf.notify_changed() }
   } else if r.code == "EPERM" || r.code == "EACCES" {
     hf.grant_of.with_lock(fn(gmap) {
       hf.states.with_lock(fn(_smap) {
         hf.grant_at.with_lock(fn(gat) {
           hf.checked_at.with_lock(fn(cmap) {
             if let Some(g) = helper_search_grant_of(hf, gmap, top) {
+              if let Some(seen) = snap {
+                if !grant_stamp_eq(gat.get(g), seen.get(g)) { return }
+              }
+              if is_cancelled() { return }
               let gen = hf.state_gen.fetch_add(1)
               gat.set(g, (-1000000000L, gen))
               let _ = cmap.remove(helper_search_clean_path(top))
@@ -160,15 +206,16 @@ fn helper_file_search_granted_with(
   ms : Int,
   is_cancelled : () -> Bool,
   request : (Array[(String, base_codec::Json)], Int) -> Result[base_codec::Json, String],
-) -> Array[String] {
-  if dirs.length() == 0 || ms <= 0 || is_cancelled() { return [] }
+) -> host_upkeep::HelperAccessResult {
+  if dirs.length() == 0 || is_cancelled() { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false } }
+  if ms <= 0 { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: true, failed: false } }
   let start_ms = hf.now_ms()
   let deadline_ms = start_ms + ms.to_int64()
   let known_granted : Array[String] = []
   let asking : Array[String] = []
   let asking_clean : Array[String] = []
   let seen : Map[String, (Int64, Int)] = Map::new()
-  let (should_query, gen_before) = hf.grant_of.with_lock(fn(gmap) {
+  let (should_query, gen_before, backoff_failed) = hf.grant_of.with_lock(fn(gmap) {
     hf.states.with_lock(fn(smap) {
       hf.grant_at.with_lock(fn(gat) {
         hf.checked_at.with_lock(fn(cmap) {
@@ -209,114 +256,128 @@ fn helper_file_search_granted_with(
                   asking.push(d)
                 }
               }
-              let can_query = asking.length() > 0 &&
-              start_ms - fa[0] >= HELPER_FAILED_BACKOFF_MS &&
-              start_ms - sfa[0] >= HELPER_FAILED_BACKOFF_MS
-              (can_query, gen)
+              let drive_backed = start_ms - fa[0] < HELPER_FAILED_BACKOFF_MS
+              let search_backed = start_ms - sfa[0] < HELPER_FAILED_BACKOFF_MS
+              let search_real_err = search_backed && sfa.length() > 1 && sfa[1] != 0L
+              let can_query = asking.length() > 0 && !drive_backed && !search_backed
+              let backoff_failed = asking.length() > 0 && (drive_backed || search_real_err)
+              (can_query, gen, backoff_failed)
             })
           })
         })
       })
     })
   })
+  let mut timed_out = false; let mut failed = !should_query && backoff_failed
   if should_query {
-    if is_cancelled() { return [] }
+    if is_cancelled() { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false } }
     let rem = (deadline_ms - hf.now_ms()).to_int()
-    if rem > 0 {
+    if rem <= 0 { timed_out = true } else {
       let arr : Array[base_codec::Json] = []
       for d in asking { arr.push(base_codec::json_str(d)) }
       let timeout = if rem < 3000 { rem } else { 3000 }
       match request([("op", base_codec::json_str("files.access")), ("paths", base_codec::json_arr(arr))], timeout) {
         Ok(doc) => {
-          if is_cancelled() { return [] }
+          if is_cancelled() { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false } }
           let at = hf.now_ms()
-          let rows = parse_helper_access_rows_with_top(doc)
-          let known_clean : Array[String] = []
-          for d in known_granted { known_clean.push(helper_search_clean_path(d)) }
-          let (changed, merged) = hf.grant_of.with_lock(fn(gmap2) {
-            hf.states.with_lock(fn(smap2) {
-              hf.grant_at.with_lock(fn(gat2) {
-                hf.checked_at.with_lock(fn(cmap2) {
-                  hf.search_failed_at.with_lock(fn(sfa2) {
-                    sfa2[0] = -1000000000L
-                    let gen = hf.state_gen.fetch_add(1)
-                    let newer : Array[String] = []
-                    for g in HELPER_FOLDER_GRANTS {
-                      if !grant_stamp_eq(gat2.get(g), seen.get(g)) && !newer.contains(g) { newer.push(g) }
-                    }
-                    for g in gat2.keys() {
-                      if !grant_stamp_eq(gat2.get(g), seen.get(g)) && !newer.contains(g) { newer.push(g) }
-                    }
-                    for g in seen.keys() {
-                      if !grant_stamp_eq(gat2.get(g), seen.get(g)) && !newer.contains(g) { newer.push(g) }
-                    }
-                    let told : Map[String, String] = Map::new()
-                    let mut changed = false
-                    for row in rows {
-                      let (p, top, g, s) = row
-                      let clean_p = helper_search_clean_path(p)
-                      told.set(clean_p, s)
-                      if g != "" {
-                        let store_key = helper_search_clean_path(if top != "" { top } else { p })
-                        gmap2.set(store_key, g)
-                        if !newer.contains(g) {
-                          cmap2.set(clean_p, at)
-                          gat2.set(g, (at, gen))
-                          if smap2.get(g) != Some(s) {
-                            smap2.set(g, s)
-                            changed = true
+          match parse_helper_access_rows_with_top(doc) {
+            None => { failed = true }
+            Some(rows) => {
+              let known_clean : Array[String] = []
+              for d in known_granted { known_clean.push(helper_search_clean_path(d)) }
+              let (changed, merged) = hf.grant_of.with_lock(fn(gmap2) {
+                hf.states.with_lock(fn(smap2) {
+                  hf.grant_at.with_lock(fn(gat2) {
+                    hf.checked_at.with_lock(fn(cmap2) {
+                      hf.search_failed_at.with_lock(fn(sfa2) {
+                        if is_cancelled() { return (false, []) }
+                        sfa2[0] = -1000000000L
+                        if sfa2.length() > 1 { sfa2[1] = 0L }
+                        let gen = hf.state_gen.fetch_add(1)
+                        let newer : Array[String] = []
+                        for g in HELPER_FOLDER_GRANTS {
+                          if !grant_stamp_eq(gat2.get(g), seen.get(g)) && !newer.contains(g) { newer.push(g) }
+                        }
+                        for g in gat2.keys() {
+                          if !grant_stamp_eq(gat2.get(g), seen.get(g)) && !newer.contains(g) { newer.push(g) }
+                        }
+                        for g in seen.keys() {
+                          if !grant_stamp_eq(gat2.get(g), seen.get(g)) && !newer.contains(g) { newer.push(g) }
+                        }
+                        let told : Map[String, String] = Map::new()
+                        let mut changed = false
+                        for row in rows {
+                          let (p, top, g, s) = row
+                          let clean_p = helper_search_clean_path(p)
+                          told.set(clean_p, s)
+                          if g != "" {
+                            let store_key = helper_search_clean_path(if top != "" { top } else { p })
+                            gmap2.set(store_key, g)
+                            if !newer.contains(g) {
+                              cmap2.set(clean_p, at)
+                              gat2.set(g, (at, gen))
+                              if smap2.get(g) != Some(s) {
+                                smap2.set(g, s)
+                                changed = true
+                              }
+                            }
                           }
                         }
-                      }
-                    }
-                    for t in asking_clean {
-                      if told.get(t) != Some("granted") {
-                        let skip_cmap = match helper_search_grant_of(hf, gmap2, t) {
-                          Some(g) => newer.contains(g)
-                          None => false
+                        for t in asking_clean {
+                          if told.get(t) != Some("granted") {
+                            let skip_cmap = match helper_search_grant_of(hf, gmap2, t) {
+                              Some(g) => newer.contains(g)
+                              None => false
+                            }
+                            if !skip_cmap { cmap2.set(t, at) }
+                          }
                         }
-                        if !skip_cmap { cmap2.set(t, at) }
-                      }
-                    }
-                    let out : Array[String] = []
-                    for d in dirs {
-                      let clean_d = helper_search_clean_path(d)
-                      let said = match told.get(clean_d) {
-                        Some(s) => s == "granted"
-                        None => known_clean.contains(clean_d)
-                      }
-                      let refused = match helper_search_grant_of(hf, gmap2, d) {
-                        Some(g) => newer.contains(g) && smap2.get(g) != Some("granted")
-                        None => false
-                      }
-                      if said && !refused { out.push(d) }
-                    }
-                    (changed, out)
+                        let out : Array[String] = []
+                        for d in dirs {
+                          let clean_d = helper_search_clean_path(d)
+                          let said = match told.get(clean_d) {
+                            Some(s) => s == "granted"
+                            None => known_clean.contains(clean_d)
+                          }
+                          let refused = match helper_search_grant_of(hf, gmap2, d) {
+                            Some(g) => newer.contains(g) && smap2.get(g) != Some("granted")
+                            None => false
+                          }
+                          if said && !refused { out.push(d) }
+                        }
+                        (changed, out)
+                      })
+                    })
                   })
                 })
               })
-            })
-          })
-          if changed { hf.notify_changed() }
-          if is_cancelled() { return [] }
-          return merged
+              if changed { hf.notify_changed() }
+              if is_cancelled() { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false } }
+              return host_upkeep::HelperAccessResult::{ dirs: merged, timed_out: false, failed: false }
+            }
+          }
         }
-        Err(_) => {
-          if !is_cancelled() && rem >= HELPER_SEARCH_BACKOFF_MIN_BUDGET_MS {
-            let at = hf.now_ms()
-            hf.states.with_lock(fn(_smap2) {
-              hf.search_failed_at.with_lock(fn(sfa2) {
-                if hf.state_gen.load() == gen_before {
-                  sfa2[0] = at
-                }
-              })
-            })
+        Err(msg) => {
+          if is_cancelled() { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false } }
+          let (to, fl) = helper_access_err_flags(msg)
+          timed_out = to
+          failed = fl
+          let is_real_err = if to || fl { 1L } else { 0L }
+          if rem >= HELPER_SEARCH_BACKOFF_MIN_BUDGET_MS {
+            hf.states.with_lock(fn(_smap2) { hf.search_failed_at.with_lock(fn(sfa2) {
+              if is_cancelled() || hf.state_gen.load() != gen_before { return }
+              let at = hf.now_ms()
+              let prev_ts = sfa2[0]; let prev_real = sfa2.length() > 1 && sfa2[1] != 0L
+              if at - prev_ts < HELPER_FAILED_BACKOFF_MS && prev_real && is_real_err == 0L { return }
+              sfa2[0] = if at < prev_ts { prev_ts } else { at }
+              if sfa2.length() > 1 { sfa2[1] = is_real_err } else { sfa2.push(is_real_err) }
+            }) })
           }
         }
       }
     }
   }
-  if is_cancelled() { return [] }
+  if is_cancelled() { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false } }
   let out : Array[String] = []
   hf.grant_of.with_lock(fn(gmap) {
     hf.states.with_lock(fn(smap) {
@@ -328,64 +389,109 @@ fn helper_file_search_granted_with(
       }
     })
   })
-  out
+  host_upkeep::HelperAccessResult::{ dirs: out, timed_out, failed }
+}
+
+fn helper_search_one(
+  helper : DesktopHelper, w : World, eff : host_runtime::CancelToken, helper_files : Option[HelperFiles],
+  top : String, query : String, most : Int, protect : Array[String], rem : Int,
+  deadline_us : Option[Int64] = None,
+) -> (ImmArray[String], Bool, Bool) {
+  let snap = match helper_files { Some(hf) => Some(helper_search_grant_snap(hf)); None => None }
+  let prot_json : Array[base_codec::Json] = []
+  for p in protect { prot_json.push(base_codec::json_str(p)) }
+  match helper.endpoint_rich(
+    w, eff,
+    [
+      ("op", base_codec::json_str("files.search")), ("path", base_codec::json_str(top)),
+      ("query", base_codec::json_str(query)), ("most", base_codec::json_int(most)),
+      ("roots", base_codec::json_arr([base_codec::json_str(top)])),
+      ("protect", base_codec::json_arr(prot_json)), ("timeoutMs", base_codec::json_int(rem)),
+    ],
+    rem,
+    deadline_us=deadline_us,
+  ) {
+    Ok(doc) => match parse_helper_search_paths_strict(doc) {
+      Some(ps) => (ImmArray::from_array(ps), false, false)
+      None => (ImmArray::from_array([]), false, true)
+    }
+    Err(r) => {
+      if host_runtime::cancelled(eff) { return (ImmArray::from_array([]), false, false) }
+      if r.code == "grant" || r.code == "EPERM" || r.code == "EACCES" {
+        if let Some(hf) = helper_files {
+          helper_file_search_note_error(hf, top, r, snap=snap, is_cancelled=fn() -> Bool { host_runtime::cancelled(eff) })
+        }
+        (ImmArray::from_array([]), false, false)
+      } else if r.message == HELPER_SEARCH_TIMEOUT_MSG { (ImmArray::from_array([]), true, false) }
+      else { (ImmArray::from_array([]), false, true) }
+    }
+  }
 }
 
 /// The file search's asks of a Helper already running (`request_ready` / `endpoint_rich`): a search never waits for one to start.
 fn helper_file_search(
-  helper : DesktopHelper,
-  w : World,
-  stop : host_runtime::CancelToken,
-  helper_files : Option[HelperFiles] = None,
+  helper : DesktopHelper, w : World, stop : host_runtime::CancelToken, helper_files : Option[HelperFiles] = None,
 ) -> host_upkeep::FileSearchHelper {
   host_upkeep::FileSearchHelper::{
-    granted: fn(dirs : Array[String], ms : Int) -> Array[String] {
-      if dirs.length() == 0 || ms <= 0 || host_runtime::cancelled(stop) { return [] }
+    granted: fn(dirs : Array[String], ms : Int, tok : host_runtime::CancelToken) -> host_upkeep::HelperAccessResult {
+      let eff = host_runtime::CancelToken::any(stop, tok)
+      if dirs.length() == 0 || host_runtime::cancelled(eff) { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false } }
+      if ms <= 0 { return host_upkeep::HelperAccessResult::{ dirs: [], timed_out: true, failed: false } }
+      let acc_deadline_us = clock_monotonic_us() + (if ms < 3000 { ms } else { 3000 }).to_int64() * 1000L
       match helper_files {
-        Some(hf) => helper_file_search_granted_with(
-          hf,
-          dirs,
-          ms,
-          fn() -> Bool { host_runtime::cancelled(stop) },
-          fn(fields : Array[(String, base_codec::Json)], timeout_ms : Int) -> Result[base_codec::Json, String] {
-            helper.request_ready(w, stop, fields, timeout=timeout_ms)
-          },
-        )
+        Some(hf) => helper_file_search_granted_with(hf, dirs, ms, fn() -> Bool { host_runtime::cancelled(eff) }, fn(fields, timeout_ms) { helper.request_ready(w, eff, fields, timeout=timeout_ms, deadline_us=Some(acc_deadline_us)) })
         None => {
           let arr : Array[base_codec::Json] = []
           for d in dirs { arr.push(base_codec::json_str(d)) }
-          match helper.request_ready(w, stop, [("op", base_codec::json_str("files.access")), ("paths", base_codec::json_arr(arr))], timeout=if ms < 3000 { ms } else { 3000 }) {
-            Ok(doc) => parse_helper_access_granted(doc, dirs)
-            Err(_) => []
+          match helper.request_ready(w, eff, [("op", base_codec::json_str("files.access")), ("paths", base_codec::json_arr(arr))], timeout=if ms < 3000 { ms } else { 3000 }, deadline_us=Some(acc_deadline_us)) {
+            Ok(doc) => match parse_helper_access_rows_with_top(doc) {
+              Some(_) => host_upkeep::HelperAccessResult::{ dirs: parse_helper_access_granted(doc, dirs), timed_out: false, failed: false }
+              None => host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: true }
+            }
+            Err(msg) => if host_runtime::cancelled(eff) { host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false } }
+            else { let (to, fl) = helper_access_err_flags(msg); host_upkeep::HelperAccessResult::{ dirs: [], timed_out: to, failed: fl } }
           }
         }
       }
     },
-    search: fn(top : String, query : String, most : Int, protect : Array[String], ms : Int) -> Array[String] {
-      if ms <= 0 || host_runtime::cancelled(stop) { return [] }
-      let prot_json : Array[base_codec::Json] = []
-      for p in protect { prot_json.push(base_codec::json_str(p)) }
-      match helper.endpoint_rich(
-        w,
-        stop,
-        [
-          ("op", base_codec::json_str("files.search")),
-          ("path", base_codec::json_str(top)),
-          ("query", base_codec::json_str(query)),
-          ("most", base_codec::json_int(most)),
-          ("roots", base_codec::json_arr([base_codec::json_str(top)])),
-          ("protect", base_codec::json_arr(prot_json)),
-        ],
-        if ms < 5000 { ms } else { 5000 },
-      ) {
-        Ok(doc) => parse_helper_search_paths(doc)
-        Err(r) => {
-          if let Some(hf) = helper_files {
-            helper_file_search_note_error(hf, top, r)
+    search_many: fn(dirs : Array[String], query : String, most : Int, protect : Array[String], ms : Int, tok : host_runtime::CancelToken) -> host_upkeep::HelperSearchResult {
+      let eff = host_runtime::CancelToken::any(stop, tok)
+      if dirs.length() == 0 || host_runtime::cancelled(eff) { return host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false } }
+      if ms <= 0 { return host_upkeep::HelperSearchResult::{ paths: [], timed_out: true, failed: false } }
+      let deadline_us = clock_monotonic_us() + ms.to_int64() * 1000L
+      let out : Array[String] = []
+      let prot_imm = ImmArray::from_array(protect)
+      let mut i = 0; let mut timed_out = false; let mut failed = false
+      while i < dirs.length() {
+        if host_runtime::cancelled(eff) { return host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false } }
+        let rem_us = deadline_us - clock_monotonic_us()
+        if rem_us <= 0L { timed_out = true; break }
+        let rem_ms = (rem_us + 999L) / 1000L
+        let rem = if rem_ms < 5000L { rem_ms.to_int() } else { 5000 }
+        let end = if i + 4 < dirs.length() { i + 4 } else { dirs.length() }
+        let n = end - i
+        let ch : Channel[(Int, ImmArray[String], Bool, Bool)] = Channel::new(n)
+        scope(w, fn(s : Scope) -> Unit {
+          for j in 0..<n {
+            let top = dirs[i + j]
+            spawn(s, fn() -> Unit {
+              let (ps, to, fl) = helper_search_one(helper, w, eff, helper_files, top, query, most, prot_imm.to_array(), rem, deadline_us=Some(deadline_us))
+              let _ = ch.send((j, ps, to, fl))
+            })
           }
-          []
+        })
+        let slots : Array[ImmArray[String]] = []
+        for _ in 0..<n { slots.push(ImmArray::from_array([])) }
+        for _ in 0..<n {
+          if let Some((idx, ps, to, fl)) = ch.recv() {
+            if to { timed_out = true }; if fl { failed = true }; if idx >= 0 && idx < n { slots[idx] = ps }
+          }
         }
+        for slot in slots { for p in slot { out.push(p) } }
+        i = end
       }
+      if host_runtime::cancelled(eff) { return host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false } }
+      host_upkeep::HelperSearchResult::{ paths: out, timed_out, failed }
     },
   }
 }

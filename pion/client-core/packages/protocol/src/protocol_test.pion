@@ -596,3 +596,59 @@ test "protocol: a new chat's session topics are parsed as said, its `new:<client
     }
   }
 }
+
+test "protocol: subscribe:chat optional chatId parses, normalizes empty/null to omitted, and rejects non-strings" {
+  let parse_t = fn(s : String) -> Option[Topic] {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => parse_topic(j)
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  let parse_ok = fn(s : String) -> Topic {
+    match parse_t(s) {
+      Some(t) => t
+      None => panic("expected valid topic: " + s)
+    }
+  }
+  let t_omit = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\"}")
+  let t_null = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\",\"chatId\":null}")
+  let t_empty = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\",\"chatId\":\"\"}")
+  let t_id = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\",\"chatId\":\"c-1\"}")
+  let t_id_reordered = parse_ok("{\"chatId\":\"c-1\",\"session\":\"s1\",\"topic\":\"chat\",\"station\":\"ws/st1\"}")
+  let t_other = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\",\"chatId\":\"c-2\"}")
+  let t_only_cid = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"chatId\":\"c-1\"}")
+
+  protocol_must(!topic_key(t_omit).contains("chatId"), "omitted chatId must stay absent from topic_key")
+  protocol_must(same_topic(t_omit, t_null), "chatId=null must equal omitted")
+  protocol_must(same_topic(t_omit, t_empty), "chatId=\"\" must equal omitted")
+  protocol_must(t_empty.param_nonempty_str("chatId").is_none(), "chatId=\"\" dropped from params")
+  protocol_must(t_id.param_nonempty_str("chatId") == Some("c-1"), "non-empty chatId preserved")
+  protocol_must(same_topic(t_id, t_id_reordered), "reordered keys produce identical topic_key")
+  protocol_must(!same_topic(t_id, t_omit), "chatId=c-1 must differ from omitted")
+  protocol_must(!same_topic(t_id, t_other), "chatId=c-1 must differ from chatId=c-2")
+  protocol_must(t_only_cid.param_nonempty_str("chatId") == Some("c-1"), "station+chatId topic parses")
+  match parse_topic(t_id.to_json()) {
+    Some(rt) => protocol_must(same_topic(t_id, rt), "parse_topic idempotent with chatId")
+    None => panic("parse_topic not idempotent with chatId")
+  }
+
+  let sub_raw = match base_codec::json_parse("{\"id\":7,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/st1\",\"chatId\":\"c-1\"}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match parse_client_message(sub_raw) {
+    ParseRequestResult::Ok(CoreRequest::Subscribe(id, t, _, _, _, _)) => {
+      protocol_must(id == 7L, "subscribe id preserved")
+      protocol_must(t.param_nonempty_str("chatId") == Some("c-1"), "subscribe request preserves chatId")
+    }
+    _ => panic("expected Subscribe request with chatId")
+  }
+  for bad in [
+    "{\"topic\":\"chat\",\"station\":\"ws/st1\",\"chatId\":123}",
+    "{\"topic\":\"chat\",\"station\":\"ws/st1\",\"chatId\":true}",
+    "{\"topic\":\"chat\",\"station\":\"ws/st1\",\"chatId\":{}}",
+    "{\"topic\":\"chat\",\"station\":\"ws/st1\",\"chatId\":[]}",
+  ] {
+    protocol_must(parse_t(bad).is_none(), "non-string chatId must be rejected: " + bad)
+  }
+}

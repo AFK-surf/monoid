@@ -1,0 +1,419 @@
+// A workspace's or station's machine resource usage (`resources`, `present/src/resources_view.pion`). Reuses
+// `TypedUsageWait`. `TypedResourceGroup` omits `chat` when `None` and emits explicit `"session":null` when `None`
+// so wire JSON matches `resources_view` byte-for-byte.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedResourceUse {
+  pub cpu : Double
+  pub memory : Double
+  pub net_in : Double
+  pub net_out : Double
+  pub disk_read : Double
+  pub disk_write : Double
+  pub net : Double
+  pub disk : Double
+  pub cpu_text : String
+  pub memory_text : String
+  pub net_text : String
+  pub disk_text : String
+}
+
+pub impl json::WriteJson for TypedResourceUse {
+  fn write_json(self : TypedResourceUse, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"cpu\":")
+    tf_write_double(sb, self.cpu)
+    sb.write_string(",\"memory\":")
+    tf_write_double(sb, self.memory)
+    sb.write_string(",\"netIn\":")
+    tf_write_double(sb, self.net_in)
+    sb.write_string(",\"netOut\":")
+    tf_write_double(sb, self.net_out)
+    sb.write_string(",\"diskRead\":")
+    tf_write_double(sb, self.disk_read)
+    sb.write_string(",\"diskWrite\":")
+    tf_write_double(sb, self.disk_write)
+    sb.write_string(",\"net\":")
+    tf_write_double(sb, self.net)
+    sb.write_string(",\"disk\":")
+    tf_write_double(sb, self.disk)
+    sb.write_string(",\"cpuText\":")
+    json::write_json_string(sb, self.cpu_text)
+    sb.write_string(",\"memoryText\":")
+    json::write_json_string(sb, self.memory_text)
+    sb.write_string(",\"netText\":")
+    json::write_json_string(sb, self.net_text)
+    sb.write_string(",\"diskText\":")
+    json::write_json_string(sb, self.disk_text)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedResourceUse {
+  fn read_json(r : json::Reader) -> Result[TypedResourceUse, json::DecodeError] {
+    r.begin_object()?
+    let mut cpu : Option[Double] = None
+    let mut memory : Option[Double] = None
+    let mut net_in : Option[Double] = None
+    let mut net_out : Option[Double] = None
+    let mut disk_read : Option[Double] = None
+    let mut disk_write : Option[Double] = None
+    let mut net : Option[Double] = None
+    let mut disk : Option[Double] = None
+    let mut cpu_text : Option[String] = None
+    let mut memory_text : Option[String] = None
+    let mut net_text : Option[String] = None
+    let mut disk_text : Option[String] = None
+    while r.next_key()? {
+      match r.key() {
+        "cpu" => cpu = Some(json::at_key(r.read_double(), "cpu")?)
+        "memory" => memory = Some(json::at_key(r.read_double(), "memory")?)
+        "netIn" => net_in = Some(json::at_key(r.read_double(), "netIn")?)
+        "netOut" => net_out = Some(json::at_key(r.read_double(), "netOut")?)
+        "diskRead" => disk_read = Some(json::at_key(r.read_double(), "diskRead")?)
+        "diskWrite" => disk_write = Some(json::at_key(r.read_double(), "diskWrite")?)
+        "net" => net = Some(json::at_key(r.read_double(), "net")?)
+        "disk" => disk = Some(json::at_key(r.read_double(), "disk")?)
+        "cpuText" => cpu_text = Some(json::at_key(r.read_string(), "cpuText")?)
+        "memoryText" => memory_text = Some(json::at_key(r.read_string(), "memoryText")?)
+        "netText" => net_text = Some(json::at_key(r.read_string(), "netText")?)
+        "diskText" => disk_text = Some(json::at_key(r.read_string(), "diskText")?)
+        _ => r.skip_value()?
+      }
+    }
+    Ok(TypedResourceUse::{
+      cpu: match cpu { Some(v) => v; None => return Err(r.missing_key("cpu")) },
+      memory: match memory { Some(v) => v; None => return Err(r.missing_key("memory")) },
+      net_in: match net_in { Some(v) => v; None => return Err(r.missing_key("netIn")) },
+      net_out: match net_out { Some(v) => v; None => return Err(r.missing_key("netOut")) },
+      disk_read: match disk_read { Some(v) => v; None => return Err(r.missing_key("diskRead")) },
+      disk_write: match disk_write { Some(v) => v; None => return Err(r.missing_key("diskWrite")) },
+      net: match net { Some(v) => v; None => return Err(r.missing_key("net")) },
+      disk: match disk { Some(v) => v; None => return Err(r.missing_key("disk")) },
+      cpu_text: match cpu_text { Some(v) => v; None => return Err(r.missing_key("cpuText")) },
+      memory_text: match memory_text { Some(v) => v; None => return Err(r.missing_key("memoryText")) },
+      net_text: match net_text { Some(v) => v; None => return Err(r.missing_key("netText")) },
+      disk_text: match disk_text { Some(v) => v; None => return Err(r.missing_key("diskText")) },
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedResourceProcess {
+  pub key : String
+  pub pid : Double
+  pub name : String
+  pub endable : Bool
+  pub use_ : TypedResourceUse
+}
+
+pub impl json::WriteJson for TypedResourceProcess {
+  fn write_json(self : TypedResourceProcess, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"key\":")
+    json::write_json_string(sb, self.key)
+    sb.write_string(",\"pid\":")
+    tf_write_double(sb, self.pid)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_string(if self.endable { ",\"endable\":true,\"use\":" } else { ",\"endable\":false,\"use\":" })
+    self.use_.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedResourceProcess {
+  fn read_json(r : json::Reader) -> Result[TypedResourceProcess, json::DecodeError] {
+    r.begin_object()?
+    let mut key : Option[String] = None
+    let mut pid : Option[Double] = None
+    let mut name : Option[String] = None
+    let mut endable : Option[Bool] = None
+    let mut use_ : Option[TypedResourceUse] = None
+    while r.next_key()? {
+      match r.key() {
+        "key" => key = Some(json::at_key(r.read_string(), "key")?)
+        "pid" => pid = Some(json::at_key(r.read_double(), "pid")?)
+        "name" => name = Some(json::at_key(r.read_string(), "name")?)
+        "endable" => endable = Some(json::at_key(r.read_bool(), "endable")?)
+        "use" => use_ = Some(json::at_key(TypedResourceUse::read_json(r), "use")?)
+        _ => r.skip_value()?
+      }
+    }
+    Ok(TypedResourceProcess::{
+      key: match key { Some(v) => v; None => return Err(r.missing_key("key")) },
+      pid: match pid { Some(v) => v; None => return Err(r.missing_key("pid")) },
+      name: match name { Some(v) => v; None => return Err(r.missing_key("name")) },
+      endable: match endable { Some(v) => v; None => return Err(r.missing_key("endable")) },
+      use_: match use_ { Some(v) => v; None => return Err(r.missing_key("use")) },
+    })
+  }
+}
+
+#derive(Eq, Json)
+pub struct TypedResourceChat {
+  pub station : String
+  pub session : String
+}
+
+#derive(Eq)
+pub struct TypedResourceGroup {
+  pub key : String
+  pub kind : String
+  pub title : String
+  pub kind_text : String
+  pub chat : Option[TypedResourceChat]
+  pub station : String
+  pub session : Option[String]
+  pub use_ : TypedResourceUse
+  pub processes : Rows[TypedResourceProcess]
+}
+
+pub impl json::WriteJson for TypedResourceGroup {
+  fn write_json(self : TypedResourceGroup, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"key\":")
+    json::write_json_string(sb, self.key)
+    sb.write_string(",\"kind\":")
+    json::write_json_string(sb, self.kind)
+    sb.write_string(",\"title\":")
+    json::write_json_string(sb, self.title)
+    sb.write_string(",\"kindText\":")
+    json::write_json_string(sb, self.kind_text)
+    if self.chat is Some(ch) {
+      sb.write_string(",\"chat\":")
+      ch.write_json(sb)
+    }
+    sb.write_string(",\"station\":")
+    json::write_json_string(sb, self.station)
+    sb.write_string(",\"session\":")
+    match self.session {
+      Some(s) => json::write_json_string(sb, s)
+      None => sb.write_string("null")
+    }
+    sb.write_string(",\"use\":")
+    self.use_.write_json(sb)
+    sb.write_string(",\"processes\":")
+    self.processes.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedResourceGroup {
+  fn read_json(r : json::Reader) -> Result[TypedResourceGroup, json::DecodeError] {
+    r.begin_object()?
+    let mut key : Option[String] = None
+    let mut kind : Option[String] = None
+    let mut title : Option[String] = None
+    let mut kind_text : Option[String] = None
+    let mut chat : Option[TypedResourceChat] = None
+    let mut station : Option[String] = None
+    let mut session : Option[String] = None
+    let mut use_ : Option[TypedResourceUse] = None
+    let mut processes : Option[Rows[TypedResourceProcess]] = None
+    while r.next_key()? {
+      match r.key() {
+        "key" => key = Some(json::at_key(r.read_string(), "key")?)
+        "kind" => kind = Some(json::at_key(r.read_string(), "kind")?)
+        "title" => title = Some(json::at_key(r.read_string(), "title")?)
+        "kindText" => kind_text = Some(json::at_key(r.read_string(), "kindText")?)
+        "chat" => chat = if r.take_null() { None } else { Some(json::at_key(TypedResourceChat::read_json(r), "chat")?) }
+        "station" => station = Some(json::at_key(r.read_string(), "station")?)
+        "session" => session = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "session")?) }
+        "use" => use_ = Some(json::at_key(TypedResourceUse::read_json(r), "use")?)
+        "processes" => processes = Some(json::at_key(Rows::read_json(r), "processes")?)
+        _ => r.skip_value()?
+      }
+    }
+    Ok(TypedResourceGroup::{
+      key: match key { Some(v) => v; None => return Err(r.missing_key("key")) },
+      kind: match kind { Some(v) => v; None => return Err(r.missing_key("kind")) },
+      title: match title { Some(v) => v; None => return Err(r.missing_key("title")) },
+      kind_text: match kind_text { Some(v) => v; None => return Err(r.missing_key("kindText")) },
+      chat,
+      station: match station { Some(v) => v; None => return Err(r.missing_key("station")) },
+      session,
+      use_: match use_ { Some(v) => v; None => return Err(r.missing_key("use")) },
+      processes: match processes { Some(v) => v; None => return Err(r.missing_key("processes")) },
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedResourceTile {
+  pub key : String
+  pub label : String
+  pub value : String
+  pub sub : String
+  pub points : Rows[Double]
+}
+
+pub impl json::WriteJson for TypedResourceTile {
+  fn write_json(self : TypedResourceTile, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"key\":")
+    json::write_json_string(sb, self.key)
+    sb.write_string(",\"label\":")
+    json::write_json_string(sb, self.label)
+    sb.write_string(",\"value\":")
+    json::write_json_string(sb, self.value)
+    sb.write_string(",\"sub\":")
+    json::write_json_string(sb, self.sub)
+    sb.write_string(",\"points\":[")
+    for i in 0..<self.points.items.length() {
+      if i > 0 { sb.write_char(',') }
+      tf_write_double(sb, self.points.items[i])
+    }
+    sb.write_string("]}")
+  }
+}
+
+pub impl json::FromJson for TypedResourceTile {
+  fn read_json(r : json::Reader) -> Result[TypedResourceTile, json::DecodeError] {
+    r.begin_object()?
+    let mut key : Option[String] = None
+    let mut label : Option[String] = None
+    let mut value : Option[String] = None
+    let mut sub : Option[String] = None
+    let mut points : Option[Rows[Double]] = None
+    while r.next_key()? {
+      match r.key() {
+        "key" => key = Some(json::at_key(r.read_string(), "key")?)
+        "label" => label = Some(json::at_key(r.read_string(), "label")?)
+        "value" => value = Some(json::at_key(r.read_string(), "value")?)
+        "sub" => sub = Some(json::at_key(r.read_string(), "sub")?)
+        "points" => points = Some(json::at_key(Rows::read_json(r), "points")?)
+        _ => r.skip_value()?
+      }
+    }
+    Ok(TypedResourceTile::{
+      key: match key { Some(v) => v; None => return Err(r.missing_key("key")) },
+      label: match label { Some(v) => v; None => return Err(r.missing_key("label")) },
+      value: match value { Some(v) => v; None => return Err(r.missing_key("value")) },
+      sub: match sub { Some(v) => v; None => return Err(r.missing_key("sub")) },
+      points: match points { Some(v) => v; None => return Err(r.missing_key("points")) },
+    })
+  }
+}
+
+#derive(Eq, Json)
+pub struct TypedResourceKind {
+  pub key : String
+  pub label : String
+}
+
+#derive(Eq, Json)
+pub struct TypedResourceStation {
+  pub station : String
+  pub net : Bool
+  #json(rename = "use")
+  pub use_ : TypedResourceUse
+}
+
+#derive(Eq)
+pub struct TypedResourcesView {
+  pub wait : TypedUsageWait
+  pub empty : Bool
+  pub net : Bool
+  pub disk : Bool
+  pub every_ms : Double
+  pub tiles : Rows[TypedResourceTile]
+  pub kinds : Rows[TypedResourceKind]
+  pub groups : Rows[TypedResourceGroup]
+  pub stations : Rows[TypedResourceStation]
+  pub notes : Rows[String]
+  pub basis : String
+}
+
+pub impl json::WriteJson for TypedResourcesView {
+  fn write_json(self : TypedResourcesView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"wait\":")
+    self.wait.write_json(sb)
+    sb.write_string(if self.empty { ",\"empty\":true" } else { ",\"empty\":false" })
+    sb.write_string(if self.net { ",\"net\":true" } else { ",\"net\":false" })
+    sb.write_string(if self.disk { ",\"disk\":true" } else { ",\"disk\":false" })
+    sb.write_string(",\"everyMs\":")
+    tf_write_double(sb, self.every_ms)
+    sb.write_string(",\"tiles\":")
+    self.tiles.write_json(sb)
+    sb.write_string(",\"kinds\":")
+    self.kinds.write_json(sb)
+    sb.write_string(",\"groups\":")
+    self.groups.write_json(sb)
+    sb.write_string(",\"stations\":")
+    self.stations.write_json(sb)
+    sb.write_string(",\"notes\":")
+    self.notes.write_json(sb)
+    sb.write_string(",\"basis\":")
+    json::write_json_string(sb, self.basis)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedResourcesView {
+  fn read_json(r : json::Reader) -> Result[TypedResourcesView, json::DecodeError] {
+    r.begin_object()?
+    let mut wait : Option[TypedUsageWait] = None
+    let mut empty : Option[Bool] = None
+    let mut net : Option[Bool] = None
+    let mut disk : Option[Bool] = None
+    let mut every_ms : Option[Double] = None
+    let mut tiles : Option[Rows[TypedResourceTile]] = None
+    let mut kinds : Option[Rows[TypedResourceKind]] = None
+    let mut groups : Option[Rows[TypedResourceGroup]] = None
+    let mut stations : Option[Rows[TypedResourceStation]] = None
+    let mut notes : Option[Rows[String]] = None
+    let mut basis : Option[String] = None
+    while r.next_key()? {
+      match r.key() {
+        "wait" => wait = Some(json::at_key(TypedUsageWait::read_json(r), "wait")?)
+        "empty" => empty = Some(json::at_key(r.read_bool(), "empty")?)
+        "net" => net = Some(json::at_key(r.read_bool(), "net")?)
+        "disk" => disk = Some(json::at_key(r.read_bool(), "disk")?)
+        "everyMs" => every_ms = Some(json::at_key(r.read_double(), "everyMs")?)
+        "tiles" => tiles = Some(json::at_key(Rows::read_json(r), "tiles")?)
+        "kinds" => kinds = Some(json::at_key(Rows::read_json(r), "kinds")?)
+        "groups" => groups = Some(json::at_key(Rows::read_json(r), "groups")?)
+        "stations" => stations = Some(json::at_key(Rows::read_json(r), "stations")?)
+        "notes" => notes = Some(json::at_key(Rows::read_json(r), "notes")?)
+        "basis" => basis = Some(json::at_key(r.read_string(), "basis")?)
+        _ => r.skip_value()?
+      }
+    }
+    Ok(TypedResourcesView::{
+      wait: match wait { Some(v) => v; None => return Err(r.missing_key("wait")) },
+      empty: match empty { Some(v) => v; None => return Err(r.missing_key("empty")) },
+      net: match net { Some(v) => v; None => return Err(r.missing_key("net")) },
+      disk: match disk { Some(v) => v; None => return Err(r.missing_key("disk")) },
+      every_ms: match every_ms { Some(v) => v; None => return Err(r.missing_key("everyMs")) },
+      tiles: match tiles { Some(v) => v; None => return Err(r.missing_key("tiles")) },
+      kinds: match kinds { Some(v) => v; None => return Err(r.missing_key("kinds")) },
+      groups: match groups { Some(v) => v; None => return Err(r.missing_key("groups")) },
+      stations: match stations { Some(v) => v; None => return Err(r.missing_key("stations")) },
+      notes: match notes { Some(v) => v; None => return Err(r.missing_key("notes")) },
+      basis: match basis { Some(v) => v; None => return Err(r.missing_key("basis")) },
+    })
+  }
+}
+
+fn res_use_finite(u : TypedResourceUse) -> Bool {
+  u.cpu.is_finite() && u.memory.is_finite() && u.net_in.is_finite() && u.net_out.is_finite() &&
+  u.disk_read.is_finite() && u.disk_write.is_finite() && u.net.is_finite() && u.disk.is_finite()
+}
+
+pub fn typed_resources_valid(v : TypedResourcesView) -> Bool {
+  if !v.every_ms.is_finite() { return false }
+  for t in v.tiles.items {
+    for p in t.points.items {
+      if !p.is_finite() { return false }
+    }
+  }
+  for s in v.stations.items {
+    if !res_use_finite(s.use_) { return false }
+  }
+  for g in v.groups.items {
+    if !res_use_finite(g.use_) { return false }
+    for p in g.processes.items {
+      if !p.pid.is_finite() || !res_use_finite(p.use_) { return false }
+    }
+  }
+  true
+}

@@ -755,11 +755,11 @@ fn ClientCore::warm_overview_fields(self : ClientCore, station : String, promote
   let ev = match events { Some(e) => e; None => return None }
   let gen = store::station_overview_row_gen_sync(self.db, station)
   match ev.rd.kept {
-    Some((id, at, fs)) if id == self.db.id && at == gen => return Some((at, fs))
+    Some((id, at, fs)) if id == self.db.id && at == gen && ev.rd.kept_matches(self.db) => return Some((at, fs))
     _ => ()
   }
   match ev.rd.kept_base {
-    Some((id, at, base)) if promote_base && id == self.db.id && at == gen =>
+    Some((id, at, base)) if promote_base && id == self.db.id && at == gen && ev.rd.kept_base_matches(self.db) =>
     match ev.promote_overview_base(self.db, at, base, true) {
       sql::SqlResult::Ok(Some(fs)) => Some((at, fs))
       _ => None

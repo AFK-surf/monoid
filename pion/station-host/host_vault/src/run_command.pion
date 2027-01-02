@@ -209,6 +209,7 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
   let variable = if env == "" { grant.variable } else { env }
   if variable != "" && !station_vault::is_valid_env_name(variable) { return Err("invalid grant environment variable") }
   if grant.run_on != "" {
+    if grant.droppass.is_some() { return Err("lease_unavailable") }
     let timeout = match base_codec::json_parse(grant.timeout_json) { Ok(v) => v; Err(_) => base_codec::Json::Null }
     let secret = match base_codec::json_parse(grant.secret_json) { Ok(v) => v; Err(_) => return Err("vault storage unavailable") }
     let fields : Array[(String,base_codec::Json)] = [("grant",base_codec::json_str(id)),("command",base_codec::json_str(command)),("under",base_codec::json_str(under)),
@@ -281,8 +282,9 @@ pub fn sent_grant_active(w : World, until : Mutex[Int64]) -> Bool {
   end > clock_now_ms(w)/1000L
 }
 
-pub fn execute_env(w : World, grant : RunGrant, command : String, cwd : String, variable : String, seconds : Int64, base : Array[(String,String)], stop : host_runtime::CancelToken, active : () -> Bool) -> Result[Ran,String] {
+pub fn execute_env(w : World, grant : RunGrant, command : String, cwd : String, variable : String, seconds : Int64, base : Array[(String,String)], stop : host_runtime::CancelToken, active : () -> Bool, post : (String,Bytes,Int) -> Result[(Int,Bytes),String] = lease_post) -> Result[Ran,String] {
   if variable != "" && !station_vault::is_valid_env_name(variable) { return Err("env must be a variable name") }
+  let grant = grant.for_delivery(w,stop,post=post)?
   let vars = command_env(grant,base)
   vars.set("STILLFAIL_SECRET",grant.secret)
   if variable != "" { vars.set(variable,grant.secret) }

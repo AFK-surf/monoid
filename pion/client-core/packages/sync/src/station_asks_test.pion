@@ -593,9 +593,37 @@ test "7H-1 link cards: a card said again as it was keeps what it was made into; 
   let cards = LinkCards::new()
   let said = base_codec::json_obj([("url", base_codec::json_str("u1")), ("kind", base_codec::json_str("github_actions_run")), ("startedAt", base_codec::json_int(1))])
   cards.put("ws/st1", "linkPreview:u1", said, 1)
-  let made = base_codec::json_obj([("elapsed", base_codec::json_str("16 分 40 秒"))])
+  let made = core_bus::TypedLinkPreviewView::{
+    kind: "github_actions_run",
+    url: None,
+    title: None,
+    description: None,
+    site: None,
+    icon: None,
+    image: None,
+    repository: None,
+    number: None,
+    state: None,
+    author: None,
+    additions: None,
+    deletions: None,
+    changed_files: None,
+    comments: None,
+    labels: None,
+    checks: None,
+    workflow: None,
+    branch: None,
+    commit: None,
+    started_at: None,
+    finished_at: None,
+    elapsed: Some("16 分 40 秒"),
+    counts: None,
+    jobs: None,
+    updated_at: None,
+    time: None,
+  }
   match cards.held.get("ws/st1\nlinkPreview:u1") {
-    Some(c) => c.shown = Some(CardShown::{ clock: present::PresentClock::{ now: 1000000L, offset_min: 0, lang: "zh", origin: "" }, until: Some(1020000L), value: CardShownValue::Json(made) })
+    Some(c) => c.shown = Some(CardShown::{ clock: present::PresentClock::{ now: 1000000L, offset_min: 0, lang: "zh", origin: "" }, until: Some(1020000L), value: CardShownValue::LinkPreview(made) })
     None => panic("held")
   }
   // (read again, the same: its card as made, its words of time made again only as the minute moves on)

@@ -1,0 +1,52 @@
+test "memory typed view: roundtrip, sections/diff/share, exact i54 at, and same_view" {
+  let full = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"hello\",\"hash\":\"h1\",\"at\":1700000000000,\"by\":\"ana\",\"prev\":\"old\",\"whenChanged\":\"today\",\"diff\":[[\"+hello\"]],\"sections\":[{\"title\":\"Rules\",\"text\":\"Keep simple\",\"note\":\"1 line\",\"whenChanged\":\"now\",\"diff\":[[\"-old\",\"+new\"]]}],\"size\":\"1 KB\"},\"skills\":[{\"name\":\"demo\",\"description\":\"Demo skill\",\"project\":true,\"builtin\":false,\"text\":\"# Demo\",\"hash\":\"shash1\",\"at\":1700000001000,\"by\":\"ana\",\"prev\":\"p\",\"whenChanged\":\"today\",\"diff\":[[\"+line\"]],\"body\":\"body\",\"about\":\"about\",\"brief\":\"brief\",\"size\":\"2 KB\",\"files\":[{\"name\":\"ref.md\",\"text\":\"ref\",\"label\":\"Ref\",\"size\":\"100 B\"}],\"share\":{\"id\":\"sh1\",\"role\":\"owner\",\"host\":\"st1\",\"allow\":[\"ws1\"],\"conflicts\":[\"st2\"],\"users\":[\"u1\"],\"missing\":[{\"station\":\"st3\",\"why\":\"offline\",\"whyText\":\"Offline\"}],\"unread\":\"1\",\"unreadText\":\"1 unread\"},\"kindText\":\"Project\",\"group\":\"project\",\"whenText\":\"today\",\"line\":\"Demo skill\",\"pages\":[{\"key\":\"SKILL.md\",\"label\":\"SKILL.md\",\"size\":\"2 KB\",\"text\":\"# Demo\"}],\"conflicts\":[{\"name\":\"SKILL.conflict.md\",\"text\":\"c\",\"source\":\"st2\",\"size\":\"1 KB\",\"diff\":[[\"+c\"]],\"body\":\"cb\"}]}]}"
+  guard view_read("memory", full) is Some(TypedView::Memory(v)) else { panic("full memory rejected") }
+  if !is_view_topic("memory") || view_is_sensitive(TypedView::Memory(v)) { panic("memory topic/sensitivity") }
+  let (name, wire) = view_text(TypedView::Memory(v))
+  if name != "memory" || wire != full { panic("memory wire mismatch: " + wire) }
+  guard view_read("memory", wire) is Some(v2) && same_view(Some(TypedView::Memory(v)), Some(v2)) else {
+    panic("memory roundtrip mismatch")
+  }
+  if same_view(Some(TypedView::Memory(v)), Some(TypedView::Memory(TypedStationMemory::{ ..v, global: None }))) {
+    panic("memory global diff failed")
+  }
+
+  let empty = "{\"skills\":[]}"
+  guard view_read("memory", empty) is Some(TypedView::Memory(ev)) else { panic("empty memory rejected") }
+  if view_text(TypedView::Memory(ev)).1 != empty { panic("empty memory wire mismatch: " + view_text(TypedView::Memory(ev)).1) }
+
+  // Real station null/empty/extra preservation (P1 #8): share:null, allow:null, by:null, prev:null, conflicts:null/[], no invented users/missing, open number precision.
+  let station_wire = "{\"global\":{\"text\":\"hi\",\"by\":null,\"prev\":null,\"sections\":[],\"gExtra\":9007199254740993},\"skills\":[{\"name\":\"builtin-a\",\"description\":\"\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[],\"sExtra\":\"ok\"},{\"name\":\"nullconf\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"files\":[{\"name\":\"ref.md\",\"text\":\"r\",\"x\":9007199254740993}],\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p1\",\"label\":\"P1\",\"text\":\"t\",\"n\":0.10000000000000001}],\"conflicts\":null},{\"name\":\"borrowed\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"s\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[],\"shExtra\":true},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  guard view_read("memory", station_wire) is Some(TypedView::Memory(sv)) else { panic("station_wire memory rejected") }
+  let (_, sw_out) = view_text(TypedView::Memory(sv))
+  if sw_out != station_wire { panic("station_wire mismatch:\n got: " + sw_out + "\nwant: " + station_wire) }
+  if sw_out.contains("\"users\"") || sw_out.contains("\"missing\"") { panic("invented users/missing arrays: " + sw_out) }
+  if !sw_out.contains("9007199254740993") || !sw_out.contains("0.10000000000000001") {
+    panic("lost exact open number precision in memory extra/files/pages: " + sw_out)
+  }
+
+  // Round 4 P1 #2: all remaining optional fields preserve explicit null vs omitted across skill/doc/section/page/share/missing.
+  let mem_nulls = "{\"global\":{\"text\":\"hi\",\"sections\":[{\"title\":\"S\",\"text\":\"T\",\"note\":\"N\",\"whenChanged\":null,\"diff\":null}]},\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"hash\":null,\"at\":null,\"by\":null,\"prev\":null,\"whenChanged\":null,\"diff\":null,\"body\":null,\"about\":null,\"brief\":null,\"size\":null,\"files\":[{\"name\":\"a.md\",\"text\":\"x\",\"label\":null,\"size\":null}],\"share\":{\"id\":null,\"role\":null,\"host\":null,\"allow\":null,\"missing\":[{\"station\":null,\"why\":\"off\"}],\"unread\":null,\"unreadText\":null},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p\",\"label\":\"P\",\"size\":null,\"text\":\"t\"}],\"conflicts\":null}]}"
+  let mem_omits = "{\"global\":{\"text\":\"hi\",\"sections\":[{\"title\":\"S\",\"text\":\"T\",\"note\":\"N\"}]},\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"files\":[{\"name\":\"a.md\",\"text\":\"x\"}],\"share\":{\"missing\":[{\"why\":\"off\"}]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p\",\"label\":\"P\",\"text\":\"t\"}]}]}"
+  guard view_read("memory", mem_nulls) is Some(tv_mn) else { panic("mem_nulls rejected") }
+  guard view_read("memory", mem_omits) is Some(tv_mo) else { panic("mem_omits rejected") }
+  let (_, mn_out) = view_text(tv_mn)
+  let (_, mo_out) = view_text(tv_mo)
+  if mn_out != mem_nulls { panic("mem_nulls roundtrip mismatch:\n got: " + mn_out + "\nwant: " + mem_nulls) }
+  if mo_out != mem_omits { panic("mem_omits roundtrip mismatch:\n got: " + mo_out + "\nwant: " + mem_omits) }
+  if same_view(Some(tv_mn), Some(tv_mo)) { panic("memory omitted vs explicit null must differ") }
+  // Duplicate non-null key clears prior null mark.
+  let mem_dup = "{\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"by\":null,\"by\":\"ana\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  let mem_dup_want = "{\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"by\":\"ana\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  guard view_read("memory", mem_dup) is Some(tv_md) && view_text(tv_md).1 == mem_dup_want else { panic("mem_dup mismatch") }
+  guard view_read("memory", mem_dup_want) is Some(tv_mdw) && same_view(Some(tv_md), Some(tv_mdw)) else { panic("mem_dup must equal non-null") }
+
+  // Invalid Int64 timestamps rejected (out of I54, fractional, string).
+  let bad_i54 = "{\"global\":{\"text\":\"hi\",\"at\":9007199254740992,\"sections\":[]},\"skills\":[]}"
+  let bad_frac = "{\"global\":{\"text\":\"hi\",\"at\":100.5,\"sections\":[]},\"skills\":[]}"
+  let bad_str = "{\"global\":{\"text\":\"hi\",\"at\":\"100\",\"sections\":[]},\"skills\":[]}"
+  for item in [("at > I54", bad_i54), ("at fractional", bad_frac), ("at string", bad_str)] {
+    let (why, raw) = item
+    if view_read("memory", raw).is_some() { panic("memory accepted invalid case: " + why) }
+  }
+}

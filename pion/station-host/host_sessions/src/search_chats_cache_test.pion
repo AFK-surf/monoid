@@ -1905,3 +1905,166 @@ test "read_cache_telemetry: pure delta calculation omits zero groups and clamps 
   let _ = take_read_cache_telemetry_fields()
   ot_check(take_read_cache_telemetry_fields().length() == 0, "second consecutive take emits nothing")
 }
+
+test "search_chats_cache: cold InFlight paths (a/b/c) wait for commit instead of waiter stampede" (w : World) {
+  station_sys::set_world(w)
+  // mode 0 = Path (a): all 6 cold readers enter while st.in_flight > 0 (snap_tok = None frozen in SAVEPOINT).
+  // mode 1 = Path (b): leader+5 waiters enter with eg1, ext writes (disk stamp moved, ext_gen still eg1), then st.in_flight > 0 starts before leader finishes (FILL_INFLIGHT).
+  // mode 2 = Path (c): leader enters with eg1, ext writes + token bumps eg1->eg2, 5 waiters enter with eg2, ext writes again + st.in_flight > 0 starts before leader finishes (FILL_GEN_MOVED + waiter InFlight).
+  for mode in 0..<3 {
+    readops_chats::clear_search_chats_cache()
+    sql_db::clear_file_stamp_cache()
+    let tag = if mode == 0 {
+      "scc-cold-inf-a"
+    } else if mode == 1 {
+      "scc-cold-inf-b"
+    } else {
+      "scc-cold-inf-c"
+    }
+    let (path, db) = scc_db(w, tag)
+    let dir = path.slice(0, path.length() - "/stillfail.db".length())
+    ot_check(db.set_journal_wal().is_ok(), tag + " wal")
+    let _ = db.external_write_token()
+    let entered : Channel[Bool] = Channel::new(2)
+    let waited : Channel[Bool] = Channel::new(32)
+    let release : Channel[Bool] = Channel::new(2)
+    let leader_done : Channel[Bool] = Channel::new(2)
+    let rebuilds = AtomicInt::new(0)
+    let fallbacks = AtomicInt::new(0)
+    let leader_ok = AtomicInt::new(0)
+    let waiters_ok = AtomicInt::new(0)
+    let want_waiter_text = if mode == 1 {
+      "DeployColdInfB"
+    } else if mode == 2 {
+      "DeployColdInfC2"
+    } else {
+      "Deploy Pipeline"
+    }
+    let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) {
+      Ok(d) => d
+      Err(_) => panic(tag + " locker open")
+    }
+    let mut barrier_open = false
+    let start_barrier = fn(s : Scope) -> Unit {
+      ot_check(locker.exec("BEGIN IMMEDIATE").is_ok(), tag + " locker begin")
+      barrier_open = true
+      let seq0 = sql_db::file_stamp_commit_seq()
+      spawn(s, fn() -> Unit {
+        let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+        let _ = bw.run("UPDATE jobs SET name = 'lk' WHERE id = 'no-such-scc-cold-inf'", [])
+        bw.close()
+      })
+      let dl = clock_monotonic_us() + 2000000L
+      while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
+        ()
+      }
+      ot_check(sql_db::file_stamp_commit_seq() != seq0, tag + " blocked writer in flight")
+    }
+    let ext_write_title = fn(title : String) -> Unit {
+      let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) {
+        Ok(d) => d
+        Err(_) => panic(tag + " ext open")
+      }
+      ot_check(ext.exec("UPDATE threads SET title = '" + title + "' WHERE id = 101").is_ok(), tag + " ext write " + title)
+      let _ = ext.close()
+    }
+    readops_chats::tell_search_chats_waits(Some(waited))
+    scope(w, fn(s : Scope) -> Unit {
+      if mode == 0 {
+        start_barrier(s)
+        ot_check(db.external_write_token() is None, tag + " leader token is None under barrier")
+      }
+      spawn(s, fn() -> Unit {
+        let reader = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+        let paused = AtomicInt::new(0)
+        reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+          if sql.contains("FROM threads t\n  LEFT JOIN thread_state") {
+            if sql.contains("t.home, t.hidden_at, t.project, typeof(t.project) = 'text'") {
+              let _ = rebuilds.fetch_add(1)
+              if paused.fetch_add(1) == 0 {
+                let _ = entered.send(true)
+                ot_check(release.recv_timeout(10000L) == Ok(Some(true)), tag + " release leader")
+              }
+            } else {
+              let _ = fallbacks.fetch_add(1)
+            }
+          }
+        }))
+        match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+          Ok(v) => {
+            let body = sql_db::stringify_json(v)
+            if body.contains("Deploy Pipeline") { let _ = leader_ok.fetch_add(1) }
+          }
+          Err(e) => panic(tag + " leader: " + readops_core::read_error_message(e))
+        }
+        reader.set_query_observer(None)
+        reader.close()
+        let _ = leader_done.send(true)
+      })
+      ot_check(entered.recv_timeout(10000L) == Ok(Some(true)), tag + " leader entered fill")
+      if mode == 2 {
+        ext_write_title("DeployColdInfC1")
+        let _ = db.external_write_token()
+      }
+      for _ in 0..<5 {
+        spawn(s, fn() -> Unit {
+          let reader = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+          reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+            if sql.contains("FROM threads t\n  LEFT JOIN thread_state") {
+              if sql.contains("t.home, t.hidden_at, t.project, typeof(t.project) = 'text'") {
+                let _ = rebuilds.fetch_add(1)
+              } else {
+                let _ = fallbacks.fetch_add(1)
+              }
+            }
+          }))
+          match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+            Ok(v) => {
+              let body = sql_db::stringify_json(v)
+              if body.contains(want_waiter_text) { let _ = waiters_ok.fetch_add(1) }
+            }
+            Err(e) => panic(tag + " waiter: " + readops_core::read_error_message(e))
+          }
+          reader.set_query_observer(None)
+          reader.close()
+        })
+      }
+      for _ in 0..<5 {
+        ot_check(waited.recv_timeout(10000L) == Ok(Some(true)), tag + " waiter parked on fill slot")
+      }
+      if mode == 1 {
+        ext_write_title("DeployColdInfB")
+        start_barrier(s)
+      } else if mode == 2 {
+        ext_write_title("DeployColdInfC2")
+        start_barrier(s)
+      }
+      let _ = release.send(true)
+      ot_check(leader_done.recv_timeout(10000L) == Ok(Some(true)), tag + " leader finished without blocking on barrier")
+      // Release barrier once all 5 waiters have entered commit wait (or 500 ms so pre-fix fails fast).
+      let mut commit_waits = 0
+      while commit_waits < 5 {
+        match waited.recv_timeout(500L) {
+          Ok(Some(true)) => commit_waits += 1
+          _ => break
+        }
+      }
+      if barrier_open {
+        let _ = locker.exec("ROLLBACK")
+        barrier_open = false
+      }
+    })
+    readops_chats::tell_search_chats_waits(None)
+    let _ = locker.close()
+    let kept = readops_chats::search_chats_kept_files()
+    db.close()
+    lw_rm(dir)
+    ot_check(leader_ok.load() == 1, tag + " leader ok")
+    ot_check(waiters_ok.load() == 5, tag + " waiters ok: " + waiters_ok.load().to_string())
+    ot_check(
+      rebuilds.load() == 2 && fallbacks.load() == 0 && kept == 1,
+      tag + " expected rebuilds=2 fallbacks=0 kept=1, got rebuilds=" + rebuilds.load().to_string() +
+      " fallbacks=" + fallbacks.load().to_string() + " kept=" + kept.to_string(),
+    )
+  }
+}

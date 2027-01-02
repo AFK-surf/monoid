@@ -471,8 +471,11 @@ fn peek_action_rows_node(
     let here_ws = Here::{ workspace: workspace_of(address), name: "", sub: "", email: "", person: "", picture: "" }
     let asleep = fn() {
       let id = station_name(address)
-      let managed = items(workspace_view(core, here_ws).value, "managed")
-      if id != "" && collections::arr_any(managed, fn(m) { text(Some(m), "station") == id }) {
+      let managed : ImmArray[core_bus::BusJson] = match workspace_typed_of(core, here_ws) {
+        Some(w) => match w.managed { Some(ms) => ms.items; None => [] }
+        None => []
+      }
+      if id != "" && collections::arr_any(managed.to_array(), fn(m) { core_bus::bus_obj_str(m, "station") == id }) {
         address
       } else {
         ""

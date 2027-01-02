@@ -1,0 +1,158 @@
+// Pure-Pion unit tests for SQLite write-lock contention diagnostics (`timing.pion`).
+// Live dual-connection SQLite contention, `SQLITE_BUSY_SNAPSHOT`, `sqlite3_txn_state`,
+// unarmed `stop_on`, zero-leak, and PII redaction integration tests live in
+// `pion/station-host/host_main/src/sql_lock_diag_test.pion` because `pion/station`
+// does not link `station_sqlite.c` / `libsqlite3`.
+
+test "lock diag: is_sql_lock_code and resolve_lock_ext_code" {
+  expect(sqlite_ffi::SQLITE_LOCKED == 6, "SQLITE_LOCKED == 6")
+  expect(is_sql_lock_code(5), "SQLITE_BUSY")
+  expect(is_sql_lock_code(6), "SQLITE_LOCKED")
+  expect(is_sql_lock_code(261), "SQLITE_BUSY_RECOVERY")
+  expect(is_sql_lock_code(517), "SQLITE_BUSY_SNAPSHOT")
+  expect(is_sql_lock_code(262), "SQLITE_LOCKED_SHAREDCACHE")
+  expect(!is_sql_lock_code(0), "SQLITE_OK")
+  expect(!is_sql_lock_code(1), "SQLITE_ERROR")
+  expect(!is_sql_lock_code(9), "SQLITE_INTERRUPT")
+  expect(!is_sql_lock_code(14), "SQLITE_CANTOPEN")
+
+  expect(resolve_lock_ext_code(5, 517) == 517, "matching primary keeps extended code")
+  expect(resolve_lock_ext_code(6, 262) == 262, "matching LOCKED keeps extended code")
+  expect(resolve_lock_ext_code(5, 0) == 5, "zero extended falls back to err_code")
+  expect(resolve_lock_ext_code(5, 262) == 5, "mismatched primary falls back to err_code")
+  expect(resolve_lock_ext_code(6, 517) == 6, "mismatched LOCKED falls back to err_code")
+}
+
+test "lock diag: redact_lock_sql strips comments, literals, and truncates on UTF-8 boundary" {
+  let redacted = redact_lock_sql("UPDATE lock_t SET v = 'lin@example.com' /* secret note */ WHERE id = 42 -- tail")
+  expect(!redacted.contains("lin@example.com"), "string literal redacted: " + redacted)
+  expect(!redacted.contains("secret"), "block comment stripped: " + redacted)
+  expect(!redacted.contains("tail"), "line comment stripped: " + redacted)
+  expect(!redacted.contains("42"), "numeric literal redacted: " + redacted)
+  expect(redacted.contains("UPDATE lock_t SET v = ? WHERE id = ?"), "normalized shape: " + redacted)
+
+  let mut wide = ""
+  for _i in 0..<120 {
+    wide = wide + "中"
+  }
+  let cut = short_sql_text(wide)
+  let cb = cut.to_bytes()
+  expect(cut.ends_with("…"), "truncated multi-byte string ends with ellipsis")
+  // 100 3-byte chars (300 bytes) + 3-byte ellipsis (303 bytes total), never splitting a code point.
+  expect(cb.length() == 303, "expected 303 bytes (100 CJK + ellipsis), got " + cb.length().to_string())
+
+  let pad_cut = short_sql_text("a" + wide)
+  let pb = pad_cut.to_bytes()
+  expect(pad_cut.ends_with("…"), "offset truncated string ends with ellipsis")
+  // 'a' (1 byte) + 99 CJK chars (297 bytes) = 298 bytes <= 300, + ellipsis (3 bytes) = 301 bytes.
+  expect(pb.length() == 301, "expected 301 bytes (1 + 99*3 + 3), got " + pb.length().to_string())
+}
+
+test "lock diag: writer_key prioritizes opened_file_key then norm_path then path and skips memory" {
+  let d = Db::mock_for_test(1L)
+  expect(d.writer_key() is None, "empty path skipped")
+
+  let d_mem = Db::{ ..d, path: ":memory:" }
+  expect(d_mem.writer_key() is None, ":memory: skipped")
+
+  let d_path = Db::{ ..d, path: "/var/a.db" }
+  expect(d_path.writer_key() == Some("/var/a.db"), "fallback to path")
+
+  let d_norm = Db::{ ..d, path: "/var/../var/a.db", norm_path: "/var/a.db" }
+  expect(d_norm.writer_key() == Some("/var/a.db"), "prefer norm_path over path")
+
+  let d_key = Db::{ ..d, path: "/var/a.db", norm_path: "/var/a.db", opened_file_key: Some("file:1:42") }
+  expect(d_key.writer_key() == Some("file:1:42"), "prefer opened_file_key")
+}
+
+test "lock diag: timing_finish records lock_snap even when timing_global is false and caps at 32" {
+  let _ = take_query_window()
+  let empty = empty_query_window()
+  expect(empty.lock_count == 0 && empty.lock_events.length() == 0, "empty lock window")
+  expect(SQL_LOCK_WINDOW_MAX_EVENTS == 32, "window cap is 32")
+
+  let key = "file:lock-diag-mock:1"
+  let holder = Db::{ ..Db::mock_for_test(101L), opened_file_key: Some(key) }
+  let waiter = Db::{ ..Db::mock_for_test(102L), opened_file_key: Some(key), busy_ms: 0 }
+  expect(!waiter.timing_global, "default timing_global is false")
+  let mut waiter_now = 1085L
+  waiter.set_timing_clock(Some(fn() -> Int64 { waiter_now }))
+
+  g_active_writers.with_lock(fn(m : Map[String, ActiveWriteHolder]) -> Unit {
+    m.set(key, ActiveWriteHolder::{
+      conn_id: holder.conn_seq,
+      by: "writer_a",
+      sql: redact_lock_sql("INSERT INTO items (v) VALUES ('lin@example.com')"),
+      started_ms: 1000L,
+    })
+  })
+  holder.holds_write_lock = true
+
+  // Wrong conn_id must not clear holder's entry.
+  waiter.holds_write_lock = true
+  waiter.clear_write_lock()
+  expect(!waiter.holds_write_lock, "waiter flag cleared")
+
+  let snap = LockFailureSnap::{
+    ext_code: 5,
+    busy_timeout_ms: 0,
+    holder_by: Some("writer_a"),
+    holder_ms: Some(85L),
+    holder_sql: Some(redact_lock_sql("INSERT INTO items (v) VALUES ('lin@example.com')")),
+  }
+  holder.note_holding_write_sql("writer_a", "UPDATE items SET v = ?")
+  let updated_sql = g_active_writers.with_lock(fn(m : Map[String, ActiveWriteHolder]) -> String {
+    match m.get(key) {
+      Some(h) => h.sql
+      None => ""
+    }
+  })
+  expect(updated_sql == "UPDATE items SET v = ?", "note_holding_write_sql refreshes active SQL: " + updated_sql)
+
+  // Wrong conn_id must not overwrite holder's entry via note_holding_write_sql.
+  waiter.holds_write_lock = true
+  waiter.note_holding_write_sql("waiter_b", "DELETE FROM items")
+  waiter.holds_write_lock = false
+  let kept_sql = g_active_writers.with_lock(fn(m : Map[String, ActiveWriteHolder]) -> String {
+    match m.get(key) {
+      Some(h) => h.sql
+      None => ""
+    }
+  })
+  expect(kept_sql == "UPDATE items SET v = ?", "wrong conn_id cannot overwrite holder SQL")
+
+  for _i in 0..<35 {
+    waiter.timing_finish("waiter_b", "UPDATE items SET v = 'secret@example.com' /* note */", 0L, -1, Some("busy"), lock_snap=Some(snap), ms0=-1L)
+  }
+  let win = take_query_window()
+  expect(win.count == 0, "timing_global=false does not count query timing window")
+  expect(win.lock_count == 35, "lock_count counts all events: " + win.lock_count.to_string())
+  expect(win.lock_events.length() == 32, "lock_events capped at 32: " + win.lock_events.length().to_string())
+  let ev = win.lock_events[0]
+  expect(ev.ext_code == 5 && ev.ms == 0L && ev.busy_timeout_ms == 0, "basic fields")
+  expect(ev.by == "waiter_b", "by waiter_b")
+  expect(!ev.sql.contains("secret@example.com") && !ev.sql.contains("note"), "waiter sql redacted: " + ev.sql)
+  expect(ev.holder_by == Some("writer_a"), "holder_by preserved after wrong-conn clear")
+  expect(ev.holder_ms == Some(85L), "holder_ms computed via virtual clock")
+  let hsql = ev.holder_sql.unwrap_or("")
+  expect(!hsql.contains("lin@example.com"), "holder_sql redacted: " + hsql)
+
+  // Preempted timing_finish suppresses lock_snap.
+  waiter.timing_finish("waiter_p", "UPDATE items SET v = ?", 0L, -1, Some("stop"), lock_snap=Some(snap), preempted=true, ms0=-1L)
+  let pre_win = take_query_window()
+  expect(pre_win.lock_count == 0 && pre_win.lock_events.length() == 0, "preempted suppresses lock_snap")
+
+  holder.clear_write_lock()
+  waiter_now = 1100L
+  let cleared_snap = LockFailureSnap::{
+    ext_code: 5,
+    busy_timeout_ms: 0,
+    holder_by: None,
+    holder_ms: None,
+    holder_sql: None,
+  }
+  record_lock_snapshot("waiter_b", "UPDATE items SET v = ?", 0L, cleared_snap)
+  let after = take_query_window()
+  expect(after.lock_count == 1 && after.lock_events.length() == 1, "post-clear event recorded")
+  expect(after.lock_events[0].holder_by is None, "holder cleared")
+}

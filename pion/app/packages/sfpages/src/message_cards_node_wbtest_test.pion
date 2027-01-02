@@ -331,7 +331,7 @@ fn card_has(t : ui::Tester, words : String) -> Bool {
 fn card_login(active : Bool, state : String, more? : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   let more = match more { Some(x) => x, None => collections::ordered_map_new() }
 
-  let l : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com"))])
+  let l : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("name", codec::Json::String("gh")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("command", codec::Json::String("gh auth login")), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("waiting", codec::Json::False), ("listening", codec::Json::False), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com")), ("whenText", codec::Json::String("刚刚")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))])
   { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     l.set(k, v)
   }, None => break } } }
@@ -349,7 +349,7 @@ fn card_login_src(login : Option[codec::Json], can? : Bool, calls? : Array[(Stri
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.unwrap_or(codec::Json::Null)), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", (if can { codec::Json::True } else { codec::Json::False })), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", (if can { codec::Json::True } else { codec::Json::False })), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
   }, call: fn(name, params, _) { calls.push((name, params)) } }
@@ -434,7 +434,7 @@ test "a login's card ended while it shows: the card and who is to finish it go, 
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.get()), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
   } }

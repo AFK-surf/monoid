@@ -540,9 +540,9 @@ pub fn read_jobs_sidecar_meta_snapshot(sidecar_db : sql_db::Db) -> Result[JobsSi
 }
 
 /// Full read-only integrity check returning the verified snapshot's `PRAGMA data_version` (`Ok(None)` if corrupt).
-pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Option[Int64], String] {
-  sidecar_db.read_snapshot_err(
-    fn(e : sql_db::SqlError) -> String { e.message },
+pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db, stop_word~ : Option[Int64] = None) -> Result[Option[Int64], String] {
+  with_sidecar_stop(sidecar_db, stop_word, fn() { sidecar_db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { sidecar_verify_err(stop_word, e.message, db_stop=sidecar_db.stop_said()) },
     fn() -> Result[Option[Int64], String] {
       let mut qc_rows = 0
       let mut qc_ok = false
@@ -553,7 +553,7 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
         }
       }) {
         Ok(_) => ()
-        Err(e) => return Err(e.message)
+        Err(e) => return Err(sidecar_verify_err(stop_word, e.message))
       }
       if qc_rows != 1 || !qc_ok { return Ok(None) }
       let raw_meta = meta_get_all(sidecar_db)?
@@ -569,13 +569,13 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
       let mut u_xor = 0L
       let mut u_bad = false
       match sidecar_db.each_row_args("SELECT rowid FROM unindexed_jobs", [], fn(cur : sql_db::RowCursor) -> Unit {
-        if u_bad { return }
+        if u_bad || sidecar_db.stop_said() { return }
         let rid = match cur.strict_i64(0) { Some(v) => v; None => { u_bad = true; return } }
         u_cnt = u_cnt + 1L
         u_xor = u_xor ^ unidx_job_hash64(rid)
       }) {
         Ok(_) => ()
-        Err(e) => return Err(e.message)
+        Err(e) => return Err(sidecar_verify_err(stop_word, e.message))
       }
       if u_bad || u_cnt != meta.unindexed_count || u_xor != meta.unindexed_xor {
         return Ok(None)
@@ -584,7 +584,7 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
       let mut p_xor = 0L
       let mut p_bad = false
       match sidecar_db.each_row_args("SELECT gram, chunk, data FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
-        if p_bad { return }
+        if p_bad || sidecar_db.stop_said() { return }
         let g = match read_strict_jobs_gram_col(cur, 0, allow_name_flag) { Some(v) => v; None => { p_bad = true; return } }
         let ch = match cur.strict_i64(1) { Some(v) => v; None => { p_bad = true; return } }
         if ch < 0L || ch > meta.sealed_max_chunk { p_bad = true; return }
@@ -597,7 +597,7 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
         }
       }) {
         Ok(_) => ()
-        Err(e) => return Err(e.message)
+        Err(e) => return Err(sidecar_verify_err(stop_word, e.message))
       }
       if p_bad || p_cnt != meta.postings_count || p_xor != meta.postings_xor {
         return Ok(None)
@@ -608,7 +608,7 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
       let mut ap_xor = 0L
       let mut ap_bad = false
       match sidecar_db.each_row_args("SELECT gram, chunk, data FROM active_postings", [], fn(cur : sql_db::RowCursor) -> Unit {
-        if ap_bad { return }
+        if ap_bad || sidecar_db.stop_said() { return }
         let g = match read_strict_jobs_gram_col(cur, 0, allow_name_flag) { Some(v) => v; None => { ap_bad = true; return } }
         let ch = match cur.strict_i64(1) { Some(v) => v; None => { ap_bad = true; return } }
         if !has_expected_active_chunk || ch <= meta.sealed_max_chunk || ch < 0L || ch > JOBS_SIDECAR_MAX_CHUNK || ch != expected_active_chunk {
@@ -624,7 +624,7 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
         }
       }) {
         Ok(_) => ()
-        Err(e) => return Err(e.message)
+        Err(e) => return Err(sidecar_verify_err(stop_word, e.message))
       }
       if ap_bad || ap_cnt != meta.active_postings_count || ap_xor != meta.active_postings_xor {
         return Ok(None)
@@ -634,7 +634,7 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
         let mut sc_xor = 0L
         let mut sc_bad = false
         match sidecar_db.each_row_args("SELECT subchunk, state, max_at, row_crc FROM subchunk_max_at", [], fn(cur : sql_db::RowCursor) -> Unit {
-          if sc_bad { return }
+          if sc_bad || sidecar_db.stop_said() { return }
           let sc = match cur.strict_i64(0) { Some(v) => v; None => { sc_bad = true; return } }
           let st64 = match cur.strict_i64(1) { Some(v) => v; None => { sc_bad = true; return } }
           let ma = match cur.strict_i64(2) { Some(v) => v; None => { sc_bad = true; return } }
@@ -648,7 +648,7 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
           sc_xor = sc_xor ^ subchunk_row_hash64(sc, st, ma)
         }) {
           Ok(_) => ()
-          Err(e) => return Err(e.message)
+          Err(e) => return Err(sidecar_verify_err(stop_word, e.message))
         }
         if sc_bad || sc_cnt != meta.subchunk_count || sc_xor != meta.subchunk_xor {
           return Ok(None)
@@ -656,10 +656,10 @@ pub fn verify_jobs_sidecar_integrity_dv(sidecar_db : sql_db::Db) -> Result[Optio
       }
       match sidecar_db.data_version() {
         Ok(dv) => Ok(Some(dv))
-        Err(e) => Err(e.message)
+        Err(e) => Err(sidecar_verify_err(stop_word, e.message))
       }
     },
-  )
+  ) })
 }
 
 pub fn verify_jobs_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, String] {
@@ -678,6 +678,7 @@ pub fn write_jobs_sidecar_seal_checked(
   sz : Int64,
   mtime_ns : Int64,
   meta_crc : String,
+  stop_word~ : Option[Int64] = None,
 ) -> Result[Bool, String] {
   if !is_real_file_path(db_path) || fid == "" || sz < 0L || meta_crc == "" {
     return Err("invalid_seal_args")
@@ -693,6 +694,7 @@ pub fn write_jobs_sidecar_seal_checked(
     return Ok(false)
   }
   let seal_path = sidecar_seal_path_for_db(db_path)
+  if sidecar_stop_said(stop_word) { return Err("cancelled") }
   if sql_db::write_file_atomic(seal_path, content) {
     Ok(true)
   } else {
@@ -882,7 +884,8 @@ pub fn probe_jobs_sidecar_format_version(path : String, wait_ms~ : Int = SIDECAR
 /// Ensures a clean, valid legacy jobs sidecar DB has a valid `.seal` file on disk using read-only
 /// verification only (never opening a writer or mutating the legacy DB). Verifies an existing
 /// seal before trusting it and rewrites it atomically if missing, truncated, or mismatched.
-pub fn ensure_jobs_sidecar_seal_readonly(db_path : String, wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS) -> Result[Bool, String] {
+pub fn ensure_jobs_sidecar_seal_readonly(db_path : String, wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS, stop_word~ : Option[Int64] = None) -> Result[Bool, String] {
+  if sidecar_stop_said(stop_word) { return Err("cancelled") }
   if !is_real_file_path(db_path) || !wal_absent_or_empty(db_path) {
     return Ok(false)
   }
@@ -896,40 +899,20 @@ pub fn ensure_jobs_sidecar_seal_readonly(db_path : String, wait_ms~ : Int = SIDE
     Err(e) => return Err(e)
   }
   let db = open_jobs_sidecar_reader(db_path, wait_ms~, verify=false)?
-  if db.opened_file_id() != Some(fid) {
-    db.close()
-    return Ok(false)
-  }
-  let ok = match verify_jobs_sidecar_integrity(db) {
-    Ok(true) => match read_jobs_sidecar_meta_snapshot(db) {
+  if db.opened_file_id() != Some(fid) { db.close(); return Ok(false) }
+  let ok = match verify_jobs_sidecar_integrity_dv(db, stop_word=stop_word) {
+    Ok(Some(_)) => match read_jobs_sidecar_meta_snapshot(db) {
       Ok(snap) => {
         db.close()
-        if !snap.ready {
-          false
-        } else {
-          match write_jobs_sidecar_seal_checked(db_path, fid, sz0, mt0, snap.meta_crc) {
-            Ok(true) => {
-              clear_sidecar_suspect_if_fid(db_path, fid)
-              mark_sidecar_verified(db_path, fid)
-              true
-            }
-            _ => false
-          }
+        if sidecar_stop_said(stop_word) { return Err("cancelled") }
+        if !snap.ready { false } else {
+          match write_jobs_sidecar_seal_checked(db_path, fid, sz0, mt0, snap.meta_crc, stop_word=stop_word) { Ok(true) => { clear_sidecar_suspect_if_fid(db_path, fid); mark_sidecar_verified(db_path, fid); true }; Err("cancelled") => return Err("cancelled"); _ => false }
         }
       }
-      Err(_) => {
-        db.close()
-        false
-      }
+      Err(e) => { db.close(); if sidecar_stop_said(stop_word) || e.contains("interrupted") { return Err("cancelled") }; false }
     }
-    Ok(false) => {
-      db.close()
-      false
-    }
-    Err(e) => {
-      db.close()
-      return Err(e)
-    }
+    Ok(None) => { db.close(); false }
+    Err(e) => { db.close(); return Err(sidecar_verify_err(stop_word, e)) }
   }
   Ok(ok)
 }
@@ -943,26 +926,30 @@ pub fn publish_jobs_sidecar_seal_checked(
   expected_dv : Int64,
   expected_meta_crc : String,
   skip_ckpt_fsync~ : Bool = false,
+  stop_word~ : Option[Int64] = None,
 ) -> Result[(String, Int64, Int64), String] {
   if !is_real_file_path(db_path) || expected_meta_crc == "" {
     return Err("invalid_seal_args")
   }
   match d.data_version() {
     Ok(v) if v == expected_dv => ()
-    _ => return Err("external_write")
+    _ => return Err(if sidecar_cancelled(d, stop_word) { "cancelled" } else { "external_write" })
   }
   if !skip_ckpt_fsync {
+    if sidecar_cancelled(d, stop_word) { return Err("cancelled") }
     let (ckpt_rc, ckpt_log, ckpt_done) = d.wal_checkpoint_truncate()
+    if sidecar_cancelled(d, stop_word) { return Err("cancelled") }
     let ckpt_ok = ckpt_rc == 0 && ((ckpt_log >= 0 && ckpt_log == ckpt_done) || (ckpt_log < 0 && ckpt_done < 0))
     if !ckpt_ok { return Err("sidecar_error") }
   }
   let fid = d.opened_file_id().unwrap_or("")
   if fid == "" || is_sidecar_suspect(db_path, fid) { return Err("corrupt_sidecar") }
   if !skip_ckpt_fsync {
-    if sql_db::file_id_of(db_path) != Some(fid) || !d.sync_main() {
-      return Err("sidecar_error")
-    }
+    if sql_db::file_id_of(db_path) != Some(fid) { return Err("sidecar_error") }
+    if sidecar_cancelled(d, stop_word) { return Err("cancelled") }
+    if !d.sync_main() { return Err("sidecar_error") }
   }
+  if sidecar_cancelled(d, stop_word) { return Err("cancelled") }
   let (st_fid, st_sz, st_mt) = match sql_db::file_stat_of(db_path) {
     Some((f, s, m)) if f == fid => (f, s, m)
     _ => return Err("sidecar_file_drifted")
@@ -970,9 +957,10 @@ pub fn publish_jobs_sidecar_seal_checked(
   if !wal_absent_or_empty(db_path) { return Err("seal_wal_not_empty") }
   match d.data_version() {
     Ok(v) if v == expected_dv => ()
-    _ => return Err("external_write")
+    _ => return Err(if sidecar_cancelled(d, stop_word) { "cancelled" } else { "external_write" })
   }
-  match write_jobs_sidecar_seal_checked(db_path, st_fid, st_sz, st_mt, expected_meta_crc) {
+  if sidecar_cancelled(d, stop_word) { return Err("cancelled") }
+  match write_jobs_sidecar_seal_checked(db_path, st_fid, st_sz, st_mt, expected_meta_crc, stop_word=stop_word) {
     Ok(true) => Ok((st_fid, st_sz, st_mt))
     Ok(false) => Err("sidecar_file_drifted")
     Err(e) => Err(e)
@@ -1289,7 +1277,9 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
   read_epoch : (sql_db::Db) -> Result[Int64, String],
   expected_main_file_id : Option[String],
   clock_us : Option[() -> Int64],
-) -> Result[JobsSidecarMeta, TxAbort] {
+  stop_word : Option[Int64] = None,
+  release_main_db : Option[() -> Unit] = None,
+) -> Result[Option[JobsSidecarMeta], TxAbort] {
   let conn_token = sidecar_db.conn_token()
   let (has_meta, fv_opt) = match meta_has_and_format_version(sidecar_db) {
     Ok(v) => v
@@ -1304,9 +1294,10 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
     }
   }
   if has_meta && self.verified_conn_token != Some(conn_token) {
+    let released = match release_main_db { Some(f) => { f(); true }; None => false }
     let vt0 = match clock_us { Some(f) => f(); None => 0L }
     self.verify_count = self.verify_count + 1
-    let vres = verify_jobs_sidecar_integrity_dv(sidecar_db)
+    let vres = verify_jobs_sidecar_integrity_dv(sidecar_db, stop_word=stop_word)
     match clock_us {
       Some(f) => {
         let dt = (f() - vt0) / 1000L
@@ -1322,6 +1313,7 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
         }
         self.verified_conn_token = Some(conn_token)
         self.verified_dv = Some(vdv)
+        if released { return Ok(None) }
       }
       Ok(None) => return Err(TxAbort::Rebuild("corrupt_sidecar"))
       Err(e) => return Err(TxAbort::Err(e))
@@ -1366,6 +1358,7 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
       subchunk_count: 0L,
       subchunk_xor: 0L,
     }
+    let stop_hit = sidecar_stop_checker(sidecar_db, stop_word)
     match sidecar_db.tx_err(
       fn(tx : sql_db::Db) -> Result[Int64, TxAbort] {
         let meta_exists = match tx.has_schema("table", "meta") {
@@ -1393,7 +1386,7 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
           Err(s) => return Err(TxAbort::Err(s))
         }
         match tx.data_version() {
-          Ok(dv) => Ok(dv)
+          Ok(dv) => if stop_hit() { Err(TxAbort::Err("cancelled")) } else { Ok(dv) }
           Err(e) => Err(TxAbort::Err(e.message))
         }
       },
@@ -1402,7 +1395,7 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
       Ok(init_dv) => {
         self.verified_conn_token = Some(conn_token)
         self.verified_dv = Some(init_dv)
-        return Ok(init_meta)
+        return Ok(Some(init_meta))
       }
       Err(a) => return Err(a)
     }
@@ -1433,7 +1426,7 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
       check_jobs_anchor(main_db, meta.has_last_rowid, meta.first_rowid, meta.last_rowid, meta.last_id)
     },
   ) {
-    Ok(None) => Ok(meta)
+    Ok(None) => Ok(Some(meta))
     Ok(Some(r)) => Err(TxAbort::Rebuild(r))
     Err(e) => Err(TxAbort::Err(e))
   }
@@ -1808,7 +1801,10 @@ fn commit_jobs_batch_tx(
   subchunks_batch : Map[Int64, (Int, Int64)],
   subchunk_keys : Array[Int64],
   unindexed_rows : Array[Int64],
+  stop_word~ : Option[Int64] = None,
 ) -> Result[(Int, Int, Int, Int, Int64), TxAbort] {
+  let stop_hit = sidecar_stop_checker(sidecar_db, stop_word)
+  if stop_hit() { return Err(TxAbort::Err("cancelled")) }
   sidecar_db.tx_err(
     fn(tx : sql_db::Db) -> Result[(Int, Int, Int, Int, Int64), TxAbort] {
       let raw_cur = match meta_get_all(tx) {
@@ -1856,6 +1852,7 @@ fn commit_jobs_batch_tx(
           }
         }
       }
+      if stop_hit() { return Err(TxAbort::Err("cancelled")) }
       sort_by(posting_keys, fn(a : Int64, b : Int64) -> Int {
         let ga = jobs_unpack_gram(a)
         let gb = jobs_unpack_gram(b)
@@ -1866,6 +1863,7 @@ fn commit_jobs_batch_tx(
         }
       })
       for pk in posting_keys {
+        if stop_hit() { return Err(TxAbort::Err("cancelled")) }
         let ch = jobs_unpack_chunk(pk)
         if ch < 0L || ch > JOBS_SIDECAR_MAX_CHUNK || ch <= old_sealed || (new_last <= JOBS_SIDECAR_MAX_ROWID && ch > new_sealed + 1L) {
           return Err(TxAbort::Rebuild("chunk_regression"))
@@ -1906,6 +1904,7 @@ fn commit_jobs_batch_tx(
         let had_active = ap_cnt > 0L
         let prev_active_chunk = old_sealed + 1L
         for pk in posting_keys {
+          if stop_hit() { return Err(TxAbort::Err("cancelled")) }
           let ch = jobs_unpack_chunk(pk)
           if had_active && ch == prev_active_chunk {
             merge_active_keys.push(pk)
@@ -2071,7 +2070,7 @@ fn commit_jobs_batch_tx(
         Ok(()) => ()
         Err(s) => return Err(TxAbort::Err(s))
       }
-      Ok((selects, inserts, updates, seals, sealed_rows))
+      if stop_hit() { Err(TxAbort::Err("cancelled")) } else { Ok((selects, inserts, updates, seals, sealed_rows)) }
     },
     tx_abort_sql,
   )
@@ -2081,7 +2080,9 @@ fn JobsSidecarIndexBuilder::flush_cold_stage(
   self : JobsSidecarIndexBuilder,
   sidecar_db : sql_db::Db,
   mark_ready : Bool,
+  stop_word~ : Option[Int64] = None,
 ) -> Result[Unit, TxAbort] {
+  if sidecar_cancelled(sidecar_db, stop_word) { self.stage = None; return Err(TxAbort::Err("cancelled")) }
   let st = match self.stage {
     Some(s) => s
     None => return Ok(())
@@ -2102,6 +2103,7 @@ fn JobsSidecarIndexBuilder::flush_cold_stage(
     st.subchunks,
     st.subchunk_keys,
     st.unindexed,
+    stop_word=stop_word,
   )?;
   self.flush_count = self.flush_count + 1
   self.commit_count = self.commit_count + 1
@@ -2118,6 +2120,7 @@ pub fn JobsSidecarIndexBuilder::flush_staged(
   self : JobsSidecarIndexBuilder,
   sidecar_db : sql_db::Db,
 ) -> Result[Unit, String] {
+  if sidecar_db.stop_said() { self.stage = None; return Err("cancelled") }
   match self.flush_cold_stage(sidecar_db, false) {
     Ok(()) => Ok(())
     Err(TxAbort::Err(e)) => Err(e)
@@ -2134,6 +2137,8 @@ pub fn JobsSidecarIndexBuilder::step(
   read_epoch : (sql_db::Db) -> Result[Int64, String],
   expected_main_file_id~ : Option[String] = None,
   clock_us~ : Option[() -> Int64] = None,
+  stop_word~ : Option[Int64] = None,
+  release_main_db~ : Option[() -> Unit] = None,
 ) -> SidecarStepResult {
   if is_uri_path(main_db.path()) || is_uri_path(sidecar_db.path()) {
     return SidecarStepResult::Error("uri_path_unsupported")
@@ -2188,8 +2193,9 @@ pub fn JobsSidecarIndexBuilder::step(
       (m, true)
     }
     None => {
-      let m = match self.ensure_initialized(main_db, sidecar_db, read_epoch, expected_main_file_id, clock_us) {
-        Ok(v) => v
+      let m = match self.ensure_initialized(main_db, sidecar_db, read_epoch, expected_main_file_id, clock_us, stop_word=stop_word, release_main_db=release_main_db) {
+        Ok(Some(v)) => v
+        Ok(None) => return SidecarStepResult::Progress(0, 0)
         Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)
         Err(TxAbort::Conflict(r)) => return SidecarStepResult::Conflict(r)
         Err(TxAbort::Err(e)) => return SidecarStepResult::Error(e)
@@ -2254,13 +2260,16 @@ pub fn JobsSidecarIndexBuilder::step(
       return SidecarStepResult::Error(e)
     }
   }
+  match release_main_db { Some(f) => f(); None => () }
+  let stop_hit = sidecar_stop_checker(sidecar_db, stop_word)
+  if stop_hit() { self.stage = None; return SidecarStepResult::Error("cancelled") }
   if scanned.length() == 0 {
     if use_stage {
       match self.stage {
         Some(st) => if sv_to_refresh.is_some() { st.pending_main_sv = sv_to_refresh }
         None => ()
       }
-      match self.flush_cold_stage(sidecar_db, true) {
+      match self.flush_cold_stage(sidecar_db, true, stop_word=stop_word) {
         Ok(()) => return SidecarStepResult::Done(0, 0)
         Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)
         Err(TxAbort::Conflict(r)) => return SidecarStepResult::Conflict(r)
@@ -2283,6 +2292,7 @@ pub fn JobsSidecarIndexBuilder::step(
         Map::new(),
         [],
         [],
+        stop_word=stop_word,
       ) {
         Ok((s, i, u, seals, sealed_rows)) => {
           self.flush_count = self.flush_count + 1
@@ -2350,6 +2360,7 @@ pub fn JobsSidecarIndexBuilder::step(
   }
   let mut added_entries = 0
   for row in scanned {
+    if stop_hit() { self.stage = None; return SidecarStepResult::Error("cancelled") }
     if !has_last {
       has_last = true
       first_rid = row.rowid
@@ -2401,6 +2412,7 @@ pub fn JobsSidecarIndexBuilder::step(
     // When stage was just created, copy newly added postings/subchunks/unindexed into it.
     if !use_stage {
       for pk in posting_keys {
+        if stop_hit() { self.stage = None; return SidecarStepResult::Error("cancelled") }
         match postings_map.get(pk) {
           Some(xs) => {
             st.postings.set(pk, xs)
@@ -2410,17 +2422,18 @@ pub fn JobsSidecarIndexBuilder::step(
         }
       }
       for sc in subchunk_keys {
+        if stop_hit() { self.stage = None; return SidecarStepResult::Error("cancelled") }
         match subchunks_map.get(sc) {
           Some((s, m)) => stage_subchunk_bound(st.subchunks, st.subchunk_keys, sc, s, m)
           None => ()
         }
       }
-      for r in unindexed_rows { st.unindexed.push(r) }
+      for r in unindexed_rows { if stop_hit() { self.stage = None; return SidecarStepResult::Error("cancelled") }; st.unindexed.push(r) }
     }
     st.staged_rows = st.staged_rows + scanned.length()
     st.staged_adds = st.staged_adds + added_entries
     if !more {
-      match self.flush_cold_stage(sidecar_db, true) {
+      match self.flush_cold_stage(sidecar_db, true, stop_word=stop_word) {
         Ok(()) => return SidecarStepResult::Done(scanned.length(), added_entries)
         Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)
         Err(TxAbort::Conflict(r)) => return SidecarStepResult::Conflict(r)
@@ -2433,7 +2446,7 @@ pub fn JobsSidecarIndexBuilder::step(
       (JOBS_SIDECAR_COLD_STAGE_MAX_ADDS, JOBS_SIDECAR_COLD_STAGE_MAX_ROWS)
     }
     if st.staged_adds >= max_adds || st.staged_rows >= max_rows {
-      match self.flush_cold_stage(sidecar_db, false) {
+      match self.flush_cold_stage(sidecar_db, false, stop_word=stop_word) {
         Ok(()) => ()
         Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)
         Err(TxAbort::Conflict(r)) => return SidecarStepResult::Conflict(r)
@@ -2457,6 +2470,7 @@ pub fn JobsSidecarIndexBuilder::step(
     subchunks_map,
     subchunk_keys,
     unindexed_rows,
+    stop_word=stop_word,
   ) {
     Ok((s, i, u, seals, sealed_rows)) => {
       self.flush_count = self.flush_count + 1

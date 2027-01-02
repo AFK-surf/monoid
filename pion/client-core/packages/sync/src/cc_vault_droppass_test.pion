@@ -1,0 +1,382 @@
+// Unit & integration tests for the zero-regression DropPass Profile 4 approval hook in `sync`.
+// Verifies default `None` behavior, `Proceed`, `OfflineFallback`, `AlreadyDecided` (zero
+// duplicate `/vault/grants` POST, card settled immediately), and `Rejected` (secret wiped).
+
+import "base_codec"
+import "effect"
+import "protocol"
+
+fn vdp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("cc_vault_droppass_test: " + msg)
+  }
+}
+
+fn vdp_all_zero(b : Bytes) -> Bool {
+  for i in 0..<b.length() {
+    if b[i].to_int() != 0 {
+      return false
+    }
+  }
+  true
+}
+
+test "droppass hook defaults to None and proceeds synchronously without side effects" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "droppass-hook-default", st, host, box_ready=false)
+  let got = [""]
+  core.vault_droppass_decide_k(
+    "ws_test",
+    "req_default_1",
+    DroppassDecisionKind::Approve,
+    Some("once"),
+    None,
+    "pw".to_bytes(),
+    fn(v : DroppassDecisionVerdict) -> Unit {
+      match v {
+        DroppassDecisionVerdict::Proceed => got[0] = "proceed"
+        _ => got[0] = "other"
+      }
+    },
+  )
+  vdp_must(got[0] == "proceed", "default None hook must Proceed synchronously")
+}
+
+test "droppass hook AlreadyDecided settles card without invoking vault_send_grant_k and wipes secret" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "droppass-hook-already", st, host, box_ready=false)
+  let settled_outcome = base_codec::json_obj([
+    ("status", base_codec::json_str("denied")),
+    ("source", base_codec::json_str("droppass")),
+  ])
+  core.set_droppass_hook(Some(DroppassApprovalHook::{
+    decide: fn(
+      _ws : String,
+      _rid : String,
+      _kind : DroppassDecisionKind,
+      _scope : Option[String],
+      _timeout : Option[base_codec::Json],
+      _payload : Bytes,
+      k : (DroppassDecisionVerdict) -> Unit,
+    ) -> Unit {
+      k(DroppassDecisionVerdict::AlreadyDecided(settled_outcome))
+    },
+    commit: fn(_ws : String, _rid : String, _ok : Bool) -> Unit {},
+  }))
+  let secret = "sensitive_secret_bytes".to_bytes()
+  let req = base_codec::json_obj([("id", base_codec::json_str("req_race_1"))])
+  let make_called = [false]
+  let make = fn(_b : String, _payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
+    make_called[0] = true
+    Err(protocol::CoreError::{ code: "should_not_call", message: "boom" })
+  }
+  let res_already = [false]
+  core.vault_droppass_grant_k(
+    "ws_test",
+    req,
+    vt_addr(),
+    "once",
+    None,
+    secret,
+    make,
+    fn() -> Bool { true },
+    fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(j) => res_already[0] = match base_codec::json_get(j, "alreadyDecided") {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
+        Err(_) => ()
+      }
+    },
+  )
+  vdp_must(!make_called[0], "AlreadyDecided MUST NOT build or send a duplicate station grant")
+  vdp_must(res_already[0], "result marks alreadyDecided=true")
+  vdp_must(core.vault.settled.contains("req_race_1"), "card settled immediately")
+  vdp_must(vdp_all_zero(secret), "secret bytes wiped on AlreadyDecided exit")
+}
+
+test "droppass hook Rejected wipes secret and returns error without granting" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "droppass-hook-reject", st, host, box_ready=false)
+  core.set_droppass_hook(Some(DroppassApprovalHook::{
+    decide: fn(
+      _ws : String,
+      _rid : String,
+      _kind : DroppassDecisionKind,
+      _scope : Option[String],
+      _timeout : Option[base_codec::Json],
+      _payload : Bytes,
+      k : (DroppassDecisionVerdict) -> Unit,
+    ) -> Unit {
+      k(DroppassDecisionVerdict::Rejected(protocol::CoreError::{ code: "droppass_request_expired", message: "expired" }))
+    },
+    commit: fn(_ws : String, _rid : String, _ok : Bool) -> Unit {},
+  }))
+  let secret = "wipe_me_on_reject".to_bytes()
+  let req = base_codec::json_obj([("id", base_codec::json_str("req_exp_1"))])
+  let got_code = [""]
+  core.vault_droppass_grant_k(
+    "ws_test",
+    req,
+    vt_addr(),
+    "once",
+    None,
+    secret,
+    fn(_b : String, _payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
+      panic("must not build grant on rejection")
+    },
+    fn() -> Bool { true },
+    fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => got_code[0] = e.code
+        Ok(_) => ()
+      }
+    },
+  )
+  vdp_must(got_code[0] == "droppass_request_expired", "returns hook rejection error")
+  vdp_must(vdp_all_zero(secret), "secret bytes wiped on Rejected exit")
+}
+
+test "droppass hook vault.approve losing 409 settles card without posting /vault/grants" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "droppass-hook-e2e", st, host, box_ready=false)
+  let args = "{" + vt_ws()
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let setup = vt_ok(vt_call(core, 80, "vault.setup", args + "}"))
+  let vid = vj_text(setup, "made")
+  let item = vj_text(vt_ok(vt_call(core, 81, "vault.putItem", args + ",\"vault\":\"" + vid +
+    "\",\"plain\":{\"kind\":\"token\",\"name\":\"GH\",\"fields\":{\"value\":\"tok-secret\"}}," +
+    "\"listing\":{\"name\":\"GH\",\"kind\":\"token\",\"modes\":[\"proxy\"],\"hosts\":[\"api.github.com\"],\"lasts\":\"hour\"}}")), "id")
+  let req = vault_merge(b6b3c_request("r_dp_race", vid, item, []), [
+    ("reason", base_codec::json_str("use")),
+    ("mode", base_codec::json_str("proxy")),
+    ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])),
+  ])
+  st.requests.push(req)
+  core.station_memory_told(vt_addr(), "vault-request", req)
+  let _ = rt.run_ready()
+
+  let count_grants = fn() -> Int {
+    let mut n = 0
+    for s in st.seen {
+      if s == "POST /vault/grants" {
+        n += 1
+      }
+    }
+    n
+  }
+  let grants_before = count_grants()
+  core.set_droppass_hook(Some(DroppassApprovalHook::{
+    decide: fn(
+      _ws : String,
+      rid : String,
+      kind : DroppassDecisionKind,
+      _scope : Option[String],
+      _timeout : Option[base_codec::Json],
+      _payload : Bytes,
+      k : (DroppassDecisionVerdict) -> Unit,
+    ) -> Unit {
+      vdp_must(rid == "r_dp_race", "hook received exact req_id")
+      match kind {
+        DroppassDecisionKind::Approve | DroppassDecisionKind::Grant(_) => ()
+        _ => panic("expected Approve kind")
+      }
+      k(DroppassDecisionVerdict::AlreadyDecided(base_codec::json_obj([
+        ("status", base_codec::json_str("denied")),
+        ("source", base_codec::json_str("droppass")),
+      ])))
+    },
+    commit: fn(_ws : String, _rid : String, _ok : Bool) -> Unit {},
+  }))
+  let res = vt_ok(vt_call(core, 82, "vault.approve", args + ",\"request\":\"r_dp_race\",\"scope\":\"once\"}"))
+  vdp_must(count_grants() == grants_before, "409 must NOT post /vault/grants to station")
+  vdp_must(core.vault.settled.contains("r_dp_race"), "chat card settled immediately")
+  let is_already = match base_codec::json_get(res, "alreadyDecided") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  vdp_must(is_already, "approve returns alreadyDecided=true")
+}
+
+test "P1-1 droppass hook commits OfflineFallback only when local grant delivery succeeds" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "droppass-hook-commit", st, host, box_ready=false)
+  let commits : Array[Bool] = []
+  core.set_droppass_hook(Some(DroppassApprovalHook::{
+    decide: fn(
+      _ws : String,
+      _rid : String,
+      _kind : DroppassDecisionKind,
+      _scope : Option[String],
+      _timeout : Option[base_codec::Json],
+      _payload : Bytes,
+      k : (DroppassDecisionVerdict) -> Unit,
+    ) -> Unit {
+      k(DroppassDecisionVerdict::OfflineFallback)
+    },
+    commit: fn(_ws : String, _rid : String, ok : Bool) -> Unit {
+      commits.push(ok)
+    },
+  }))
+  let req = base_codec::json_obj([("id", base_codec::json_str("req_commit_fail"))])
+  // Case 1: ok() == false must invoke commit(false) and NOT lock req_id.
+  let secret1 = "secret_stale".to_bytes()
+  core.vault_droppass_grant_k(
+    "ws_test", req, vt_addr(), "once", None, secret1,
+    fn(_b : String, _payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] { panic("should not call make") },
+    fn() -> Bool { false },
+    fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { vdp_must(r.is_err(), "stale returns err") },
+  )
+  vdp_must(commits.length() == 1 && !commits[0], "stale ok()=false triggers commit(false)")
+  vdp_must(vdp_all_zero(secret1), "secret wiped on stale exit")
+  // Case 2: make() returning Err triggers commit(false).
+  let secret2 = "secret_make_err".to_bytes()
+  core.vault_droppass_grant_k(
+    "ws_test", req, vt_addr(), "once", None, secret2,
+    fn(_b : String, _payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
+      Err(protocol::CoreError::{ code: "station_down", message: "down" })
+    },
+    fn() -> Bool { true },
+    fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { vdp_must(r.is_err(), "make err propagates") },
+  )
+  vdp_must(commits.length() == 2 && !commits[1], "station error triggers commit(false)")
+  vdp_must(vdp_all_zero(secret2), "secret wiped on make error")
+}
+
+test "P2-3 droppass hook gates before browser renewal writeback leaving zero stale items on 409" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "droppass-hook-renew", st, host)
+  let args = "{" + vt_ws()
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let setup = vt_ok(vt_call(core, 90, "vault.setup", args + "}"))
+  let vid = vj_text(setup, "made")
+  let item_id = vj_text(vt_ok(vt_call(core, 91, "vault.putItem", args + ",\"vault\":\"" + vid +
+    "\",\"plain\":{\"kind\":\"browser\",\"name\":\"Site\",\"domains\":[\"site.example\"],\"fields\":{\"cookies\":\"old=1\"}}," +
+    "\"listing\":{\"name\":\"Site\",\"kind\":\"browser\",\"modes\":[\"browser\"],\"hosts\":[\"site.example\"],\"lasts\":\"hour\"}}")), "id")
+  let renew_plain = "{\"cookies\":\"new=2\"}".to_bytes()
+  let sealed_renew = match vault_core::seal_with(vt_box_pub(), renew_plain, vault_core::save_context(LW_WS, "ren_1"), lw_seed(44)) {
+    Ok(s) => s
+    Err(e) => panic("seal renewal: " + e)
+  }
+  let renewal = base_codec::json_obj([
+    ("id", base_codec::json_str("ren_1")),
+    ("sealed", base_codec::json_arr([base_codec::json_obj([
+      ("device", base_codec::json_str(lw_pub_hex(lw_keys().a1_base))),
+      ("box", base_codec::json_str(vt_box_pub())),
+      ("secret", base_codec::json_str(sealed_renew)),
+    ])])),
+  ])
+  let req = vault_merge(b6b3c_request("r_dp_renew_409", vid, item_id, []), [
+    ("reason", base_codec::json_str("use")),
+    ("mode", base_codec::json_str("browser")),
+    ("hosts", base_codec::json_arr([base_codec::json_str("site.example")])),
+    ("renewal", renewal),
+  ])
+  st.requests.push(req)
+  core.station_memory_told(vt_addr(), "vault-request", req)
+  let _ = rt.run_ready()
+
+  let count_op = fn(op : String) -> Int {
+    let mut n = 0
+    for s in st.seen {
+      if s == op { n += 1 }
+    }
+    n
+  }
+  let items_before = count_op("POST /vault/items")
+  let grants_before = count_op("POST /vault/grants")
+  let saw_renewed_payload = [false]
+  core.set_droppass_hook(Some(DroppassApprovalHook::{
+    decide: fn(
+      _ws : String,
+      _rid : String,
+      _kind : DroppassDecisionKind,
+      _scope : Option[String],
+      _timeout : Option[base_codec::Json],
+      payload : Bytes,
+      k : (DroppassDecisionVerdict) -> Unit,
+    ) -> Unit {
+      saw_renewed_payload[0] = payload.to_string().contains("new=2")
+      k(DroppassDecisionVerdict::AlreadyDecided(base_codec::json_obj([
+        ("status", base_codec::json_str("denied")),
+        ("source", base_codec::json_str("droppass")),
+      ])))
+    },
+    commit: fn(_ws : String, _rid : String, _ok : Bool) -> Unit {},
+  }))
+  let res = vt_ok(vt_call(core, 92, "vault.approve", args + ",\"request\":\"r_dp_renew_409\",\"scope\":\"once\"}"))
+  vdp_must(saw_renewed_payload[0], "hook receives renewed browser plaintext before writeback")
+  vdp_must(count_op("POST /vault/items") == items_before, "409 must NOT write back renewed item")
+  vdp_must(count_op("POST /vault/grants") == grants_before, "409 must NOT post grant")
+  vdp_must(core.vault.settled.contains("r_dp_renew_409"), "card settled immediately")
+  let is_already = match base_codec::json_get(res, "alreadyDecided") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  vdp_must(is_already, "returns alreadyDecided=true")
+}
+
+test "droppass account B cannot use A's routes or stale decision hook" {
+  let core = vt_core(effect::Runtime::new(), "droppass-account-a", VtStation::new(), VtHost::new(), box_ready=false)
+  core.set_droppass_routes(Some(DroppassVaultRoutes::{
+    active: fn(_, _) { Ok(true) },
+    unlocked: fn(_, _) { panic("old unlock callback") },
+  }))
+  core.set_droppass_hook(Some(DroppassApprovalHook::{
+    decide: fn(_, _, _, _, _, _, k) { k(.Rejected(protocol::CoreError::{ code: "auth_stale", message: "stale" })) },
+    commit: fn(_, _, _) { panic("old commit callback") },
+  }))
+  vdp_must(core.droppass_active("ws", "id") is Ok(true), "A mounted")
+  core.vault_let_go_account()
+  core.droppass_unlocked("ws", "id")
+  vdp_must(core.droppass_active("ws", "id") is Ok(false), "B cannot read A")
+  let done = [false]
+  core.vault_droppass_decide_k("ws", "b", .Approve, Some("once"), None, Bytes::new(0), fn(v) {
+    done[0] = v is .Proceed
+  })
+  vdp_must(done[0], "B can approve")
+}
+
+test "station leases replace only local env or proxy grants and wipe both buffers" {
+  let core = vt_core(effect::Runtime::new(), "lease", VtStation::new(), VtHost::new(), box_ready=false)
+  for variant in ["env","proxy","mine","runOn","cross","cookie","stale"] {
+    let plain = "secret".to_bytes()
+    let lease = "lease".to_bytes()
+    let commits : Array[Bool] = []
+    core.set_droppass_hook(Some(DroppassApprovalHook::{
+      decide: fn(_,_,_,_,_,_,k) { k(.ProceedWithPayload(lease)) },
+      commit: fn(_,_,ok) { commits.push(ok) },
+    }))
+    let mode = if variant == "cookie" || variant == "proxy" { variant } else { "env" }
+    let fields = [("mode",base_codec::json_str(mode)),("id",base_codec::json_str("request"))]
+    if variant == "runOn" { fields.push(("runOn",base_codec::json_obj([]))) }
+    let made = [false]
+    core.vault_droppass_grant_k("ws",base_codec::json_obj(fields),vt_addr(),"hour",None,plain,
+      fn(_,b) {
+        vdp_must(vdp_all_zero(plain) && b.to_string() == "lease","replacement")
+        made[0] = true
+        Err(vault_err("test","test"))
+      },
+      fn() { variant != "stale" },
+      fn(result) { vdp_must(result.is_err(),"failure") },
+      mine=variant == "mine",cross_ws=variant == "cross",
+    )
+    vdp_must(made[0] == (variant == "env" || variant == "proxy"),"eligibility")
+    vdp_must(commits.length() == 1 && !commits[0] && vdp_all_zero(plain) && vdp_all_zero(lease),"cleanup")
+  }
+}

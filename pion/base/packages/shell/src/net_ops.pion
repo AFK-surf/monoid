@@ -27,6 +27,12 @@ pub enum WsMessage {
   Close(Option[Int], String)
 }
 
+pub enum WebRtcEvent {
+  Connected
+  AudioOut(Bytes, Int)
+  Closed(String)
+}
+
 fn headers_to_json(headers : Array[(String, String)]) -> base_codec::Json {
   let items : Array[base_codec::Json] = []
   for i in 0..<headers.length() {
@@ -798,6 +804,147 @@ pub fn Shell::iroh_close_k(
       ("id", base_codec::json_int64(endpoint_id)),
       ("forget", base_codec::json_bool(forget)),
     ]),
+    fn(ex : effect::Exit[Answer]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
+      }
+    },
+  )
+}
+
+// ── WebRTC single-audio-track media (`webrtc.*`) ──
+
+/// Create a single-audio-track WebRTC offer (`webrtc.offer`), returning `(session_id, sdp_offer)`.
+pub fn Shell::webrtc_offer_k(
+  self : Shell,
+  k : (effect::Exit[(Int64, String)]) -> Unit,
+  stun_servers : Option[Array[String]] = None,
+) -> Unit {
+  let pairs : Array[(String, base_codec::Json)] = []
+  match stun_servers {
+    Some(servers) => pairs.push(("stunServers", str_array_to_json(servers)))
+    None => ()
+  }
+  self.call_k(
+    "webrtc.offer",
+    base_codec::json_obj(pairs),
+    fn(ex : effect::Exit[Answer]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(ans) =>
+        match (field_opt_int64(ans.json, "id"), field_opt_str(ans.json, "sdp")) {
+          (Some(wid), Some(sdp)) => k(effect::Exit::Succeeded((wid, sdp)))
+          _ => k(effect::Exit::Failed(effect::EffectError::Custom("webrtc.offer missing id or sdp")))
+        }
+      }
+    },
+  )
+}
+
+/// Apply the remote SDP answer (`webrtc.answer`) and start the ICE/DTLS/SRTP media loop.
+pub fn Shell::webrtc_answer_k(
+  self : Shell,
+  id : Int64,
+  sdp : String,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  self.call_k(
+    "webrtc.answer",
+    base_codec::json_obj([
+      ("id", base_codec::json_int64(id)),
+      ("sdp", base_codec::json_str(sdp)),
+    ]),
+    fn(ex : effect::Exit[Answer]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
+      }
+    },
+  )
+}
+
+/// Queue mono s16le PCM audio (`webrtc.audio_in`) for encoding and SRTP transmission.
+pub fn Shell::webrtc_audio_in_k(
+  self : Shell,
+  id : Int64,
+  pcm : Bytes,
+  sample_rate : Int,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  self.call_k(
+    "webrtc.audio_in",
+    base_codec::json_obj([
+      ("id", base_codec::json_int64(id)),
+      ("sampleRate", base_codec::json_int(sample_rate)),
+    ]),
+    fn(ex : effect::Exit[Answer]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
+      }
+    },
+    bytes=Some(pcm),
+  )
+}
+
+/// Pull the next event from a WebRTC session (`webrtc.next_event`): Connected, AudioOut(pcm_24k_s16le, sample_rate), or Closed(reason).
+pub fn Shell::webrtc_next_event_k(
+  self : Shell,
+  id : Int64,
+  k : (effect::Exit[WebRtcEvent]) -> Unit,
+) -> Unit {
+  self.webrtc_next_event_answer_k(
+    id,
+    fn(ex : effect::Exit[Answer]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(ans) => {
+          let kind = match field_opt_str(ans.json, "type") {
+            Some(t) => t
+            None => ""
+          }
+          if kind == "connected" {
+            k(effect::Exit::Succeeded(WebRtcEvent::Connected))
+          } else if kind == "audio" {
+            let sr = field_int64(ans.json, "sampleRate", 24000L).to_int()
+            let pcm = match ans.bytes {
+              Some(b) => b
+              None => Bytes::new(0)
+            }
+            k(effect::Exit::Succeeded(WebRtcEvent::AudioOut(pcm, sr)))
+          } else {
+            let reason = match field_opt_str(ans.json, "reason") {
+              Some(r) => r
+              None => "closed"
+            }
+            k(effect::Exit::Succeeded(WebRtcEvent::Closed(reason)))
+          }
+        }
+      }
+    },
+  )
+}
+
+/// Close a WebRTC session (`webrtc.close`). Idempotent.
+pub fn Shell::webrtc_close(self : Shell, id : Int64) -> Unit {
+  self.tell("webrtc.close", base_codec::json_obj([("id", base_codec::json_int64(id))]))
+}
+
+pub fn Shell::webrtc_close_k(
+  self : Shell,
+  id : Int64,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  self.clear_webrtc_state(id)
+  self.call_k(
+    "webrtc.close",
+    base_codec::json_obj([("id", base_codec::json_int64(id))]),
     fn(ex : effect::Exit[Answer]) -> Unit {
       match ex {
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)

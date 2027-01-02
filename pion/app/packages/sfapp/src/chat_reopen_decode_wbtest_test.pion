@@ -104,7 +104,11 @@ test "what opens waits on a chat, asked again and again with the chat's value th
     asked.push(name + " " + codec::Json::Object(params).stringify())
     let value : codec::Json = match name {
       "chat" => v
-      "machineLogin" => codec::Json::Object(collections::ordered_map_from_array([("active", (if rd_login_active(settings::text(Some(codec::Json::Object(params)), "id")) { codec::Json::True } else { codec::Json::False }))]))
+      "machineLogin" => {
+        let active = rd_login_active(settings::text(Some(codec::Json::Object(params)), "id"))
+        let id_s = settings::text(Some(codec::Json::Object(params)), "id")
+        codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id_s)), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("name", codec::Json::String("gh")), ("title", codec::Json::String("gh")), ("command", codec::Json::String("gh auth login")), ("state", codec::Json::String(if active { "browser" } else { "done" })), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("waiting", codec::Json::False), ("listening", codec::Json::False), ("statusText", codec::Json::String("")), ("whenText", codec::Json::String("")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))]))
+      }
       _ => codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("card"))]))
     }
     sfbase::TopicState::{ value: Some(value), error: Option::None, version: 1, waiting: false }

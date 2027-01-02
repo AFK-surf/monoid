@@ -119,10 +119,15 @@ fn chat_agents_of(row : String) -> String {
   "          AND NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = " + row + ".station AND session = " + AGENT_KEY + " AND archived = " + row + ".archived AND id = " + row + ".id);"
 }
 
-// schema.ts `chatTagsOf`.
-fn chat_tags_of(row : String) -> String {
-  chat_tags_put(row) + ";"
+fn chat_tag_upsert_sql() -> String {
+  let sets : Array[String] = []
+  let diff : Array[String] = []
+  for c in chat_tag_copied() { sets.push(c.0 + " = excluded." + c.0); diff.push("chat_tag." + c.0 + " IS NOT excluded." + c.0) }
+  "ON CONFLICT (tag, archived, station, id) DO UPDATE SET " + sets.join(", ") + " WHERE " + diff.join(" OR ")
 }
+
+// schema.ts `chatTagsOf`.
+fn chat_tags_of(row : String) -> String { chat_tags_put(row) + ";" }
 
 // `chat_tags_of` but its closing `;`.
 fn chat_tags_put(row : String) -> String {
@@ -131,7 +136,7 @@ fn chat_tags_put(row : String) -> String {
 
 // `chat_tags_put` of the tags `from` names (`AS t`).
 fn chat_tags_put_from(row : String, from_ : String) -> String {
-  "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
+  "INSERT INTO chat_tag (" + chat_tag_columns() + ")\n" +
   "        SELECT DISTINCT t.value, " + row + ".pinned_at, " + row + ".last_active, " + row + ".station, " + row + ".ord, " + row + ".id, " + row + ".archived, " + row + ".mine,\n" +
   "          coalesce(" + row + ".hidden, 0), coalesce(" + row + ".led, 0), coalesce(" + row + ".watched, 0),\n" +
   "          " + row + ".thread, " + row + ".session, " + row + ".project, " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread,\n" +
@@ -143,7 +148,7 @@ fn chat_tags_put_from(row : String, from_ : String) -> String {
 // schema.ts `chatTagsDerived`.
 fn chat_tags_derived(row : String) -> String {
   let j = row + ".json"
-  "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
+  "INSERT INTO chat_tag (" + chat_tag_columns() + ")\n" +
   "        SELECT DISTINCT t.value, " + row + ".pinned_at, " + row + ".last_active, " + row + ".station, " + row + ".ord, " + row + ".id, " + row + ".archived, " + row + ".mine,\n" +
   "          " + chat_column_of("hidden", j) + ", " + chat_column_of("led", j) + ", coalesce(" + row + ".watched, 0),\n" +
   "          " + row + ".thread, " + row + ".session, " + chat_column_of("project", j) + ", " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread,\n" +
@@ -418,26 +423,34 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
 /// `chat_tag_set` and `chat_made_set` as they were before (schema.ts `oldChatTagSetBody`, `CHAT_MADE_OLD`).
 fn chat_trigger_same_rows(name : String, stmt : String, was : String) -> (Bool, Bool) {
   let w = spaced(was)
+  let target = "INTO chat_tag ("
+  let old_head = ["INSERT", "OR", "REPLACE", target].join(" ")
+  let new_head = ["INSERT", target].join(" ")
+  let matches = fn(s : String) -> Bool {
+    let sp = spaced(s)
+    w == sp || w == sp.replace(new_head, old_head)
+  }
+  if matches(stmt) { return (true, true) }
   // Older rows have no folder pin. NULL is correct without a new made version or a full scan.
   let v8 = stmt.replace(", pin_folder = " + chat_column_of("pin_folder", "new.json"), "")
-  if w == spaced(v8) { return (true, true) }
+  if matches(v8) { return (true, true) }
   let v7 = v8.replace("IN (8, -8)", "IN (7, -7)").replace(", created_at = " + chat_column_of("created_at", "new.json"), "")
-  if w == spaced(v7) { return (true, true) }
+  if matches(v7) { return (true, true) }
   let v6 = v7.replace("IN (7, -7)", "IN (6, -6)").replace(", creator = " + chat_column_of("creator", "new.json"), "")
-  if w == spaced(v6) { return (true, true) }
+  if matches(v6) { return (true, true) }
   let mut v5 = stmt
   for t in chat_tag_triggers_v5() {
     if t.0 == name { v5 = t.1 }
   }
-  if w == spaced(v5) {
+  if matches(v5) {
     return (true, true)
   }
   if name == "chat_tag_set" {
-    let same = w == spaced(v5.replace(chat_tags_moved_v5(), old_chat_tag_set_body())) || w == spaced(stmt.replace(chat_tags_moved(), old_chat_tag_set_body()))
+    let same = matches(v5.replace(chat_tags_moved_v5(), old_chat_tag_set_body())) || matches(stmt.replace(chat_tags_moved(), old_chat_tag_set_body()))
     return (same, true)
   }
   if name == "chat_made_set" {
-    let same = w == spaced(v5.replace(CHAT_COUNTS_MADE, CHAT_MADE_OLD)) || w == spaced(stmt.replace(CHAT_COUNTS_MADE, CHAT_MADE_OLD))
+    let same = matches(v5.replace(CHAT_COUNTS_MADE, CHAT_MADE_OLD)) || matches(stmt.replace(CHAT_COUNTS_MADE, CHAT_MADE_OLD))
     return (same, false)
   }
   (false, !name.starts_with("chat_counts_"))
@@ -922,13 +935,7 @@ pub fn sql_chat_columns_derive() -> String {
 
 /// `chat_tag` made again whole of `chat` (schema.ts `ensureChatColumns`, where a trigger was made again).
 pub fn sql_chat_tag_refill() -> String {
-  "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
-  "        SELECT DISTINCT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine,\n" +
-  "          coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0),\n" +
-  "          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread,\n" +
-  "          c.archived_at, coalesce(c.archived_mark, 0)\n" +
-  "        FROM chat AS c, " + tags_of("c") + "\n" +
-  "        WHERE t.type = 'text' AND t.value <> ''"
+  "INSERT INTO chat_tag (" + chat_tag_columns() + ")\n        SELECT DISTINCT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine,\n          coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0),\n          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread,\n          c.archived_at, coalesce(c.archived_mark, 0)\n        FROM chat AS c, " + tags_of("c") + "\n        WHERE t.type = 'text' AND t.value <> ''\n        " + chat_tag_upsert_sql()
 }
 
 /// `chat_agent` made again whole of `chat` (schema.ts `ensureChatColumns`, where a trigger was made again).

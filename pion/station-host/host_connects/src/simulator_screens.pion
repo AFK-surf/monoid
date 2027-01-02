@@ -341,9 +341,10 @@ pub fn ConnectsHandle::simulator_listing(self : ConnectsHandle, w : World, stop 
   self.simulators.cached()
 }
 
-pub fn ConnectsHandle::simulator_screen(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, id : String) -> Option[SimulatorScreen] {
+/// A booted simulator and its stop, cancelled as it leaves the list (shut down, gone): what is kept of it goes with it.
+pub fn ConnectsHandle::simulator_screen(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, id : String) -> Option[(SimulatorScreen,host_runtime::CancelToken)] {
   match self.simulators.lookup_or_refresh(w,stop,id) {
-    Some(entry) => Some(entry.screen)
+    Some(entry) => Some((entry.screen,entry.stop))
     None => None
   }
 }

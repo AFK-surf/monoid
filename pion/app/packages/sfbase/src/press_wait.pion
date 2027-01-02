@@ -29,8 +29,8 @@ pub struct PressWait {
   priv stay : (Int, Int)
   priv alone : Option[Page]
   priv shown : Int
-  // (how many steps deep the panels stood that it was pressed in, sf::panel_depth; 0 where it waits whatever closes)
-  priv mut step : Int
+  // (the step of the panel it was pressed in, sf::panel_step; None where it waits whatever closes)
+  priv mut step : Option[(Int, Int)]
   priv wid : Int
   priv did : Int
   priv dgen : Int
@@ -159,7 +159,7 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
     stay: signals::untracked(fn() { app.nav.top_stay() }),
     alone: lone_shown.v.untracked(),
     shown: sf::last_presented_in(wid),
-    step: 0,
+    step: Option::None,
     wid: wid,
     did: did,
     dgen: dgen,
@@ -172,7 +172,7 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
     return w
   }
   if in_panel == Some(true) {
-    w.step = w.in_origin(0, fn() { signals::untracked(sf::panel_depth) })
+    w.step = w.in_origin(Option::None, fn() { signals::untracked(sf::panel_step) })
   }
   w.timed_id = signals::untracked(fn() { interaction_wait_began_id("press", app.nav.top()) })
   // (pressed as a menu's item: the menu held open as it was while it waits)
@@ -336,7 +336,7 @@ fn PressWait::still_pressed(self : PressWait) -> Bool {
       Option::None => app.nav.top_stay() == self.stay && lone_shown.v.get() == self.alone
     }
     // (the panels' steps are no signal: what is presented is, told as one closes)
-    page_same && sf::last_presented_in(self.wid) == self.shown && (self.step == 0 || sf::presenting() && sf::panel_depth() == self.step)
+    page_same && sf::last_presented_in(self.wid) == self.shown && (self.step is Option::None || sf::panel_step() == self.step)
   })
 }
 

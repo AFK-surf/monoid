@@ -461,9 +461,20 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows(rows)
   }
-  if q == KEPT_DOWNLOAD_PUT || q == KEPT_DOWNLOAD_DROP {
+  if q == KEPT_DOWNLOAD_PUT {
     let id = p_str(p, 0)
-    // (INSERT OR REPLACE: a new rowid, last)
+    let json = p_str(p, 1)
+    if self.download_json.get(id) == Some(json) {
+      return shell::AskResult::Ok(base_codec::json_int(0))
+    }
+    if !self.download_json.contains(id) {
+      self.download_ids.push(id)
+    }
+    self.download_json.set(id, json)
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_DOWNLOAD_DROP {
+    let id = p_str(p, 0)
     let keep : Array[String] = []
     for i in 0..<self.download_ids.length() {
       if self.download_ids[i] != id {
@@ -475,10 +486,6 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
       self.download_ids.push(keep[i])
     }
     self.download_json.remove(id)
-    if q == KEPT_DOWNLOAD_PUT {
-      self.download_ids.push(id)
-      self.download_json.set(id, p_str(p, 1))
-    }
     return shell::AskResult::Ok(base_codec::json_int(1))
   }
   if q == KEPT_UPLOAD_PUT {

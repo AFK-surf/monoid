@@ -88,25 +88,21 @@ let CMFT_REGISTER : String =
 let CMFT_DUE : String =
 "SELECT session,due FROM cmft_short_lived WHERE due IS NOT NULL AND due<=?1 AND (due,session)>(?2,?3) ORDER BY due,session LIMIT 64 "
 
-fn cmft_due(db : sql_db::Db, now : Int64, cursor : ExpireArchivedCursor) -> Array[String] {
-  let keys : Array[String] = []
-  if !db.has_schema("table","cmft_short_lived").unwrap_or(false) { return keys }
+fn cmft_due_page(db : sql_db::Db, now : Int64, cursor : ExpireArchivedCursor) -> Array[(String, Int64)] {
+  let out : Array[(String, Int64)] = []
+  if !db.has_schema("table","cmft_short_lived").unwrap_or(false) { return out }
   let at = sql_db::int64_to_json(now)
   match db.all(CMFT_DUE,[at,sql_db::int64_to_json(cursor.retention_at),base_codec::json_str(cursor.retention_key)]) {
     Ok(rows) => {
-      cursor.retention_at = 0L
-      cursor.retention_key = ""
       for r in rows {
         let key = text_column(r,"session")
-        if rows.length() == 64 {
-          cursor.retention_key = key
-          cursor.retention_at = match sql_db::row_val(r,"due") { Num(n,_) => n.to_int64(); _ => 0L }
-        }
-        if db.first(station_store::CMFT_READY,[base_codec::json_str(key),at]) is Ok(Some(_)) { keys.push(key) }
-      } }
+        let due_at = match sql_db::row_val(r,"due") { Num(n,_) => n.to_int64(); _ => 0L }
+        out.push((key, due_at))
+      }
+    }
     Err(_) => ()
   }
-  keys
+  out
 }
 
 fn cmft_retention_ensure(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

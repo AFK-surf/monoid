@@ -204,6 +204,9 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
       });
     },
     call(id: bigint, op: string, args: Args, body?: Uint8Array<ArrayBuffer>) {
+      if (op === "webrtc.offer") {
+        throw new Error("webrtc unavailable in this environment");
+      }
       if (op === "ws.open") {
         return run(id, call => {
           call.deadline(ms(args.timeoutMs) ?? 20_000, "websocket: open timed out");
@@ -236,6 +239,12 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
       }
       const handle = args.id;
       if (typeof handle !== "number" || !Number.isSafeInteger(handle) || handle < 0) throw new Error("missing id");
+      if (op === "webrtc.close") {
+        return frame(id, "{}");
+      }
+      if (op === "webrtc.answer" || op === "webrtc.audio_in" || op === "webrtc.next_event") {
+        throw new Error("no handle " + handle);
+      }
       if (op === "ws.close") {
         const socket = sockets.get(handle);
         sockets.delete(handle);

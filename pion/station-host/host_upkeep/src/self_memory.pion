@@ -63,15 +63,25 @@ fn self_mem_basename(path : String) -> String {
 }
 
 /// Sums resident bytes of `pids` and all their descendants in `table`, counting each PID once.
-pub fn programs_in(table : Option[Array[MemProcEntry]], pids : Array[Int]) -> ProgramsMemory {
+/// When `parent_pid > 0`, root rows must belong to `parent_pid`.
+/// When `win_instance` is `Some(read_inst)`, timestamps and bytes come from a single Windows handle per PID
+/// (memoized per call), requiring strict `child_ms >= parent_ms` and `start_ms < sampled_at_ms` when
+/// `sampled_at_ms > 0L`, and summing `inst.1` instead of stale table bytes.
+pub fn programs_in(
+  table : Option[Array[MemProcEntry]],
+  pids : Array[Int],
+  parent_pid~ : Int = 0,
+  sampled_at_ms~ : Int64 = 0L,
+  win_instance~ : Option[(Int) -> Option[(Int64, Int64)]] = None,
+) -> ProgramsMemory {
   let rows = match table {
     Some(r) => r
     None => return ProgramsMemory::{ bytes: 0L, count: pids.length() }
   }
-  let by_pid : Map[Int, Int64] = Map::new()
+  let by_row : Map[Int, MemProcEntry] = Map::new()
   let children : Map[Int, Array[Int]] = Map::new()
   for row in rows {
-    by_pid.set(row.pid, row.bytes)
+    by_row.set(row.pid, row)
     let list = match children.get(row.ppid) {
       Some(xs) => xs
       None => {
@@ -82,23 +92,93 @@ pub fn programs_in(table : Option[Array[MemProcEntry]], pids : Array[Int]) -> Pr
     }
     list.push(row.pid)
   }
+  let inst_cache : Map[Int, Option[(Int64, Int64)]] = Map::new()
+  let read_cached = fn(pid : Int) -> Option[(Int64, Int64)] {
+    match inst_cache.get(pid) {
+      Some(v) => v
+      None => match win_instance {
+        Some(read_inst) => {
+          let v = read_inst(pid)
+          inst_cache.set(pid, v)
+          v
+        }
+        None => None
+      }
+    }
+  }
+  let within_bound = fn(ms : Int64) -> Bool {
+    sampled_at_ms <= 0L || ms < sampled_at_ms
+  }
+  let self_start : Option[Int64] = match (parent_pid > 0, win_instance) {
+    (true, Some(_)) => match read_cached(parent_pid) {
+      Some((ms, _)) => Some(ms)
+      None => return ProgramsMemory::{ bytes: 0L, count: pids.length() }
+    }
+    _ => None
+  }
   let seen : Map[Int, Bool] = Map::new()
   let queue : Array[Int] = []
-  for pid in pids { queue.push(pid) }
+  for pid in pids {
+    if seen.get(pid) == Some(true) { continue }
+    let root = match by_row.get(pid) {
+      Some(r) => r
+      None => continue
+    }
+    if parent_pid > 0 && root.ppid != parent_pid { continue }
+    if win_instance.is_some() {
+      let root_start = match read_cached(pid) {
+        Some((ms, _)) => ms
+        None => continue
+      }
+      if !within_bound(root_start) { continue }
+      match self_start {
+        Some(ps) if root_start < ps => continue
+        _ => ()
+      }
+    }
+    seen.set(pid, true)
+    queue.push(pid)
+  }
   let mut bytes = 0L
   while queue.length() > 0 {
-    let pid = match queue.pop() { Some(p) => p; None => break }
-    if seen.get(pid) == Some(true) { continue }
-    seen.set(pid, true)
-    match by_pid.get(pid) {
-      Some(b) => bytes += b
-      None => ()
-    }
-    match children.get(pid) {
-      Some(kids) => {
-        for k in kids { queue.push(k) }
+    let cur = match queue.pop() { Some(p) => p; None => break }
+    match win_instance {
+      Some(_) => {
+        let (cur_start, cur_bytes) = match read_cached(cur) {
+          Some(inst) => inst
+          None => continue
+        }
+        bytes += cur_bytes
+        let kids = match children.get(cur) {
+          Some(xs) => xs
+          None => continue
+        }
+        for k in kids {
+          if seen.get(k) == Some(true) { continue }
+          let k_start = match read_cached(k) {
+            Some((ms, _)) => ms
+            None => continue
+          }
+          if k_start < cur_start || !within_bound(k_start) { continue }
+          seen.set(k, true)
+          queue.push(k)
+        }
       }
-      None => ()
+      None => {
+        match by_row.get(cur) {
+          Some(row) => bytes += row.bytes
+          None => continue
+        }
+        let kids = match children.get(cur) {
+          Some(xs) => xs
+          None => continue
+        }
+        for k in kids {
+          if seen.get(k) == Some(true) { continue }
+          seen.set(k, true)
+          queue.push(k)
+        }
+      }
     }
   }
   ProgramsMemory::{ bytes, count: pids.length() }

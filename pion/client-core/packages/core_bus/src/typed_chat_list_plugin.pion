@@ -36,6 +36,7 @@ pub struct TypedClpChat {
   pub parent : Option[String]
   pub u : Bool
   pub m : Bool
+  pub dm : Option[Bool]
   pub pin : Bool
   pub f : Option[String]
   pub title : Option[String]
@@ -47,6 +48,25 @@ pub struct TypedClpPage {
   pub truncated : Bool
   pub cursor : Option[String]
   pub reset : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedClpParallelTag {
+  pub tag : String
+  pub people : Int
+  pub chats : Int
+}
+
+#derive(Eq, Json)
+pub struct TypedClpSummary {
+  pub needsHuman : Int
+  pub needsMe : Option[Int]
+  pub needsOthers : Option[Int]
+  pub parallelTags : Rows[TypedClpParallelTag]
+  pub partial : Option[Bool]
+  pub tags : Option[Rows[String]]
+  pub people : Option[Rows[TypedClpPerson]]
+  pub stations : Option[Rows[TypedClpStation]]
 }
 
 #derive(Eq, Json)
@@ -64,10 +84,13 @@ pub struct TypedChatListPluginDataView {
   pub chats : Rows[TypedClpChat]
   pub page : TypedClpPage
   pub policy : TypedClpPolicy
+  pub summary : Option[TypedClpSummary]
   pub hostRows : Option[Rows[TypedChatItem]]
   pub qfp : Option[String]
+  pub snapVer : Option[Int64]
   pub rowCursors : Option[Rows[String]]
   pub startOffset : Option[Int]
+  pub hostSearchApplied : Option[Bool]
 }
 
 ///| Exact UTF-8 byte lengths of Wasm-bound `OP_UI_DATA` fragments (matching `view_text`).
@@ -93,4 +116,8 @@ pub fn clp_tag_wire_bytes(t : String) -> Int {
 
 pub fn clp_page_wire_bytes(p : TypedClpPage) -> Int {
   strip_null_fields(json::to_string(p)).to_bytes().length()
+}
+
+pub fn clp_summary_wire_bytes(s : TypedClpSummary) -> Int {
+  strip_null_fields(json::to_string(s)).to_bytes().length()
 }

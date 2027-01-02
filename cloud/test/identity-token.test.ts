@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { ulid } from "ulid";
-import { digest, randomSecret, signSupportToken, type Tokens } from "../src/auth.ts";
+import { digest, randomSecret, signClaims, type Tokens } from "../src/auth.ts";
 import { IDENTITY_TOKEN_TTL_SEC, IDENTITY_TOKEN_TYPE } from "../src/grants.ts";
 import type { Env } from "../src/env.ts";
 import { harness, NOW_MS } from "./harness.ts";
@@ -436,23 +436,15 @@ test("POST /v1/auth/identity-token mints scoped JWT for first-party sessions and
       assert.equal(res.status, 400, JSON.stringify(bad));
     }
 
-    // org_support token, admin token, refresh token, missing auth, and identity token itself are rejected with 401.
-    const supportToken = await signSupportToken(
+    // A token of another kind this cloud signed, admin token, refresh token, missing auth, and identity token itself are rejected with 401.
+    const otherKind = await signClaims(
       { AUTH_SIGNING_KEY: h.signingKey, PUBLIC_ORIGIN: h.origin } as Env,
-      {
-        sub: "lin",
-        email: "lin@example.com",
-        org: `org_${ulid()}`,
-        type: "org_support",
-        gen: 0,
-        iat: h.now(),
-        exp: h.now() + 300,
-      },
+      { sub: "lin", sid: tokens.session_id, email: "lin@example.com", type: "other", iat: h.now(), exp: h.now() + 300 },
     );
     const idToken = body.identity_token as string;
     for (const [label, authHeader] of [
       ["missing", undefined],
-      ["org_support", `Bearer ${supportToken}`],
+      ["other_kind", `Bearer ${otherKind}`],
       ["admin_token", `Bearer ${h.adminToken}`],
       ["admin_key_prefix", `Bearer sfa_${randomSecret()}`],
       ["refresh_token", `Bearer ${tokens.refresh_token}`],

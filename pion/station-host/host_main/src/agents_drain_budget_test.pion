@@ -96,3 +96,85 @@ test "ensure_stop_began and stop_started_mono_ms_from_word share one first-write
   adb_check(wb == 50_000_000L && watch_at[0] == 50_000_000L && watch_at[1] == 50_000_000L, "begin_shutdown_watch anchors stop_at")
   adb_check(host_runtime::cancelled(watch_tok), "begin_shutdown_watch cancels shutdown_started")
 }
+
+test "s3_close_remaining_ms clamps remaining S3 close budget within shared 10s deadline" (_w : World) {
+  let stop0 = 10_000_000L
+  adb_check(s3_close_remaining_ms(stop0, stop0) == 10_000L, "0s elapsed -> full 10s")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 1_500_000L) == 8_500L, "1.5s elapsed -> 8.5s")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 1_500_001L) == 8_500L, "partial ms rounds up")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 10_000_000L) == 0L, "exact 10s elapsed -> 0ms")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 12_000_000L) == 0L, "over 10s elapsed -> 0ms")
+  adb_check(s3_close_remaining_ms(stop0, stop0 - 500_000L) == 10_000L, "negative elapsed clamped to cap")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 1_500_000L, s3_dl_us=stop0 + 5_000_000L) == 3_500L, "earlier s3_dl wins")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 1_500_000L, s3_dl_us=stop0 + 15_000_000L) == 8_500L, "stop_at0 + 10s caps later s3_dl")
+  adb_check(s3_close_remaining_ms(0L, stop0 + 1_500_000L, s3_dl_us=stop0 + 4_000_000L) == 2_500L, "unset stop0 uses s3_dl")
+  adb_check(s3_close_remaining_ms(0L, stop0 + 1_500_000L) == 10_000L, "both unset -> full cap")
+  adb_check(s3_close_remaining_ms(stop0, stop0, cap_ms=0L) == 0L, "zero cap -> 0ms")
+  adb_check(s3_close_remaining_ms(stop0, stop0, cap_ms=-10L) == 0L, "negative cap -> 0ms")
+}
+
+test "cold stop keeps exports and exporter alive until S3 close settles while handover closes at once" (_w : World) {
+  adb_check(!should_close_exports_on_doors_exit(false), "cold stop keeps exports open on doors exit")
+  adb_check(should_close_exports_on_doors_exit(true), "handover closes exports on doors exit")
+  adb_check(!should_signal_exporter_in_service_loop(false), "cold stop defers exporter stop past S3 close")
+  adb_check(should_signal_exporter_in_service_loop(true), "handover signals exporter stop in service_loop")
+}
+
+test "on_stop_began anchored at stop arrival preserves t=0 across a 12s health_writes stall" (_w : World) {
+  let word = sql_db::stop_word()
+  let word_id = unsafe { sql_db::stop_word_id(word) }
+  let stop_at : Array[Int64] = [0L, 0L]
+  let shutdown_started = host_runtime::CancelToken::new()
+  let marked : Array[Int64] = []
+  let t0 = 10_000_000L
+  let t_after_writes = 22_000_000L
+  // Control frame "stop" arrives at t0 and triggers on_stop_began before health_writes teardown.
+  let b0 = ensure_stop_began_with(word_id, stop_at, fn(at : Int64) -> Unit {
+    marked.push(at)
+    host_runtime::cancel(shutdown_started)
+  }, now_fn=fn() -> Int64 { t0 })
+  adb_check(b0 == t0 && stop_at[0] == t0, "on_stop_began anchors stop_at[0] at t0")
+  adb_check(stop_started_mono_ms_from_word(word_id) == 10_000L, "stop_word holds t0 in ms")
+  adb_check(host_runtime::cancelled(shutdown_started), "shutdown_started cancelled on stop arrival")
+  // health_writes blocks 12 s before supervise returns; begin_stop must keep t0 instead of resetting to t0+12s.
+  let b1 = ensure_stop_began_with(word_id, stop_at, fn(at : Int64) -> Unit {
+    marked.push(at)
+  }, now_fn=fn() -> Int64 { t_after_writes })
+  adb_check(b1 == t0 && stop_at[0] == t0, "begin_stop keeps t0 across 12 s health_writes delay")
+  adb_check(stop_started_mono_ms_from_word(word_id) == 10_000L, "stop_word remains t0")
+  adb_check(marked.length() == 2 && marked[0] == t0 && marked[1] == t0, "both calls report t0")
+}
+
+test "begin_shutdown_watch and ensure_stop_began mark owner_threads at t=0 without marking loose_threads" (_w : World) {
+  let owners = host_mesh::owner_threads()
+  let loose = host_mesh::loose_threads()
+  owners.begin()
+  loose.begin()
+
+  let watch_word = sql_db::stop_word()
+  let watch_id = unsafe { sql_db::stop_word_id(watch_word) }
+  let watch_at : Array[Int64] = [0L, 0L]
+  let watch_tok = host_runtime::CancelToken::new()
+  let wb = begin_shutdown_watch(watch_id, watch_at, watch_tok, now_fn=fn() -> Int64 { 50_000_000L })
+  adb_check(wb == 50_000_000L, "begin_shutdown_watch returns t0")
+  adb_check(owners.shutdown_at() == 50_000_000L, "begin_shutdown_watch marks owner_threads at t0")
+  adb_check(loose.shutdown_at() == 0L, "begin_shutdown_watch does not mark loose_threads at t0")
+
+  owners.begin()
+  loose.begin()
+  let stop_word = sql_db::stop_word()
+  let stop_id = unsafe { sql_db::stop_word_id(stop_word) }
+  let stop_at : Array[Int64] = [0L, 0L]
+  let eb = ensure_stop_began(stop_id, stop_at)
+  adb_check(eb > 0L && owners.shutdown_at() == eb, "ensure_stop_began marks owner_threads at stop start")
+  adb_check(loose.shutdown_at() == 0L, "ensure_stop_began does not mark loose_threads at stop start")
+
+  // First writer wins when cancel(token) stamps loose_threads before the fallback mark_shutdown(stop_began_us).
+  let cancel_at = eb + 500_000L
+  loose.mark_shutdown(cancel_at)
+  loose.mark_shutdown(eb)
+  adb_check(loose.shutdown_at() == cancel_at, "loose_threads keeps cancel timestamp over later fallback")
+
+  owners.begin()
+  loose.begin()
+}

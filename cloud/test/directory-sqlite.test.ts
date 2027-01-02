@@ -8,6 +8,7 @@ import { DirectoryLocks, LOCK_LAST_SQL } from "../src/directory/locks.ts";
 import { initSchema } from "../src/directory/schema.ts";
 import type { DirectoryHost } from "../src/directory/db.ts";
 import type { Env } from "../src/env.ts";
+import { signer } from "./lock-signer.ts";
 
 const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
 
@@ -100,6 +101,43 @@ test("whether a lock lets a station in reads the chain's last entry once", () =>
     }
     const last = plan(sqlite, LOCK_LAST_SQL, "w");
     assert.ok(last.some((l) => /^SEARCH lock_entries USING INDEX sqlite_autoindex_lock_entries_1/.test(l)), last.join(" | "));
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("a lock write runs beforeLockChange first, and the station cap counts no station excludedCapStations names", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const { db } = directoryDb(sqlite);
+    initSchema(db, migrations);
+    const owner = signer("bob");
+    const [a, b, c] = ["aa", "bb", "cc"].map((x) => x.repeat(32));
+    const asked: string[] = [];
+    let excluded = new Set<string>();
+    const host = {
+      changed() { return null; },
+      stationCap: () => 1,
+      beforeLockChange(workspace: string) {
+        asked.push(workspace);
+        if (workspace === "closed") throw new Error("lock_not_allowed");
+      },
+      excludedCapStations: () => excluded,
+    } as unknown as DirectoryHost;
+    const locks = new DirectoryLocks(db, host, new Set());
+    const count = () => (sqlite.prepare("SELECT COUNT(*) AS n FROM lock_entries").get() as { n: number }).n;
+    await assert.rejects(locks.appendLockInternal("closed", [await owner.genesis("closed")], true), /lock_not_allowed/);
+    assert.equal(count(), 0);
+    const g = await owner.genesis("w", { stations: [{ key: a, name: "a" }] });
+    await locks.appendLockInternal("w", [g], true);
+    const second = await owner.entry("w", g, "station", { key: b, name: "b" });
+    await assert.rejects(locks.appendLockInternal("w", [second], true), /too_many_stations/);
+    excluded = new Set([a]);
+    await locks.appendLockInternal("w", [second], true);
+    const third = await owner.entry("w", second, "station", { key: c, name: "c" });
+    await assert.rejects(locks.appendLockInternal("w", [third], true), /too_many_stations/);
+    assert.equal(count(), 2);
+    assert.deepEqual(asked, ["closed", "w", "w", "w", "w"]);
   } finally {
     sqlite.close();
   }

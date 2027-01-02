@@ -48,6 +48,14 @@ pub fn ProfilePartsMemo::forget_cursor(self : ProfilePartsMemo, ws : String) -> 
   }
 }
 
+/// Reports whether a suspended profiles yield cursor for `ws` still matches `db`.
+pub fn ProfilePartsMemo::cursor_live(self : ProfilePartsMemo, ws : String, db : sql::Sql) -> Bool {
+  match self.cursor {
+    Some(c) => !db.is_read_only() && c.ws == ws && c.write_gen == db.write_generation()
+    None => false
+  }
+}
+
 fn allowed_for_row(address : String, allowed : Option[(String) -> Bool]) -> Bool {
   match allowed {
     Some(f) => f(address)

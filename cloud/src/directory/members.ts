@@ -1,7 +1,7 @@
 import { ulid } from "ulid";
 import { digest, nowSeconds, randomSecret } from "../auth";
 import type { PendingInvitation, Role, WorkspaceView } from "../types";
-import type { DirectoryDb, DirectoryHost } from "./db";
+import type { DirectoryDb, DirectoryHost, DirectorySql } from "./db";
 import { ADDED_MAIL_EVERY_SEC, INVITATION_TTL_SEC, LIMITS, LIST, MANAGERS, ROLES, emailsOf, fail, type AddedMail, type ChangedView } from "./types";
 
 // ── members, invitations, roles, and account deletion ───────────────────
@@ -13,7 +13,7 @@ export interface DeletingMemberState {
 }
 
 /** Reads current workspace members with their `users.deleting_at` flag. */
-export function workspaceMembersWithDeleting(db: DirectoryDb, workspace: string): DeletingMemberState[] {
+export function workspaceMembersWithDeleting(db: Pick<DirectorySql, "rows">, workspace: string): DeletingMemberState[] {
   return db.rows(
     "SELECT m.sub, m.role, u.deleting_at FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ?",
     workspace,
@@ -486,9 +486,9 @@ export class DirectoryMembers {
 
   /**
    * Releases the active deletion lease held by `token`.
-   * When `keepDeletingLock` is `false` (no Stripe write started and not previously deleting),
-   * clears `deleting_at` as well. When `true`, keeps `deleting_at` so concurrent workspace/billing
-   * mutations stay blocked while allowing immediate `DELETE /v1/me` retries.
+   * When `keepDeletingLock` is `false` (the account was not deleting before), clears `deleting_at` as well. When
+   * `true`, keeps `deleting_at` so concurrent workspace mutations stay blocked while allowing immediate
+   * `DELETE /v1/me` retries.
    */
   releaseDeleteAccount(sub: string, token: string, keepDeletingLock: boolean): { ok: true } {
     if (keepDeletingLock) {
@@ -516,8 +516,7 @@ export class DirectoryMembers {
   /**
    * The account deletes itself (DELETE /v1/me; its sessions end in its own object): the workspaces only it is in go as
    * deleteWorkspace takes them, it leaves the others, and what is kept of it goes: its row, push registrations, devices,
-   * lock requests, bug reports, its referrals not counted (those counted no longer name it), and what waits for its
-   * email (pending, added, invitations). Refused (409 sole_owner)
+   * lock requests, bug reports, and what waits for its email (pending, added, invitations). Refused (409 sole_owner)
    * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
    */
   async deleteAccount(sub: string, token?: string): Promise<{ appleTokens: string[] }> {

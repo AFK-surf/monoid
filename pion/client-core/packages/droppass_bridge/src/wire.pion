@@ -1,0 +1,754 @@
+// Injectable transport, clock, RNG, and Profile 4 `/v4/` HTTP JSON wire codec.
+// Byte-for-byte field alignment with `AFK-surf/droppass/server/src/droppass/v4_approvals.gleam`
+// and `v4_http.gleam`. Zero std IO, zero real timers, zero polling.
+
+import "base64"
+import "base_codec"
+import "crypto"
+import "droppass_profile4" as p4
+
+pub let BRIDGE_HTTP_TIMEOUT_MS : Int = 15000
+pub let BRIDGE_INLINE_MAX_BYTES : Int = 32768
+pub let BRIDGE_MAX_TTL_SECS : UInt64 = 86400UL
+pub let BRIDGE_BLOB_REF_RANDOM_BYTES : Int = 16
+
+pub enum BridgeError {
+  InvalidUrl(String)
+  InvalidInput(String)
+  InvalidFormat(String)
+  Unauthorized(String)
+  Forbidden(String)
+  NotFound
+  VersionConflict(String)
+  AlreadyDecided(String)
+  RequestExpired
+  PayloadTooLarge
+  PinnedKeyMismatch(String)
+  RollbackDetected
+  StaleEpoch
+  InvalidSignature
+  InvalidKey
+  MemberNotFound
+  InvalidTransition
+  CryptoFailed
+  TransportError(String)
+  OutcomeUnknown(String)
+  HttpError(Int, String, String)
+}
+
+pub fn bridge_error_code(err : BridgeError) -> String {
+  match err {
+    .InvalidUrl(_) => "droppass_invalid_url"
+    .InvalidInput(_) => "droppass_invalid_input"
+    .InvalidFormat(_) => "droppass_invalid_format"
+    .Unauthorized(_) => "droppass_unauthorized"
+    .Forbidden(_) => "droppass_forbidden"
+    .NotFound => "droppass_not_found"
+    .VersionConflict(_) => "droppass_conflict"
+    .AlreadyDecided(_) => "droppass_already_decided"
+    .RequestExpired => "droppass_request_expired"
+    .PayloadTooLarge => "droppass_payload_too_large"
+    .PinnedKeyMismatch(_) => "droppass_pinned_key_mismatch"
+    .RollbackDetected => "droppass_rollback_detected"
+    .StaleEpoch => "droppass_stale_epoch"
+    .InvalidSignature => "droppass_invalid_signature"
+    .InvalidKey => "droppass_invalid_key"
+    .MemberNotFound => "droppass_member_not_found"
+    .InvalidTransition => "droppass_invalid_transition"
+    .CryptoFailed => "droppass_crypto_failed"
+    .TransportError(_) => "droppass_transport_error"
+    .OutcomeUnknown(_) => "droppass_outcome_unknown"
+    .HttpError(_, _, _) => "droppass_http_error"
+  }
+}
+
+pub fn bridge_error_message(err : BridgeError) -> String {
+  match err {
+    .InvalidUrl(m) => "invalid_url: " + m
+    .InvalidInput(m) => "invalid_input: " + m
+    .InvalidFormat(m) => "invalid_format: " + m
+    .Unauthorized(m) => "unauthorized: " + m
+    .Forbidden(m) => "forbidden: " + m
+    .NotFound => "not_found"
+    .VersionConflict(m) => "conflict: " + m
+    .AlreadyDecided(m) => "already_decided: " + m
+    .RequestExpired => "request_expired"
+    .PayloadTooLarge => "payload_too_large"
+    .PinnedKeyMismatch(sub) => "pinned_key_mismatch: " + sub
+    .RollbackDetected => "rollback_detected"
+    .StaleEpoch => "stale_epoch"
+    .InvalidSignature => "invalid_signature"
+    .InvalidKey => "invalid_key"
+    .MemberNotFound => "member_not_found"
+    .InvalidTransition => "invalid_transition"
+    .CryptoFailed => "crypto_failed"
+    .TransportError(m) => "transport_error: " + m
+    .OutcomeUnknown(m) => "outcome_unknown: " + m
+    .HttpError(status, code, _) => "http_" + status.to_string() + ": " + code
+  }
+}
+
+pub fn map_p4_error(err : p4::Profile4Error) -> BridgeError {
+  match err {
+    .InvalidFormat => .InvalidFormat("profile4_format")
+    .InvalidSignature => .InvalidSignature
+    .InvalidKey => .InvalidKey
+    .CryptoFailed => .CryptoFailed
+    .VersionConflict => .VersionConflict("profile4_conflict")
+    .RollbackDetected => .RollbackDetected
+    .StaleEpoch => .StaleEpoch
+    .PinnedKeyMismatch(sub) => .PinnedKeyMismatch(sub)
+    .MemberNotFound => .MemberNotFound
+    .Unauthorized => .Unauthorized("profile4_unauthorized")
+    .AlreadyDecided => .AlreadyDecided("already_decided")
+    .RequestExpired => .RequestExpired
+    .PayloadTooLarge => .PayloadTooLarge
+    .InvalidTransition => .InvalidTransition
+  }
+}
+
+/// Returns true only when the request definitively never committed on the remote relay
+/// (e.g. network unreachable / connection refused before write).
+pub fn is_definite_offline_error(err : BridgeError) -> Bool {
+  match err {
+    .TransportError(_) => true
+    _ => false
+  }
+}
+
+/// Returns true when the write outcome is ambiguous (HTTP 504 or 5xx): the relay may have
+/// committed the decision, so callers MUST reconcile via `GET /v4/approvals/:req_id` rather
+/// than blindly falling back to Mesh and double-granting.
+pub fn is_ambiguous_write_error(err : BridgeError) -> Bool {
+  match err {
+    .OutcomeUnknown(_) => true
+    .HttpError(status, _, _) => status >= 500
+    _ => false
+  }
+}
+
+pub fn is_offline_error(err : BridgeError) -> Bool {
+  is_definite_offline_error(err)
+}
+
+pub struct BridgeHeader {
+  pub name : String
+  pub value : String
+}
+
+pub struct BridgeHttpRequest {
+  pub method : String
+  pub url : String
+  pub headers : Array[BridgeHeader]
+  pub body : Bytes
+  pub timeout_ms : Int
+}
+
+pub struct BridgeHttpResponse {
+  pub status : Int
+  pub headers : Array[BridgeHeader]
+  pub body : Bytes
+}
+
+pub struct BridgeTransport {
+  pub send : (BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError]
+}
+
+pub struct BridgeRng {
+  pub fill : (Int) -> Result[Bytes, BridgeError]
+}
+
+pub struct BridgeClock {
+  pub now_secs : () -> UInt64
+}
+
+pub struct SealEntropy {
+  pub mlkem_rand : Bytes
+  pub x25519_secret : Bytes
+  pub nonce : Bytes
+}
+
+pub fn next_random_bytes(rng : BridgeRng, len : Int) -> Result[Bytes, BridgeError] {
+  if len < 0 {
+    return Err(.InvalidInput("negative_random_len"))
+  }
+  let out = (rng.fill)(len)?
+  if out.length() != len {
+    return Err(.CryptoFailed)
+  }
+  Ok(out)
+}
+
+pub fn next_random_hex(rng : BridgeRng, n_bytes : Int) -> Result[String, BridgeError] {
+  let raw = next_random_bytes(rng, n_bytes)?
+  Ok(crypto::bytes_to_hex(raw))
+}
+
+pub fn next_seal_entropy(rng : BridgeRng) -> Result[SealEntropy, BridgeError] {
+  let mlkem_rand = next_random_bytes(rng, p4::P4_KEY_BYTES)?
+  let x25519_secret = match next_random_bytes(rng, p4::P4_KEY_BYTES) {
+    Ok(b) => b
+    Err(e) => {
+      p4::p4_zero_bytes(mlkem_rand)
+      return Err(e)
+    }
+  }
+  let nonce = match next_random_bytes(rng, p4::P4_NONCE_BYTES) {
+    Ok(b) => b
+    Err(e) => {
+      p4::p4_zero_bytes(mlkem_rand)
+      p4::p4_zero_bytes(x25519_secret)
+      return Err(e)
+    }
+  }
+  Ok(SealEntropy::{ mlkem_rand, x25519_secret, nonce })
+}
+
+pub fn zero_seal_entropy(e : SealEntropy) -> Unit {
+  // Zero secret encapsulation randomness only; `nonce` is public wire data held by HybridBox.
+  p4::p4_zero_bytes(e.mlkem_rand)
+  p4::p4_zero_bytes(e.x25519_secret)
+}
+
+pub fn b64url_encode(data : Bytes) -> String {
+  base64::url_encode_no_pad(data)
+}
+
+pub fn b64url_decode(encoded : String) -> Result[Bytes, BridgeError] {
+  match base64::url_decode_no_pad(encoded) {
+    Ok(b) => Ok(b)
+    Err(_) => Err(.InvalidFormat("invalid_base64url"))
+  }
+}
+
+fn ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    out[i] = (if c >= 65 && c <= 90 { c + 32 } else { c }) as Byte
+  }
+  out.to_string()
+}
+
+fn is_loopback_host(host : String) -> Bool {
+  let h = ascii_lower(host)
+  h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "::1"
+}
+
+fn find_byte(s : String, target : Int, start : Int) -> Int {
+  let b = s.to_bytes()
+  let mut i = start
+  while i < b.length() {
+    if b[i].to_int() == target {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn has_ctrl_or_space(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c <= 32 || c == 127 {
+      return true
+    }
+  }
+  false
+}
+
+fn valid_port(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() == 0 || b.length() > 5 {
+    return false
+  }
+  let mut port = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c < 48 || c > 57 {
+      return false
+    }
+    port = port * 10 + (c - 48)
+  }
+  port >= 1 && port <= 65535
+}
+
+/// Requires `https://` except for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`).
+pub fn normalize_origin(raw : String) -> Result[String, BridgeError] {
+  if raw == "" || has_ctrl_or_space(raw) {
+    return Err(.InvalidUrl("empty_or_whitespace"))
+  }
+  let lower = ascii_lower(raw)
+  let (is_http, scheme_len) = if lower.starts_with("https://") {
+    (false, 8)
+  } else if lower.starts_with("http://") {
+    (true, 7)
+  } else {
+    return Err(.InvalidUrl("scheme_must_be_https_or_loopback_http"))
+  }
+  if raw.contains("?") || raw.contains("#") {
+    return Err(.InvalidUrl("query_or_fragment_disallowed"))
+  }
+  let rest = raw.slice(scheme_len, raw.length())
+  let slash = find_byte(rest, 47, 0)
+  let (authority, path_part) = if slash < 0 {
+    (rest, "")
+  } else {
+    (rest.slice(0, slash), rest.slice(slash, rest.length()))
+  }
+  if authority == "" || authority.contains("@") {
+    return Err(.InvalidUrl("invalid_authority"))
+  }
+  let host = if authority.starts_with("[") {
+    let close = find_byte(authority, 93, 1)
+    if close < 0 {
+      return Err(.InvalidUrl("unclosed_ipv6"))
+    }
+    let h = authority.slice(0, close + 1)
+    if close + 1 < authority.length() {
+      let port_part = authority.slice(close + 1, authority.length())
+      if !port_part.starts_with(":") || !valid_port(port_part.slice(1, port_part.length())) {
+        return Err(.InvalidUrl("invalid_port"))
+      }
+    }
+    h
+  } else {
+    let colon = find_byte(authority, 58, 0)
+    if colon < 0 {
+      authority
+    } else {
+      if !valid_port(authority.slice(colon + 1, authority.length())) {
+        return Err(.InvalidUrl("invalid_port"))
+      }
+      authority.slice(0, colon)
+    }
+  }
+  if host == "" {
+    return Err(.InvalidUrl("missing_host"))
+  }
+  if is_http && !is_loopback_host(host) {
+    return Err(.InvalidUrl("plain_http_loopback_only"))
+  }
+  if path_part.contains("..") {
+    return Err(.InvalidUrl("path_traversal"))
+  }
+  let mut trimmed = raw
+  while trimmed.ends_with("/") {
+    trimmed = trimmed.slice(0, trimmed.length() - 1)
+  }
+  Ok(trimmed)
+}
+
+pub struct ApprovalRecordDto {
+  pub req_id : String
+  pub vault_id : String
+  pub caller_id : String
+  pub source : String
+  pub grant_kind : String
+  pub request_envelope : Bytes
+  pub created_at : UInt64
+  pub ttl_secs : UInt64
+  pub req_eph_pk_hash : String
+  pub req_eph_pk : Bytes
+  pub eph_is_memory_only : Bool
+  pub caller_signature : Bytes
+  pub caller_sign_pk : Bytes
+  pub registered_by : String
+  pub registration_sig : Bytes
+  pub status : String
+  pub decision : Option[String]
+  pub decided_by : Option[String]
+  pub decided_at : Option[UInt64]
+  pub response_envelope : Option[Bytes]
+  pub approver_signature : Option[Bytes]
+  pub blob_ref : Option[String]
+}
+
+pub struct PluginGrantDto {
+  pub grant_id : String
+  pub vault_id : String
+  pub plugin_id : String
+  pub grant_scope : String
+  pub granted_by : String
+  pub author_signature : Bytes
+  pub revoked : Bool
+  pub created_at : UInt64
+}
+
+pub fn json_parse_bytes(body : Bytes) -> Result[base_codec::Json, BridgeError] {
+  match base_codec::json_parse(body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => Ok(j)
+    base_codec::JsonParseResult::Err(_) => Err(.InvalidFormat("invalid_json"))
+  }
+}
+
+fn j_req_str(obj : base_codec::Json, key : String) -> Result[String, BridgeError] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Str(s)) => Ok(s)
+    Some(_) => Err(.InvalidFormat("expected_string: " + key))
+    None => Err(.InvalidFormat("missing_field: " + key))
+  }
+}
+
+fn j_opt_str(obj : base_codec::Json, key : String) -> Result[Option[String], BridgeError] {
+  match base_codec::json_get(obj, key) {
+    None => Ok(None)
+    Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Str(s)) => Ok(Some(s))
+    Some(_) => Err(.InvalidFormat("expected_opt_string: " + key))
+  }
+}
+
+fn j_req_u64(obj : base_codec::Json, key : String) -> Result[UInt64, BridgeError] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.floor() == n => Ok(n.to_int64() as UInt64)
+    Some(_) => Err(.InvalidFormat("expected_u64: " + key))
+    None => Err(.InvalidFormat("missing_field: " + key))
+  }
+}
+
+fn j_opt_u64(obj : base_codec::Json, key : String) -> Result[Option[UInt64], BridgeError] {
+  match base_codec::json_get(obj, key) {
+    None => Ok(None)
+    Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.floor() == n => Ok(Some(n.to_int64() as UInt64))
+    Some(_) => Err(.InvalidFormat("expected_opt_u64: " + key))
+  }
+}
+
+fn j_req_bool(obj : base_codec::Json, key : String) -> Result[Bool, BridgeError] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Bool(b)) => Ok(b)
+    Some(_) => Err(.InvalidFormat("expected_bool: " + key))
+    None => Err(.InvalidFormat("missing_field: " + key))
+  }
+}
+
+fn j_req_b64url(obj : base_codec::Json, key : String) -> Result[Bytes, BridgeError] {
+  b64url_decode(j_req_str(obj, key)?)
+}
+
+fn j_opt_b64url(obj : base_codec::Json, key : String) -> Result[Option[Bytes], BridgeError] {
+  match j_opt_str(obj, key)? {
+    None => Ok(None)
+    Some(s) => Ok(Some(b64url_decode(s)?))
+  }
+}
+
+fn parse_u64_decimal(s : String) -> Result[UInt64, BridgeError] {
+  let b = s.to_bytes()
+  if b.length() == 0 {
+    return Err(.InvalidFormat("empty_int"))
+  }
+  let mut acc : UInt64 = 0UL
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c < 48 || c > 57 {
+      return Err(.InvalidFormat("non_digit"))
+    }
+    let next = acc * 10UL + ((c - 48) as UInt64)
+    if next < acc {
+      return Err(.InvalidFormat("int_overflow"))
+    }
+    acc = next
+  }
+  Ok(acc)
+}
+
+pub fn format_grant_kind_text(kind : p4::GrantKindP4) -> String {
+  match kind {
+    .Once => "once"
+    .ShortLived(secs) => "short_lived:" + secs.to_string()
+    .PluginStanding(plugin_id, grant_scope) => "plugin_standing:" + plugin_id + ":" + grant_scope
+  }
+}
+
+pub fn parse_grant_kind_text(text : String) -> Result[p4::GrantKindP4, BridgeError] {
+  if text == "once" {
+    return Ok(.Once)
+  }
+  if text.starts_with("short_lived:") {
+    let secs = parse_u64_decimal(text.slice(12, text.length()))?
+    if secs == 0UL || secs > BRIDGE_MAX_TTL_SECS {
+      return Err(.InvalidFormat("invalid_short_lived_ttl"))
+    }
+    return Ok(.ShortLived(secs))
+  }
+  if text.starts_with("plugin_standing:") {
+    let rest = text.slice(16, text.length())
+    let sep = find_byte(rest, 58, 0)
+    if sep <= 0 || sep + 1 >= rest.length() {
+      return Err(.InvalidFormat("invalid_plugin_standing"))
+    }
+    let plugin_id = rest.slice(0, sep)
+    let grant_scope = rest.slice(sep + 1, rest.length())
+    if !p4::p4_is_safe_ident(plugin_id) || grant_scope == "" {
+      return Err(.InvalidFormat("invalid_plugin_standing"))
+    }
+    return Ok(.PluginStanding(plugin_id, grant_scope))
+  }
+  Err(.InvalidFormat("unknown_grant_kind"))
+}
+
+pub fn parse_approval_source_text(text : String) -> Result[p4::ApprovalSourceP4, BridgeError] {
+  match text {
+    "monoid_chat" => Ok(.MonoidChat)
+    "droppass_cli" => Ok(.DropPassCli)
+    _ => Err(.InvalidFormat("unknown_approval_source"))
+  }
+}
+
+pub fn parse_approval_decision_text(text : String) -> Result[p4::ApprovalDecisionP4, BridgeError] {
+  match text {
+    "approved" => Ok(.Approved)
+    "denied" => Ok(.Denied)
+    "cancelled" => Ok(.Cancelled)
+    "expired" => Ok(.Expired)
+    _ => Err(.InvalidFormat("unknown_approval_decision"))
+  }
+}
+
+pub fn encode_submit_approval_json(req : p4::ApprovalRequestP4) -> base_codec::Json {
+  base_codec::json_obj([
+    ("vault_id", base_codec::json_str(req.vault_id)),
+    ("caller_id", base_codec::json_str(req.caller_id)),
+    ("source", base_codec::json_str(p4::approval_source_text(req.source))),
+    ("grant_kind", base_codec::json_str(format_grant_kind_text(req.grant_kind))),
+    ("request_envelope", base_codec::json_str(b64url_encode(req.request_envelope))),
+    ("created_at", base_codec::json_int64(req.created_at as Int64)),
+    ("ttl_secs", base_codec::json_int64(req.ttl_secs as Int64)),
+    ("req_eph_pk", base_codec::json_str(b64url_encode(req.req_eph_pk))),
+    ("eph_is_memory_only", base_codec::json_bool(true)),
+    ("caller_signature", base_codec::json_str(b64url_encode(req.caller_signature))),
+  ])
+}
+
+pub fn encode_decision_json(
+  decision : p4::ApprovalDecisionP4,
+  response_envelope_bytes : Bytes,
+  approver_signature : Bytes,
+  blob_ref : Option[String],
+  blob_sha256 : Option[String],
+) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("decision", base_codec::json_str(p4::approval_decision_text(decision))),
+    ("response_envelope", base_codec::json_str(b64url_encode(response_envelope_bytes))),
+    ("approver_signature", base_codec::json_str(b64url_encode(approver_signature))),
+  ]
+  if blob_ref is Some(bref) && blob_sha256 is Some(sha) {
+    fs.push(("blob_ref", base_codec::json_str(bref)))
+    fs.push(("blob_sha256", base_codec::json_str(sha)))
+  }
+  base_codec::json_obj(fs)
+}
+
+pub fn encode_approval_record_json(dto : ApprovalRecordDto) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("req_id", base_codec::json_str(dto.req_id)),
+    ("vault_id", base_codec::json_str(dto.vault_id)),
+    ("caller_id", base_codec::json_str(dto.caller_id)),
+    ("source", base_codec::json_str(dto.source)),
+    ("grant_kind", base_codec::json_str(dto.grant_kind)),
+    ("request_envelope", base_codec::json_str(b64url_encode(dto.request_envelope))),
+    ("created_at", base_codec::json_int64(dto.created_at as Int64)),
+    ("ttl_secs", base_codec::json_int64(dto.ttl_secs as Int64)),
+    ("req_eph_pk_hash", base_codec::json_str(dto.req_eph_pk_hash)),
+    ("req_eph_pk", base_codec::json_str(b64url_encode(dto.req_eph_pk))),
+    ("eph_is_memory_only", base_codec::json_bool(dto.eph_is_memory_only)),
+    ("caller_signature", base_codec::json_str(b64url_encode(dto.caller_signature))),
+    ("caller_sign_pk", base_codec::json_str(b64url_encode(dto.caller_sign_pk))),
+    ("registered_by", base_codec::json_str(dto.registered_by)),
+    ("registration_sig", base_codec::json_str(b64url_encode(dto.registration_sig))),
+    ("status", base_codec::json_str(dto.status)),
+  ]
+  if dto.decision is Some(d) { fs.push(("decision", base_codec::json_str(d))) }
+  if dto.decided_by is Some(u) { fs.push(("decided_by", base_codec::json_str(u))) }
+  if dto.decided_at is Some(t) { fs.push(("decided_at", base_codec::json_int64(t as Int64))) }
+  if dto.response_envelope is Some(r) { fs.push(("response_envelope", base_codec::json_str(b64url_encode(r)))) }
+  if dto.approver_signature is Some(s) { fs.push(("approver_signature", base_codec::json_str(b64url_encode(s)))) }
+  if dto.blob_ref is Some(b) { fs.push(("blob_ref", base_codec::json_str(b))) }
+  base_codec::json_obj(fs)
+}
+
+pub fn decode_approval_record_dto(v : base_codec::Json) -> Result[ApprovalRecordDto, BridgeError] {
+  let caller_sign_pk = match j_opt_b64url(v, "caller_sign_pk")? {
+    Some(b) => b
+    None => Bytes::new(0)
+  }
+  let registration_sig = match j_opt_b64url(v, "registration_sig")? {
+    Some(b) => b
+    None => Bytes::new(0)
+  }
+  let registered_by = match j_opt_str(v, "registered_by")? {
+    Some(s) => s
+    None => ""
+  }
+  Ok(ApprovalRecordDto::{
+    req_id: j_req_str(v, "req_id")?,
+    vault_id: j_req_str(v, "vault_id")?,
+    caller_id: j_req_str(v, "caller_id")?,
+    source: j_req_str(v, "source")?,
+    grant_kind: j_req_str(v, "grant_kind")?,
+    request_envelope: j_req_b64url(v, "request_envelope")?,
+    created_at: j_req_u64(v, "created_at")?,
+    ttl_secs: j_req_u64(v, "ttl_secs")?,
+    req_eph_pk_hash: j_req_str(v, "req_eph_pk_hash")?,
+    req_eph_pk: j_req_b64url(v, "req_eph_pk")?,
+    eph_is_memory_only: j_req_bool(v, "eph_is_memory_only")?,
+    caller_signature: j_req_b64url(v, "caller_signature")?,
+    caller_sign_pk,
+    registered_by,
+    registration_sig,
+    status: j_req_str(v, "status")?,
+    decision: j_opt_str(v, "decision")?,
+    decided_by: j_opt_str(v, "decided_by")?,
+    decided_at: j_opt_u64(v, "decided_at")?,
+    response_envelope: j_opt_b64url(v, "response_envelope")?,
+    approver_signature: j_opt_b64url(v, "approver_signature")?,
+    blob_ref: j_opt_str(v, "blob_ref")?,
+  })
+}
+
+pub fn approval_dto_to_request(dto : ApprovalRecordDto) -> Result[p4::ApprovalRequestP4, BridgeError] {
+  Ok(p4::ApprovalRequestP4::{
+    req_id: dto.req_id,
+    vault_id: dto.vault_id,
+    caller_id: dto.caller_id,
+    source: parse_approval_source_text(dto.source)?,
+    grant_kind: parse_grant_kind_text(dto.grant_kind)?,
+    request_envelope: dto.request_envelope,
+    created_at: dto.created_at,
+    ttl_secs: dto.ttl_secs,
+    req_eph_pk: dto.req_eph_pk,
+    eph_is_memory_only: dto.eph_is_memory_only,
+    caller_signature: dto.caller_signature,
+  })
+}
+
+pub fn approval_dto_to_response_envelope(dto : ApprovalRecordDto) -> Result[p4::ApprovalResponseEnvelopeP4, BridgeError] {
+  let decision_str = match dto.decision {
+    Some(s) => s
+    None => return Err(.InvalidFormat("missing_decision"))
+  }
+  let decided_by = match dto.decided_by {
+    Some(s) => s
+    None => return Err(.InvalidFormat("missing_decided_by"))
+  }
+  let resp_env = match dto.response_envelope {
+    Some(b) => b
+    None => return Err(.InvalidFormat("missing_response_envelope"))
+  }
+  let approver_sig = match dto.approver_signature {
+    Some(b) => b
+    None => return Err(.InvalidFormat("missing_approver_signature"))
+  }
+  let decoded = match p4::p4_cbor_decode(resp_env) {
+    Ok(v) => v
+    Err(e) => return Err(map_p4_error(e))
+  }
+  let boxed = match p4::hybrid_box_from_value(decoded) {
+    Ok(b) => b
+    Err(e) => return Err(map_p4_error(e))
+  }
+  Ok(p4::ApprovalResponseEnvelopeP4::{
+    req_id: dto.req_id,
+    decision: parse_approval_decision_text(decision_str)?,
+    decided_by,
+    boxed,
+    approver_signature: approver_sig,
+  })
+}
+
+pub fn encode_plugin_grant_create_json(grant : p4::PluginGrantP4) -> base_codec::Json {
+  base_codec::json_obj([
+    ("grant_id", base_codec::json_str(grant.grant_id)),
+    ("plugin_id", base_codec::json_str(grant.plugin_id)),
+    ("scope", base_codec::json_str(grant.grant_scope)),
+    ("author_signature", base_codec::json_str(b64url_encode(grant.author_signature))),
+  ])
+}
+
+pub fn decode_plugin_grant_dto(v : base_codec::Json) -> Result[PluginGrantDto, BridgeError] {
+  Ok(PluginGrantDto::{
+    grant_id: j_req_str(v, "grant_id")?,
+    vault_id: j_req_str(v, "vault_id")?,
+    plugin_id: j_req_str(v, "plugin_id")?,
+    grant_scope: j_req_str(v, "scope")?,
+    granted_by: j_req_str(v, "granted_by")?,
+    author_signature: j_req_b64url(v, "author_signature")?,
+    revoked: j_req_bool(v, "revoked")?,
+    created_at: j_req_u64(v, "created_at")?,
+  })
+}
+
+pub fn parse_error_code(body : Bytes) -> String {
+  match json_parse_bytes(body) {
+    Ok(v) => match j_opt_str(v, "error") {
+      Ok(Some(s)) => s
+      _ => ""
+    }
+    Err(_) => ""
+  }
+}
+
+pub fn parse_error_sub(body : Bytes) -> String {
+  match json_parse_bytes(body) {
+    Ok(v) => match j_opt_str(v, "sub") {
+      Ok(Some(s)) => s
+      _ => ""
+    }
+    Err(_) => ""
+  }
+}
+
+pub fn parse_already_decided_terminal(body : Bytes) -> Result[ApprovalRecordDto, BridgeError] {
+  let v = json_parse_bytes(body)?
+  match base_codec::json_get(v, "terminal") {
+    Some(t) => decode_approval_record_dto(t)
+    None => Err(.InvalidFormat("missing_terminal_approval"))
+  }
+}
+
+pub fn status_to_error(resp : BridgeHttpResponse) -> BridgeError {
+  let code = parse_error_code(resp.body)
+  let raw = resp.body.to_string()
+  if resp.status == 401 {
+    return .Unauthorized(if code == "" { "unauthorized" } else { code })
+  }
+  if resp.status == 403 {
+    if code == "invalid_signature" {
+      return .InvalidSignature
+    }
+    return .Forbidden(if code == "" { "forbidden" } else { code })
+  }
+  if resp.status == 404 {
+    return .NotFound
+  }
+  if resp.status == 409 {
+    if code == "pinned_key_mismatch" {
+      return .PinnedKeyMismatch(parse_error_sub(resp.body))
+    }
+    if code == "rollback_detected" {
+      return .RollbackDetected
+    }
+    if code == "epoch_stale" {
+      return .StaleEpoch
+    }
+    if code == "already_decided" {
+      return .AlreadyDecided(raw)
+    }
+    return .VersionConflict(if code == "" { "conflict" } else { code })
+  }
+  if resp.status == 410 {
+    return .RequestExpired
+  }
+  if resp.status == 413 {
+    return .PayloadTooLarge
+  }
+  if resp.status == 504 {
+    return .OutcomeUnknown(if code == "" { "outcome_unknown" } else { code })
+  }
+  .HttpError(resp.status, code, raw)
+}

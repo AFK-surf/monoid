@@ -927,6 +927,105 @@ test "rejoin consecutive restarts stay batched and retention stays scoped per So
 }
 
 ///|
+test "restart_retained observer reacts immediately on unwire, rewire, and reset" {
+  let (c, src, off) = rejoin_headless_setup([])
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(app_is(src) == SignedIn) })
+  off()
+  let off2 = wire_core_client(c, src)
+  reset()
+  stop()
+  off2()
+  if seen != [true, false, true, false] {
+    panic("expected immediate [true, false, true, false], got len=\{seen.length()}")
+  }
+}
+
+///|
+test "app pick loc tags distinguish app_is and shell_is in hang summary" {
+  new_run()
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  let work_ms : signals::Ref[Double] = signals::ref_new(0.0)
+  let arm : signals::Ref[Bool] = signals::ref_new(false)
+  let bump = fn() {
+    if arm.v {
+      arm.v = false
+      work_ms.v = work_ms.v + 50.0
+    }
+  }
+  let c = core::Client::new(fn(_) { })
+  let base = signal_client_source(c)
+  let src = sfbase::Source::{
+    ..base,
+    signing_in: fn() {
+      bump()
+      (base.signing_in)()
+    },
+    sign_in_step: fn() {
+      bump()
+      (base.sign_in_step)()
+    },
+    topic_read: fn(n, p) {
+      if n != "accounts" && n != "workspaces" && n != "prefs" && n != "christmasRecap" { bump() }
+      (base.topic_read)(n, p)
+    },
+  }
+  let off = wire_core_client(c, src)
+  ui::set_work_clock(Option::None)
+  let saved = hostapi::host()
+  let prev_now = saved.now
+  let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=2, begun=fn() {
+    let h = hostapi::host()
+    let base_now = h.now
+    h.now = fn() { base_now() + work_ms.v }
+    hostapi::set_host(h)
+    ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+  }, loc="src/sfapp/splash_moment_wbtest_test.pion:960@stillfail")
+  let _ = c.receive(rejoin_test_auth(7, "u1|u1", 10, ""))
+  let acc = "{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}"
+  let ws = "{\"id\":\"ws1\",\"name\":\"Acme\",\"stations\":1,\"members\":1,\"role\":\"owner\"}"
+  let aid = collections::opt_unwrap(c.peek_topic("accounts")).id
+  let _ = c.receive("{\"id\":" + aid.to_string() + ",\"value\":[" + acc + "],\"conn\":7,\"authGen\":1}")
+  let wid = collections::opt_unwrap(c.peek_topic("workspaces")).id
+  let ws_val = "[{\"account\":" + acc + ",\"workspaces\":[" + ws + "],\"invitations\":[],\"loaded\":true}]"
+  let _ = c.receive("{\"id\":" + wid.to_string() + ",\"value\":" + ws_val + ",\"conn\":7,\"authGen\":1}")
+  let pid = collections::opt_unwrap(c.peek_topic("prefs")).id
+  let prefs = "{\"workspace\":\"ws1\",\"language\":\"zh\",\"christmasRecapSeen\":true}"
+  let _ = c.receive("{\"id\":" + pid.to_string() + ",\"value\":" + prefs + ",\"conn\":7,\"authGen\":1}")
+  t.frame()
+  t.frame()
+  let site_of = fn() {
+    match got.v {
+      Some(s) => match s.tree_structures_worst() {
+        Some(w) => w.site
+        None => ""
+      }
+      None => ""
+    }
+  }
+  t.app_state(true, true)
+  arm.v = true
+  t.resize(390.0, 844.0)
+  t.frame()
+  t.app_state(false, false)
+  let s1 = site_of()
+  got.v = Option::None
+  t.app_state(true, true)
+  arm.v = true
+  let _ = c.receive("{\"id\":" + aid.to_string() + ",\"value\":[],\"conn\":7,\"authGen\":1}")
+  t.frame()
+  t.app_state(false, false)
+  let s2 = site_of()
+  ui::hang_summary_told(Option::None)
+  saved.now = prev_now
+  hostapi::set_host(saved)
+  off()
+  if s1 != "pick src/sfapp/app.pion@stillfail-shell_is" || s2 != "pick src/sfapp/app.pion@stillfail-app_is" {
+    panic("got s1='\{s1}' s2='\{s2}'")
+  }
+}
+
+///|
 test "production wire_core_client keeps sensitive chatListPluginData 32+ hostRows out of global keyed_ats" {
   let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array(pairs))

@@ -65,12 +65,12 @@ fn lgu_requests() -> Array[(String, (Bool) -> sfbase::Message)] {
 }
 
 ///|
-/// An agent's post `m` as its chat shows it (or a `picture` of the chat), with lgu_below right under it; `answered`: with a
-/// core to answer it with.
-fn lgu_post(src : sfbase::Source, m : () -> sfbase::Message, comma : Bool, view : () -> sfbase::ChatView, picture? : MessagePicture, answered~ : Bool = false) -> ui::Tester {
-  dec_new(390.0, view, h=900.0, fn(f, here) {
+/// An agent's post `m` as its chat, `w` wide, shows it (or a `picture` of the chat), with lgu_below right under it;
+/// `answered`: with a core to answer it with.
+fn lgu_post(src : sfbase::Source, m : () -> sfbase::Message, comma : Bool, view : () -> sfbase::ChatView, picture? : MessagePicture, answered~ : Bool = false, w~ : Double = 390.0) -> ui::Tester {
+  dec_new(w, view, h=900.0, fn(f, here) {
     sf::set_comma_look(comma)
-    agent_said_node(f, src, MessageNodeHere::{ ..here, picture }, fn() { "m:ts8" }, fn() { row_side(390.0) }, fn() { 0.0 }, m, core=if answered { Some(sfbase::settings_core(src, card_ws)) } else { Option::None }) |> ignore
+    agent_said_node(f, src, MessageNodeHere::{ ..here, picture }, fn() { "m:ts8" }, fn() { row_side(w) }, fn() { 0.0 }, m, core=if answered { Some(sfbase::settings_core(src, card_ws)) } else { Option::None }) |> ignore
     sf::words_node(f, fn() { lgu_below }, fn() { settled_line }, loc="src/sfpages/let_go_undo_test.pion@stillfail") |> ignore
   })
 }
@@ -573,21 +573,29 @@ test "a card in place of its post's words (a vault item's, a phone's, a sign-in'
 ///|
 /// The card the post `t` shows stands on (Comma's look), the tallest ground where the post begins: its top, its foot and
 /// its end.
-fn lgu_card_at(t : ui::Tester) -> (Double, Double, Double) {
+fn lgu_card_at(t : ui::Tester, w~ : Double = 390.0) -> (Double, Double, Double) {
   let mut at = (0.0, 0.0, 0.0)
   for r in t.drawn_rects() {
-    if r.0 == row_side(390.0) && r.3 > at.1 - at.0 { at = (r.1, r.1 + r.3, r.0 + r.2) }
+    if r.0 == row_side(w) && r.3 > at.1 - at.0 { at = (r.1, r.1 + r.3, r.0 + r.2) }
   }
   at
 }
 
 ///|
-/// How that card's last line, which says `words` and offers `act`, stands but as it should: `words` 16 in from the card's
-/// start, `act` from its end, both 12 over its foot (a line is taller than its words); "" as it should.
+/// How far that card's last line, which says `words` and offers `act`, stands: `words` from the card's start, `act` from its
+/// end, each over its foot; [] where there is none.
+fn lgu_line_at(t : ui::Tester, words : String, act : String, w~ : Double = 390.0) -> Array[Double] {
+  let (_, foot, ends) = lgu_card_at(t, w~)
+  guard t.rect_of(words) is Some(at) && t.query(.Button, label=act) is Some(k) else { return [] }
+  [at.0 - row_side(w), ends - k.rect.0 - k.rect.2, foot - at.1 - at.3, foot - k.rect.1 - k.rect.3]
+}
+
+///|
+/// How that line stands but as it should: `words` 16 in, `act` too, both 12 over the card's foot (a line is taller than its
+/// words); "" as it should.
 fn lgu_last_line(t : ui::Tester, words : String, act : String) -> String {
-  let (_, foot, ends) = lgu_card_at(t)
-  guard t.rect_of(words) is Some(w) && t.query(.Button, label=act) is Some(k) else { return "no " + words + " or no " + act }
-  let stands = [w.0 - row_side(390.0), ends - k.rect.0 - k.rect.2, foot - w.1 - w.3, foot - k.rect.1 - k.rect.3]
+  let stands = lgu_line_at(t, words, act)
+  if stands.is_empty() { return "no " + words + " or no " + act }
   // (a card whose words' lines are no whole number of pixels high ends a tenth of one off)
   let off = collections::arr_map(stands, fn(x) { x.to_string() }).join(", ")
   for i in 0..<4 { if (stands[i] - [16.0, 16.0, 12.0, 12.0][i]).abs() > 0.2 { return words + " and " + act + " stand " + off } }
@@ -620,6 +628,44 @@ test "Comma's look: whom a request waits for on its card's last line, 忽略 at 
     if lgu_room(t) >= below || lgu_says(t) { panic(name + ": a colleague's, and said the viewer's, or its room left") }
   }
   sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "Comma's look: a card of a kind this app does not know is as wide as an options card and ends as that one does, whom it waits for and 忽略 on its last line, neither over it or under it; a picture of the chat says whom it waits for once, without 忽略" {
+  for w in [390.0, 900.0] {
+    let drawn = fn(m : sfbase::Message, picture : Option[MessagePicture]) -> (ui::Tester, Double) {
+      sf::presenters_reset()
+      rows_reset()
+      decision_reply_reset()
+      let t = lgu_post(dec_src(signals::signal(Option::None), []), fn() { m }, true, dec_still(back=m.seq), picture?=picture, w~)
+      (t, lgu_room(t))
+    }
+    let (t, _) = drawn(dec_msg("asked"), Option::None)
+    let wide = lgu_card_at(t, w~).2
+    let line = lgu_line_at(t, "等 林 决定", "忽略", w~)
+    for titled in [true, false] {
+      let (at, first) = if titled { ("with a title", "选择部署区域与规格") } else { ("without one", "需要更新应用") }
+      let m = dec_unknown_msg("asked", titled)
+      let (t, below) = drawn(m, Option::None)
+      let (top, foot, ends) = lgu_card_at(t, w~)
+      let stands = lgu_line_at(t, "待你决策", "忽略", w~)
+      // (its first words' line 13 under its top, as a card's title: 3 taller than they are, they are 16 under it, as far as
+      // from its sides; its lines no whole number of pixels high, it ends a part of one off)
+      let over = collections::opt_unwrap(t.rect_of(first)).1 - top
+      let mut off = line.length() != 4 || stands.length() != 4 || ends != wide || (below - foot).abs() > 0.5 || (over - 13.0).abs() > 0.5
+      for i in 0..<stands.length() { off = off || (stands[i] - line[i]).abs() > 0.5 }
+      if off {
+        let said = fn(l : Array[Double]) { collections::arr_map(l, fn(x) { x.to_string() }).join(", ") }
+        panic("\{at}, \{w}: its last line stands " + said(stands) + ", an options card's " + said(line) + "; it goes to \{ends}, that one to \{wide}; \{over} over its first words; what is under it \{below - foot} from it")
+      }
+      let (still, _) = drawn(m, Some(lgu_picture()))
+      let times = collections::arr_filter(still.words(), fn(x) { x.0 == "待你决策" }).length()
+      if times != 1 || lgu_offers(still, "忽略") { panic("\{at}: a picture of the chat says whom it waits for \{times} times, or lets it be let go of") }
+    }
+  }
   sf::set_comma_look(false)
   rows_reset()
   decision_reply_reset()

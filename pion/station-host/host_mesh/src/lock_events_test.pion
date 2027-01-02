@@ -748,3 +748,24 @@ test "organization ownership survives a signed owner POST /lock and the next sta
   let _ = station_cloud::apply_frame(store, frame, secs + 1L)
   debug_assert(store.chain(ws=None).is_none() && store.managed_by_org(), "managed after state refresh")
 }
+
+test "revocations snapshot tracks members_changed with max sub timestamp" {
+  let seed = lp_seed(1141)
+  let id = lp_pub_hex(seed)
+  let (fs, store) = le_store_two_ws(seed, id)
+  let plane = lrp_plane(store, seed, id)
+  let secs = 1700000300L
+  let parse = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
+  debug_assert(plane.inbox.member_revoked_at("ws-home", "alice") is None, "unset before first sync")
+  let f1 = parse("{\"type\":\"state\",\"workspace\":\"ws-home\",\"peers\":[],\"revocations\":[{\"kind\":\"sub\",\"id\":\"alice\",\"at\":10},{\"kind\":\"sub\",\"id\":\"alice\",\"at\":25},{\"kind\":\"device\",\"id\":\"alice\",\"at\":99}],\"workspaces\":[]}")
+  let _ = station_cloud::apply_frame(store, f1, secs)
+  plane.members_changed(secs)
+  debug_assert(plane.inbox.member_revoked_at("ws-home", "alice") == Some(25L), "max sub at; ignores device")
+  debug_assert(plane.inbox.member_revoked_at("ws-home", "bob") == Some(-1L) && plane.inbox.member_revoked_at("ws-missing", "alice") == Some(-1L), "missing")
+  let f2 = parse("{\"type\":\"state\",\"workspace\":\"ws-home\",\"peers\":[],\"revocations\":[{\"kind\":\"sub\",\"id\":\"alice\",\"at\":40}],\"workspaces\":[]}")
+  let _ = station_cloud::apply_frame(store, f2, secs + 1L)
+  plane.members_changed(secs + 1L)
+  debug_assert(plane.inbox.member_revoked_at("ws-home", "alice") == Some(40L), "refreshes immediately")
+  fs.files.set("/data/mesh/cloud.json", "{\"origin\":\"https://app.still.fail\",\"station\":\"" + id + "\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"name\":\"s1\",\"peers\":[],\"revocations\":[{\"kind\":\"sub\",\"id\":\"alice\",\"at\":55}],\"joined\":[]}")
+  debug_assert(plane.reload_cloud_state(secs * 1000L, secs + 2L, true) && plane.inbox.member_revoked_at("ws-home", "alice") == Some(55L), "reload_cloud_state refreshes snapshot")
+}

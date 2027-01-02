@@ -166,15 +166,9 @@ CLOUDS = {
         # MONOID_OPERATOR, the same words)
         "operator": {"zh": "在美国特拉华州注册成立的公司 AFK AI, Inc.", "en": "AFK AI, Inc., a Delaware corporation"},
         "dropped": ["3720.org"],
-        # Enterprise API routes/vars (production API and console are deployed from AFK-surf/monoid-enterprise).
         # Its bucket holds its own apps' builds alone: the station's releases, the same code's, read from still.fail's
         # (src/install.ts sharedRelease).
-        "api_routes": [{"pattern": "org.monoid.build/v1/*", "zone_name": "monoid.build"}],
         "api_vars": {
-            "ORG_ORIGIN": "https://org.monoid.build",
-            "ACCESS_TEAM_DOMAIN": "https://afksurf.cloudflareaccess.com",
-            "ACCESS_AUD": "53ffdc9eaf8c6827ad4081e898f4019d440e0de828643b995759a222c35f86e5",
-            "OAUTH_EXTRA_ORIGINS": "https://pool.monoid.build",
             "RELEASES_UPSTREAM": "https://app.still.fail/releases",
             # (its guests' too: still.fail's commands are made here)
             "SHORT_ORIGINS": {

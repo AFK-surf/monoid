@@ -29,39 +29,6 @@ struct ClpCandidate {
   sort_key : ClpSortKey
 }
 
-fn clp_tag_exists_sql(
-  db : sql::Sql,
-  tags : Array[String],
-  tag_all : Bool,
-  params : Array[sql::SqlParam],
-) -> String {
-  if tags.length() == 0 {
-    return ""
-  }
-  if tag_all {
-    let sb = StringBuilder::new()
-    for t in tags {
-      let idx = params.length() + 1
-      params.push(sql::SqlParam::Text(t))
-      sb.write_string(" AND EXISTS (SELECT 1 FROM chat_tag AS t WHERE t.tag = ?")
-      sb.write_string(idx.to_string())
-      sb.write_string(" AND t.archived = c.archived AND t.station = c.station AND t.id = c.id)")
-    }
-    sb.to_string()
-  } else {
-    let marks : Array[String] = []
-    for t in tags {
-      let idx = params.length() + 1
-      params.push(sql::SqlParam::Text(t))
-      marks.push("?" + idx.to_string())
-    }
-    let idx_hint = if db.indexes_later.contains("chat_tag_row") { "" } else { " INDEXED BY chat_tag_row" }
-    " AND EXISTS (SELECT 1 FROM chat_tag AS t" + idx_hint +
-    " WHERE t.station = c.station AND t.archived = c.archived AND t.id = c.id AND t.tag IN (" +
-    marks.join(",") + "))"
-  }
-}
-
 fn clp_query_parts(
   db : sql::Sql,
   stations : Array[String],
@@ -838,6 +805,9 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
   id : Int64,
   topic : protocol::Topic,
 ) -> Option[protocol::CoreEvent] {
+  if clp_wants_v2(topic) {
+    return self.evaluate_chat_list_plugin_v2(id, topic)
+  }
   let ws = topic_text(topic, "scope")
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || ws.length() == 0 || !self.can_read_workspace(ws) {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
@@ -880,10 +850,13 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
       chats: core_bus::Rows::of([]),
       page: core_bus::TypedClpPage::{ total: 0, truncated: false, cursor: None, reset: reset_opt },
       policy,
+      summary: None,
       hostRows: Some(core_bus::Rows::of([])),
       qfp: Some(qfp),
+      snapVer: None,
       rowCursors: Some(core_bus::Rows::of([])),
       startOffset: Some(0),
+      hostSearchApplied: None,
     }
     return Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatListPluginData(empty_view)))
   }
@@ -1210,10 +1183,13 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     chats: core_bus::Rows::of([]),
     page: empty_page,
     policy,
+    summary: None,
     hostRows: None,
     qfp: None,
+    snapVer: None,
     rowCursors: None,
     startOffset: None,
+    hostSearchApplied: None,
   }
   let base_envelope_bytes = clp_json_bytes(wire_empty) - core_bus::clp_page_wire_bytes(empty_page)
   let mut used_bytes = base_envelope_bytes
@@ -1365,6 +1341,7 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
       parent,
       u: host_row.unread,
       m: row.mine == 1,
+      dm: None,
       pin: allow_pins && !cand.eff_pin_is_null,
       f: folder,
       title,
@@ -1467,10 +1444,13 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     chats: core_bus::Rows::of(chats.copy()),
     page,
     policy,
+    summary: None,
     hostRows: None,
     qfp: None,
+    snapVer: None,
     rowCursors: None,
     startOffset: None,
+    hostSearchApplied: None,
   }
   if clp_json_bytes(wire_check) > max_bytes {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
@@ -1486,10 +1466,13 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
     chats: core_bus::Rows::of(chats),
     page,
     policy,
+    summary: None,
     hostRows: Some(core_bus::Rows::of(host_rows)),
     qfp: Some(qfp),
+    snapVer: None,
     rowCursors: Some(core_bus::Rows::of(row_cursors)),
     startOffset: Some(0),
+    hostSearchApplied: None,
   }
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatListPluginData(view)))
 }

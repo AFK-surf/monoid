@@ -19,3 +19,232 @@ test "elsewhere empty requests leave the database alone" {
   sdet_must(fake.ran.length() == before, "no reads")
   db.close()
 }
+
+test "R23 DbGuard caches invalidate on table write, deferred rollback, and db switch" {
+  let fake = FakeDb::new()
+  let fake2 = FakeDb::new()
+  let db = match open_account_db(fake.shell, "acct-r23-1") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let db2 = match open_account_db(fake2.shell, "acct-r23-2") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  db.verified_tables.set("station_fit", true)
+  db2.verified_tables.set("station_fit", true)
+  let st = "ws/st-r23"
+  let row = FakeChatRow::{
+    station: st, archived: 0, id: "c1", ord: 1.0, thread: Some(7), session: Some("c1"),
+    pinned_at: None, last_active: 100L, mine: 1, hidden: 0, led: 0, watched: 0, json: "{\"id\":\"c1\",\"thread\":7}",
+  }
+  fake.chats.push(row)
+  // 1. OpenChatRead + get_chat_id_by_thread_i64 (`chat_thread_id.pion`)
+  let held : Array[OpenChatRead] = []
+  let r0 = unwrap_s(open_chat_record(db, st, 7, held))
+  sdet_must(r0.is_some() && held.length() == 1, "open_chat_record seeded guard")
+  let before_hit = fake.ran.length()
+  let r1 = unwrap_s(open_chat_record(db, st, 7, held))
+  let id_hit = unwrap_s(get_chat_id_by_thread_i64(db, st, 7L))
+  sdet_must(r1.is_some() && id_hit == Some("c1") && fake.ran.length() == before_hit, "warm cache hit uses 0 SQL")
+  // Direct table write invalidates OpenChatRead and row cache.
+  let _ = unwrap_s(db.run(sql_chat_derive_row(), params=[base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_int(1)]))
+  let before_write = fake.ran.length()
+  let _ = unwrap_s(open_chat_record(db, st, 7, held))
+  sdet_must(fake.ran.length() > before_write, "chat write invalidated OpenChatRead")
+  // Deferred rollback on RowCacheMockDb bumps rollback count + chat gen; invalidate_caches clears FakeDb chat_id cache.
+  db.invalidate_caches()
+  let before_rb = fake.ran.length()
+  let _ = unwrap_s(get_chat_id_by_thread_i64(db, st, 7L))
+  sdet_must(fake.ran.length() > before_rb, "invalidate_caches invalidated chat_id row cache")
+  // Switching to db2 never hits held OpenChatRead from db.
+  let before_db2 = fake2.ran.length()
+  let r_db2 = unwrap_s(open_chat_record(db2, st, 7, held))
+  sdet_must(r_db2.is_none() && fake2.ran.length() > before_db2, "db switch missed OpenChatRead from db1")
+  // 2. elsewhere_thread_read / elsewhere_thread_put_batch (`elsewhere_reads.pion`) + session_detail_gens (`session_agent_reads.pion`) on RowCacheMockDb
+  let rc = RowCacheMockDb::new()
+  let rdb = rc_open(rc)
+  let (tg0, _) = elsewhere_thread_read(rdb)
+  sdet_must(tg0 >= 0L, "elsewhere_thread_read usable on trusted db")
+  let m_batch : Map[Int, Option[String]] = Map::new()
+  m_batch.set(7, Some("chat"))
+  elsewhere_thread_put_batch(rdb, tg0, st, m_batch)
+  let _ = unwrap_s(rdb.run("UPDATE thread SET id = id WHERE 0", []))
+  let (tg1, _) = elsewhere_thread_read(rdb)
+  sdet_must(tg1 != tg0, "thread write bumped elsewhere_thread_read gen")
+  // 3. session_detail_gens (`session_agent_reads.pion`)
+  let (sg0, dg0) = session_detail_gens(rdb)
+  sdet_must(sg0 >= 0L && dg0 >= 0L, "session_detail_gens usable on trusted db")
+  let _ = unwrap_s(rdb.run("UPDATE session_detail SET key = key WHERE 0", []))
+  let (sg1, dg1) = session_detail_gens(rdb)
+  sdet_must(sg1 == sg0 && dg1 != dg0, "session_detail write bumps only detail gen")
+  let _ = rdb.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE session SET key = key WHERE 0", [])
+  })
+  rdb.rollback_soon()
+  let (sg2, dg2) = session_detail_gens(rdb)
+  sdet_must(sg2 != sg1 && dg2 != dg1, "rollback_soon bumps session and session_detail gens")
+  // 4. moved.pion guards: get_moved_i64 caches on trusted db and invalidates on moved write & rollback.
+  let mv_db = rc_open(rc)
+  let mv_sql = fn() -> (Option[MovedToI64], Int) {
+    let n = [0]
+    let res = mv_db.with_read_trace(fn(_q : String) -> Unit { n[0] += 1 }, fn() -> sql::SqlResult[Option[MovedToI64]] {
+      get_moved_i64(mv_db, st, "c1")
+    })
+    (unwrap_s(res), n[0])
+  }
+  let (mv0, mv0_n) = mv_sql()
+  sdet_must(mv0.is_none() && mv0_n > 0, "get_moved_i64 cold read hits SQL")
+  let (mv1, mv1_n) = mv_sql()
+  sdet_must(mv1.is_none() && mv1_n == 0, "get_moved_i64 warm hit uses 0 SQL")
+  let _ = unwrap_s(mv_db.run("UPDATE moved SET session = session WHERE 0", []))
+  let (mv2, mv2_n) = mv_sql()
+  sdet_must(mv2.is_none() && mv2_n > 0, "moved write invalidates get_moved_i64 cache")
+  let (_, mv_hit2_n) = mv_sql()
+  sdet_must(mv_hit2_n == 0, "get_moved_i64 re-warmed hit uses 0 SQL")
+  let _ = mv_db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE moved SET session = session WHERE 0", [])
+  })
+  mv_db.rollback_soon()
+  let (mv3, mv3_n) = mv_sql()
+  sdet_must(mv3.is_none() && mv3_n > 0, "rollback_soon invalidates get_moved_i64 cache")
+  mv_db.close()
+  rdb.close()
+  // 5. Closed handle fails closed for elsewhere_thread_read and session_detail_gens.
+  db.close()
+  let (tg_closed, map_closed) = elsewhere_thread_read(db)
+  let (sg_closed, dg_closed) = session_detail_gens(db)
+  sdet_must(tg_closed == -1L && map_closed.is_none(), "closed db fails elsewhere_thread_read")
+  sdet_must(sg_closed == -1L && dg_closed == -1L, "closed db fails session_detail_gens")
+  // 6. Untrusted handle fails closed across elsewhere_thread_read, session_detail_gens, and get_moved_i64.
+  db2.verified_tables.remove("station_fit")
+  let (tg_ut, _) = elsewhere_thread_read(db2)
+  let (sg_ut, dg_ut) = session_detail_gens(db2)
+  sdet_must(tg_ut == -1L && sg_ut == -1L && dg_ut == -1L, "untrusted db fails guards closed")
+  let mv_ut_db = rc_open(rc, trusted=false)
+  let mv_ut = unwrap_s(get_moved_i64(mv_ut_db, st, "c1"))
+  sdet_must(mv_ut.is_none(), "untrusted get_moved_i64 does not hit stale cache")
+  mv_ut_db.close()
+  db2.close()
+}
+
+test "W44C: store DbGuard helpers invalidate on write/rollback and respect trusted/read-only/closed" {
+  let rc = RowCacheMockDb::new()
+  let db = rc_open(rc)
+  let _ = unwrap_s(put_account_doc(db, PREFS_DOC_NAME, "{\"appearance\":\"light\"}"))
+  db.invalidate_caches()
+  // 1. account_doc_gen & get_device_prefs
+  let g_ad = DbGuard::new(["account_doc"])
+  let _ = g_ad.settle(db)
+  let ag0 = account_doc_gen(db)
+  sdet_must(ag0 == g_ad.gens[0], "account_doc_gen matches independent DbGuard")
+  let prefs_sql = fn() -> (String, Int) {
+    let n = [0]
+    let res = db.with_read_trace(fn(_q : String) -> Unit { n[0] += 1 }, fn() -> sql::SqlResult[base_codec::Json] {
+      get_device_prefs(db)
+    })
+    (base_codec::json_stringify(unwrap_s(res)), n[0])
+  }
+  let (p0, p0_n) = prefs_sql()
+  sdet_must(p0.contains("light") && p0_n > 0, "get_device_prefs cold read hits SQL")
+  let (p1, p1_n) = prefs_sql()
+  sdet_must(p1 == p0 && p1_n == 0, "get_device_prefs warm hit uses 0 SQL")
+  rc.account_docs.set(PREFS_DOC_NAME, "{\"appearance\":\"dark\"}")
+  let _ = unwrap_s(db.run("UPDATE account_doc SET json = json WHERE 0", []))
+  sdet_must(account_doc_gen(db) == ag0 + 1L, "account_doc_gen increments by exactly 1")
+  let (p2, p2_n) = prefs_sql()
+  sdet_must(p2.contains("dark") && p2_n > 0, "account_doc write invalidates get_device_prefs")
+  // Warm cache BEFORE in_soon_tx, then write an UNRELATED table so only losses bump on rollback_soon invalidates.
+  let (p2_warm, p2_warm_n) = prefs_sql()
+  sdet_must(p2_warm.contains("dark") && p2_warm_n == 0, "get_device_prefs re-warmed before rollback_soon")
+  let ag_before_rb = account_doc_gen(db)
+  let rb_open = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE workspace_pref SET json = ? WHERE workspace = ? AND key = ?", params=[
+      base_codec::json_str("\"x\""),
+      base_codec::json_str("ws1"),
+      base_codec::json_str("k"),
+    ])
+  })
+  sdet_must(rb_open is sql::SqlResult::Ok(_) && db.has_soon_open(), "in_soon_tx opened before rollback_soon")
+  sdet_must(account_doc_gen(db) == ag_before_rb, "unrelated write left account_doc gen untouched")
+  db.rollback_soon()
+  let (p3, p3_n) = prefs_sql()
+  sdet_must(p3.contains("dark") && p3_n > 0, "rollback_soon alone invalidates warm get_device_prefs")
+  // 2. Exact single-table increment checks for pref_table_gen, thread_gen_now, md_kept_gen, and JobGens.
+  let g_all = DbGuard::new(["workspace_pref", "thread", "md_kept", "session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
+  let _ = g_all.settle(db)
+  let pt0 = pref_table_gen(db)
+  let th0 = thread_gen_now(db)
+  let md0 = md_kept_gen(db)
+  let jg0 = JobGens::of(db)
+  sdet_must(
+    pt0 == g_all.gens[0] &&
+    th0 == g_all.gens[1] &&
+    md0 == g_all.gens[2] &&
+    jg0.session == g_all.gens[3] &&
+    jg0.detail == g_all.gens[4] &&
+    jg0.jobs == g_all.gens[4] + g_all.gens[5] + g_all.gens[6] + g_all.gens[7] + g_all.gens[8],
+    "initial helper gens match independent DbGuard exactly",
+  )
+  let _ = unwrap_s(db.run("UPDATE workspace_pref SET json = ? WHERE workspace = ? AND key = ?", params=[base_codec::json_str("\"y\""), base_codec::json_str("ws1"), base_codec::json_str("k")]))
+  sdet_must(pref_table_gen(db) == pt0 + 1L && thread_gen_now(db) == th0 && md_kept_gen(db) == md0, "workspace_pref write bumps only pref_table_gen")
+  let _ = unwrap_s(db.run("UPDATE thread SET id = id WHERE 0", []))
+  sdet_must(thread_gen_now(db) == th0 + 1L && md_kept_gen(db) == md0, "thread write bumps only thread_gen_now")
+  let _ = unwrap_s(db.run("UPDATE md_kept SET key = key WHERE 0", []))
+  sdet_must(md_kept_gen(db) == md0 + 1L, "md_kept write bumps md_kept_gen")
+  // JobGens: every tracked sub-table bumps the exact expected fields.
+  let _ = unwrap_s(db.run("UPDATE session SET key = key WHERE 0", []))
+  let jg1 = JobGens::of(db)
+  sdet_must(jg1.session == jg0.session + 1L && jg1.detail == jg0.detail && jg1.jobs == jg0.jobs, "session write bumps only JobGens.session")
+  let _ = unwrap_s(db.run("UPDATE session_detail SET key = key WHERE 0", []))
+  let jg2 = JobGens::of(db)
+  sdet_must(jg2.session == jg1.session && jg2.detail == jg1.detail + 1L && jg2.jobs == jg1.jobs + 1L, "session_detail write bumps detail and jobs by 1")
+  let mut jprev = jg2.jobs
+  for stmt in [
+    "UPDATE session_detail_jobs SET key = key WHERE 0",
+    "UPDATE session_job SET key = key WHERE 0",
+    "UPDATE session_job_meta SET key = key WHERE 0",
+    "UPDATE job SET id = id WHERE 0",
+  ] {
+    let _ = unwrap_s(db.run(stmt, []))
+    let jcur = JobGens::of(db)
+    sdet_must(jcur.session == jg2.session && jcur.detail == jg2.detail && jcur.jobs == jprev + 1L, "sub-table write bumps JobGens.jobs by 1: " + stmt)
+    jprev = jcur.jobs
+  }
+  // 3. Read-only handle matches independent allow_read_only DbGuard and still reads prefs via SQL.
+  db.set_read_only(true)
+  let g_ro = DbGuard::new(["workspace_pref", "thread", "md_kept"], require_trusted=false, allow_read_only=true)
+  sdet_must(g_ro.settle(db) is DbSettle::Reset, "independent ro guard usable")
+  sdet_must(
+    pref_table_gen(db) == g_ro.gens[0] &&
+    thread_gen_now(db) == g_ro.gens[1] &&
+    md_kept_gen(db) == g_ro.gens[2],
+    "read-only gens match independent allow_read_only DbGuard exactly",
+  )
+  let (p_ro, p_ro_n) = prefs_sql()
+  sdet_must(p_ro.contains("dark") && p_ro_n > 0, "read-only get_device_prefs reads live SQL without caching")
+  sdet_must(account_doc_gen(db) == -1L && JobGens::of(db).session == -1L && JobGens::of(db).detail == -1L, "read-only rejected for account_doc_gen and JobGens")
+  db.set_read_only(false)
+  db.close()
+  sdet_must(
+    pref_table_gen(db) == -1L &&
+    thread_gen_now(db) == -1L &&
+    md_kept_gen(db) == -1L &&
+    account_doc_gen(db) == -1L &&
+    JobGens::of(db).session == -1L &&
+    history_sessions_to_read(db, "ws/s", ["k1"]).length() == 0,
+    "closed db fails all W44C store helpers closed",
+  )
+  // 4. Untrusted db matches independent allow-untrusted DbGuard while failing trusted-only helpers closed.
+  let ut = rc_open(rc, trusted=false)
+  let g_ut = DbGuard::new(["workspace_pref", "thread", "md_kept"], require_trusted=false, allow_read_only=true)
+  sdet_must(g_ut.settle(ut) is DbSettle::Reset, "independent untrusted guard usable")
+  sdet_must(
+    pref_table_gen(ut) == g_ut.gens[0] &&
+    thread_gen_now(ut) == g_ut.gens[1] &&
+    md_kept_gen(ut) == g_ut.gens[2],
+    "untrusted gens match independent DbGuard exactly",
+  )
+  sdet_must(account_doc_gen(ut) == -1L && JobGens::of(ut).session == -1L && JobGens::of(ut).detail == -1L, "untrusted fails account_doc_gen and JobGens closed")
+  ut.close()
+}

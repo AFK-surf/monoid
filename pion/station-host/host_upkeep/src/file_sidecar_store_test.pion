@@ -426,9 +426,26 @@ test "file_sidecar store P1-2 tx rollback, P1-3 exact limit, R1 0-verify/overflo
     builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 1 && left && cut && src_inc, "capped=1 1 hit -> left=true, cut=true, source_incomplete=true")
     builders_search::FileSidecarLookup::Fallback(r) => panic("cap1 fallback: " + r)
   }
-  match builders_search::query_file_sidecar(db_cap, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && src_inc, "capped=1 0 hits -> left=true, cut=true, source_incomplete=true")
+  let omc0 : Array[Bool] = []
+  match builders_search::query_file_sidecar(db_cap, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, only_meta_capped=Some(omc0)) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && src_inc && omc0 == [true], "capped=1 0 hits -> left=true, cut=true, source_incomplete=true, only_meta_capped=true")
     builders_search::FileSidecarLookup::Fallback(r) => panic("cap0 fallback: " + r)
+  }
+  let omc_wo : Array[Bool] = []
+  match builders_search::query_file_sidecar(db_cap, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, watch_overflow=true, only_meta_capped=Some(omc_wo)) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && src_inc && omc_wo == [false], "capped=1 + watch_overflow -> only_meta_capped=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("cap_wo fallback: " + r)
+  }
+  let db_v2 = base + "/v2.db"
+  let dv2 = fss_open_new(db_v2)
+  let _ = match builders_search::file_sidecar_upsert_dir(dv2, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  fss_ready(dv2, home, false)
+  let _ = dv2.exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('format_version', '2')")
+  dv2.close()
+  let omc_v2 : Array[Bool] = []
+  match builders_search::query_file_sidecar(db_v2, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, only_meta_capped=Some(omc_v2)) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && src_inc && omc_v2 == [false], "v2 + capped=0 -> source_incomplete=true, only_meta_capped=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("v2 fallback: " + r)
   }
 
   // Watch overflow on uncapped DB: < limit -> cut=true, left=true; == limit -> cut=false, left=true.

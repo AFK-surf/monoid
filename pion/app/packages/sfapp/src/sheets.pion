@@ -1242,7 +1242,8 @@ fn card_tiles_node(v : view::View, card : () -> core_bus::TypedAgentCardView, to
 /// (@sf.open_hold_ms at most), which the core says a moment after the card's first answer: come while the sheet goes down
 /// without them, those lines sent it up again. (The line of the step it is at, where it has no entry yet, is none of them:
 /// told before them.) One that never ran did nothing to wait for. Only the last press waits, and only while the list is
-/// there: none that an agent pressed after it or the sheet closed has done with opens anything.
+/// there: none that an agent pressed after it or the sheet closed has done with opens anything, nor one whose agent the
+/// chat has no more as it would open (its row is gone from the list, which stays).
 fn listed_agent_opens(src : sfbase::Source, r : sfbase::ChatRef, close : () -> Unit) -> (String, Option[core_bus::TypedChatAgent]) -> Unit {
   let waiting : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
   fn(key, a) {
@@ -1252,6 +1253,7 @@ fn listed_agent_opens(src : sfbase::Source, r : sfbase::ChatRef, close : () -> U
     }
     waiting.v = Option::None
     let open = fn() {
+      guard signals::untracked(fn() { sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key) }) is Some(_) else { return }
       close()
       open_agent(src, r, key)
     }

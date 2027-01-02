@@ -490,7 +490,7 @@ fn t_letters_and_thumbs(g : PerfGate, _world : World) -> Result[Unit, String] {
   gs.log = None
   let mut puts = 0
   for stmt in statements {
-    if stmt.starts_with("INSERT OR REPLACE INTO letter ") { puts += 1 }
+    if stmt.starts_with("INSERT INTO letter ") { puts += 1 }
   }
   ensure_eq_int(puts, 4, "200 letters in three chunks of 64 and one of 8")?
   ensure_eq_int(count.writes, 17, "four letter inserts and thirteen other writes (" + said + ")")?

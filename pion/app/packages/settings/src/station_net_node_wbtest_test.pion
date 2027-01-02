@@ -424,6 +424,18 @@ test "a station's own page keeps how it goes, its round trip and where it leaves
 
 ///|
 test "peek_screen_items puts 打开浏览器 before agent browser tabs and formats chat title and agent role" {
+  let ws_read_was = workspace_view_read.v
+  let screens_read_was = screens_view_read.v
+  screens_view_read.v = fn(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+    match v {
+      Some(j) =>
+      match core_bus::view_read("screens", j.stringify()) {
+        Some(core_bus::TypedView::Screens(sv)) => Some(sv)
+        _ => Option::None
+      }
+      Option::None => Option::None
+    }
+  }
   let core = first_core(["ws1/st1"], "member")
   let screens = Some(obj([
     ("known", codec::Json::True),
@@ -432,29 +444,43 @@ test "peek_screen_items puts 打开浏览器 before agent browser tabs and forma
     ("control", codec::Json::True),
     ("browser", codec::Json::True),
     ("screens", codec::Json::Array([
-      obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕"))]),
+      obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", str("")), ("link", str(""))]),
       obj([
         ("id", str("browser:a1")),
         ("kind", str("browser")),
         ("title", str("新标签页")),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", str("")),
+        ("link", str("")),
         ("agent", codec::Json::True),
-        ("chat", obj([("title", str("整理发布清单"))])),
+        ("chat", obj([("id", str("c1")), ("title", str("整理发布清单")), ("link", str(""))])),
       ]),
       obj([
         ("id", str("browser:a2")),
         ("kind", str("browser")),
         ("title", str("Sign in")),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", str("")),
+        ("link", str("")),
         ("agent", codec::Json::True),
       ]),
       obj([
         ("id", str("browser:a3")),
         ("kind", str("browser")),
         ("title", str("Docs")),
-        ("chat", obj([("title", str("调研文档"))])),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", str("")),
+        ("link", str("")),
+        ("chat", obj([("id", str("c2")), ("title", str("调研文档")), ("link", str(""))])),
       ]),
     ])),
   ]))
   let out = peek_screen_items(core, "ws1/st1", Read::{ value: screens, error: Option::None, version: 1 }, Option::None, fn() { })
+  screens_view_read.v = screens_read_was
+  workspace_view_read.v = ws_read_was
   let labels : Array[String] = []
   for entry in out {
     match entry {
@@ -487,12 +513,26 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
     for m in more { all.push(m) }
     obj(all)
   }
-  let tab = fn(id : String, title : String) { obj([("id", str(id)), ("kind", str("browser")), ("title", str(title))]) }
+  let tab = fn(id : String, title : String) { obj([("id", str(id)), ("kind", str("browser")), ("title", str(title)), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", str("")), ("link", str(""))]) }
   let screens = signals::signal(said_last([
+    ("outdated", codec::Json::False),
+    ("known", codec::Json::True),
+    ("confirmed", codec::Json::False),
     ("control", codec::Json::True),
     ("browser", codec::Json::True),
-    ("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕"))]), tab("browser:a1", "Docs")])),
+    ("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", str("")), ("link", str(""))]), tab("browser:a1", "Docs")])),
   ]))
+  let screens_read_was = screens_view_read.v
+  screens_view_read.v = fn(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+    match v {
+      Some(j) =>
+      match core_bus::view_read("screens", j.stringify()) {
+        Some(core_bus::TypedView::Screens(sv)) => Some(sv)
+        _ => Option::None
+      }
+      Option::None => Option::None
+    }
+  }
   let terminals_read_was = terminals_view_read.v
   terminals_view_read.v = fn(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalsView] {
     match v {
@@ -506,6 +546,7 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
   }
   let terminals = said_last([("open", codec::Json::True), ("terminals", codec::Json::Array([obj([("id", str("term-1")), ("by", str("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", str("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)])]))])
   let read = fn(v : () -> codec::Json) { signals::computed(fn(_) { Read::{ value: Some(v()), error: Option::None, version: 1 } }, loc="src/settings/station_net_node_wbtest_test.pion@stillfail") }
+  let ws_read_was = workspace_view_read.v
   let base = first_core(["ws1/st1"], "member")
   let did : Array[String] = []
   let core = Core::{
@@ -549,20 +590,37 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
     if now != does { halt::saying(label + ": " + now, loc="station_net_node_wbtest.kept") }
   }
   // (a tab of the person's listed: the one it opens on, at once)
-  screens.set(said_last([("control", codec::Json::True), ("browser", codec::Json::True), ("screens", codec::Json::Array([tab("browser:u_1", "Mail")]))]))
+  screens.set(said_last([("outdated", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::False), ("control", codec::Json::True), ("browser", codec::Json::True), ("screens", codec::Json::Array([tab("browser:u_1", "Mail")]))]))
   let now = press(browser)
   open_screen_of.v = screen_was
   open_terminal_of.v = terminal_was
+  screens_view_read.v = screens_read_was
   terminals_view_read.v = terminals_read_was
+  workspace_view_read.v = ws_read_was
   if now != "closed; screen ws1/st1 browser:u_1 " { halt::saying(browser + ": " + now, loc="station_net_node_wbtest.kept_tab") }
 }
 
 ///|
 test "a press that needs a station's word says why it comes to nothing: not answered in this run, to be pressed again; refused or only to look, who lets the person in; too old, to be updated, in its own words where it has them; no browser there, whatever else it has, to be installed first" {
+  let screens_read_was = screens_view_read.v
+  screens_view_read.v = fn(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+    match v {
+      Some(j) =>
+      match core_bus::view_read("screens", j.stringify()) {
+        Some(core_bus::TypedView::Screens(sv)) => Some(sv)
+        _ => Option::None
+      }
+      Option::None => Option::None
+    }
+  }
   let stations = Some(codec::Json::Array([obj([("id", str("ws1/st1")), ("name", str("Willow"))])]))
   let of = fn(known : Bool, confirmed : Bool, more : Array[(String, codec::Json)]) {
     let bool_ = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+    let has_outdated = collections::arr_any(more, fn(m) { m.0 == "outdated" })
+    let has_screens = collections::arr_any(more, fn(m) { m.0 == "screens" })
     let all : Array[(String, codec::Json)] = [("known", bool_(known)), ("confirmed", bool_(confirmed)), ("control", codec::Json::True), ("browser", codec::Json::True)]
+    if !has_outdated { all.push(("outdated", codec::Json::False)) }
+    if !has_screens { all.push(("screens", codec::Json::Array([]))) }
     for m in more { all.push(m) }
     Some(obj(all))
   }
@@ -585,7 +643,7 @@ test "a press that needs a station's word says why it comes to nothing: not answ
     ("only to look", now(of(true, true, [("control", codec::Json::False)])), denied),
     ("too old, in its words", now(of(true, true, [old, note])), "此 station 需要更新才能远程查看屏幕"),
     ("too old", now(of(true, true, [old])), sf::t("web-pages.remote.why.outdated")),
-    ("no browser there, a display", now(of(true, true, [("browser", codec::Json::False), ("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop"))])]))])), sf::t("web-pages.remote.noBrowser", args=[("name", "Willow")])),
+    ("no browser there, a display", now(of(true, true, [("browser", codec::Json::False), ("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", str("")), ("link", str(""))])]))])), sf::t("web-pages.remote.noBrowser", args=[("name", "Willow")])),
   ]
   for c in cases {
     let (what, read, words) = c
@@ -597,7 +655,8 @@ test "a press that needs a station's word says why it comes to nothing: not answ
     let (answered, control, asks, says) = x
     let did = signals::ref_new((0, 0))
     let screens = of(true, answered, [("control", if control { codec::Json::True } else { codec::Json::False })])
-    let opened = browser_screen_to_open(fn(_, _, _) { did.v = (did.v.0 + 1, did.v.1) }, "ws1/st1", screens, answered=answered, wait=fn() { did.v = (did.v.0, did.v.1 + 1) }, fn(_) { })
+    let opened = browser_screen_to_open(fn(_, _, _) { did.v = (did.v.0 + 1, did.v.1) }, "ws1/st1", screens_view(screens), answered=answered, wait=fn() { did.v = (did.v.0, did.v.1 + 1) }, fn(_) { })
     if did.v != (asks, says) || (opened is Some(_)) != (asks == 1) { halt::saying("asked \{did.v.0}, said \{did.v.1}", loc="station_net_node_wbtest.new_tab") }
   }
+  screens_view_read.v = screens_read_was
 }

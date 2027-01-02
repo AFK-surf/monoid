@@ -8,6 +8,7 @@
 fn builtin_view_of(id : String) -> Option[(String, Bytes)] {
   match id {
     "monoid.github-pr" => Some((view_github_manifest, view_github_wasm()))
+    "monoid.team-views" => Some((view_team_views_manifest, view_team_views_wasm()))
     _ => None
   }
 }

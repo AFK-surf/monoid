@@ -1,0 +1,685 @@
+// R13 regression suite for `chat_clp` v8:
+// - R13-1 (P1-1): pre-window ended long chats (2d/14d/45d/400d/500ms) at 240->720->2160 across
+//                 5 modes (25/25 <= 105%), plus true cross-window/working hits and trigger sync.
+// - R13-2 (P1-2): intersection partial indexes (`pair_*`, `who_*`, `own_*`: 12/12 <= 105%) and
+//                 station-isolated 257-row saturated historical window (`sat_*`: 3/3 <= 105%).
+// - R13-3 (P1-3): O(1) first-install DDL steps independent of populated `chat_tag` (240->720->2160)
+//                 on both fresh no-projection DBs and legacy V7 DBs, with 0 `chat_clp_*` indexes on `chat_tag`.
+
+test "chat_list_plugin: R13-1 pre-window long-chat controls (25/25), cross-window hits, and trigger sync" (world : World) {
+  let day = 86_400_000L
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let durs : Array[(String, Int64)] = [
+    ("500ms", 500L),
+    ("2d", 2L * day),
+    ("14d", 14L * day),
+    ("45d", 45L * day),
+    ("400d", 400L * day),
+  ]
+  let modes = ["all", "allHuman", "selected", "selectedTag", "selectedUnread"]
+  for dpair in durs {
+    let (dname, dur_ms) = dpair
+    let s120 : Array[Int64] = []
+    let s360 : Array[Int64] = []
+    let r120 : Array[String] = []
+    let r360 : Array[String] = []
+    for n in [120, 360] {
+      let rt = effect::Runtime::new()
+      let st_s = LwStation::new(rt)
+      let (core, sh) = clpt_open_with_shell(rt, "clpt-r13-1-" + dname + "-" + n.to_string(), st_s)
+      for _ in 0..<450 { rt.advance(86_400_000) }
+      let now = rt.now()
+      let since_ms = now - 2L * day
+      let until_ms = now - day - 1L
+      let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+      let _ = core.db.run("BEGIN", params=[])
+      clpt_r12_seed(core, st1, "in0", 0, since_ms + 3_600_000L, since_ms + 7_200_000L, 1, 1, 0, 0, 0, 0, ["alpha"], "u1", "In 0")
+      clpt_r12_seed(core, st1, "in1", 0, since_ms + 10_000_000L, since_ms + 14_000_000L, 0, 1, 0, 0, 0, 0, ["alpha"], "u2", "In 1")
+      let noise_n = n - 2
+      for i in 0..<noise_n {
+        let la = since_ms - 3_600_000L - (i % 10).to_int64() * 1000L
+        let cr = la - dur_ms
+        clpt_r12_seed(core, st2, "p" + i.to_string(), 0, cr, la, 1, 1, 0, 0, 1, 0, ["alpha"], "u1", "Pre " + i.to_string())
+      }
+      let _ = core.db.run("COMMIT", params=[])
+      clpt_make_ready(core)
+      for mode in modes {
+        let qf : Array[(String, base_codec::Json)] = [
+          ("sinceMs", base_codec::json_int64(since_ms)),
+          ("untilMs", base_codec::json_int64(until_ms)),
+          ("timeOverlap", base_codec::json_bool(true)),
+          ("limit", base_codec::json_int(20)),
+        ]
+        if mode == "selected" || mode == "selectedTag" || mode == "selectedUnread" {
+          qf.push(("stations", base_codec::json_arr([base_codec::json_str(LW_ST)])))
+        }
+        if mode == "allHuman" { qf.push(("needsHuman", base_codec::json_bool(true))) }
+        if mode == "selectedTag" { qf.push(("tags", base_codec::json_arr([base_codec::json_str("alpha")]))) }
+        if mode == "selectedUnread" { qf.push(("unread", base_codec::json_bool(true))) }
+        let (out, steps) = clpt_r12_eval_steps(core, sh, [("scope", base_codec::json_str(LW_WS)), ("includePeople", base_codec::json_bool(true)), ("query", base_codec::json_obj(qf))])
+        clpt_must(!out.starts_with("ERR:"), "R13-1 err " + dname + "/" + mode + ": " + out)
+        let exp = if mode == "allHuman" { 0 } else if mode == "selectedUnread" { 1 } else { 2 }
+        clpt_must(clpt_r7_total(out) == exp, "R13-1 total " + dname + "/" + mode + " n=" + n.to_string() + " exp=" + exp.to_string() + " got=" + clpt_r7_total(out).to_string())
+        let sig = clpt_r7_total(out).to_string() + "|" + clpt_r8_row_keys(out).join(",") + "|" + clpt_r9_summary_field(out, "tags")
+        if n == 120 { s120.push(steps); r120.push(sig) } else { s360.push(steps); r360.push(sig) }
+      }
+      core.stop()
+      sh.dispose()
+    }
+    for mi, mode in modes {
+      let p360 = if s120[mi] > 0L { s360[mi] * 100L / s120[mi] } else { 0L }
+      io_println(world, "R13_1 dur=" + dname + " q=" + mode + " s120=" + s120[mi].to_string() + " s360=" + s360[mi].to_string() + "(" + p360.to_string() + "%)")
+      clpt_must(r120[mi] == r360[mi], "R13-1 parity " + dname + "/" + mode)
+      clpt_must(s360[mi] * 100L <= s120[mi] * 105L, "R13-1 regression " + dname + "/" + mode + " " + p360.to_string() + "%")
+    }
+  }
+
+  // True cross-window (2d/14d/45d/400d) + pre-window `working` + dynamic `last_active` and `vis` sync.
+  let rt = effect::Runtime::new()
+  let st_s = LwStation::new(rt)
+  let (core, sh) = clpt_open_with_shell(rt, "clpt-r13-1-cross-sync", st_s)
+  for _ in 0..<450 { rt.advance(86_400_000) }
+  let now = rt.now()
+  let since_ms = now - 2L * day
+  let until_ms = now - day - 1L
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+  let _ = core.db.run("BEGIN", params=[])
+  clpt_r12_seed(core, st1, "c2d", 0, since_ms - day, until_ms + day, 0, 1, 0, 0, 0, 0, ["x"], "u1", "Cross 2d")
+  clpt_r12_seed(core, st1, "c14d", 0, since_ms - 7L * day, until_ms + 7L * day, 0, 1, 0, 0, 0, 0, ["x"], "u1", "Cross 14d")
+  clpt_r12_seed(core, st1, "c45d", 0, since_ms - 22L * day, until_ms + 22L * day, 0, 1, 0, 0, 0, 0, ["x"], "u1", "Cross 45d")
+  clpt_r12_seed(core, st1, "c400d", 0, since_ms - 200L * day, until_ms + 200L * day, 0, 1, 0, 0, 0, 0, ["x"], "u1", "Cross 400d")
+  clpt_r12_seed(core, st1, "cwrk", 0, since_ms - 10L * day, since_ms - 9L * day, 0, 1, 0, 1, 0, 0, ["x"], "u1", "Pre work")
+  // Row without JSON `lastActiveAt` for testing `chat_clp_upd_flags` same-day vs cross-day `last_active`.
+  let _ = core.db.run(
+    "INSERT INTO chat (station, archived, id, ord, session, last_active, created_at, archived_mark, unread, mine, hidden, running, waiting, asks, watched, led, json) VALUES (?, 0, 'mov', 1, 'mov', ?, ?, 0, 0, 1, 0, 0, 0, 0, 0, 0, ?)",
+    params=[base_codec::json_str(st1), base_codec::json_int64(since_ms - 5L * day), base_codec::json_int64(since_ms - 6L * day), base_codec::json_str("{\"id\":\"mov\",\"title\":\"Mov\",\"createdAt\":" + (since_ms - 6L * day).to_string() + ",\"tags\":[\"x\"]}")],
+  )
+  let _ = core.db.run("COMMIT", params=[])
+  clpt_make_ready(core)
+  let eval_win = fn() -> String {
+    clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("sinceMs", base_codec::json_int64(since_ms)), ("untilMs", base_codec::json_int64(until_ms)), ("timeOverlap", base_codec::json_bool(true)), ("limit", base_codec::json_int(20))]))])
+  }
+  clpt_must(clpt_r7_total(eval_win()) == 5, "R13-1 cross-window initial must hit 5")
+  // Same-day `last_active` move leaves `gram_dirty = 0`.
+  let _ = core.db.run("UPDATE chat SET last_active = ? WHERE station = ? AND archived = 0 AND id = 'mov'", params=[base_codec::json_int64(since_ms - 5L * day + 1000L), base_codec::json_str(st1)])
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT gram_dirty FROM chat_clp_meta WHERE id = 'mov'") == 0, "R13-1 same-day last_active must keep gram_dirty=0")
+  // Cross-day `last_active` move past `until_ms` marks `gram_dirty = 1` and rebuilds `chat_clp_span`.
+  let _ = core.db.run("UPDATE chat SET last_active = ? WHERE station = ? AND archived = 0 AND id = 'mov'", params=[base_codec::json_int64(until_ms + 3L * day), base_codec::json_str(st1)])
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT gram_dirty FROM chat_clp_meta WHERE id = 'mov'") == 1, "R13-1 cross-day last_active must set gram_dirty=1")
+  clpt_make_ready(core)
+  clpt_must(clpt_r7_total(eval_win()) == 6, "R13-1 expanded mov must hit 6")
+  // `hidden=1` deletes `chat_clp_span` rows; `hidden=0` marks `gram_dirty=1` and restores them.
+  let _ = core.db.run("UPDATE chat SET hidden = 1 WHERE station = ? AND archived = 0 AND id = 'c400d'", params=[base_codec::json_str(st1)])
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_span WHERE id = 'c400d'") == 0, "R13-1 hidden=1 must delete chat_clp_span rows")
+  clpt_must(clpt_r7_total(eval_win()) == 5, "R13-1 hidden c400d must drop to 5")
+  let _ = core.db.run("UPDATE chat SET hidden = 0 WHERE station = ? AND archived = 0 AND id = 'c400d'", params=[base_codec::json_str(st1)])
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT gram_dirty FROM chat_clp_meta WHERE id = 'c400d'") == 1, "R13-1 unhide must set gram_dirty=1")
+  clpt_make_ready(core)
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_span WHERE id = 'c400d'") > 0, "R13-1 unhide rebuild must restore chat_clp_span")
+  clpt_must(clpt_r7_total(eval_win()) == 6, "R13-1 unhidden c400d must return 6")
+  core.stop()
+  sh.dispose()
+}
+
+test "chat_list_plugin: R13-2 intersection partial indexes (12/12) and saturated selected window (3/3)" (world : World) {
+  let day = 86_400_000L
+  let now = 20_000L * day
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let specs = [
+    ("pair_both", "deploy", "", false, true, false, 1),
+    ("pair_global", "deploy", "", false, false, false, 1),
+    ("pair_empty", "deploy", "", false, true, true, 0),
+    ("pair_impossible", "missing", "", false, false, false, 0),
+    ("who_both", "", "u2", false, true, false, 1),
+    ("who_global", "", "u2", false, false, false, 1),
+    ("who_empty", "", "u2", false, true, true, 0),
+    ("who_impossible", "", "nobody", false, false, false, 0),
+    ("own_both", "", "", true, true, false, 1),
+    ("own_global", "", "", true, false, false, 1),
+    ("own_empty", "", "", true, true, true, 0),
+    ("own_impossible", "", "", true, false, false, 1),
+  ]
+  let s120 : Array[Int64] = []
+  let s360 : Array[Int64] = []
+  let r120 : Array[String] = []
+  let r360 : Array[String] = []
+  for n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r13-2-inter-" + n.to_string(), st_s)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    // 1 unique intersection row on st1 (`deploy`, `u2`, `mine=1`, `unread=1`).
+    clpt_r12_seed(core, st1, "hit0", 0, now - 2000L, now - 1000L, 1, 1, 0, 0, 0, 0, ["deploy"], "u2", "Hit 0")
+    // st2 has 50% read (`deploy`/`u2`/`mine=1`) and 50% unread (`ops`/`u1`/`mine=0`).
+    let half = (n - 2) / 2
+    for i in 0..<half {
+      let ts = now + (i + 1).to_int64() * 1000L
+      clpt_r12_seed(core, st2, "ra" + i.to_string(), 0, ts - 100L, ts, 0, 1, 0, 0, 0, 0, ["deploy"], "u2", "Read A " + i.to_string())
+      let ts2 = ts + 500L
+      clpt_r12_seed(core, st2, "ub" + i.to_string(), 0, ts2 - 100L, ts2, 1, 0, 0, 0, 0, 0, ["ops"], "u1", "Unread B " + i.to_string())
+    }
+    // Add 1 read row on st1 (`u3`, `solo`) so `own_empty` has a station with 0 matching unread rows via `need`.
+    clpt_r12_seed(core, st1, "s1read", 0, now - 3000L, now - 2500L, 0, 0, 0, 0, 0, 0, ["solo"], "u3", "Solo read")
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    for sp in specs {
+      let (sname, tg, pid, mine_f, sel_st, is_empty, exp0) = sp
+      let qf : Array[(String, base_codec::Json)] = [("unread", base_codec::json_bool(true)), ("limit", base_codec::json_int(20))]
+      if sel_st {
+        qf.push(("stations", base_codec::json_arr([base_codec::json_str(if is_empty { CLPT_R9_ST2 } else { LW_ST })])))
+      }
+      if tg.length() > 0 { qf.push(("tags", base_codec::json_arr([base_codec::json_str(tg)]))) }
+      if pid.length() > 0 { qf.push(("people", base_codec::json_arr([base_codec::json_str(pid)]))) }
+      if mine_f { qf.push(("mine", base_codec::json_bool(true))) }
+      if sname == "own_impossible" { qf.push(("states", base_codec::json_arr([base_codec::json_str("working")]))) }
+      let exp = if sname == "own_impossible" { 0 } else { exp0 }
+      let (out, steps) = clpt_r12_eval_steps(core, sh, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(qf))])
+      clpt_must(!out.starts_with("ERR:"), "R13-2 err " + sname + ": " + out)
+      clpt_must(clpt_r7_total(out) == exp, "R13-2 total " + sname + " n=" + n.to_string() + " exp=" + exp.to_string() + " got=" + clpt_r7_total(out).to_string())
+      let sig = clpt_r7_total(out).to_string() + "|" + clpt_r8_row_keys(out).join(",")
+      if n == 120 { s120.push(steps); r120.push(sig) } else { s360.push(steps); r360.push(sig) }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for si, sp in specs {
+    let sname = sp.0
+    let p360 = if s120[si] > 0L { s360[si] * 100L / s120[si] } else { 0L }
+    io_println(world, "R13_2 q=" + sname + " s120=" + s120[si].to_string() + " s360=" + s360[si].to_string() + "(" + p360.to_string() + "%)")
+    clpt_must(r120[si] == r360[si], "R13-2 parity " + sname)
+    clpt_must(s360[si] * 100L <= s120[si] * 105L, "R13-2 regression " + sname + " " + p360.to_string() + "%")
+  }
+
+  // Triple intersection (`mine=1 && unread=1 && tag/person`): `tag+mine`, `person+mine`, and `mine+unread`
+  // each contain n/2 rows while `tag+unread` and `person+unread` contain only 1 row.
+  let tri_specs = [("tri_tag", "deploy", ""), ("tri_person", "", "u2")]
+  let ts120 : Array[Int64] = []
+  let ts360 : Array[Int64] = []
+  for n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r13-2-tri-" + n.to_string(), st_s)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    clpt_r12_seed(core, st1, "hit0", 0, now - 2000L, now - 1000L, 1, 1, 0, 0, 0, 0, ["deploy"], "u2", "Hit 0")
+    let half = (n - 2) / 2
+    for i in 0..<half {
+      let ts = now + (i + 1).to_int64() * 1000L
+      clpt_r12_seed(core, st2, "ma" + i.to_string(), 0, ts - 100L, ts, 0, 1, 0, 0, 0, 0, ["deploy"], "u2", "Mine Read " + i.to_string())
+      let ts2 = ts + 500L
+      clpt_r12_seed(core, st2, "mb" + i.to_string(), 0, ts2 - 100L, ts2, 1, 1, 0, 0, 0, 0, ["ops"], "u1", "Mine Unread " + i.to_string())
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    for sp in tri_specs {
+      let (sname, tg, pid) = sp
+      let qf : Array[(String, base_codec::Json)] = [("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(true)), ("limit", base_codec::json_int(20))]
+      if tg.length() > 0 { qf.push(("tags", base_codec::json_arr([base_codec::json_str(tg)]))) }
+      if pid.length() > 0 { qf.push(("people", base_codec::json_arr([base_codec::json_str(pid)]))) }
+      let (out, steps) = clpt_r12_eval_steps(core, sh, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(qf))])
+      clpt_must(!out.starts_with("ERR:") && clpt_r7_total(out) == 1 && clpt_r8_row_keys(out).join(",") == "hit0", "R13-2 tri " + sname + " failed: " + out)
+      if n == 120 { ts120.push(steps) } else { ts360.push(steps) }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for si, sp in tri_specs {
+    let sname = sp.0
+    let p360 = if ts120[si] > 0L { ts360[si] * 100L / ts120[si] } else { 0L }
+    io_println(world, "R13_2 q=" + sname + " s120=" + ts120[si].to_string() + " s360=" + ts360[si].to_string() + "(" + p360.to_string() + "%)")
+    clpt_must(ts360[si] * 100L <= ts120[si] * 105L, "R13-2 tri regression " + sname + " " + p360.to_string() + "%")
+  }
+
+  // Station-isolated 257-row saturated historical window (`sat_selected`, `sat_selectedTag`, `sat_selectedUnread`).
+  let sat_names = ["sat_selected", "sat_selectedTag", "sat_selectedUnread"]
+  let ss300 : Array[Int64] = []
+  let ss900 : Array[Int64] = []
+  let sr300 : Array[String] = []
+  let sr900 : Array[String] = []
+  for b_n in [300, 900] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r13-2-sat-" + b_n.to_string(), st_s)
+    for _ in 0..<450 { rt.advance(86_400_000) }
+    let now_sat = rt.now()
+    let since_ms = now_sat - 2L * day
+    let until_ms = now_sat - day - 1L
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    // Station A: exactly 257 rows (2 in-window, 255 out-of-window).
+    clpt_r12_seed(core, st1, "a_in0", 0, since_ms + 1000L, since_ms + 2000L, 1, 1, 0, 0, 0, 0, ["deploy"], "u1", "A in 0")
+    clpt_r12_seed(core, st1, "a_in1", 0, since_ms + 3000L, since_ms + 4000L, 0, 1, 0, 0, 0, 0, ["deploy"], "u1", "A in 1")
+    for i in 0..<255 {
+      let ts = now_sat - (i + 1).to_int64() * 1000L
+      clpt_r12_seed(core, st1, "a_out" + i.to_string(), 0, ts - 100L, ts, 0, 1, 0, 0, 0, 0, ["deploy"], "u1", "A out " + i.to_string())
+    }
+    // Station B: all rows inside `[since_ms, until_ms]`.
+    for i in 0..<b_n {
+      let ts = since_ms + 10_000L + i.to_int64() * 10_000L
+      clpt_r12_seed(core, st2, "b_in" + i.to_string(), 0, ts - 100L, ts, 1, 1, 0, 0, 0, 0, ["deploy"], "u1", "B in " + i.to_string())
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    for sname in sat_names {
+      let qf : Array[(String, base_codec::Json)] = [
+        ("stations", base_codec::json_arr([base_codec::json_str(LW_ST)])),
+        ("sinceMs", base_codec::json_int64(since_ms)),
+        ("untilMs", base_codec::json_int64(until_ms)),
+        ("timeOverlap", base_codec::json_bool(true)),
+        ("limit", base_codec::json_int(20)),
+      ]
+      if sname == "sat_selectedTag" { qf.push(("tags", base_codec::json_arr([base_codec::json_str("deploy")]))) }
+      if sname == "sat_selectedUnread" { qf.push(("unread", base_codec::json_bool(true))) }
+      let (out, steps) = clpt_r12_eval_steps(core, sh, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(qf))])
+      clpt_must(!out.starts_with("ERR:"), "R13-2 sat err " + sname + ": " + out)
+      let exp = if sname == "sat_selectedUnread" { 1 } else { 2 }
+      clpt_must(clpt_r7_total(out) == exp, "R13-2 sat total " + sname + " exp=" + exp.to_string() + " got=" + clpt_r7_total(out).to_string())
+      let sig = clpt_r7_total(out).to_string() + "|" + clpt_r8_row_keys(out).join(",")
+      if b_n == 300 { ss300.push(steps); sr300.push(sig) } else { ss900.push(steps); sr900.push(sig) }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for si, sname in sat_names {
+    let p900 = if ss300[si] > 0L { ss900[si] * 100L / ss300[si] } else { 0L }
+    io_println(world, "R13_2 q=" + sname + " b300=" + ss300[si].to_string() + " b900=" + ss900[si].to_string() + "(" + p900.to_string() + "%)")
+    clpt_must(sr300[si] == sr900[si], "R13-2 sat parity " + sname)
+    clpt_must(ss900[si] * 100L <= ss300[si] * 105L, "R13-2 sat regression " + sname + " " + p900.to_string() + "%")
+  }
+}
+
+test "chat_list_plugin: R13-3 first-install DDL steps are O(1) across 120/360 chat_tag rows" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  for mode in ["fresh", "from_v7"] {
+    let steps_list : Array[Int64] = []
+    for n in [120, 360] {
+      let rt = effect::Runtime::new()
+      let st_s = LwStation::new(rt)
+      let (core, sh) = clpt_open_with_shell(rt, "clpt-r13-3-" + mode + "-" + n.to_string(), st_s)
+      let _ = core.db.run("BEGIN", params=[])
+      for i in 0..<n {
+        let ts = 1_000_000L + i.to_int64() * 1000L
+        clpt_r12_seed(core, st1, "t" + i.to_string(), 0, ts - 100L, ts, i % 2, 1, 0, 0, 0, 0, ["alpha", "beta"], "u1", "Tag " + i.to_string())
+      }
+      let _ = core.db.run("COMMIT", params=[])
+      let tag_rows = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_tag")
+      clpt_must(tag_rows == n * 2, "R13-3 expected populated chat_tag=" + (n * 2).to_string() + " got=" + tag_rows.to_string())
+      if mode == "from_v7" {
+        let _ = core.db.exec(clpt_r12_legacy_ddl("v7"))
+      }
+      let f0 = sh.ran.length()
+      let res = ensure_chat_clp_ddl_only(core.db)
+      let f1 = sh.ran.length()
+      match res {
+        sql::SqlResult::Ok(ready_now) =>
+        if mode == "from_v7" {
+          clpt_must(!ready_now, "R13-3 from_v7 foreground must return Ok(false)")
+          clpt_must(!core.db.verified_tables.contains("chat_clp_installed"), "R13-3 from_v7 foreground must not mark installed")
+        }
+        sql::SqlResult::Err(e) => panic("R13-3 ddl failed: " + e.message)
+      }
+      let mut total_steps = 0L
+      for i in f0..<f1 {
+        if mode == "from_v7" {
+          let s = sh.ran[i]
+          clpt_must(!s.contains("DROP TABLE") && !s.contains("DROP INDEX") && !s.contains("CREATE "), "R13-3 from_v7 foreground ran DDL: " + s)
+        }
+        total_steps += sh.ran_steps[i]
+      }
+      if mode == "from_v7" {
+        clpt_make_ready(core)
+      }
+      let bad_idx = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM main.sqlite_master WHERE tbl_name = 'chat_tag' AND name GLOB 'chat_clp_*'")
+      clpt_must(bad_idx == 0, "R13-3 chat_tag must hold 0 chat_clp_* indexes, got " + bad_idx.to_string())
+      steps_list.push(total_steps)
+      core.stop()
+      sh.dispose()
+    }
+    let p360 = if steps_list[0] > 0L { steps_list[1] * 100L / steps_list[0] } else { 0L }
+    io_println(world, "R13_3 mode=" + mode + " s120=" + steps_list[0].to_string() + " s360=" + steps_list[1].to_string() + "(" + p360.to_string() + "%)")
+    clpt_must(steps_list[1] * 100L <= steps_list[0] * 105L, "R13-3 DDL not O(1) for " + mode + ": " + p360.to_string() + "%")
+  }
+}
+
+test "chat_list_plugin: R13-4 short-chat upd_vis 1->0 stays integer 0 (never NULL) and restores visibility" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  let rt = effect::Runtime::new()
+  let st_s = LwStation::new(rt)
+  let (core, sh) = clpt_open_with_shell(rt, "clpt-r13-4-vis-null", st_s)
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+  let ts = 5_000_000L
+  let _ = core.db.run("BEGIN", params=[])
+  // Short chats (`span < 2` days) with valid JSON lacking `$.hidden`, `$.opener.led`, and `$.archived` keys.
+  clpt_r12_seed(core, st1, "sh_hid", 0, ts - 100L, ts, 0, 1, 1, 0, 0, 0, ["deploy"], "u1", "Short hidden")
+  clpt_r12_seed(core, st1, "sh_led", 0, ts - 100L, ts, 0, 1, 0, 1, 0, 0, ["deploy"], "u1", "Short led")
+  // Seed archived row directly without `$.archived` key and with `archived_mark = 1`.
+  let aj = "{\"id\":\"sh_arc\",\"title\":\"Short arc\",\"tags\":[\"deploy\"],\"creator\":\"u1\",\"createdAt\":" + (ts - 100L).to_string() + ",\"lastActiveAt\":" + ts.to_string() + "}"
+  let _ = core.db.run("INSERT INTO chat (station, archived, id, ord, json, mine, hidden, led, unread, watched, running, waiting, asks, last_active, archived_at, archived_mark) VALUES (?1, 1, 'sh_arc', 1.0, ?2, 1, 0, 0, 0, 0, 0, 0, 0, ?3, ?3, 1)", params=[base_codec::json_str(st1), base_codec::json_str(aj), base_codec::json_int64(ts)])
+  let _ = core.db.run("COMMIT", params=[])
+  clpt_make_ready(core)
+
+  // Flip `hidden: 1->0`, `led: 1->0`, `archived_mark: 1->0` (triggers `chat_clp_upd_vis` without setting `gram_dirty=1`).
+  let _ = core.db.run("UPDATE chat SET hidden = 0 WHERE id = 'sh_hid'", params=[])
+  let _ = core.db.run("UPDATE chat SET led = 0 WHERE id = 'sh_led'", params=[])
+  let _ = core.db.run("UPDATE chat SET archived_mark = 0 WHERE id = 'sh_arc'", params=[])
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_meta WHERE id IN ('sh_hid','sh_led','sh_arc') AND gram_dirty = 0") == 3, "R13-4 short chats must stay gram_dirty=0")
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_meta WHERE id = 'sh_hid' AND typeof(hidden) = 'integer' AND hidden = 0") == 1, "R13-4 hidden must be integer 0")
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_meta WHERE id = 'sh_led' AND typeof(led) = 'integer' AND led = 0") == 1, "R13-4 led must be integer 0")
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_meta WHERE id = 'sh_arc' AND typeof(archived_mark) = 'integer' AND archived_mark = 0") == 1, "R13-4 archived_mark must be integer 0")
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_tag WHERE id IN ('sh_hid','sh_led') AND vis = 1") == 2, "R13-4 tag vis must be 1 for unhidden/unled")
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_person WHERE id IN ('sh_hid','sh_led') AND vis = 1") == 2, "R13-4 person vis must be 1 for unhidden/unled")
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_tag WHERE id = 'sh_arc' AND vis = 0") == 1, "R13-4 archived tag vis must be 0 when archived_mark=0")
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_person WHERE id = 'sh_arc' AND vis = 0") == 1, "R13-4 archived person vis must be 0 when archived_mark=0")
+  let out_act = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("tags", base_codec::json_arr([base_codec::json_str("deploy")]))]))])
+  let keys_act = clpt_r8_row_keys(out_act)
+  clpt_must(clpt_r7_total(out_act) == 2 && keys_act.contains("sh_hid") && keys_act.contains("sh_led"), "R13-4 unhidden/unled short chats must be immediately visible: " + out_act)
+  let out_arc0 = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("scope", base_codec::json_str("archived"))]))])
+  clpt_must(clpt_r7_total(out_arc0) == 0, "R13-4 unmarked archived short chat must be hidden: " + out_arc0)
+  // Flip `archived_mark: 0->1` and verify immediate visibility.
+  let _ = core.db.run("UPDATE chat SET archived_mark = 1 WHERE id = 'sh_arc'", params=[])
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_meta WHERE id = 'sh_arc' AND typeof(archived_mark) = 'integer' AND archived_mark = 1") == 1, "R13-4 archived_mark must be integer 1")
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_tag WHERE id = 'sh_arc' AND vis = 1") == 1 && clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_person WHERE id = 'sh_arc' AND vis = 1") == 1, "R13-4 archived_mark=1 must restore tag/person vis=1")
+  let out_arc1 = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("scope", base_codec::json_str("archived"))]))])
+  clpt_must(clpt_r7_total(out_arc1) == 1 && clpt_r8_row_keys(out_arc1).join(",") == "sh_arc", "R13-4 marked archived short chat must be visible: " + out_arc1)
+  io_println(world, "R13_4_UPD_VIS_NULLSAFE ok=true")
+  core.stop()
+  sh.dispose()
+}
+
+test "chat_list_plugin: R14-1 intraday time window constant steps and exact boundary hits" (world : World) {
+  let day = 86_400_000L
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let since_ms = 1_790_340_200_000L
+  let until_ms = 1_790_340_400_000L
+  let s_floor = (since_ms / day) * day
+  let modes = ["pastAll", "pastWorking", "pastLocal"]
+  let s120 : Array[Int64] = []
+  let s360 : Array[Int64] = []
+  let r120 : Array[String] = []
+  let r360 : Array[String] = []
+  for n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r14-1-" + n.to_string(), st_s)
+    for _ in 0..<20722 { rt.advance(86_400_000) }
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    // Positive 1: started previous UTC day (d0 = q0 - 1), ended after window today (d1 = q0).
+    clpt_r12_seed(core, st1, "pos_prevday", 0, s_floor - 3_600_000L, until_ms + 3_600_000L, 0, 1, 0, 0, 0, 0, ["alpha"], "u1", "Prev day cross")
+    // Positive 2: started earlier same day (d0 = q0, < since_ms), ended after window today (d1 = q0, > until_ms).
+    clpt_r12_seed(core, st1, "pos_sameday", 0, s_floor + 3_600_000L, until_ms + 3_600_000L, 0, 1, 0, 0, 0, 0, ["alpha"], "u1", "Same day cross")
+    // Positive 3: in-window working chat.
+    clpt_r12_seed(core, st1, "pos_work", 0, since_ms + 20_000L, since_ms + 50_000L, 0, 1, 0, 1, 0, 0, ["alpha"], "u2", "In win work")
+    // Negative 1: previous day start, same day end BEFORE window.
+    clpt_r12_seed(core, st1, "neg_prev_early", 0, s_floor - 3_600_000L, s_floor + 60_000L, 0, 1, 0, 0, 0, 0, ["alpha"], "u1", "Neg prev early")
+    // Negative 2: same day start BEFORE window, ended BEFORE window.
+    clpt_r12_seed(core, st1, "neg_same_early", 0, s_floor + 60_000L, s_floor + 120_000L, 0, 1, 0, 0, 0, 0, ["alpha"], "u1", "Neg same early")
+    // Same-day post-window unrelated chats (mix of idle and working, on st1 and st2).
+    for i in 0..<n {
+      let cr = until_ms + 60_000L + i.to_int64() * 10_000L
+      let la = cr + 5_000L
+      let st_use = if i % 2 == 0 { st1 } else { st2 }
+      clpt_r12_seed(core, st_use, "pw" + i.to_string(), 0, cr, la, 0, 1, 0, if i % 4 == 0 { 1 } else { 0 }, 0, 0, ["beta"], "u2", "Post win " + i.to_string())
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_span WHERE id = 'pos_prevday'") > 0, "R14-1 pos_prevday must populate chat_clp_span")
+    clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_span WHERE id = 'pos_sameday'") == 0, "R14-1 pos_sameday must write 0 chat_clp_span rows")
+    for mode in modes {
+      let qf : Array[(String, base_codec::Json)] = [
+        ("sinceMs", base_codec::json_int64(since_ms)),
+        ("untilMs", base_codec::json_int64(until_ms)),
+        ("timeOverlap", base_codec::json_bool(true)),
+        ("limit", base_codec::json_int(20)),
+      ]
+      if mode == "pastWorking" {
+        qf.push(("states", base_codec::json_arr([base_codec::json_str("working")])))
+      } else if mode == "pastLocal" {
+        qf.push(("stations", base_codec::json_arr([base_codec::json_str(LW_ST)])))
+      }
+      let (out, steps) = clpt_r12_eval_steps(core, sh, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(qf))])
+      clpt_must(!out.starts_with("ERR:"), "R14-1 err " + mode + ": " + out)
+      let keys = clpt_r8_row_keys(out)
+      let tot = clpt_r7_total(out)
+      if mode == "pastWorking" {
+        clpt_must(tot == 1 && keys == ["pos_work"], "R14-1 pastWorking mismatch: " + out)
+      } else {
+        clpt_must(
+          tot == 3 && keys.contains("pos_prevday") && keys.contains("pos_sameday") && keys.contains("pos_work") && !keys.contains("neg_prev_early") && !keys.contains("neg_same_early"),
+          "R14-1 " + mode + " mismatch: " + out,
+        )
+      }
+      let sig = tot.to_string() + "|" + keys.join(",")
+      if n == 120 { s120.push(steps); r120.push(sig) } else { s360.push(steps); r360.push(sig) }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for mi, mode in modes {
+    let p360 = if s120[mi] > 0L { s360[mi] * 100L / s120[mi] } else { 0L }
+    io_println(world, "R14_1 q=" + mode + " s120=" + s120[mi].to_string() + " s360=" + s360[mi].to_string() + "(" + p360.to_string() + "%)")
+    clpt_must(r120[mi] == r360[mi], "R14-1 parity " + mode)
+    clpt_must(s360[mi] * 100L <= s120[mi] * 105L, "R14-1 regression " + mode + " " + p360.to_string() + "%")
+  }
+}
+
+test "chat_list_plugin: R14-2 legacy V7 upgrade does 0 foreground DROP/writes and bounded background drain" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  for n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r14-2-v7up-" + n.to_string(), st_s)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    for i in 0..<n {
+      let ts = 10_000_000L + i.to_int64() * 1000L
+      clpt_r12_seed(core, st1, "lg" + i.to_string(), 0, ts - 100L, ts, i % 2, 1, 0, 0, 0, 0, ["alpha"], "u1", "LegacyRow" + i.to_string())
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    // Install V7 schema and fill legacy gram/person/meta tables + V7 `chat_tag` partial indexes.
+    let _ = core.db.exec(sql_drop_chat_clp() + "\n" + clpt_r12_legacy_ddl("v7"))
+    let _ = core.db.run("BEGIN", params=[])
+    let _ = core.db.exec(
+      "INSERT INTO chat_clp_meta (station, archived, id, status, created_at, last_active, span_cls, archived_at, ord, mine, hidden, led, unread, watched, archived_mark, search_text, gram_dirty, search_overflow) " +
+      "SELECT station, archived, id, 'done', created_at, last_active, 0, 0, ord, mine, hidden, led, unread, watched, archived_mark, lower('LegacyRow' || id), 0, 0 FROM chat;" +
+      "INSERT INTO chat_clp_person (station, archived, id, person_id, vis, mine) SELECT station, archived, id, 'u1', 1, 1 FROM chat;" +
+      "INSERT INTO chat_clp_gram (gram, archived, station, id) SELECT 'le', archived, station, id FROM chat UNION ALL SELECT 'eg', archived, station, id FROM chat UNION ALL SELECT 'ga', archived, station, id FROM chat UNION ALL SELECT 'cy', archived, station, id FROM chat;",
+    )
+    let _ = core.db.run("COMMIT", params=[])
+    core.db.verified_tables.remove("chat_clp_objects_ok")
+    core.db.verified_tables.remove("chat_clp_installed")
+    let legacy_tag_idx0 = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM main.sqlite_master WHERE tbl_name = 'chat_tag' AND name GLOB 'chat_clp_*'")
+    clpt_must(legacy_tag_idx0 == 2, "R14-2 fixture must hold 2 legacy chat_tag indexes, got " + legacy_tag_idx0.to_string())
+
+    let f0 = sh.ran.length()
+    let pre_out = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("limit", base_codec::json_int(20))]))])
+    let f1 = sh.ran.length()
+    let mut fg_ddl = 0
+    for i in f0..<f1 {
+      let s = sh.ran[i]
+      if s.contains("DROP TABLE") || s.contains("DROP INDEX") || s.contains("DROP TRIGGER") || s.contains("CREATE ") {
+        fg_ddl += 1
+      }
+    }
+    let fg_writes = clpt_count_writes(sh, f0, f1)
+    clpt_must(fg_ddl == 0 && fg_writes == 0, "R14-2 n=" + n.to_string() + " foreground must do 0 DDL/writes, got ddl=" + fg_ddl.to_string() + " writes=" + fg_writes.to_string())
+    clpt_must(core.maint_has("chat.clp"), "R14-2 foreground must enqueue chat.clp")
+    clpt_must(!core.db.verified_tables.contains("chat_clp_installed"), "R14-2 foreground must leave chat_clp_installed=false")
+    clpt_must(clpt_r7_total(pre_out) == n, "R14-2 pre-upgrade total mismatch")
+    let pre_keys = clpt_r8_row_keys(pre_out).join(",")
+
+    // Bounded background drain + recreate + backfill.
+    let mut prev_gram = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_gram")
+    let mut prev_person = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_person")
+    let mut prev_meta = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_meta")
+    let mut max_gram_drop = 0
+    let mut max_person_drop = 0
+    let mut max_meta_drop = 0
+    let mut steps = 0
+    let mut done = false
+    let mut saw_v8 = false
+    while !done && steps < 2000 {
+      steps += 1
+      match core.chat_clp_maint_step(None, 32) {
+        store::MaintStepped::More(true) => ()
+        store::MaintStepped::More(false) => done = true
+        _ => panic("R14-2 maint step failed")
+      }
+      if !saw_v8 {
+        if core.db.verified_tables.contains("chat_clp_installed") {
+          saw_v8 = true
+        } else {
+          let cur_gram = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_gram")
+          let cur_person = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_person")
+          let cur_meta = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_meta")
+          if prev_gram - cur_gram > max_gram_drop { max_gram_drop = prev_gram - cur_gram }
+          if prev_person - cur_person > max_person_drop { max_person_drop = prev_person - cur_person }
+          if prev_meta - cur_meta > max_meta_drop { max_meta_drop = prev_meta - cur_meta }
+          prev_gram = cur_gram
+          prev_person = cur_person
+          prev_meta = cur_meta
+        }
+      }
+    }
+    clpt_must(done && saw_v8, "R14-2 upgrade did not finish cleanly steps=" + steps.to_string())
+    clpt_must(max_gram_drop <= 512 && max_person_drop <= 32 && max_meta_drop <= 32, "R14-2 unbounded drain drop gram=" + max_gram_drop.to_string() + " person=" + max_person_drop.to_string() + " meta=" + max_meta_drop.to_string())
+    let ver = clpt_r9_scalar_int(core.db, "SELECT version FROM chat_clp_state WHERE id = 1")
+    let rdy = clpt_r9_scalar_int(core.db, "SELECT ready FROM chat_clp_state WHERE id = 1")
+    let tag_idx_after = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM main.sqlite_master WHERE tbl_name = 'chat_tag' AND name GLOB 'chat_clp_*'")
+    let post_out = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("limit", base_codec::json_int(20))]))])
+    io_println(world, "R14_2 n=" + n.to_string() + " fg_ddl=" + fg_ddl.to_string() + " fg_writes=" + fg_writes.to_string() + " steps=" + steps.to_string() + " max_drop=gram:" + max_gram_drop.to_string() + ",person:" + max_person_drop.to_string() + ",meta:" + max_meta_drop.to_string() + " ver=" + ver.to_string() + " ready=" + rdy.to_string() + " chat_tag_idx=" + tag_idx_after.to_string())
+    clpt_must(ver == 8 && rdy == 1 && tag_idx_after == 0, "R14-2 final state mismatch")
+    clpt_must(clpt_r7_total(post_out) == n && clpt_r8_row_keys(post_out).join(",") == pre_keys, "R14-2 pre/post parity mismatch")
+    core.stop()
+    sh.dispose()
+  }
+}
+
+test "chat_list_plugin: R14-3 COUNT(*) OVER() single-pass merge for trio_tagAll and index-order exclusion" (world : World) {
+  let day = 86_400_000L
+  let now = 20_000L * day
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let rt = effect::Runtime::new()
+  let st_s = LwStation::new(rt)
+  let (core, sh) = clpt_open_with_shell(rt, "clpt-r14-3-win", st_s)
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+  let _ = core.db.run("BEGIN", params=[])
+  clpt_r12_seed(core, st1, "hit0", 0, now - 2000L, now - 1000L, 1, 1, 0, 0, 0, 0, ["deploy", "ops"], "u2", "Hit 0")
+  clpt_r12_seed(core, st1, "hit1", 0, now - 3000L, now - 1500L, 1, 1, 0, 0, 0, 0, ["deploy"], "u2", "Hit 1")
+  for i in 0..<240 {
+    let ts = now + (i + 1).to_int64() * 1000L
+    clpt_r12_seed(core, st2, "n" + i.to_string(), 0, ts - 100L, ts, 1, 0, 0, 0, 0, 0, ["deploy"], "u1", "Noise " + i.to_string())
+  }
+  let _ = core.db.run("COMMIT", params=[])
+  clpt_make_ready(core)
+
+  // 1) trio_tagAll (`mine=1, unread=1, tags=['deploy','ops'], tagMode='all'` -> 1 hit): 1 window scan, 0 duplicate COUNT(*).
+  let q_trio : Array[(String, base_codec::Json)] = [
+    ("mine", base_codec::json_bool(true)),
+    ("unread", base_codec::json_bool(true)),
+    ("tags", base_codec::json_arr([base_codec::json_str("deploy"), base_codec::json_str("ops")])),
+    ("tagMode", base_codec::json_str("all")),
+    ("limit", base_codec::json_int(20)),
+  ]
+  let f0 = sh.ran.length()
+  let out_trio = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(q_trio))])
+  let f1 = sh.ran.length()
+  let mut win_scans = 0
+  let mut dup_counts = 0
+  for i in f0..<f1 {
+    let s = sh.ran[i]
+    if s.contains("COUNT(*) OVER()") { win_scans += 1 }
+    if s.starts_with("SELECT COUNT(*) FROM chat_clp_") && !s.contains("status = 'need_human'") { dup_counts += 1 }
+  }
+  clpt_must(clpt_r7_total(out_trio) == 1 && clpt_r8_row_keys(out_trio) == ["hit0"], "R14-3 trio_tagAll result mismatch: " + out_trio)
+  clpt_must(win_scans == 1 && dup_counts == 0, "R14-3 expected 1 window scan and 0 dup COUNT(*), got win=" + win_scans.to_string() + " dup=" + dup_counts.to_string())
+
+  // 2) Pagination and out-of-bounds offset > 0 (`mine=1, unread=1, tags=['deploy']` -> 2 hits).
+  let q_p1 : Array[(String, base_codec::Json)] = [
+    ("mine", base_codec::json_bool(true)),
+    ("unread", base_codec::json_bool(true)),
+    ("tags", base_codec::json_arr([base_codec::json_str("deploy")])),
+    ("limit", base_codec::json_int(1)),
+  ]
+  let out_p1 = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(q_p1))])
+  let cur1 = clpt_r8_cursor_of(out_p1)
+  clpt_must(clpt_r7_total(out_p1) == 2 && clpt_r8_row_keys(out_p1) == ["hit0"], "R14-3 page 1 mismatch: " + out_p1)
+  let q_p2 = q_p1.copy()
+  q_p2.push(("cursor", base_codec::json_str(cur1)))
+  let out_p2 = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(q_p2))])
+  clpt_must(clpt_r7_total(out_p2) == 2 && clpt_r8_row_keys(out_p2) == ["hit1"], "R14-3 page 2 mismatch: " + out_p2)
+  let snap_v = opened_chat_gen(core.db)
+  let qfp_s = match base_codec::json_parse(out_p1) {
+    base_codec::JsonParseResult::Ok(j) => j_str(j, "qfp")
+    _ => ""
+  }
+  let q_oob = q_p1.copy()
+  q_oob.push(("cursor", base_codec::json_str(clp2_make_cursor(qfp_s, snap_v, 5))))
+  let out_oob = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(q_oob))])
+  clpt_must(clpt_r7_total(out_oob) == 2 && clpt_r8_row_keys(out_oob).length() == 0, "R14-3 out-of-bounds offset mismatch: " + out_oob)
+
+  // 3) Index-order red-line drivers must NEVER emit `COUNT(*) OVER()`.
+  for dmode in [CLP_DRIVE_NONE, CLP_DRIVE_STATION, CLP_DRIVE_UNREAD, CLP_DRIVE_ST_UNREAD, CLP_DRIVE_MINE, CLP_DRIVE_MINE_UNREAD] {
+    clpt_must(!clp_is_window_count_driver(dmode), "R14-3 index-order driver must be excluded: " + dmode.to_string())
+  }
+  let idx_queries : Array[(String, Array[(String, base_codec::Json)])] = [
+    ("none", []),
+    ("station", [("stations", base_codec::json_arr([base_codec::json_str(LW_ST)]))]),
+    ("unread", [("unread", base_codec::json_bool(true))]),
+    ("st_unread", [("stations", base_codec::json_arr([base_codec::json_str(LW_ST)])), ("unread", base_codec::json_bool(true))]),
+    ("mine", [("mine", base_codec::json_bool(true))]),
+    ("mine_unread", [("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(true))]),
+  ]
+  for iq in idx_queries {
+    let q_i = iq.1.copy()
+    q_i.push(("limit", base_codec::json_int(2)))
+    let a0 = sh.ran.length()
+    let oi = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(q_i))])
+    let a1 = sh.ran.length()
+    clpt_must(!oi.starts_with("ERR:"), "R14-3 idx query err " + iq.0 + ": " + oi)
+    for k in a0..<a1 {
+      clpt_must(!sh.ran[k].contains("COUNT(*) OVER()"), "R14-3 idx query " + iq.0 + " emitted COUNT(*) OVER()")
+    }
+  }
+  io_println(world, "R14_3_WINDOW_COUNT trio_win_scans=" + win_scans.to_string() + " trio_dup_counts=" + dup_counts.to_string() + " oob_total=" + clpt_r7_total(out_oob).to_string() + " idx_excluded=6/6")
+  core.stop()
+  sh.dispose()
+}
+
+test "chat_list_plugin: R14-4 legacy row without createdAt marks dirty on cross-day last_active" (world : World) {
+  let day = 86_400_000L
+  let st1 = LW_WS + "/" + LW_ST
+  let d0_ms = 20_700L * day + 3_600_000L
+  let d1_ms = 20_701L * day + 3_600_000L
+  let rt = effect::Runtime::new()
+  let st_s = LwStation::new(rt)
+  let (core, sh) = clpt_open_with_shell(rt, "clpt-r14-4-nocreated", st_s)
+  for _ in 0..<20705 { rt.advance(86_400_000) }
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+  let lj = "{\"id\":\"leg_nc\",\"title\":\"Legacy no createdAt\",\"tags\":[\"x\"]}"
+  let _ = core.db.run(
+    "INSERT INTO chat (station, archived, id, ord, session, last_active, created_at, archived_mark, unread, mine, hidden, running, waiting, asks, watched, led, json) VALUES (?, 0, 'leg_nc', 1, 'leg_nc', ?, ?, 0, 0, 1, 0, 0, 0, 0, 0, 0, ?)",
+    params=[base_codec::json_str(st1), base_codec::json_int64(d0_ms), base_codec::json_int64(d0_ms), base_codec::json_str(lj)],
+  )
+  clpt_make_ready(core)
+  let eval_old_win = fn() -> Int {
+    let out = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("sinceMs", base_codec::json_int64(20_700L * day)), ("untilMs", base_codec::json_int64(20_701L * day - 1L)), ("timeOverlap", base_codec::json_bool(true))]))])
+    clpt_r7_total(out)
+  }
+  clpt_must(eval_old_win() == 1, "R14-4 initial old window must hit 1")
+  let _ = core.db.run("UPDATE chat SET last_active = ? WHERE station = ? AND archived = 0 AND id = 'leg_nc'", params=[base_codec::json_int64(d1_ms), base_codec::json_str(st1)])
+  let dirty_flag = clpt_r9_scalar_int(core.db, "SELECT gram_dirty FROM chat_clp_meta WHERE id = 'leg_nc'")
+  clpt_must(dirty_flag == 1, "R14-4 legacy cross-day last_active must set gram_dirty=1")
+  let pre_old = eval_old_win()
+  clpt_make_ready(core)
+  let post_old = eval_old_win()
+  io_println(world, "R14_4_NOCREATED dirty=" + dirty_flag.to_string() + " pre_old=" + pre_old.to_string() + " post_old=" + post_old.to_string())
+  clpt_must(pre_old == 0 && post_old == 0, "R14-4 old window must be 0 immediately and post-maint, got pre=" + pre_old.to_string() + " post=" + post_old.to_string())
+  core.stop()
+  sh.dispose()
+}

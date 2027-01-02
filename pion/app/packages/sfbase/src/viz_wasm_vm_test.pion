@@ -289,6 +289,7 @@ test "a mini-program that put its functions in an imported table is let go of as
     held: false,
     chat_slot: Option::None,
     active_lane: signals::signal(""),
+    chat_ui: viz_chat_ui_new(),
     defaults: collections::ordered_map_new(),
     dirty_persist: false,
     flush_cancel: Option::None,

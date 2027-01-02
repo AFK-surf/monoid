@@ -706,7 +706,7 @@ test "turned sideways the same view goes on, the controls down the side" {
   if !(r.acked(1066.0)) { panic("assertion failed at screen_wbtest.mbt:647: expected true") }
   if !(r.told("screen.view").length() == 1) { panic("assert_eq failed at screen_wbtest.mbt:648") }
   // the rail: close at its top, 全屏 at its foot; no title bar
-  if !(r.labelled("关闭") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:650: expected true") }
+  if !(r.labelled(tr("web-pages.screen.backToApp")) is Some(_)) { panic("assertion failed at screen_wbtest.mbt:650: expected true") }
   if !(r.labelled("全屏") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:651: expected true") }
   if !(r.t.find("still.fail — Chrome") is Option::None) { panic("assertion failed at screen_wbtest.mbt:652: expected true") }
   screen_done(r.t)

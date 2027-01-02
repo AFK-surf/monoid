@@ -217,20 +217,6 @@ pub fn builtin_connect_wait_ack(ack : Channel[host_connects::InboundAck], stop :
   None
 }
 
-pub fn builtin_connect_wait_result[T](ch : Channel[Result[T, String]], stop : host_runtime::CancelToken, wait_ms : Int64, timeout_msg : String, stopped_msg : String) -> Result[T, String] {
-  let until = clock_monotonic_us() / 1000L + wait_ms
-  while !host_runtime::cancelled(stop) {
-    let left = until - clock_monotonic_us() / 1000L
-    if left <= 0L { return Err(timeout_msg) }
-    match ch.recv_timeout(if left > BUILTIN_CONNECT_REPLY_SLICE_MS { BUILTIN_CONNECT_REPLY_SLICE_MS } else { left }) {
-      Ok(Some(r)) => return r
-      Ok(None) => return Err(stopped_msg)
-      Err(_) => ()
-    }
-  }
-  Err(stopped_msg)
-}
-
 pub fn builtin_connect_sleep_cancellable(stop : host_runtime::CancelToken, global_stop : host_runtime::CancelToken, ms : Int64) -> Unit {
   if ms <= 0L { return }
   let tok = if physical_equal(stop, global_stop) { stop } else { host_runtime::CancelToken::any(stop, global_stop) }

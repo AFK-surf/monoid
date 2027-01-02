@@ -848,7 +848,8 @@ fn ClientCore::inbox_write(
 ) -> Result[Unit, String] {
   let (st, owed, met) = next
   let actor = prev.actor
-  // (`inbox-state.ts` `#write`: chats newly put aside, here or on another device, have their notifications taken off)
+  // (`inbox-state.ts` `#write`: chats newly put aside, here or on another device, have their notifications taken off; a
+  // failure let go of its own alone, unlike there)
   let aside = match st {
     Some(now) => inbox_newly_aside_keys(prev.state, now, self.choose_now())
     None => []
@@ -872,6 +873,7 @@ fn ClientCore::inbox_write(
       for key in aside {
         self.notify_withdrew(key.slice(5, key.length()))
       }
+      self.notify_failures_off(moved)
       if notify {
         self.device_touch("workspaceMarks")
         // The runtime drains device touches. Standalone callers push here.

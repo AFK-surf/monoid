@@ -57,21 +57,70 @@ fn HealthWrites::stop(self : HealthWrites) -> Unit {
   self.wake.close()
 }
 
+let HEALTH_ERR_LOG_INTERVAL_MS : Int64 = 60000L
+
+struct HealthErrLog {
+  mut last_err : String
+  mut last_log_ms : Int64
+  mut suppressed : Int
+}
+
+fn HealthErrLog::new() -> HealthErrLog {
+  HealthErrLog::{ last_err: "", last_log_ms: 0L, suppressed: 0 }
+}
+
+fn HealthErrLog::record_ok(self : HealthErrLog) -> Unit {
+  self.last_err = ""
+  self.last_log_ms = 0L
+  self.suppressed = 0
+}
+
+fn HealthErrLog::record_err(self : HealthErrLog, e : String, now_ms : Int64) -> Option[String] {
+  if self.last_err != "" && e == self.last_err && now_ms >= self.last_log_ms && now_ms - self.last_log_ms < HEALTH_ERR_LOG_INTERVAL_MS {
+    self.suppressed += 1
+    return None
+  }
+  let suffix = if self.last_err == e && self.suppressed > 0 {
+    " (repeated " + self.suppressed.to_string() + "x)"
+  } else {
+    ""
+  }
+  self.last_err = e
+  self.last_log_ms = now_ms
+  self.suppressed = 0
+  Some("health write failed: " + e + suffix)
+}
+
+/// Waits for a body and writes the latest one, deduplicating repeated error logs; false once stopped.
+fn HealthWrites::write_next_with_log(
+  self : HealthWrites,
+  write_fn : (String, Int) -> Result[Unit, String],
+  on_err : (String) -> Unit,
+  err_log : HealthErrLog,
+  now_ms : () -> Int64,
+) -> Bool {
+  if self.wake.recv().is_none() { return false }
+  match self.take() {
+    Some((body, seq)) => match write_fn(body, seq) {
+      Ok(_) => err_log.record_ok()
+      Err(e) => match err_log.record_err(e, now_ms()) {
+        Some(msg) => on_err(msg)
+        None => ()
+      }
+    }
+    None => ()
+  }
+  true
+}
+
 /// Waits for a body and writes the latest one; false once stopped.
 fn HealthWrites::write_next(
   self : HealthWrites,
   write_fn : (String, Int) -> Result[Unit, String],
   on_err : (String) -> Unit,
 ) -> Bool {
-  if self.wake.recv().is_none() { return false }
-  match self.take() {
-    Some((body, seq)) => match write_fn(body, seq) {
-      Ok(_) => ()
-      Err(e) => on_err("health write failed: " + e)
-    }
-    None => ()
-  }
-  true
+  let err_log = HealthErrLog::new()
+  self.write_next_with_log(write_fn, on_err, err_log, fn() -> Int64 { 0L })
 }
 
 /// The writer thread: `path` written 0600 without fsync, until `writes` stops.
@@ -80,7 +129,9 @@ fn run_health_writer(w : World, writes : HealthWrites, path : String, pid : Int)
     host_upkeep::write_private_retrying(w, path, body, pid, seq, durable=false)
   }
   let on_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
-  while writes.write_next(write_fn, on_err) { () }
+  let err_log = HealthErrLog::new()
+  let now_ms = fn() -> Int64 { clock_monotonic_us() / 1000L }
+  while writes.write_next_with_log(write_fn, on_err, err_log, now_ms) { () }
 }
 
 /// A heartbeat: the launcher's ping first (a write to its channel, nothing waiting on the disk), then the health

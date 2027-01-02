@@ -323,8 +323,8 @@ const STMTSTATUS_FULLSCAN = 1;
 const STMTSTATUS_SORT = 2;
 const STMTSTATUS_AUTOINDEX = 3;
 const STMTSTATUS_VM_STEP = 4;
-/// The VM steps between two looks at a budget (as the shell's EVERY).
-const EVERY = 1000;
+/// The VM steps between two looks at a budget (matching native STQ_YIELD_EVERY so cold-page scans preempt promptly).
+const EVERY = 50;
 
 /// A budget armed on a database, as its progress handler reads it. The web's worker cannot see the page's messages
 /// while SQLite runs (no shared memory between them), so a budget that gives way (`yield`) runs to its steps or time.

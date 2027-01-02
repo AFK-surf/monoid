@@ -1,0 +1,1386 @@
+// v4 Linear-grade team views host tests:
+// 1. P0 optical alignment geometry (card status icon vs first-line title ink; timeline bar text top/bottom symmetry).
+// 2. Local signal fold/unfold on both `list` groups and top-axis `range_bar` timeline groups (zero Wasm roundtrip).
+// 3. Cross-column drag-to-retag emits `move_tag` while ordinary tap still opens the chat.
+
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+fn v4_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("viz_team_views_v4_test: " + msg)
+  }
+}
+
+fn v4_parse(raw : String) -> codec::Json {
+  match codec::parse_json(raw) {
+    Ok(j) => j
+    Err(e) => panic("bad json: " + e)
+  }
+}
+
+fn v4_item(id : String, title : String, owner : String, tone : String, state : String) -> ChatItem {
+  let base = chat_item(codec::Json::Null)
+  let p = Person::{ id: "u-" + owner, name: owner, display: owner, picture: "", email: "", mine: false }
+  ChatItem::{
+    ..base,
+    id: id,
+    session: "s-" + id,
+    station: "ws1/st1",
+    station_name: "Willow",
+    title: title,
+    tone: tone,
+    state: state,
+    state_lead: if tone == "wait" { "need" } else { "" },
+    last: Some("检查进度中"),
+    ago: "12m",
+    people: [p],
+    people_text: owner,
+    tags: ["release"],
+    pinned: Some(false),
+  }
+}
+
+fn v4_store(root_json : String, items : collections::OrderedMap[String, ChatItem], opened : Array[String], events : Array[(String, String, String)]) -> VizWidgetStore {
+  viz_widget_states_clear()
+  let st = VizWidgetStore::{
+    key: "v4:test",
+    signals: collections::ordered_map_new(),
+    shown: collections::ordered_map_new(),
+    synced_raw: codec::Json::Null,
+    pending_echoes: [],
+    edited_keys: collections::ordered_map_new(),
+    unsent: collections::ordered_map_new(),
+    state_most: plugin_view_state_most,
+    keys_most: plugin_view_keys_most,
+    held: false,
+    chat_slot: Some(VizChatSlot::{
+      lookup: fn(k) { collections::ordered_map_get_mapkey(items, k) },
+      open: fn(k) { opened.push(k) },
+      open_in: fn(k, _) { opened.push(k) },
+      selected: fn() { "" },
+      version: fn() { 1 },
+      reveal_x: fn(_, _) { },
+      shared_across: fn() { false },
+      viewport_w: fn() { 0.0 },
+      alloc_lane_id: fn() { 1 },
+      alloc_mount_id: fn() { 1 },
+      report_lane: fn(_, _) { fn() { } },
+      notify_lane: fn() { },
+      lane_prefix: "",
+      lane_root_path: "",
+      lane_group: "",
+      card_mount: Option::None,
+      clip_rects: [],
+    }),
+    active_lane: signals::signal(""),
+    chat_ui: viz_chat_ui_new(),
+    defaults: collections::ordered_map_new(),
+    dirty_persist: false,
+    flush_cancel: Option::None,
+    schedule_flush: Option::None,
+    wasm: Option::None,
+    wasm_bytes: Option::None,
+    released: false,
+    mounts: 0,
+    gas_limit: viz_wasm_default_gas,
+    root_sig: signals::signal(v4_parse(root_json)),
+    title_sig: signals::signal(""),
+    subtitle_sig: signals::signal(""),
+    icon_sig: signals::signal(""),
+    tree_ver: signals::signal(1),
+    wasm_error: signals::signal(""),
+    on_event: Some(fn(ev : codec::Json) {
+      let id = match ev {
+        codec::Json::Object(m) => match collections::ordered_map_get_mapkey(m, "id") {
+          Some(codec::Json::String(s)) => s
+          _ => ""
+        }
+        _ => ""
+      }
+      let key = match ev {
+        codec::Json::Object(m) => match collections::ordered_map_get_mapkey(m, "key") {
+          Some(codec::Json::String(s)) => s
+          _ => ""
+        }
+        _ => ""
+      }
+      let vs = match ev {
+        codec::Json::Object(m) => match collections::ordered_map_get_mapkey(m, "value") {
+          Some(codec::Json::String(s)) => s
+          Some(j) => j.stringify()
+          Option::None => ""
+        }
+        _ => ""
+      }
+      events.push((id, key, vs))
+    }),
+  }
+  st
+}
+
+fn v4_ink_bounds(t : ui::Tester, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Option[(Double, Double, Double, Double)] {
+  let mut a = 1.0e18
+  let mut b = 1.0e18
+  let mut c = -1.0e18
+  let mut d = -1.0e18
+  let mut hit = false
+  for g in t.glyphs_shown() {
+    let (gx0, gy0, gx1, gy1) = g
+    let gmx = (gx0 + gx1) * 0.5
+    let gmy = (gy0 + gy1) * 0.5
+    if gmx >= x0 && gmx <= x1 && gmy >= y0 && gmy <= y1 {
+      a = if gx0 < a { gx0 } else { a }
+      b = if gy0 < b { gy0 } else { b }
+      c = if gx1 > c { gx1 } else { c }
+      d = if gy1 > d { gy1 } else { d }
+      hit = true
+    }
+  }
+  if hit { Some((a, b, c, d)) } else { Option::None }
+}
+
+test "viz team views v4: card status icon aligns with first-line title ink and timeline bar text centers symmetrically" {
+  sf::set_words(fill)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("c1", v4_item("c1", "整理发布清单这是一个用来触发换行的较长标题", "Lin", "busy", "run"))
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let board_json =
+  #|{"type":"lanes","layout":"board","columns":[{"id":"tag:id:release","title":"#release","count":1,"children":[{"type":"chat_section","variant":"card","keys":["c1"]}]}]}
+  let st = v4_store(board_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=800.0, h=400.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(800.0))).height(.Is(Some(400.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+      viz_render_chat_overlays(b, st, hears, Option::None)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let mut title_box : Option[(Double, Double, Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0.contains("整理发布清单") {
+      title_box = Some((w.1, w.2, w.1 + w.3, w.2 + w.4))
+      break
+    }
+  }
+  let (tx0, ty0, tx1, _) = match title_box {
+    Some(b) => b
+    Option::None => panic("title word box not found")
+  }
+  // Find first-line ink bounds (within first 24pt of title box)
+  let (ink_top, ink_bot) = match v4_ink_bounds(t, tx0 - 1.0, ty0 - 2.0, tx1 + 1.0, ty0 + 22.0) {
+    Some((_, b, _, d)) => (b, d)
+    Option::None => panic("first-line title ink bounds not found")
+  }
+  let line1_mid = (ink_top + ink_bot) * 0.5
+  // Status icon is the 14x14 view node immediately left of tx0 (`placed_window_now()`).
+  let mut icon_mid : Option[Double] = Option::None
+  let mut diag : String = ""
+  match ui::view_tree() {
+    Some(tree) => {
+      let stack : Array[view::View] = [tree.root()]
+      while stack.length() > 0 {
+        let cur = match stack.pop() {
+          Some(v) => v
+          Option::None => break
+        }
+        let (x, y, w, h) = cur.placed_window_now()
+        if (w - 14.0).abs() <= 0.5 && (h - 14.0).abs() <= 0.5 && x >= tx0 - 34.0 && x < tx0 && y >= ty0 - 6.0 && y <= ty0 + 30.0 {
+          icon_mid = Some(y + h * 0.5)
+          break
+        }
+        if w > 0.0 && w <= 24.0 && h > 0.0 && h <= 30.0 && x < tx0 && y >= ty0 - 6.0 && y <= ty0 + 30.0 {
+          diag = diag + " node(x=\{x},y=\{y},w=\{w},h=\{h})"
+        }
+        for k in cur.kids() {
+          stack.push(k)
+        }
+      }
+    }
+    Option::None => ()
+  }
+  match icon_mid {
+    Some(im) => v4_must((im - line1_mid).abs() <= 1.0, "card icon mid=\{im} vs line1 ink mid=\{line1_mid} (delta=\{(im - line1_mid).abs()})")
+    Option::None => panic("card 14x14 status icon not found left of tx0=\{tx0} ty0=\{ty0} ink=(\{ink_top},\{ink_bot}) diag=" + diag)
+  }
+
+  // Timeline bar text vertical optical symmetry check with real epoch-ms dates (e.g. 12/29–01/03)
+  let tl_json =
+  #|{"type":"range_bar","axisPosition":"top","groupTitle":"话题","min":1798416000000,"max":1799020800000,"unit":"ms","now":1798816000000,"lanes":[{"group":"#release","label":"Lin","start":1798502400000,"end":1798934400000,"tone":"accent","chatKey":"c1"}]}
+  let st_tl = v4_store(tl_json, items, opened, events)
+  let t2 = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=320.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(320.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+      viz_render_node(b, st_tl, hears, st_tl.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  v4_must(t2.find("12/29") is Some(_) && t2.find("今天") is Some(_), "real epoch-ms timeline renders real date ticks and 今天 pill")
+  let mut bar_rect : Option[(Double, Double, Double, Double)] = Option::None
+  for r in t2.drawn_rects() {
+    let (x, y, w, h, _) = r
+    if (h - 22.0).abs() <= 0.5 && w >= 120.0 {
+      bar_rect = Some((x, y, x + w, y + h))
+      break
+    }
+  }
+  let (bx0, by0, bx1, by1) = match bar_rect {
+    Some(r) => r
+    Option::None => panic("timeline 22pt bar rect not found")
+  }
+  let mut bar_has_real_date = false
+  for w in t2.words() {
+    if w.1 >= bx0 - 2.0 && w.1 <= bx1 && w.2 >= by0 - 4.0 && w.2 <= by1 + 4.0 && w.0.contains("12/") {
+      bar_has_real_date = true
+      break
+    }
+  }
+  v4_must(bar_has_real_date, "timeline bar contains formatted real date text")
+  let (_, iy0, _, iy1) = match v4_ink_bounds(t2, bx0, by0, bx1, by1) {
+    Some(b) => b
+    Option::None => panic("timeline bar text ink not found inside bar")
+  }
+  let top_gap = iy0 - by0
+  let bot_gap = by1 - iy1
+  v4_must((top_gap - bot_gap).abs() <= 1.0, "timeline bar text asymmetric: top_gap=\{top_gap} bot_gap=\{bot_gap}")
+  viz_widget_states_clear()
+}
+
+test "viz team views v4: list group and timeline group fold and unfold locally" {
+  sf::set_words(fill)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("c1", v4_item("c1", "发布检查项", "Lin", "busy", "run"))
+  items.set("c2", v4_item("c2", "首页列表改天分组", "Kai", "done", "idle"))
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let list_json =
+  #|{"type":"lanes","layout":"list","showSummary":true,"columns":[{"id":"tag:id:release","title":"#release","count":1,"children":[{"type":"chat_section","variant":"row","keys":["c1"]}]},{"id":"tag:id:ui","title":"#ui","count":1,"children":[{"type":"chat_section","variant":"row","keys":["c2"]}]}]}
+  let st = v4_store(list_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=400.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(400.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("发布检查项") is Some(_) && t.find("首页列表改天分组") is Some(_), "both list groups expanded initially")
+  v4_must(t.find("检查进度中") is Some(_), "desktop 960pt list row shows inline summary")
+  match t.find("12m") {
+    Some((ax, _)) => v4_must(ax > 860.0, "desktop 960pt list row keeps ago flush right, got x=\{ax}")
+    Option::None => panic("desktop list row ago 12m not found")
+  }
+  t.tap_text("#release")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("发布检查项") is Option::None && t.find("首页列表改天分组") is Some(_), "folding #release hides c1 only")
+  v4_must(events.length() == 0, "list fold is zero Wasm roundtrip")
+  t.tap_text("#release")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("发布检查项") is Some(_), "unfolding #release restores c1")
+
+  // Timeline group fold/unfold
+  let tl_json =
+  #|{"type":"range_bar","axisPosition":"top","groupTitle":"话题","min":0,"max":604800000,"unit":"ms","now":400000000,"lanes":[{"group":"#release","label":"Lin","start":86400000,"end":432000000,"tone":"accent","chatKey":"c1"},{"group":"#ui","label":"Kai","start":86400000,"end":432000000,"tone":"muted","chatKey":"c2"}]}
+  let st_tl = v4_store(tl_json, items, opened, events)
+  let t2 = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=400.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(400.0))) |> ignore
+      viz_render_node(b, st_tl, hears, st_tl.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  v4_must(t2.find("发布检查项") is Some(_) && t2.find("首页列表改天分组") is Some(_), "both timeline groups expanded initially")
+  t2.tap_text("#release")
+  t2.run_for(ui::move_most_ms)
+  v4_must(t2.find("发布检查项") is Option::None && t2.find("首页列表改天分组") is Some(_), "folding timeline #release hides c1 only")
+  v4_must(events.length() == 0, "timeline fold is zero Wasm roundtrip")
+  t2.tap_text("#release")
+  t2.run_for(ui::move_most_ms)
+  v4_must(t2.find("发布检查项") is Some(_), "unfolding timeline #release restores c1")
+  viz_widget_states_clear()
+}
+
+test "viz team views v4: cross-column drag emits move_tag while tap opens chat" {
+  sf::set_words(fill)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("c1", v4_item("c1", "首页改版卡片", "Kai", "busy", "run"))
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let board_json =
+  #|{"type":"lanes","layout":"board","columns":[{"id":"tag:id:ui","title":"#ui","count":1,"dropAction":"move_tag","dropValue":"ui","children":[{"type":"chat_section","variant":"card","keys":["c1"]}]},{"id":"tag:id:release","title":"#release","count":0,"dropAction":"move_tag","dropValue":"release","emptyText":"暂无对话","children":[]}]}
+  let st = v4_store(board_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=840.0, h=420.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(840.0))).height(.Is(Some(420.0))).padding(.Is((12.0, 12.0, 12.0, 12.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+      viz_render_chat_overlays(b, st, hears, Option::None)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Ordinary tap opens chat without emitting move_tag
+  t.tap_text("首页改版卡片")
+  t.run_for(ui::move_most_ms)
+  v4_must(opened.length() == 1 && opened[0] == "c1" && events.length() == 0, "tap opens chat without drag event")
+  // Drag card from #ui to #release column
+  let (cx, cy) = match t.find("首页改版卡片") {
+    Some(p) => p
+    Option::None => panic("card not found")
+  }
+  let (rx, ry) = match t.find("#release") {
+    Some(p) => p
+    Option::None => panic("#release column header not found")
+  }
+  t.drag(cx, cy, rx + 40.0, ry + 60.0, steps=12)
+  t.run_for(ui::move_most_ms)
+  v4_must(events.length() == 1, "expected 1 move_tag event, got " + events.length().to_string())
+  v4_must(events[0].0 == "move_tag", "event id should be move_tag, got " + events[0].0)
+  v4_must(events[0].2.contains("\"key\":\"c1\"") && events[0].2.contains("\"from\":\"ui\"") && events[0].2.contains("\"to\":\"release\""), "move_tag payload: " + events[0].2)
+  viz_widget_states_clear()
+}
+
+test "viz team views r1: search recomputes counts/alerts/waiting, folded keys blocked, popover shields C, legacy demo menu safe" {
+  sf::set_words(fill)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let p_lin = Person::{ id: "u1", name: "Lin", display: "Lin", picture: "", email: "", mine: false }
+  let p_kai = Person::{ id: "u2", name: "Kai", display: "Kai", picture: "", email: "", mine: false }
+  let base = chat_item(codec::Json::Null)
+  items.set("c1", ChatItem::{ ..base, id: "c1", session: "s1", station: "ws1/st1", station_name: "Willow", title: "发布清单核对", tone: "busy", state: "run", people: [p_lin], people_text: "Lin", tags: ["release"], pinned: Some(false), archived: false, ago: "1m" })
+  items.set("c2", ChatItem::{ ..base, id: "c2", session: "s2", station: "ws1/st1", station_name: "Willow", title: "其他待处理任务", tone: "wait", state: "idle", state_lead: "need", people: [p_kai], people_text: "Kai", tags: ["release"], pinned: Some(false), archived: false, ago: "2m" })
+  items.set("c3", ChatItem::{ ..base, id: "c3", session: "s3", station: "ws1/st2", station_name: "Maple", title: "安卓启动优化", tone: "done", state: "idle", people: [p_kai], people_text: "Kai", tags: ["android"], pinned: Some(false), archived: false, ago: "3m" })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let tree =
+  #|{"type":"col","gap":8,"children":[
+  #|  {"type":"row","children":[
+  #|    {"type":"segmented","key":"focus","value":"all","options":[{"value":"all","label":"全部"},{"value":"waiting","label":"待处理 1"}]},
+  #|    {"type":"button","label":"显示","popoverId":"disp","popover":[{"type":"text","text":"分组"}]}
+  #|  ]},
+  #|  {"type":"lanes","layout":"board","hostSearch":true,"menuActions":["pin","tags","archive"],"columns":[
+  #|    {"id":"tag:id:release","title":"#release","count":2,"alert":"2 人并行","children":[{"type":"chat_section","variant":"card","keys":["c1","c2"]}]},
+  #|    {"id":"tag:id:android","title":"#android","count":1,"children":[{"type":"chat_section","variant":"card","keys":["c3"]}]}
+  #|  ]}
+  #|]}
+  let st = v4_store(tree, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=520.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(520.0))) |> ignore
+      b.on_key(fn(k) { viz_chat_handle_key(b, st, hears, k) }) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+      viz_render_chat_overlays(b, st, hears, Option::None)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("2 人并行") is Some(_) && t.find("待处理 1") is Some(_) && t.find("#android") is Some(_), "initial board counts & alert visible")
+
+  // Host search hides #android, drops stale 2 人并行, updates 待处理 1 -> 待处理 0
+  st.chat_ui.search_text.set("发布清单")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("发布清单核对") is Some(_) && t.find("安卓启动优化") is Option::None, "search keeps matching card only")
+  v4_must(t.find("#android") is Option::None, "search hides 0-hit column when showEmpty=false")
+  v4_must(t.find("2 人并行") is Option::None, "search drops stale parallel alert")
+  v4_must(t.find("待处理 0") is Some(_), "search updates top-bar waiting count to 0")
+  st.chat_ui.search_text.set("")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("2 人并行") is Some(_) && t.find("待处理 1") is Some(_), "clearing search restores alert & waiting count")
+
+  // Popover open blocks C / J / K / Enter; Escape closes popover
+  t.tap_text("显示")
+  t.run_for(ui::move_most_ms)
+  v4_must(st.chat_ui.open_popover.untracked() == "disp", "popover opened")
+  t.key(ui::key_of_char('c'))
+  t.key(ui::key_of_char('j'))
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  v4_must(opened.length() == 0 && events.length() == 0, "popover shields C/J/Enter from firing")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  v4_must(st.chat_ui.open_popover.untracked() == "", "Esc closes popover")
+
+  // P2 #1: archived/ago changes update pv_authorized_chats_sig
+  let c1_base = match items.get("c1") {
+    Some(x) => x
+    Option::None => panic("c1 missing")
+  }
+  let m1 : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  m1.set("c1", c1_base)
+  let s1 = pv_authorized_chats_sig(m1)
+  let c1_arch = ChatItem::{ ..c1_base, archived: true }
+  let m2 : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  m2.set("c1", c1_arch)
+  let s2 = pv_authorized_chats_sig(m2)
+  let c1_ago = ChatItem::{ ..c1_base, ago: "9m" }
+  let m3 : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  m3.set("c1", c1_ago)
+  let s3 = pv_authorized_chats_sig(m3)
+  v4_must(s1 != s2 && s1 != s3, "pv_authorized_chats_sig reacts to archived and ago")
+
+  // P1 #9: viz_chat_ui_reset clears all transient state
+  st.chat_ui.search_text.set("abc")
+  st.chat_ui.menu_open.set(true)
+  st.chat_ui.menu_inst.set("x:c1")
+  st.chat_ui.open_popover.set("disp")
+  st.chat_ui.collapsed_groups.set("list:a", true)
+  st.chat_ui.kb_focus_key.set("c1")
+  st.chat_ui.kb_close_split = Some(fn() { false })
+  viz_chat_ui_reset(st.chat_ui)
+  v4_must(
+    st.chat_ui.search_text.untracked() == "" &&
+    !st.chat_ui.menu_open.untracked() &&
+    st.chat_ui.menu_inst.untracked() == "" &&
+    st.chat_ui.open_popover.untracked() == "" &&
+    st.chat_ui.collapsed_groups.length() == 0 &&
+    st.chat_ui.popovers.length() == 0 &&
+    st.chat_ui.col_rects.length() == 0 &&
+    st.chat_ui.kb_order.length() == 0 &&
+    st.chat_ui.kb_focus_key.untracked() == "" &&
+    st.chat_ui.kb_close_split is Option::None,
+    "viz_chat_ui_reset cleared all transient fields",
+  )
+
+  // P1 #7: Legacy plugin without menuActions exposes only 打开对话 (no 置顶/归档/标签) & clears stale tags/actions
+  let legacy_json =
+  #|{"type":"lanes","layout":"board","columns":[{"id":"c0","title":"All","count":1,"children":[{"type":"chat_section","variant":"card","keys":["c1"]}]}]}
+  let st_leg = v4_store(legacy_json, items, opened, events)
+  st_leg.chat_ui.menu_tags = ["release"]
+  st_leg.chat_ui.menu_actions = ["pin", "archive", "tags"]
+  let t_leg = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=400.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(640.0))).height(.Is(Some(400.0))) |> ignore
+      viz_render_node(b, st_leg, hears, st_leg.root_sig.untracked(), "r", 0)
+      viz_render_chat_overlays(b, st_leg, hears, Option::None)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t_leg.draw()
+  t_leg.run_for(ui::move_most_ms)
+  let (lx, ly) = match t_leg.find("发布清单核对") {
+    Some(p) => p
+    Option::None => panic("legacy card not found")
+  }
+  t_leg.right_click(lx, ly)
+  t_leg.run_for(ui::move_most_ms)
+  v4_must(t_leg.find("打开对话") is Some(_) && t_leg.find("置顶") is Option::None && t_leg.find("归档") is Option::None && t_leg.find("标签") is Option::None, "legacy demo menu shows only 打开对话")
+  viz_widget_states_clear()
+}
+
+test "viz team views r1: folded list group excluded from keyboard Enter, popover budget cap, minApi fallback, legacy range_bar" {
+  sf::set_words(fill)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("c1", v4_item("c1", "折叠组任务", "Lin", "busy", "run"))
+  items.set("c2", v4_item("c2", "展开组任务", "Kai", "done", "idle"))
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let list_json =
+  #|{"type":"lanes","layout":"list","columns":[{"id":"g1","title":"#release","count":1,"children":[{"type":"chat_section","variant":"row","keys":["c1"]}]},{"id":"g2","title":"#ui","count":1,"children":[{"type":"chat_section","variant":"row","keys":["c2"]}]}]}
+  let st = v4_store(list_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=420.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(420.0))) |> ignore
+      b.on_key(fn(k) { viz_chat_handle_key(b, st, hears, k) }) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Fold #release, then press J + Enter -> MUST open c2 (visible), NOT folded c1
+  t.tap_text("#release")
+  t.run_for(ui::move_most_ms)
+  v4_must(!st.chat_ui.kb_order.contains("c1") && st.chat_ui.kb_order.contains("c2"), "folded c1 excluded from kb_order")
+  t.key(ui::key_of_char('j'))
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  v4_must(opened.length() == 1 && opened[0] == "c2", "Enter opened visible c2, not folded c1")
+
+  // P1 #8: popover subtree counted in viz_cap_tree_said budget
+  let pop_node = v4_parse("{\"type\":\"button\",\"label\":\"Filter\",\"popover\":[{\"type\":\"text\",\"text\":\"A\"},{\"type\":\"text\",\"text\":\"B\"}]}")
+  let (_, cut) = viz_cap_tree_said(pop_node, 1)
+  v4_must(cut, "popover subtree must trigger viz_cap_tree_said cut when max_nodes=1")
+
+  // P1 #8: minApi fallback honored inside lanes column
+  let fb_json =
+  #|{"type":"lanes","layout":"board","columns":[{"id":"g1","title":"#release","count":1,"children":[{"type":"chat_section","minApi":"v99.0","keys":["c1"],"fallback":{"type":"text","text":"需升级宿主"}}]}]}
+  let st_fb = v4_store(fb_json, items, opened, events)
+  let t_fb = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=300.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(640.0))).height(.Is(Some(300.0))) |> ignore
+      viz_render_node(b, st_fb, hears, st_fb.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t_fb.draw()
+  t_fb.run_for(ui::move_most_ms)
+  v4_must(t_fb.find("需升级宿主") is Some(_) && t_fb.find("折叠组任务") is Option::None, "lanes child honors minApi fallback")
+
+  // P2 #4: legacy range_bar with chatKey and NO axisPosition:"top" keeps old layout (no top header table)
+  let leg_rb =
+  #|{"type":"range_bar","title":"Legacy","min":0,"max":10,"lanes":[{"label":"Lin","start":1,"end":5,"chatKey":"c1"}]}
+  let st_rb = v4_store(leg_rb, items, opened, events)
+  let t_rb = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=800.0, h=240.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(800.0))).height(.Is(Some(240.0))) |> ignore
+      viz_render_node(b, st_rb, hears, st_rb.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t_rb.draw()
+  t_rb.run_for(ui::move_most_ms)
+  v4_must(t_rb.find("话题") is Option::None && t_rb.find("Lin") is Some(_), "legacy range_bar without axisPosition:top keeps old layout")
+
+  // P1 #4: 17 tags + 17 people + 17 stations filter popover scrolls inside 844pt height
+  let mk_btns = fn(prefix : String) -> String {
+    let sb = StringBuilder::new()
+    for i in 0..<17 {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string("{\"type\":\"button\",\"id\":\"" + prefix + i.to_string() + "\",\"label\":\"" + prefix + i.to_string() + "\"}")
+    }
+    sb.to_string()
+  }
+  let pop_big = "{\"type\":\"button\",\"label\":\"筛选\",\"popoverId\":\"filt\",\"popoverWidth\":300,\"popover\":[" + mk_btns("tag_") + "," + mk_btns("per_") + "," + mk_btns("st_") + "]}"
+  let st_pop = v4_store(pop_big, items, opened, events)
+  let t_pop = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=844.0, scale=2.0, platform=2, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(390.0))).height(.Is(Some(844.0))).padding(.Is((12.0, 12.0, 12.0, 12.0))) |> ignore
+      viz_render_node(b, st_pop, hears, st_pop.root_sig.untracked(), "r", 0)
+      viz_render_chat_overlays(b, st_pop, hears, Option::None)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t_pop.draw()
+  t_pop.run_for(ui::move_most_ms)
+  t_pop.tap_text("筛选")
+  t_pop.run_for(ui::move_most_ms)
+  v4_must(t_pop.find("tag_0") is Some(_), "big filter popover opened")
+  // Scroll down inside popover to reach bottom item st_16
+  t_pop.wheel(200.0, 300.0, 2400.0)
+  t_pop.run_for(ui::move_most_ms)
+  v4_must(t_pop.find("st_16") is Some(_), "big filter popover scrolls inside 844pt to reach st_16")
+
+  // P2 #3: duplicate card in 2 columns lights only clicked instance's menu_inst
+  let dup_json =
+  #|{"type":"lanes","layout":"board","menuActions":["pin"],"columns":[{"id":"colA","title":"#A","count":1,"children":[{"type":"chat_section","variant":"card","keys":["c1"]}]},{"id":"colB","title":"#B","count":1,"children":[{"type":"chat_section","variant":"card","keys":["c1"]}]}]}
+  let st_dup = v4_store(dup_json, items, opened, events)
+  let t_dup = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=800.0, h=360.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(800.0))).height(.Is(Some(360.0))) |> ignore
+      viz_render_node(b, st_dup, hears, st_dup.root_sig.untracked(), "r", 0)
+      viz_render_chat_overlays(b, st_dup, hears, Option::None)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t_dup.draw()
+  t_dup.run_for(ui::move_most_ms)
+  let mut bx_right : Option[(Double, Double)] = Option::None
+  for w in t_dup.words() {
+    if w.0.contains("折叠组任务") {
+      match bx_right {
+        Some((px, _)) => if w.1 > px { bx_right = Some((w.1, w.2)) }
+        Option::None => bx_right = Some((w.1, w.2))
+      }
+    }
+  }
+  let (rx, ry) = match bx_right {
+    Some(p) => p
+    Option::None => panic("right duplicate card not found")
+  }
+  t_dup.right_click(rx + 10.0, ry + 5.0)
+  t_dup.run_for(ui::move_most_ms)
+  v4_must(st_dup.chat_ui.menu_inst.untracked() == "colB:c1", "only clicked instance colB:c1 lit, got " + st_dup.chat_ui.menu_inst.untracked())
+
+  // Narrow split board follows selected chat to its containing column even when previous active column stays visible
+  let sel_sig : signals::Signal[String] = signals::signal("")
+  let sp_json =
+  #|{"type":"lanes","layout":"board","columns":[{"id":"colA","title":"#A","count":1,"children":[{"type":"chat_section","variant":"card","keys":["c1"]}]},{"id":"colB","title":"#B","count":1,"children":[{"type":"chat_section","variant":"card","keys":["c2"]}]}]}
+  let st_sp = v4_store(sp_json, items, opened, events)
+  st_sp.chat_slot = Some(VizChatSlot::{
+    lookup: fn(k) { collections::ordered_map_get_mapkey(items, k) },
+    open: fn(k) { sel_sig.set(k) },
+    open_in: fn(k, _) { sel_sig.set(k) },
+    selected: fn() { sel_sig.get() },
+    version: fn() { 1 },
+    reveal_x: fn(_, _) { },
+    shared_across: fn() { false },
+    viewport_w: fn() { 0.0 },
+    alloc_lane_id: fn() { 1 },
+    alloc_mount_id: fn() { 1 },
+    report_lane: fn(_, _) { fn() { } },
+    notify_lane: fn() { },
+    lane_prefix: "",
+    lane_root_path: "",
+    lane_group: "",
+    card_mount: Option::None,
+    clip_rects: [],
+  })
+  st_sp.active_lane.set("colA")
+  let t_sp = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=520.0, h=400.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(520.0))).height(.Is(Some(400.0))) |> ignore
+      viz_render_node(b, st_sp, hears, st_sp.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t_sp.draw()
+  t_sp.run_for(ui::move_most_ms)
+  v4_must(st_sp.active_lane.untracked() == "colA", "narrow board starts on colA")
+  sel_sig.set("c2")
+  t_sp.run_for(ui::move_most_ms)
+  v4_must(st_sp.active_lane.untracked() == "colB" && t_sp.find("展开组任务") is Some(_), "narrow board auto-switches to colB containing selected c2")
+  viz_widget_states_clear()
+}
+
+test "viz team views r2: search recomputes plugin_state & people_ids, same-len rename sig, col_rects stays 4 across 4x search" {
+  sf::set_words(fill)
+  let base = chat_item(codec::Json::Null)
+  let p_lin = Person::{ id: "u1", name: "Lin", display: "Lin", picture: "", email: "", mine: false }
+  let p_kai = Person::{ id: "u2", name: "Kai", display: "Kai", picture: "", email: "", mine: false }
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  // P1 #4: core-normalized plugin_state="need_human" with tone="busy"/state="run" (like SQLite asks/block rows)
+  let c1_lin = ChatItem::{ ..base, id: "c1", session: "s1", station: "ws1/st1", station_name: "Willow", title: "Synthetic Alpha", tone: "busy", state: "run", plugin_state: "working", people: [p_lin], people_ids: ["u1"], people_names: ["Lin"], people_text: "", tags: ["alpha"] }
+  items.set("c1", c1_lin)
+  items.set("c2", ChatItem::{ ..base, id: "c2", session: "s2", station: "ws1/st1", station_name: "Willow", title: "Synthetic Beta", tone: "ask", state: "idle", plugin_state: "need_human", people: [p_kai], people_ids: ["u2"], people_names: ["Kai"], people_text: "", tags: ["alpha"] })
+  items.set("c3", ChatItem::{ ..base, id: "c3", session: "s3", station: "ws1/st1", station_name: "Willow", title: "Other Gamma", tone: "done", state: "idle", plugin_state: "done", people: [p_lin], people_ids: ["u1"], people_names: ["Lin"], people_text: "", tags: ["beta"] })
+  let m_lin : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  m_lin.set("c1", c1_lin)
+  let m_kai : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  m_kai.set("c1", ChatItem::{ ..c1_lin, people: [p_kai], people_ids: ["u2"], people_names: ["Kai"], people_text: "" })
+  v4_must(pv_authorized_chats_sig(m_lin) != pv_authorized_chats_sig(m_kai), "same-len Lin->Kai rename updates authorized sig")
+
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let tree =
+  #|{"type":"col","gap":8,"children":[
+  #|  {"type":"row","children":[
+  #|    {"type":"segmented","key":"focus","value":"all","options":[{"value":"all","label":"全部"},{"value":"waiting","label":"待处理 1"}]}
+  #|  ]},
+  #|    {"type":"lanes","layout":"board","hostSearch":true,"columns":[
+  #|    {"id":"tag:id:alpha","title":"#alpha","count":2,"alert":"2 人并行","dropAction":"move_tag","dropValue":"alpha","children":[{"type":"chat_section","variant":"card","keys":["c1","c2"]}]},
+  #|    {"id":"tag:id:beta","title":"#beta","count":1,"dropAction":"move_tag","dropValue":"beta","children":[{"type":"chat_section","variant":"card","keys":["c3"]}]},
+  #|    {"id":"tag:id:gamma","title":"#gamma","count":0,"showEmpty":true,"emptyText":"空","dropAction":"move_tag","dropValue":"gamma","children":[]},
+  #|    {"id":"tag:id:delta","title":"#delta","count":0,"showEmpty":true,"emptyText":"空","dropAction":"move_tag","dropValue":"delta","children":[]}
+  #|  ]}
+  #|]}
+  let st = v4_store(tree, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=1200.0, h=520.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(1200.0))).height(.Is(Some(520.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  v4_must(st.chat_ui.col_rects.length() == 4, "initial col_rects=4, got " + st.chat_ui.col_rects.length().to_string())
+  for _ in 0..<4 {
+    st.chat_ui.search_text.set("Synthetic")
+    t.run_for(ui::move_most_ms)
+    v4_must(t.find("待处理 1") is Some(_) && t.find("2 人并行") is Some(_), "search matching both Synthetic rows preserves plugin_state waiting=1 and people_ids parallel=2")
+    st.chat_ui.search_text.set("")
+    t.run_for(ui::move_most_ms)
+  }
+  v4_must(st.chat_ui.col_rects.length() == 4, "col_rects stays 4 after 4x search->clear, got " + st.chat_ui.col_rects.length().to_string())
+  viz_widget_states_clear()
+}
+
+test "viz team views r6: Moonbeam hostSearch keeps summary visible across board, list, timeline, and keyboard; 6/6 timeline centering; 16/16 search audit" {
+  sf::set_words(fill)
+  // 1) Moonbeam later-page host row carries summary and bypasses local viz_chat_matches_search when host_search_applied_for == "Moonbeam".
+  let base_mb = core_bus::TypedChatItem::empty("talk239", "talk239", "ws1/st1", "Willow", "Later page talk", false)
+  let hr = core_bus::TypedChatItem::{
+    ..base_mb,
+    last: Some(core_bus::TypedRowMessage::{ seq: 1L, by: Option::None, preview: "Moonbeam tail summary", ts: None, client_key: None }),
+    state: Some("idle"),
+    tone: Some("done"),
+    pinned: Some(false),
+    archived: Some(false),
+    people: Some(core_bus::Rows::of([core_bus::TypedPerson::{ id: "u1", email: Option::None, shown: core_bus::TypedRowFace::{ name: "Lin", picture: Option::None, mine: false } }])),
+    people_text: Some("Lin"),
+    tags: Some(core_bus::Rows::of(["alpha"])),
+    time: Some(core_bus::TypedRowTime::{ last_active_at: Some(core_bus::TypedRowStamp::{ ago: "5m", full: "5m" }) }),
+  }
+  let item_mb = chat_item_from_typed(hr)
+  v4_must(item_mb.last == Some("Moonbeam tail summary"), "TypedChatItem.last.preview populates ChatItem.last")
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("ws1/st1/talk239", item_mb)
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  // Check Board, List, and Timeline all display the row & summary when host_search_applied_for == "Moonbeam"
+  for layout_case in [
+    ("board", "{\"type\":\"lanes\",\"layout\":\"board\",\"showSummary\":true,\"hostSearch\":true,\"columns\":[{\"id\":\"tag:id:alpha\",\"title\":\"#alpha\",\"count\":1,\"children\":[{\"type\":\"chat_section\",\"variant\":\"card\",\"keys\":[\"ws1/st1/talk239\"]}]}]}"),
+    ("list", "{\"type\":\"lanes\",\"layout\":\"list\",\"showSummary\":true,\"hostSearch\":true,\"columns\":[{\"id\":\"tag:id:alpha\",\"title\":\"#alpha\",\"count\":1,\"children\":[{\"type\":\"chat_section\",\"variant\":\"row\",\"keys\":[\"ws1/st1/talk239\"]}]}]}"),
+    ("timeline", "{\"type\":\"range_bar\",\"axisPosition\":\"top\",\"groupTitle\":\"话题\",\"min\":1798416000000,\"max\":1799020800000,\"unit\":\"ms\",\"now\":1798816000000,\"lanes\":[{\"group\":\"#alpha\",\"label\":\"Lin\",\"start\":1798502400000,\"end\":1798934400000,\"tone\":\"accent\",\"chatKey\":\"ws1/st1/talk239\"}]}"),
+  ] {
+    let st = v4_store(layout_case.1, items, opened, events)
+    st.chat_ui.search_text.set("Moonbeam")
+    st.chat_ui.host_search_applied_for.set("Moonbeam")
+    let hears = viz_plugin_hears()
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=420.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(b) {
+        b.width(.Is(Some(960.0))).height(.Is(Some(420.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+        viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+      }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if layout_case.0 == "timeline" {
+      v4_must(t.find("Later page talk") is Some(_), "Moonbeam timeline row stays visible under hostSearch")
+    } else {
+      v4_must(t.find("Later page talk") is Some(_), "Moonbeam " + layout_case.0 + " row stays visible under hostSearch")
+      v4_must(t.find("Moonbeam tail summary") is Some(_), "Moonbeam " + layout_case.0 + " displays summary text")
+    }
+    viz_widget_states_clear()
+  }
+
+  // 2) 6/6 platform (0, 1, 2) x scale (2.0, 3.0) timeline bar text vertical optical centering
+  let tl_json =
+  #|{"type":"range_bar","axisPosition":"top","groupTitle":"话题","min":1798416000000,"max":1799020800000,"unit":"ms","now":1798816000000,"lanes":[{"group":"#alpha","label":"Lin","start":1798502400000,"end":1798934400000,"tone":"accent","chatKey":"ws1/st1/talk239"}]}
+  let tl_errs : Array[String] = []
+  for plat in [0, 1, 2] {
+    for sc in [2.0, 3.0] {
+      let st_tl = v4_store(tl_json, items, opened, events)
+      let hears = viz_plugin_hears()
+      let tt = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=320.0, scale=sc, platform=plat, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+      ui::set_view_app(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.box(fn(b) {
+          b.width(.Is(Some(960.0))).height(.Is(Some(320.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+          viz_render_node(b, st_tl, hears, st_tl.root_sig.untracked(), "r", 0)
+        }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+      })
+      tt.draw()
+      tt.run_for(ui::move_most_ms)
+      let mut bar_rect : Option[(Double, Double, Double, Double)] = Option::None
+      for r in tt.drawn_rects() {
+        let (x, y, w, h, _) = r
+        if (h - 22.0).abs() <= 0.5 && w >= 120.0 {
+          bar_rect = Some((x, y, x + w, y + h))
+          break
+        }
+      }
+      let (bx0, by0, bx1, by1) = match bar_rect {
+        Some(r) => r
+        Option::None => panic("timeline bar not found plat=\{plat} scale=\{sc}")
+      }
+      let (_, iy0, _, iy1) = match v4_ink_bounds(tt, bx0, by0, bx1, by1) {
+        Some(b) => b
+        Option::None => panic("timeline bar ink not found plat=\{plat} scale=\{sc}")
+      }
+      let top_gap = iy0 - by0
+      let bot_gap = by1 - iy1
+      if (top_gap - bot_gap).abs() > 1.0 {
+        tl_errs.push("plat=\{plat} scale=\{sc}: top=\{top_gap} bot=\{bot_gap}")
+      }
+      viz_widget_states_clear()
+    }
+  }
+  v4_must(tl_errs == [], "timeline asymmetry: " + tl_errs.join(" | "))
+
+  // 3) 16/16 expanded search bar t.audit() across 4 themes x 4 widths
+  let hdr_json =
+  #|{"type":"col","gap":8,"children":[
+  #|  {"type":"row","justify":"between","align":"center","children":[
+  #|    {"type":"text","text":"团队视图"},
+  #|    {"type":"row","gap":4,"children":[
+  #|      {"type":"button","hostToggle":"search","icon":"search","variant":"ghost","label":"搜索"}
+  #|    ]}
+  #|  ]},
+  #|  {"type":"row","hostSearch":true,"gap":6,"align":"center","children":[]}
+  #|]}
+  for th_cfg in [
+    ("comma", "light"),
+    ("comma", "dark"),
+    ("stillfail", "light"),
+    ("stillfail", "dark"),
+  ] {
+    for w_px in [390.0, 640.0, 960.0, 1280.0] {
+      let st_sb = v4_store(hdr_json, items, opened, events)
+      st_sb.chat_ui.search_open.set(true)
+      let hears = viz_plugin_hears()
+      let ts = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w_px, h=240.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", th_cfg.0), ("STILLFAIL_THEME", th_cfg.1), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+      ui::set_view_app(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.box(fn(b) {
+          b.width(.Is(Some(w_px))).height(.Is(Some(240.0))).padding(.Is((12.0, 12.0, 12.0, 12.0))) |> ignore
+          viz_render_node(b, st_sb, hears, st_sb.root_sig.untracked(), "r", 0)
+        }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+      })
+      ts.draw()
+      ts.run_for(ui::move_most_ms)
+      let faults = ts.audit()
+      v4_must(faults == [], "expanded search audit look=" + th_cfg.0 + " theme=" + th_cfg.1 + " w=\{w_px}: " + faults.join(" ; "))
+      viz_widget_states_clear()
+    }
+  }
+}
+
+test "v4: desktop single-column lanes cap at 340pt while narrow stays full width" {
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("ws1/st1/r1", ChatItem::{ ..chat_item(codec::Json::Null), id: "ws1/st1/r1", session: "ws1/st1/r1", station: "ws1/st1", title: "Release checklist", last: Some("Checking item 3"), ago: "2m", state: "run" })
+  items.set("ws1/st1/r2", ChatItem::{ ..chat_item(codec::Json::Null), id: "ws1/st1/r2", session: "ws1/st1/r2", station: "ws1/st1", title: "Watch CI", last: Some("Polling every 5m"), ago: "5m", state: "wait" })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let board_json =
+  #|{"type":"lanes","layout":"board","columns":[{"id":"#release","title":"#release","children":[{"type":"chat_section","variant":"card","keys":["ws1/st1/r1","ws1/st1/r2"]}]}]}
+
+  // (a wide board's column is its slot; a narrow one has none round its cards, so the cards are measured)
+  let measure_col_w = fn(win_w : Double, least_h : Double) -> Double {
+    let st = v4_store(board_json, items, opened, events)
+    let hears = viz_plugin_hears()
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=win_w, h=480.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(b) {
+        b.width(.Is(Some(win_w))).height(.Is(Some(480.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+        viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+      }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let mut best_w = 0.0
+    for r in t.drawn_rects() {
+      let (_, _, rw, rh, _) = r
+      if rh >= least_h && rw > best_w && rw < win_w - 8.0 {
+        best_w = rw
+      }
+    }
+    viz_widget_states_clear()
+    best_w
+  }
+
+  let desk_w = measure_col_w(1280.0, 120.0)
+  v4_must(desk_w >= 268.0 && desk_w <= 340.5, "desktop single-column lane width should cap at 340pt, got \{desk_w}")
+  let mob_w = measure_col_w(390.0, 60.0)
+  v4_must(mob_w >= 350.0 && mob_w <= 360.0, "mobile narrow single-column lane should stay full width (~358pt), got \{mob_w}")
+  ui::run_let_go()
+}
+
+test "v4: list view omits top divider when earlier group is hidden by search" {
+  let base = chat_item(codec::Json::Null)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("ws1/st1/a1", ChatItem::{ ..base, id: "a1", session: "a1", station: "ws1/st1", title: "Alpha item", ago: "1m", state: "run" })
+  items.set("ws1/st1/b1", ChatItem::{ ..base, id: "b1", session: "b1", station: "ws1/st1", title: "Beta target", ago: "2m", state: "wait" })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let list_json =
+  #|{"type":"lanes","layout":"list","columns":[
+  #|  {"id":"g1","title":"#alpha","count":1,"children":[{"type":"chat_section","variant":"row","keys":["ws1/st1/a1"]}]},
+  #|  {"id":"g2","title":"#beta","count":1,"children":[{"type":"chat_section","variant":"row","keys":["ws1/st1/b1"]}]}
+  #|]}
+  let st = v4_store(list_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=420.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(420.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let count_hrs = fn() -> Int {
+    let mut n = 0
+    for r in t.drawn_rects() {
+      let (_, _, rw, rh, _) = r
+      if rw >= 900.0 && rh >= 0.9 && rh <= 1.1 {
+        n += 1
+      }
+    }
+    n
+  }
+  let hrs_all = count_hrs()
+  v4_must(hrs_all == 2, "two visible list groups should draw one hairline under each title and no other (got \{hrs_all})")
+  st.chat_ui.search_text.set("Beta target")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("#alpha") is Option::None && t.find("#beta") is Some(_), "search should hide #alpha and keep #beta")
+  let (_, beta_y) = match t.find("#beta") {
+    Some(p) => p
+    Option::None => (-1.0, -1.0)
+  }
+  let hrs_filtered = count_hrs()
+  v4_must(hrs_filtered == 1, "hiding first list group must leave only #beta's sub-header divider (got \{hrs_filtered})")
+  for r in t.drawn_rects() {
+    let (_, ry, rw, rh, _) = r
+    if rw >= 900.0 && rh >= 0.9 && rh <= 1.1 {
+      v4_must(ry > beta_y, "remaining divider must sit below #beta header (ry=\{ry}, beta_y=\{beta_y})")
+    }
+  }
+  viz_widget_states_clear()
+  ui::run_let_go()
+}
+
+test "v4: ui-1 list row keeps title >= 100pt and right meta inside 720pt with long tags and station" {
+  sf::set_words(fill)
+  let base = chat_item(codec::Json::Null)
+  let p_lin = Person::{ id: "u1", name: "Lin", display: "Lin", picture: "", email: "", mine: false }
+  let tag1 = "infrastructure-observability-alerting-v2"
+  let tag2 = "release-candidate-regression-matrix-2026"
+  let st_long = "tokyo-mac-studio-cluster-east-prod-001"
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("ws1/st1/r1", ChatItem::{ ..base, id: "r1", session: "r1", station: "ws1/st1", station_name: st_long, title: "Critical deployment pipeline audit across staging clusters", ago: "12m", state: "run", tone: "busy", people: [p_lin], people_ids: ["u1"], people_names: ["Lin"], tags: [tag1, tag2] })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let list_json =
+  #|{"type":"lanes","layout":"list","menuActions":["pin","archive"],"columns":[
+  #|  {"id":"g1","title":"#release","count":1,"children":[{"type":"chat_section","variant":"row","keys":["ws1/st1/r1"]}]}
+  #|]}
+  let st = v4_store(list_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=720.0, h=300.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(720.0))).height(.Is(Some(300.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let mut title_x = -1.0
+  let mut title_w = -1.0
+  let mut tag1_x = 9999.0
+  let mut ago_x = -1.0
+  let mut ago_w = 0.0
+  let mut row_y = -1.0
+  for w in t.words() {
+    if w.0.contains("Critical deployment") {
+      title_x = w.1
+      title_w = w.3
+      row_y = w.2
+    } else if w.0.contains("#infra") {
+      if w.1 < tag1_x { tag1_x = w.1 }
+    } else if w.0 == "12m" {
+      ago_x = w.1
+      ago_w = w.3
+    }
+  }
+  v4_must(title_x >= 0.0 && title_w >= 100.0, "ui-1 title must stay readable >= 100pt (x=\{title_x}, w=\{title_w})")
+  v4_must(tag1_x > title_x + 95.0, "ui-1 first tag pill must not crush title (title_x=\{title_x}, tag1_x=\{tag1_x})")
+  v4_must(ago_x >= 0.0 && ago_x + ago_w <= 720.0, "ui-1 ago timestamp must stay inside 720pt (ago_x=\{ago_x}, ago_w=\{ago_w})")
+  // Verify no icon/pill/avatar inside the row bleeds past x=720.0
+  for r in t.drawn_rects() {
+    let (rx, ry, rw, rh, _) = r
+    if row_y >= 0.0 && ry >= row_y - 24.0 && ry <= row_y + 24.0 && rh <= 40.0 {
+      v4_must(rx + rw <= 720.5, "ui-1 row rect must stay inside 720pt (rx=\{rx}, rw=\{rw})")
+    }
+  }
+  let faults = t.audit()
+  v4_must(faults == [], "ui-1 audit faults: " + faults.join(" ; "))
+  viz_widget_states_clear()
+  ui::run_let_go()
+}
+
+test "v4: ui-2 filter popover clips and ellipsizes 45-char tag and member labels within 308pt" {
+  sf::set_words(fill)
+  let long_tag = "#infrastructure-observability-alerting-v2-prod"
+  let long_mem = "Alexandria Bartholomew-Wellington (Platform Ops)"
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let pop_json = "{\"type\":\"button\",\"label\":\"筛选\",\"popoverId\":\"filt\",\"popoverWidth\":308,\"popover\":[" +
+  "{\"type\":\"button\",\"id\":\"t1\",\"variant\":\"secondary\",\"label\":\"" + long_tag + "\"}," +
+  "{\"type\":\"button\",\"id\":\"m1\",\"variant\":\"primary\",\"label\":\"" + long_mem + "\"}" +
+  "]}"
+  let st = v4_store(pop_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=480.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(480.0))).padding(.Is((12.0, 12.0, 12.0, 12.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+      viz_render_chat_overlays(b, st, hears, Option::None)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.tap_text("筛选")
+  t.run_for(ui::move_most_ms)
+  // Find the popover panel (height >= 40, width around 308pt)
+  let mut pop_x0 = -1.0
+  let mut pop_x1 = -1.0
+  for r in t.drawn_rects() {
+    let (rx, _, rw, rh, _) = r
+    if rw >= 280.0 && rw <= 320.0 && rh >= 50.0 {
+      pop_x0 = rx
+      pop_x1 = rx + rw
+      break
+    }
+  }
+  v4_must(pop_x0 >= 0.0, "ui-2 filter popover panel (~308pt) not found")
+  let mut saw_tag = false
+  let mut saw_mem = false
+  for w in t.words() {
+    if w.0.contains("#infra") {
+      saw_tag = true
+      v4_must(w.1 >= pop_x0 - 0.5 && w.1 + w.3 <= pop_x1 + 0.5, "ui-2 long tag overflows popover: x=\{w.1} w=\{w.3} pop=[\{pop_x0}, \{pop_x1}]")
+    } else if w.0.contains("Alexandria") {
+      saw_mem = true
+      v4_must(w.1 >= pop_x0 - 0.5 && w.1 + w.3 <= pop_x1 + 0.5, "ui-2 long member overflows popover: x=\{w.1} w=\{w.3} pop=[\{pop_x0}, \{pop_x1}]")
+    }
+  }
+  v4_must(saw_tag && saw_mem, "ui-2 expected both long tag and long member inside popover")
+  viz_widget_states_clear()
+  ui::run_let_go()
+}
+
+test "v4: ui-3 search field has one key, which clears what is typed and then closes it" {
+  sf::set_words(fill)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let hdr_json =
+  #|{"type":"row","hostSearch":true,"gap":6,"align":"center","children":[]}
+  let st = v4_store(hdr_json, items, opened, events)
+  st.chat_ui.search_open.set(true)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=180.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  t.set_a11y(true)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(640.0))).height(.Is(Some(180.0))).padding(.Is((12.0, 12.0, 12.0, 12.0))) |> ignore
+      viz_render_host_search_bar(b, st)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let cancel_label = sf::t("common.cancel")
+  let close_label = sf::t("common.close")
+  let clear_label = sf::t("web-pages.viz.chatSearchClear")
+  let press = fn(label : String) {
+    match t.query(.Button, label=label) {
+      Some(n) => t.tap(n.rect.0 + n.rect.2 * 0.5, n.rect.1 + n.rect.3 * 0.5)
+      Option::None => panic("ui-3 button missing: " + label)
+    }
+    t.run_for(ui::move_most_ms)
+  }
+  let buttons = fn() -> Int { collections::arr_iter(t.semantics()).filter(fn(n) { !n.hidden && n.role == .Button }).count() }
+  v4_must(t.find(cancel_label) is Option::None && buttons() == 1, "ui-3 the field has one key and no words beside it")
+  v4_must(t.query(.Button, label=close_label) is Some(_) && t.query(.Button, label=clear_label) is Option::None, "ui-3 empty, its key closes it")
+  st.chat_ui.search_text.set("alpha")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.query(.Button, label=clear_label) is Some(_) && buttons() == 1, "ui-3 with words in it, the same key clears them")
+  let faults = t.audit()
+  v4_must(faults == [], "ui-3 audit faults: " + faults.join(" ; "))
+  press(clear_label)
+  v4_must(st.chat_ui.search_open.untracked() && st.chat_ui.search_text.untracked() == "", "ui-3 cleared, the field stays open")
+  press(close_label)
+  v4_must(!st.chat_ui.search_open.untracked() && st.chat_ui.search_text.untracked() == "", "ui-3 pressed again, it closes")
+  viz_widget_states_clear()
+  ui::run_let_go()
+}
+
+test "v4: ui-4 timeline group header clips an ultra-long title inside the titles' column" {
+  sf::set_words(fill)
+  let base = chat_item(codec::Json::Null)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("ws1/st1/t1", ChatItem::{ ..base, id: "t1", session: "t1", station: "ws1/st1", title: "Timeline item", ago: "3m", state: "run" })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let long_grp = "#infrastructure-observability-alerting-production-v2-rollout"
+  let tl_json = "{\"type\":\"range_bar\",\"axisPosition\":\"top\",\"groupTitle\":\"话题\",\"min\":1798416000000,\"max\":1799020800000,\"unit\":\"ms\",\"now\":1798816000000,\"lanes\":[{\"group\":\"" + long_grp + "\",\"label\":\"Lin\",\"start\":1798502400000,\"end\":1798934400000,\"tone\":\"accent\",\"chatKey\":\"ws1/st1/t1\"}]}"
+  let st = v4_store(tl_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=320.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(320.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let mut grp_x = -1.0
+  let mut grp_w = -1.0
+  let mut grp_y = -1.0
+  for w in t.words() {
+    if w.0.contains("#infra") {
+      grp_x = w.1
+      grp_w = w.3
+      grp_y = w.2
+      break
+    }
+  }
+  v4_must(grp_x >= 0.0, "ui-4 timeline group header word not found")
+  // No rule stands between the titles and the days: the column itself (26% of the room, 200 to 300) holds the title.
+  let col_end = 16.0 + sf::dclamp(928.0 * 0.26, 200.0, 300.0)
+  v4_must(grp_x + grp_w <= col_end + 0.5, "ui-4 group header text overflows the titles' column: right=\{grp_x + grp_w}, end=\{col_end}")
+  for r in t.drawn_rects() {
+    let (rx, _, rw, rh, _) = r
+    v4_must(!(rw <= 1.1 && rh >= 20.0 && (rx - col_end).abs() <= 2.0), "ui-4 no rule between the titles and the days (x=\{rx})")
+  }
+  viz_widget_states_clear()
+  ui::run_let_go()
+}
+
+test "v4: r3 timeline kb focus survives group fold/expand and search hide/clear with zero leaked signals" {
+  sf::set_words(fill)
+  let base = chat_item(codec::Json::Null)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("ws1/st1/t1", ChatItem::{ ..base, id: "t1", session: "t1", station: "ws1/st1", title: "Timeline alpha", ago: "3m", state: "run" })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let tl_json =
+  #|{"type":"range_bar","axisPosition":"top","groupTitle":"话题","min":1798416000000,"max":1799020800000,"unit":"ms","now":1798816000000,"lanes":[{"group":"#release","label":"Timeline alpha","start":1798502400000,"end":1798934400000,"tone":"accent","chatKey":"ws1/st1/t1"}]}
+  let st = v4_store(tl_json, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=320.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(320.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+      b.on_key(fn(k) { viz_chat_handle_key(b, st, hears, k) }) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  let focus_rc = fn() -> Int {
+    match collections::ordered_map_get_mapkey(st.chat_ui.kb_focus_sigs, "ws1/st1/t1") {
+      Some((_, rc)) => rc
+      Option::None => 0
+    }
+  }
+  let focus_border_hits = fn(tt : ui::Tester) -> Int {
+    let mut n = 0
+    for inst in tt.drawn_instances_keyed() {
+      if inst.length() >= 8 && inst[2] >= 600.0 && inst[3] >= 28.0 && inst[3] <= 60.0 && (inst[6] - 1.5).abs() < 0.01 {
+        n += 1
+      }
+    }
+    n
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  v4_must(focus_rc() == 1 && st.chat_ui.kb_focus_sigs.length() == 1, "r3 initial mount must acquire focus sig rc=1, got rc=\{focus_rc()}, len=\{st.chat_ui.kb_focus_sigs.length()}")
+  v4_must(focus_border_hits(t) == 0, "r3 unfocused row must not draw 1.5pt focus border")
+
+  // 1. Fold group -> row unmounts, signal released (no leak)
+  t.tap_text("#release")
+  t.run_for(ui::move_most_ms)
+  v4_must(focus_rc() == 0 && st.chat_ui.kb_focus_sigs.length() == 0, "r3 folded timeline row must release focus sig, got rc=\{focus_rc()}, len=\{st.chat_ui.kb_focus_sigs.length()}")
+
+  // 2. Expand group -> fresh acquire rc=1, pressing J lights up 1.5pt focus border
+  t.tap_text("#release")
+  t.run_for(ui::move_most_ms)
+  v4_must(focus_rc() == 1 && st.chat_ui.kb_focus_sigs.length() == 1, "r3 re-expanded timeline row must re-acquire focus sig rc=1")
+  t.key(ui::key_of_char('j'))
+  t.run_for(ui::move_most_ms)
+  v4_must(st.chat_ui.kb_focus_key.untracked() == "ws1/st1/t1", "r3 J after fold/expand must focus t1")
+  v4_must(focus_border_hits(t) >= 1, "r3 J after fold/expand must draw 1.5pt focus border on re-mounted row")
+
+  // 3. Search hides row -> releases focus sig (no leak), clear search + J lights up again
+  st.chat_ui.search_text.set("zzzz-no-match")
+  t.run_for(ui::move_most_ms)
+  v4_must(focus_rc() == 0 && st.chat_ui.kb_focus_sigs.length() == 0, "r3 search-hidden timeline row must release focus sig")
+  st.chat_ui.search_text.set("")
+  t.run_for(ui::move_most_ms)
+  v4_must(focus_rc() == 1 && st.chat_ui.kb_focus_sigs.length() == 1, "r3 search-cleared timeline row must re-acquire focus sig rc=1")
+  viz_kb_set_focus(st.chat_ui, "")
+  t.key(ui::key_of_char('j'))
+  t.run_for(ui::move_most_ms)
+  v4_must(focus_border_hits(t) >= 1, "r3 J after search hide/clear must draw 1.5pt focus border on re-mounted row")
+
+  // 4. Unmount whole tree -> kb_focus_sigs drops to 0 (no leak)
+  ui::set_view_app(fn(_) {})
+  t.draw()
+  v4_must(st.chat_ui.kb_focus_sigs.length() == 0, "r3 unmount must release all kb_focus_sigs, got len=\{st.chat_ui.kb_focus_sigs.length()}")
+  viz_widget_states_clear()
+  ui::run_let_go()
+}
+
+test "v4: list and timeline stand on the page with no frame; what is selected has a ground, the keyboard alone a ring" {
+  sf::set_words(fill)
+  let base = chat_item(codec::Json::Null)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("ws1/st1/r1", ChatItem::{ ..base, id: "r1", session: "r1", station: "ws1/st1", title: "Row alpha", ago: "2m", state: "run", tone: "busy" })
+  items.set("ws1/st1/r2", ChatItem::{ ..base, id: "r2", session: "r2", station: "ws1/st1", title: "Row beta", ago: "5m", state: "idle", tone: "done" })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let list_json =
+  #|{"type":"lanes","layout":"list","columns":[{"id":"g1","title":"#release","count":2,"children":[{"type":"chat_section","variant":"row","keys":["ws1/st1/r1","ws1/st1/r2"]}]}]}
+  let tl_json =
+  #|{"type":"range_bar","axisPosition":"top","groupTitle":"话题","min":1798416000000,"max":1799020800000,"unit":"ms","now":1798816000000,"lanes":[{"group":"#release","label":"Row alpha","start":1798502400000,"end":1798934400000,"tone":"accent","chatKey":"ws1/st1/r1"},{"group":"#release","label":"Row beta","start":1798588800000,"end":1798934400000,"tone":"muted","chatKey":"ws1/st1/r2"}]}
+  for view_case in [("list", list_json), ("timeline", tl_json)] {
+    for dark in [false, true] {
+      let (name, json) = view_case
+      let sel = signals::signal("")
+      let st = v4_store(json, items, opened, events)
+      if st.chat_slot is Some(slot) {
+        st.chat_slot = Some(VizChatSlot::{ ..slot, selected: fn() { sel.get() } })
+      }
+      let hears = viz_plugin_hears()
+      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=360.0, scale=2.0, platform=0, dark=dark, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+      ui::set_view_app(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.box(fn(b) {
+          b.width(.Is(Some(960.0))).height(.Is(Some(360.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+          b.on_key(fn(k) { viz_chat_handle_key(b, st, hears, k) }) |> ignore
+          viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+        }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+      })
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      // What is as wide as the view: (its box, the width of its line), a hairline under a title aside
+      let wide = fn() -> Array[(Double, Double, Double, Double)] {
+        let out : Array[(Double, Double, Double, Double)] = []
+        for inst in t.drawn_instances_keyed() {
+          if inst.length() >= 8 && inst[2] >= 900.0 && inst[2] < 950.0 && inst[3] > 2.0 && inst[5].abs() < 0.01 {
+            out.push((inst[0], inst[2], inst[3], inst[6]))
+          }
+        }
+        out
+      }
+      let at = " (" + name + (if dark { ", dark)" } else { ")" })
+      v4_must(wide().length() == 0, "no frame nor band round the rows" + at)
+      sel.set("ws1/st1/r1")
+      t.run_for(ui::move_most_ms)
+      let chosen = wide()
+      v4_must(chosen.length() == 1 && chosen[0].3 == 0.0 && chosen[0].2 >= 34.0, "selected: one ground with no line" + at + " got \{chosen.length()}")
+      v4_must((chosen[0].0 - 16.0).abs() < 0.05 && (chosen[0].1 - 928.0).abs() < 0.05, "selected: as wide as the view" + at)
+      t.key(ui::key_of_char('j'))
+      t.run_for(ui::move_most_ms)
+      if st.chat_ui.kb_focus_key.untracked() == "ws1/st1/r1" {
+        v4_must(!collections::arr_iter(wide()).any(fn(r) { r.3 > 0.0 }), "the keyboard on what is selected adds no ring" + at)
+        t.key(ui::key_of_char('j'))
+        t.run_for(ui::move_most_ms)
+      }
+      v4_must(st.chat_ui.kb_focus_key.untracked() == "ws1/st1/r2", "the keyboard on the second row" + at)
+      let rings = collections::arr_iter(wide()).filter(fn(r) { (r.3 - 1.5).abs() < 0.01 }).count()
+      v4_must(rings == 1, "the keyboard alone: one ring" + at + " got \{rings}")
+      viz_widget_states_clear()
+      ui::run_let_go()
+    }
+  }
+}
+
+test "v4: manager top bar, site no-highlight, popover tier trimming, icon=none chip, and 待处理 pill under search" {
+  sf::set_words(fill)
+  // 1) viz_popover_beside_bar across tiers 0/1/2/3
+  let pop = v4_parse(
+    #|{"type":"col","children":[
+    #|  {"type":"col","children":[{"type":"text","text":"焦点"},{"type":"segmented","key":"focus","value":"active","options":[{"id":"active","label":"活跃"},{"id":"waiting","label":"待处理 2"},{"id":"all","label":"全部"}]}]},
+    #|  {"type":"col","children":[{"type":"text","text":"布局"},{"type":"segmented","key":"mode","value":"board","options":[{"id":"board","label":"看板"},{"id":"list","label":"列表"},{"id":"gantt","label":"时间线"}]}]},
+    #|  {"type":"col","children":[{"type":"text","text":"分组"},{"type":"segmented","key":"groupBy","value":"state","options":[{"id":"state","label":"状态"},{"id":"person","label":"成员"},{"id":"tag","label":"话题"},{"id":"site","label":"站点"}]}]},
+    #|  {"type":"col","children":[{"type":"text","text":"排序"},{"type":"segmented","key":"sortBy","value":"active","options":[{"id":"active","label":"最近活跃"},{"id":"oldest","label":"最久未动"},{"id":"created","label":"创建时间"}]}]}
+    #|]}
+  )
+  let bar_opts : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+  bar_opts.set("groupBy", ["state", "person", "tag"])
+  bar_opts.set("focus", ["active", "waiting", "all"])
+  bar_opts.set("mode", ["board", "list", "gantt"])
+  let s_t0 = match viz_popover_beside_bar(pop, bar_opts, 0) { Some(j) => j.stringify(), Option::None => "" }
+  v4_must(!s_t0.contains("\"焦点\"") && !s_t0.contains("\"布局\"") && s_t0.contains("\"site\"") && !s_t0.contains("\"person\"") && s_t0.contains("\"fallback\":\"state\"") && s_t0.contains("\"sortBy\""), "tier 0 trims bar options & leaves site fallback: " + s_t0)
+  let s_t1 = match viz_popover_beside_bar(pop, bar_opts, 1) { Some(j) => j.stringify(), Option::None => "" }
+  v4_must(s_t1 == s_t0, "tier 1 matches tier 0 trimming")
+  let s_t2 = match viz_popover_beside_bar(pop, bar_opts, 2) { Some(j) => j.stringify(), Option::None => "" }
+  v4_must(!s_t2.contains("\"焦点\"") && s_t2.contains("\"布局\"") && s_t2.contains("\"person\""), "tier 2 strips focus only: " + s_t2)
+  let s_t3 = match viz_popover_beside_bar(pop, bar_opts, 3) { Some(j) => j.stringify(), Option::None => "" }
+  v4_must(s_t3.contains("\"焦点\"") && s_t3.contains("\"布局\"") && s_t3.contains("\"person\""), "tier 3 keeps everything: " + s_t3)
+
+  // 2) groupBy="site" leaves all 3 bar tabs unhighlighted; icon="none" chip keeps symmetric text with no close icon
+  let base = chat_item(codec::Json::Null)
+  let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  items.set("c1", ChatItem::{ ..base, id: "c1", session: "s1", station: "ws1/st1", title: "Release alpha", tone: "wait", state: "idle", state_lead: "need", plugin_state: "need_human", tags: ["release"] })
+  let opened : Array[String] = []
+  let events : Array[(String, String, String)] = []
+  let tree =
+  #|{"type":"col","gap":8,"children":[
+  #|  {"type":"row","justify":"between","align":"center","children":[
+  #|    {"type":"row","align":"center","gap":8,"children":[
+  #|      {"type":"segmented","key":"groupBy","value":"site","options":[{"id":"state","label":"状态"},{"id":"person","label":"成员"},{"id":"tag","label":"话题"}]},
+  #|      {"type":"segmented","key":"focus","value":"active","options":[{"id":"active","label":"活跃"},{"id":"waiting","label":"待处理 1"},{"id":"all","label":"全部"}]}
+  #|    ]},
+  #|    {"type":"row","align":"center","gap":4,"children":[
+  #|      {"type":"segmented","key":"mode","value":"board","options":[{"id":"board","label":"看板"},{"id":"list","label":"列表"},{"id":"gantt","label":"时间线"}]},
+  #|      {"type":"button","hostToggle":"search","icon":"search","variant":"ghost","label":"搜索"},
+  #|      {"type":"button","popoverId":"display","icon":"sliders","variant":"ghost","label":"显示","popover":{"type":"text","text":"ok"}}
+  #|    ]}
+  #|  ]},
+  #|  {"type":"row","gap":6,"children":[
+  #|    {"type":"button","id":"par_chip","variant":"chip","icon":"none","label":"#release 2 人并行"}
+  #|  ]},
+  #|  {"type":"lanes","layout":"board","hostSearch":true,"columns":[
+  #|    {"id":"site:id:s1","title":"Willow","count":1,"alert":"1 待处理","children":[{"type":"chat_section","variant":"card","keys":["c1"]}]}
+  #|  ]}
+  #|]}
+  let st = v4_store(tree, items, opened, events)
+  let hears = viz_plugin_hears()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=420.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(960.0))).height(.Is(Some(420.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+      viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+      viz_render_host_search_bar(b, st)
+    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Exactly 2 selected grounds in top bar: focus ("活跃") + mode icon ("看板"); zero groupBy tab highlighted!
+  let selected_fill = viz_selected_ground()
+  let mut top_pills = 0
+  for r in t.drawn_rects() {
+    let (_, ry, rw, rh, col) = r
+    if ry <= 60.0 && rh >= 27.0 && rh <= 29.0 && rw >= 26.0 && col == selected_fill {
+      top_pills += 1
+    }
+  }
+  v4_must(top_pills == 2, "expected 2 highlighted top-bar controls (focus + mode, 0 groupBy when site), got \{top_pills}")
+  v4_must(t.find("#release 2 人并行") is Some(_) && t.find("1 待处理") is Some(_), "warning chip and 待处理 pill visible")
+  // Search hides nothing here; 待处理 pill remains visible
+  st.chat_ui.search_text.set("Release")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.find("1 待处理") is Some(_), "col_alert_live keeps 1 待处理 pill under search")
+  v4_must(t.audit() == [], "manager bar audit: " + t.audit().join(" ; "))
+  // Opening search hides mode icons cleanly and closing restores 搜索
+  st.chat_ui.search_text.set("")
+  t.tap_text("搜索")
+  t.run_for(ui::move_most_ms)
+  v4_must(t.query(.Button, label="时间线") is Option::None, "mode icons hide while search is open")
+  match t.query(.Button, label="关闭") {
+    Some(n) => t.tap(n.rect.0 + n.rect.2 * 0.5, n.rect.1 + n.rect.3 * 0.5)
+    Option::None => panic("close search button missing")
+  }
+  t.run_for(ui::move_most_ms)
+  v4_must(t.query(.Button, label="搜索") is Some(_) && t.query(.Button, label="时间线") is Some(_), "closing search restores 搜索 and mode icons")
+  viz_widget_states_clear()
+  ui::run_let_go()
+}

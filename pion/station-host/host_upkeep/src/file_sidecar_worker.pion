@@ -1,13 +1,14 @@
-// Linux-only cooperative background worker and query bridge for the disk-persistent file search
-// trigram sidecar (`builders_search::file_sidecar`).
+// Cooperative background worker and query bridge for the disk-persistent file search trigram
+// sidecar (`builders_search::file_sidecar`), supporting Linux (inotify) and macOS when Spotlight
+// is explicitly disabled (FSEvents over non-blocking `socketpair` + handle-verified traversal).
 //
 // Invariants:
-// - Enabled only when `station_sys::os_name() == "linux"` (or `os_override`) and
-//   `STILLFAIL_FILE_SIDECAR != "0"`. Never alters macOS Spotlight or Mac traversal.
+// - Enabled only on Linux, or on macOS when Spotlight is explicitly `Disabled`, provided
+//   `STILLFAIL_FILE_SIDECAR != "0"`. Never alters macOS traversal when Spotlight is enabled.
 // - Runs at thread-level low priority via `host_shim::set_thread_background_io()`.
-// - Single-fd multi-wd inotify watcher (`file_sidecar_watch.pion`) registered via
-//   `host_runtime::Reactor`; calls `ws.ensure(dir)` before every `read_dir_kinds`. Fallback timer
-//   (30s) activates strictly when `ws.capped` is true (documented in `host_runtime/AGENTS.md`).
+// - Single-fd watcher (`file_sidecar_watch.pion`) registered via `host_runtime::Reactor`; on Linux
+//   calls `ws.ensure(dir)` before every `read_dir_kinds` (30s fallback strictly when `ws.capped`).
+//   On macOS registers root FSEvents streams (`is_home`/`is_data`) with pre-queue filtering.
 // - Generation pointer (`files-current` -> `files-v1-<gen>.db`) swaps atomically via
 //   `station_sys::write_file_atomic` only after build + ready commit + close.
 // - Incremental cross-directory batching & pending cursor drain live in `file_sidecar_refresh.pion`.
@@ -118,6 +119,7 @@ pub fn file_sidecar_build_once(
   open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
   check_disk~ : Bool = true,
   is_remote~ : (String) -> Bool = file_sidecar_path_is_remote,
+  darwin_ctx~ : Option[DarwinSidecarCtx] = None,
 ) -> Result[FileSidecarBuildStats, String] {
   if host_runtime::cancelled(stop) {
     return Ok(FileSidecarBuildStats::{ dirs_scanned: 0, files_indexed: 0, bytes_read: 0L, files_capped: false, content_capped: false, aborted: true, skipped_low_disk: false })
@@ -129,7 +131,7 @@ pub fn file_sidecar_build_once(
   }
   let db = builders_search::open_file_sidecar_writer(db_path, open_db~)?
   let cfg_roots = builders_search::file_sidecar_normalize_roots(roots)
-  let pairs = file_sidecar_resolve_root_pairs(w, cfg_roots, skip_remote=true, is_remote~)
+  let pairs = match darwin_ctx { Some(dctx) => file_sidecar_darwin_root_pairs(dctx); None => file_sidecar_resolve_root_pairs(w, cfg_roots, skip_remote=true, is_remote~) }
   let mut queue : Array[FileSidecarBuildQueueItem] = []
   let mut q_head = 0
   let entered_roots : Array[String] = []
@@ -170,7 +172,6 @@ pub fn file_sidecar_build_once(
   while q_head < queue.length() && !files_capped {
     if host_runtime::cancelled(stop) {
       db.close()
-      host_shim::malloc_trim()
       return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
     }
     let item = queue[q_head]
@@ -182,90 +183,108 @@ pub fn file_sidecar_build_once(
       q_head = 0
     }
     if item.depth >= FILE_SIDECAR_MAX_DEPTH { continue }
-    let dir_meta = match fs::lstat(w, item.real) {
-      Ok(m) if m.kind is fs::FileKind::Dir => m
-      _ => continue
+    let mut darwin_dh : Option[(fs::Dir, (Int64, Int64), Bool)] = None
+    let mut dir_mtime = 0L
+    let entries : Array[String] = []
+    match darwin_ctx {
+      Some(dctx) => {
+        let skip_mt = match file_sidecar_darwin_open_dir(w, dctx, item.dir, fn() { host_runtime::cancelled(stop) }) {
+          DarwinOpenDir::Opened(odh, oid, is_app) => match fs::dir_metadata(w, odh) {
+            Ok(m) => { dir_mtime = file_sidecar_mtime_ns(m); let _ = darwin_dir_inode_record(dctx, item.dir, m.dev, m.ino); darwin_dh = Some((odh, oid, is_app)); None }
+            Err(_) => { let _ = fs::dir_close(w, odh); Some(0L) }
+          }
+          DarwinOpenDir::Denied(mt) => Some(mt)
+          DarwinOpenDir::Transient => Some(0L)
+          DarwinOpenDir::Aborted => {
+            db.close()
+            return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
+          }
+          DarwinOpenDir::Gone => continue
+        }
+        match skip_mt { Some(mt) => match builders_search::file_sidecar_upsert_dir(db, item.dir, mt, item.depth) { Ok(_) => continue; Err(e) => { db.close(); return Err(e) } }; None => () }
+      }
+      None => {
+        let dir_meta = match fs::lstat(w, item.real) { Ok(m) if m.kind is fs::FileKind::Dir => m; _ => continue }
+        dir_mtime = file_sidecar_mtime_ns(dir_meta)
+      }
     }
-    let dir_mtime = file_sidecar_mtime_ns(dir_meta)
     let dir_id = match builders_search::file_sidecar_upsert_dir(db, item.dir, 0L, item.depth) {
       Ok(id) => id
-      Err(e) => { db.close(); return Err(e) }
+      Err(e) => { match darwin_dh { Some((odh, _, _)) => { let _ = fs::dir_close(w, odh) }; None => () }; db.close(); return Err(e) }
     }
-    // Ensure inotify watch BEFORE listing directory so concurrent writes cannot slip through.
-    let mut watch_skip = false
-    match ws {
-      Some(wset) => match wset.ensure(item.dir) {
-        EnsureWatch::Missing => watch_skip = true
-        _ => ()
+    match (darwin_dh, ws) {
+      (None, Some(wset)) if !wset.root_mode => match wset.ensure(item.dir) { EnsureWatch::Missing => continue; _ => () }
+      _ => ()
+    }
+    match darwin_dh {
+      Some((odh, _, _)) => match fs::dir_read_dir(w, odh) {
+        Ok(xs) => { for x in xs { entries.push(x.name) } }
+        Err(_) => { let _ = fs::dir_close(w, odh); dirs_scanned = dirs_scanned + 1; batch_dirs = batch_dirs + 1; continue }
       }
-      None => ()
-    }
-    if watch_skip { continue }
-    let entries = match station_sys::read_dir_kinds(item.real) {
-      Some(xs) => xs
-      None => {
-        let rc = file_sidecar_probe_dir_errno(item.real)
-        if rc == FILE_SIDECAR_ERR_EACCES || rc == FILE_SIDECAR_ERR_EPERM {
-          pending_update_dirs.push((dir_id, dir_mtime))
-          dirs_scanned = dirs_scanned + 1
-          batch_dirs = batch_dirs + 1
+      None => match station_sys::read_dir_kinds(item.real) {
+        Some(xs) => { for x in xs { entries.push(x.0) } }
+        None => {
+          let rc = file_sidecar_probe_dir_errno(item.real)
+          if rc == FILE_SIDECAR_ERR_EACCES || rc == FILE_SIDECAR_ERR_EPERM { pending_update_dirs.push((dir_id, dir_mtime)); dirs_scanned = dirs_scanned + 1; batch_dirs = batch_dirs + 1 }
+          continue
         }
-        continue
       }
     }
     dirs_scanned = dirs_scanned + 1
     batch_dirs = batch_dirs + 1
     let mut dir_incomplete = false
-    let dh_opt = station_sys::open_dir_nofollow(item.real)
-    for pair in entries {
+    let dh_opt = if darwin_dh.is_some() { None } else { station_sys::open_dir_nofollow(item.real) }
+    let close_dir = fn() -> Unit {
+      match dh_opt { Some(d) => d.close(); None => () }
+      match darwin_dh { Some((odh, _, _)) => { let _ = fs::dir_close(w, odh) }; None => () }
+    }
+    for entry in entries {
       if host_runtime::cancelled(stop) {
-        match dh_opt { Some(d) => d.close(); None => () }
-        db.close()
+        close_dir(); db.close()
         return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
       }
-      let entry = pair.0
       if file_sidecar_skip_entry(entry, false) { continue }
+      match (darwin_ctx, darwin_dh) {
+        (Some(dctx), Some((_, oid, _))) => if is_darwin_tcc_bundle_name(entry) || (oid == dctx.home_id && is_darwin_tcc_top_name(entry)) { continue }
+        _ => ()
+      }
       let full_path = if item.dir == "/" { "/" + entry } else { item.dir + "/" + entry }
       let full_real = if item.real == "/" { "/" + entry } else { item.real + "/" + entry }
       if file_sidecar_is_protected(full_path, full_real, protect) { continue }
-      let m = match fs::lstat(w, full_real) { Ok(st) => st; Err(_) => continue }
+      let m = match darwin_dh {
+        Some((odh, _, _)) => match fs::dir_try_symlink_metadata_at(w, odh, entry) { Ok(Some(st)) => st; _ => continue }
+        None => match fs::lstat(w, full_real) { Ok(st) => st; Err(_) => continue }
+      }
       if m.kind is fs::FileKind::Dir {
         batch_upserts.push(file_sidecar_make_dir_input(dir_id, full_path, entry, m))
         files_indexed = files_indexed + 1
-        if !file_sidecar_skip_entry(entry, true) && !file_search_is_go_cache_path(full_path) && !(full_real != full_path && file_search_is_go_cache_path(full_real)) && m.dev.to_int64() == item.root_dev && item.depth < FILE_SIDECAR_MAX_DEPTH - 1 && !entered_roots.contains(full_path) {
+        let is_app_d = match darwin_dh { Some((_, _, ia)) => ia; None => false }
+        if !is_app_d && !file_sidecar_skip_entry(entry, true) && !file_search_is_go_cache_path(full_path) && !(full_real != full_path && file_search_is_go_cache_path(full_real)) && m.dev.to_int64() == item.root_dev && item.depth < FILE_SIDECAR_MAX_DEPTH - 1 && !entered_roots.contains(full_path) {
           queue.push(FileSidecarBuildQueueItem::{ dir: full_path, real: full_real, depth: item.depth + 1, root_dev: item.root_dev })
         }
       } else if m.kind is fs::FileKind::File {
-        let (inp, rlen, terr) = match dh_opt {
-          Some(dh) => file_sidecar_read_file_entry(dh, item.real, dir_id, full_path, entry, m, content_capped)
-          None => {
-            let (ng, _, _) = builders_search::file_sidecar_extract_split_grams(jscase::lower(entry), None)
-            (builders_search::FileSidecarFileInput::{ dir_id, path: full_path, name_lower: jscase::lower(entry), size: m.size, mtime_ns: file_sidecar_mtime_ns(m), has_content: 0, is_dir: false, name_grams: ng, content_grams: [] }, 0L, true)
+        let (inp, rlen, terr) = match darwin_dh {
+          Some((odh, _, _)) => file_sidecar_darwin_read_file(w, odh, dir_id, full_path, entry, m, content_capped, fn() { host_runtime::cancelled(stop) })
+          None => match dh_opt {
+            Some(dh) => file_sidecar_read_file_entry(dh, item.real, dir_id, full_path, entry, m, content_capped)
+            None => {
+              let (ng, _, _) = builders_search::file_sidecar_extract_split_grams(jscase::lower(entry), None)
+              (builders_search::FileSidecarFileInput::{ dir_id, path: full_path, name_lower: jscase::lower(entry), size: m.size, mtime_ns: file_sidecar_mtime_ns(m), has_content: 0, is_dir: false, name_grams: ng, content_grams: [] }, 0L, true)
+            }
           }
         }
-        if terr {
-          dir_incomplete = true
-        } else {
-          batch_upserts.push(inp)
-          files_indexed = files_indexed + 1
-          bytes_read = bytes_read + rlen
-          batch_bytes = batch_bytes + rlen
-        }
+        if terr { dir_incomplete = true } else { batch_upserts.push(inp); files_indexed = files_indexed + 1; bytes_read = bytes_read + rlen; batch_bytes = batch_bytes + rlen }
       }
       if batch_upserts.length() >= FILE_SIDECAR_SLICE_FILES || batch_bytes >= FILE_SIDECAR_SLICE_BYTES {
-        match flush() {
-          Ok(_) => ()
-          Err(e) => { match dh_opt { Some(d) => d.close(); None => () }; db.close(); return Err(e) }
-        }
+        match flush() { Ok(_) => (); Err(e) => { close_dir(); db.close(); return Err(e) } }
         if yield_on_slice && file_sidecar_yield(stop, active_search) {
-          match dh_opt { Some(d) => d.close(); None => () }
-          db.close()
+          close_dir(); db.close()
           return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
         }
         if files_capped { break }
       }
     }
-    match dh_opt { Some(d) => d.close(); None => () }
+    close_dir()
     if !dir_incomplete && !files_capped {
       pending_update_dirs.push((dir_id, dir_mtime))
     }
@@ -284,12 +303,11 @@ pub fn file_sidecar_build_once(
     Err(e) => { db.close(); return Err(e) }
   }
   db.close()
-  host_shim::malloc_trim()
   Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: false, skipped_low_disk: false })
 }
 
-/// Long-running Linux worker: single-fd inotify watch + event-driven batched refresh + atomic
-/// generation pointer swap.
+/// Long-running worker (Linux inotify; macOS FSEvents when Spotlight is disabled): single-fd
+/// watch + event-driven batched refresh + atomic generation pointer swap.
 pub fn run_file_sidecar_worker(
   w : World,
   data : String,
@@ -303,29 +321,47 @@ pub fn run_file_sidecar_worker(
   env_enabled_override~ : Option[Bool] = None,
   is_remote~ : (String) -> Bool = file_sidecar_path_is_remote,
   on_pass_done~ : Option[(String, Bool, Int64) -> Unit] = None,
+  spot_probe_override~ : Option[(Int) -> Result[String, String]] = None,
+  apps_override~ : Option[Array[String]] = None,
 ) -> Unit {
   let os = os_override.unwrap_or(station_sys::os_name())
-  if os != "linux" { return }
+  let darwin_mode = os == "darwin"
+  if os != "linux" && !darwin_mode { return }
   if !env_enabled_override.unwrap_or(file_sidecar_env_enabled()) {
     file_sidecar_cleanup_all(data)
+    GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false)
     GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
     return
   }
   let _ = host_shim::set_thread_background_io()
-  let ws = match file_sidecar_open_ws_retry(w, stop, max_watches_override) {
-    Some(s) => s
-    None => return
+  let mut ws_opt : Option[FileSidecarWatchSet] = None; let mut r_opt : Option[host_runtime::Reactor[Int]] = None; let mut wake_fd = -1; let mut open_retry = 0L
+  while !host_runtime::cancelled(stop) {
+    let cand_ws = FileSidecarWatchSet::open(max_override=max_watches_override, root_mode=darwin_mode)
+    if cand_ws.fd >= 0 {
+      match host_runtime::Reactor::open(w, stop) {
+        Ok(cand_r) => {
+          let cand_wake = unsafe { hu_file_watch_wake_open() }
+          if cand_r.add(w, cand_ws.fd, 1, FILE_SIDECAR_EV_READ) && cand_wake >= 0 && cand_r.add(w, cand_wake, 2, FILE_SIDECAR_EV_READ) {
+            ws_opt = Some(cand_ws); r_opt = Some(cand_r); wake_fd = cand_wake; break
+          }
+          if cand_wake >= 0 { unsafe { hu_file_watch_close(cand_wake) } }
+          cand_r.close(w)
+        }
+        Err(_) => ()
+      }
+      cand_ws.close()
+    }
+    open_retry = file_sidecar_backoff_next(open_retry); stop.wait_ms(open_retry)
   }
-  let r = match file_sidecar_open_reactor_retry(w, stop) {
-    Some(rx) => rx
-    None => { ws.close(); return }
-  }
-  if !r.add(w, ws.fd, 1, FILE_SIDECAR_EV_READ) { r.close(w); ws.close(); return }
-  let wake_fd = unsafe { hu_file_watch_wake_open() }
-  if wake_fd >= 0 {
-    let _ = r.add(w, wake_fd, 2, FILE_SIDECAR_EV_READ)
-    GLOBAL_FILE_SIDECAR_LIVE.attach_wake(wake_fd)
-  }
+  let (ws, r) = match (ws_opt, r_opt) { (Some(a), Some(b)) => (a, b); _ => return }
+  GLOBAL_FILE_SIDECAR_LIVE.attach_wake(wake_fd)
+  let mut spot_state = if darwin_mode { SpotlightVolState::Unknown } else { SpotlightVolState::Disabled }
+  let mut spot_fatal = false
+  let mut next_spot_probe_ms = 0L; let mut last_tick_ms = now_ms_fn()
+  let mut darwin_ctx : Option[DarwinSidecarCtx] = None
+  let mut darwin_targets : Option[Map[String, Bool]] = None
+  let eff_home_d = home_override.unwrap_or(station_sys::homedir())
+  let eff_apps_d = apps_override.unwrap_or(FILE_SEARCH_APPS.to_array())
   let mut cur_gen = file_sidecar_active_gen(data)
   let mut prev_gen = 0L
   file_sidecar_cleanup_old_gens(data, cur_gen, 0L)
@@ -357,7 +393,52 @@ pub fn run_file_sidecar_worker(
   let mut last_capped_log_ms = 0L
   let mut last_capped_log_state = false
   let mut last_recent_check_ms = now_ms_fn()
-  GLOBAL_FILE_SIDECAR_LIVE.set(cur_gen > 0L, true)
+  GLOBAL_FILE_SIDECAR_LIVE.set(cur_gen > 0L && !darwin_mode, true)
+  let set_live = fn(rdy : Bool, ov : Bool, cap : Bool) -> Unit { GLOBAL_FILE_SIDECAR_LIVE.set(rdy && (!darwin_mode || GLOBAL_FILE_SIDECAR_LIVE.is_ready()), ov, watch_capped=cap) }
+  let drain_worker = fn() -> (Array[String], Array[String], Bool, Bool, Bool) {
+    if !darwin_mode {
+      let (d, c, o, f) = file_sidecar_drain_all(ws)
+      return (d, [], c, o, f)
+    }
+    let (rels, rc, c, o, f) = file_sidecar_drain_paths_all(ws)
+    if f || o || rels.length() == 0 || cur_gen == 0L { return ([], rc, c, o, f) }
+    let (exp, tgt_arr, nf) = file_sidecar_darwin_expand_dirty(
+      builders_search::file_sidecar_gen_path(data, cur_gen), rels,
+      protect~, priv_home=eff_home_d, resolved_home=match darwin_ctx { Some(dctx) => dctx.resolved_home; None => eff_home_d }, open_db~,
+    )
+    let tmap : Map[String, Bool] = Map::new(); for tp in tgt_arr { tmap.set(tp, true) }
+    darwin_targets = Some(tmap)
+    (exp, rc, c, o || nf, false)
+  }
+  let sync_spot = fn(force : Bool) -> Bool {
+    if !darwin_mode { return true }
+    let t = now_ms_fn()
+    if !force && t < next_spot_probe_ms { return spot_state is SpotlightVolState::Disabled }
+    let prev = spot_state
+    let st = spotlight_probe_roots_tri(w, stop, cfg_roots, run_probe=spot_probe_override)
+    spot_state = st
+    match st {
+      SpotlightVolState::Disabled => {
+        next_spot_probe_ms = t + SPOTLIGHT_PROBE_TTL_MS
+        if !(prev is SpotlightVolState::Disabled) {
+          darwin_ctx = file_sidecar_darwin_ctx_build(w, eff_home_d, cfg_roots, eff_apps_d, protect, is_remote, fn() { host_runtime::cancelled(stop) })
+          if cur_gen > 0L { needs_reconcile = true; reconcile_full = true } else { rebuild_pending = true }
+        }
+        true
+      }
+      _ => {
+        next_spot_probe_ms = t + if st is SpotlightVolState::Unknown { SPOTLIGHT_PROBE_ERR_TTL_MS } else { SPOTLIGHT_PROBE_TTL_MS }
+        GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false); GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+        let (c_c, c_o, c_f) = file_sidecar_clear_watches_batched(ws, data)
+        if c_c || c_o { cfg_dirty_next = true }; if c_f { spot_fatal = true }
+        if st is SpotlightVolState::Enabled {
+          while GLOBAL_FILE_SIDECAR_LIVE.reader_count() > 0 && !host_runtime::cancelled(stop) { stop.wait_ms(20L) }
+          if GLOBAL_FILE_SIDECAR_LIVE.reader_count() == 0 { file_sidecar_cleanup_all(data); cur_gen = 0L; prev_gen = 0L; rebuild_pending = false }
+        }
+        false
+      }
+    }
+  }
 
   let arm_rebuild = fn(compact : Bool) -> Unit {
     if !rebuild_pending {
@@ -368,14 +449,19 @@ pub fn run_file_sidecar_worker(
       rebuild_is_compact = false
     }
   }
+  let arm_reconcile = fn() -> Unit {
+    cfg_dirty_next = true; needs_reconcile = true; reconcile_full = true; pending_only = false; next_reconcile_try_ms = 0L
+  }
+  let take_df = fn(df : FileSidecarDrainFlags) -> Unit {
+    if df.cfg_dirty { cfg_dirty_next = true }
+    file_sidecar_track_recent(recent_dirs, df.dirty)
+  }
   let on_refresh_err = fn(tag : String, e : String) -> Unit {
     io_eprintln(w, "file_sidecar: " + tag + " error: " + e)
-    needs_reconcile = true
-    reconcile_full = true
-    pending_only = false
+    needs_reconcile = true; reconcile_full = true; pending_only = false
     reconcile_retry_ms = file_sidecar_backoff_next(reconcile_retry_ms)
     next_reconcile_try_ms = now_ms_fn() + reconcile_retry_ms
-    GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=ws.capped)
+    set_live(true, true, ws.capped)
     if !file_sidecar_db_is_transient_err(e) && !rebuild_pending {
       rebuild_pending = true
       rebuild_is_compact = false
@@ -385,11 +471,11 @@ pub fn run_file_sidecar_worker(
   }
   let apply_refresh_ok = fn(rs : FileSidecarRefreshStats, added : Array[String], removed : Array[String], root_changed : Bool, clear_reconcile : Bool, uw_opt : Option[Array[String]]) -> Bool {
     for p in removed { ws.rm_dir_prefix(p); let _ = recent_dirs.remove(p) }
-    for p in added {
-      match ws.ensure(p) {
-        EnsureWatch::Capped => match uw_opt { Some(uw) => uw.push(p); None => GLOBAL_FILE_SIDECAR_LIVE.note_unwatched(p) }
-        EnsureWatch::WatchedNew => { file_sidecar_track_recent(recent_dirs, [p]); match uw_opt { Some(uw) => uw.push(p); None => GLOBAL_FILE_SIDECAR_LIVE.note_unwatched(p) } }
-        _ => ()
+    if !ws.root_mode {
+      for p in added {
+        let st = ws.ensure(p)
+        if st is EnsureWatch::WatchedNew { file_sidecar_track_recent(recent_dirs, [p]) }
+        if st is EnsureWatch::Capped || st is EnsureWatch::WatchedNew { match uw_opt { Some(uw) => uw.push(p); None => GLOBAL_FILE_SIDECAR_LIVE.note_unwatched(p) } }
       }
     }
     match uw_opt { Some(uw) if !rs.aborted && !rs.early_stop => if ws.capped { GLOBAL_FILE_SIDECAR_LIVE.set_unwatched(uw) } else { GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false) }; _ => () }
@@ -414,7 +500,7 @@ pub fn run_file_sidecar_worker(
       }
       let compact_only = rs.needs_rebuild && !root_changed && !rs.format_upgrade
       arm_rebuild(compact_only)
-      GLOBAL_FILE_SIDECAR_LIVE.set(true, !rebuild_is_compact || reconcile_full, watch_capped=ws.capped)
+      set_live(true, !rebuild_is_compact || reconcile_full, ws.capped)
       return true
     }
     if !rs.aborted {
@@ -445,7 +531,7 @@ pub fn run_file_sidecar_worker(
           next_reconcile_try_ms = now_p + reconcile_retry_ms
         }
         needs_reconcile = true
-        GLOBAL_FILE_SIDECAR_LIVE.set(true, pending_ov || reconcile_full || (rebuild_pending && !rebuild_is_compact), watch_capped=ws.capped)
+        set_live(true, pending_ov || reconcile_full || (rebuild_pending && !rebuild_is_compact), ws.capped)
       } else {
         stuck_pending_id = 0L
         stuck_pending_count = 0
@@ -460,11 +546,11 @@ pub fn run_file_sidecar_worker(
           next_reconcile_try_ms = 0L
           last_capped_reconcile_ms = now_ms_fn()
           capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
-          GLOBAL_FILE_SIDECAR_LIVE.set(true, rebuild_pending && !rebuild_is_compact, watch_capped=ws.capped)
+          set_live(true, rebuild_pending && !rebuild_is_compact, ws.capped)
         } else if !needs_reconcile {
           reconcile_retry_ms = 0L
           next_reconcile_try_ms = 0L
-          GLOBAL_FILE_SIDECAR_LIVE.set(true, rebuild_pending && !rebuild_is_compact, watch_capped=ws.capped)
+          set_live(true, rebuild_pending && !rebuild_is_compact, ws.capped)
         } else if reconcile_retry_ms > 0L {
           reconcile_retry_ms = 0L
           next_reconcile_try_ms = 0L
@@ -488,6 +574,7 @@ pub fn run_file_sidecar_worker(
           for old_r in old_roots {
             if !file_sidecar_root_covered(old_r, new_roots) { ws.rm_dir_prefix(old_r) }
           }
+          if darwin_mode { next_spot_probe_ms = 0L; darwin_ctx = file_sidecar_darwin_ctx_build(w, eff_home_d, cfg_roots, eff_apps_d, protect, is_remote, fn() { host_runtime::cancelled(stop) }) }
           probe_needed = cur_gen > 0L
           needs_reconcile = cur_gen > 0L
           reconcile_full = cur_gen > 0L
@@ -517,17 +604,31 @@ pub fn run_file_sidecar_worker(
         if c_f { break }
         if c_c || c_o { cfg_dirty_next = true; continue }
         needs_reconcile = true; reconcile_full = true
-        let _ = r.wait(w, -1)
+        match r.wait(w, -1) { Err(_) => { stop.wait_ms(100L); continue }; _ => () }
       } else {
         cfg_retry_ms = file_sidecar_backoff_next(cfg_retry_ms)
         stop.wait_ms(cfg_retry_ms)
         cfg_dirty_next = true
       }
       if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
-      let (_d, cfg_d, ov_w, fatal) = file_sidecar_drain_all(ws)
+      let (_d, _rc, cfg_d, ov_w, fatal) = drain_worker()
       if fatal { break }
       if cfg_d || ov_w { cfg_dirty_next = true }
       continue
+    }
+    if darwin_mode && !sync_spot(false) {
+      if spot_fatal { break }
+      let rem_s = next_spot_probe_ms - now_ms_fn()
+      match r.wait(w, if rem_s <= 0L { 0 } else if rem_s > 600000L { 600000 } else { rem_s.to_int() }) { Err(_) => { stop.wait_ms(100L); continue }; _ => () }
+      if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
+      let (_ds, _rs, cs, _os, fs) = drain_worker()
+      if fs { break }
+      if cs || _os { cfg_dirty_next = true }
+      continue
+    }
+    if darwin_mode && darwin_ctx.is_none() {
+      darwin_ctx = file_sidecar_darwin_ctx_build(w, eff_home_d, cfg_roots, eff_apps_d, protect, is_remote, fn() { host_runtime::cancelled(stop) })
+      if darwin_ctx.is_none() { GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false); GLOBAL_FILE_SIDECAR_LIVE.set(false, false); retry_ms = file_sidecar_backoff_next(retry_ms); stop.wait_ms(retry_ms); continue }
     }
     let cur_path = if cur_gen > 0L { builders_search::file_sidecar_gen_path(data, cur_gen) } else { "" }
     if probe_needed && cur_gen > 0L {
@@ -545,10 +646,10 @@ pub fn run_file_sidecar_worker(
       if compact_mode && file_sidecar_low_disk(builders_search::file_sidecar_dir(data)) {
         retry_ms = file_sidecar_backoff_next(retry_ms)
         next_rebuild_try_ms = now_ms_fn() + retry_ms
-        GLOBAL_FILE_SIDECAR_LIVE.set(true, reconcile_full, watch_capped=ws.capped)
+        set_live(true, reconcile_full, ws.capped)
       } else {
         // R4b-4: mark overflow right as the real build starts (never during low-disk compaction wait).
-        GLOBAL_FILE_SIDECAR_LIVE.set(cur_gen > 0L, true, watch_capped=ws.capped)
+        set_live(cur_gen > 0L, true, ws.capped)
         let ws_cleared_for_build = ws.capped || ws.count() >= ws.max_watches
         let mut clear_ov = false
         if ws_cleared_for_build {
@@ -562,17 +663,26 @@ pub fn run_file_sidecar_worker(
           clear_ov = c_ov
         }
         file_sidecar_unlink_db_family(next_path)
+        if darwin_mode {
+          match darwin_ctx { Some(dctx) => { for vr in dctx.vroots { let _ = ws.ensure(vr.orig, is_home=(vr.orig == eff_home_d)) } }; None => () }
+        }
         let next_root_ids : Map[String, (Int64, Int64)] = Map::new()
         let t0 = now_ms_fn()
-        match file_sidecar_build_once(w, next_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids_out=Some(next_root_ids), open_db~, is_remote~) {
+        let build_res = file_sidecar_build_once(w, next_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids_out=Some(next_root_ids), open_db~, is_remote~, darwin_ctx~)
+        host_shim::malloc_trim()
+        match build_res {
           Ok(bs) if !bs.aborted && !bs.skipped_low_disk => {
+            last_tick_ms = now_ms_fn()
+            if host_runtime::cancelled(stop) { file_sidecar_unlink_db_family(next_path); break }
+            if darwin_mode && !sync_spot(true) { file_sidecar_unlink_db_family(next_path); if spot_fatal { break }; continue }
             let ptr = builders_search::file_sidecar_current_pointer(data)
             let ptr_val = builders_search::file_sidecar_gen_name(next_gen) + "\n"
             if station_sys::write_file_atomic(ptr, ptr_val.to_bytes()) {
               prev_gen = cur_gen
               cur_gen = next_gen
+              GLOBAL_FILE_SIDECAR_LIVE.set_active_db(next_path, true)
               let mut build_hit_cap = ws.capped || clear_ov
-              if !ws_cleared_for_build && prev_gen > 0L {
+              if !ws.root_mode && !ws_cleared_for_build && prev_gen > 0L {
                 if ws.capped {
                   let (c_cfg, c_ov, c_ft) = file_sidecar_clear_watches_batched(ws, data)
                   if c_ft { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
@@ -616,62 +726,65 @@ pub fn run_file_sidecar_worker(
       }
       if built_ok { continue }
       if compact_mode {
-        GLOBAL_FILE_SIDECAR_LIVE.set(true, reconcile_full, watch_capped=ws.capped)
+        set_live(true, reconcile_full, ws.capped)
       }
       if cur_gen == 0L {
         GLOBAL_FILE_SIDECAR_LIVE.set(false, true)
         stop.wait_ms(retry_ms)
         if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
-        let (_d0, cfg_d0, o0, f0) = file_sidecar_drain_all(ws)
+        let (_d0, _rc0, cfg_d0, o0, f0) = drain_worker()
         if f0 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
         if cfg_d0 || o0 { cfg_dirty_next = true }
         continue
       }
     }
     if needs_reconcile && cur_gen > 0L && now_ms_fn() >= next_reconcile_try_ms {
-      GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=ws.capped)
+      set_live(true, true, ws.capped)
       let active_path = builders_search::file_sidecar_gen_path(data, cur_gen)
       let mut do_full = reconcile_full
       let mut init_dirty : Option[Array[String]] = None
       if pending_only && !do_full {
         init_dirty = Some([])
       } else if do_full {
-        let df = FileSidecarDrainFlags::new()
-        known_dir_count = file_sidecar_sync_watches_from_db(ws, active_path, data, open_db~, drain_flags=Some(df))
-        if df.fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
-        if df.cfg_dirty { cfg_dirty_next = true; continue }
-        if df.q_ov && reload_cfg() { continue }
+        if !ws.root_mode {
+          let df = FileSidecarDrainFlags::new()
+          known_dir_count = file_sidecar_sync_watches_from_db(ws, active_path, data, open_db~, drain_flags=Some(df))
+          if df.fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+          if df.cfg_dirty { cfg_dirty_next = true; continue }
+          if df.q_ov && reload_cfg() { continue }
+        } else {
+          match darwin_ctx { Some(dctx) => { for vr in dctx.vroots { let _ = ws.ensure(vr.orig, is_home=(vr.orig == eff_home_d)) } }; None => () }
+        }
         host_shim::malloc_trim()
       } else {
-        let (post_dirty, post_cfg, post_ov, post_fatal) = file_sidecar_drain_all(ws)
+        let (post_dirty, post_rc, post_cfg, post_ov, post_fatal) = drain_worker()
+        for rc_p in post_rc { ws.rm_dir(rc_p); let _ = ws.ensure(rc_p, is_data=(rc_p == data), is_home=(rc_p == eff_home_d)) }
         if post_fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
-        if post_cfg || post_ov {
-          cfg_dirty_next = true
-          reconcile_full = true
-          pending_only = false
-          next_reconcile_try_ms = 0L
-          continue
-        } else {
-          init_dirty = Some(post_dirty)
-        }
+        if post_cfg && reload_cfg() { continue }
+        if post_ov || post_rc.length() > 0 { arm_reconcile(); continue }
+        init_dirty = Some(post_dirty)
       }
       let df_rec = FileSidecarDrainFlags::new()
       let rec_uw : Array[String] = []
       let rec_res = if do_full {
-        file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, unwatched_out=Some(rec_uw), drain_flags=Some(df_rec), open_db~, is_remote~)
+        file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, unwatched_out=Some(rec_uw), drain_flags=Some(df_rec), open_db~, is_remote~, darwin_ctx~)
       } else {
-        file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=init_dirty, ws=Some(ws), root_ids=Some(root_ids), open_db~, is_remote~)
+        file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=init_dirty, ws=Some(ws), root_ids=Some(root_ids), open_db~, is_remote~, darwin_ctx~, force_reread=darwin_mode, force_paths=darwin_targets)
       }
       match rec_res {
         Ok((rs, added, removed, root_changed)) => {
+          if do_full { last_tick_ms = now_ms_fn() }
           if df_rec.fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
-          if df_rec.q_ov { cfg_dirty_next = true; needs_reconcile = true; reconcile_full = true; pending_only = false; next_reconcile_try_ms = 0L; continue }
-          if df_rec.cfg_dirty { cfg_dirty_next = true }
-          file_sidecar_track_recent(recent_dirs, df_rec.dirty)
+          if df_rec.q_ov { arm_reconcile(); continue }
+          take_df(df_rec)
           io_eprintln(w, "file_sidecar: reconcile dirs=" + known_dir_count.to_string() + " rescanned=" + rs.dirs_rescanned.to_string() + " watches=" + ws.count().to_string() + " capped=" + ws.capped.to_string())
+          if darwin_mode && !rs.aborted && cur_gen > 0L && !GLOBAL_FILE_SIDECAR_LIVE.is_ready() {
+            if !sync_spot(true) { if spot_fatal { break }; continue }
+            GLOBAL_FILE_SIDECAR_LIVE.set_active_db(active_path, true)
+          }
           if apply_refresh_ok(rs, added, removed, root_changed, true, if do_full { Some(rec_uw) } else { None }) || df_rec.cfg_dirty { continue }
         }
-        Err(e) => { if df_rec.cfg_dirty { cfg_dirty_next = true }; file_sidecar_track_recent(recent_dirs, df_rec.dirty); on_refresh_err("reconcile", e) }
+        Err(e) => { take_df(df_rec); on_refresh_err("reconcile", e) }
       }
     }
     if GLOBAL_FILE_SIDECAR_LIVE.has_rebuild_requested() { continue }
@@ -697,13 +810,23 @@ pub fn run_file_sidecar_worker(
       let r0 = if rem <= 0L { 0 } else if rem > FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() { FILE_SIDECAR_CAPPED_FALLBACK_MS } else { rem.to_int() }
       if wait_ms < 0 || r0 < wait_ms { wait_ms = r0 }
     }
-    let _ = r.wait(w, wait_ms)
+    if darwin_mode {
+      let rem = next_spot_probe_ms - now_wait
+      let r0 = if rem <= 0L { 0 } else if rem > 600000L { 600000 } else { rem.to_int() }
+      if wait_ms < 0 || r0 < wait_ms { wait_ms = r0 }
+    }
+    match r.wait(w, wait_ms) { Err(_) => { stop.wait_ms(100L); continue }; _ => () }
     if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
     if host_runtime::cancelled(stop) { break }
     if GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested() { arm_rebuild(false); continue }
-    let (d1, c1, o1, f1) = file_sidecar_drain_all(ws)
+    let (d1, rc1, c1, o1_raw, f1) = drain_worker()
     if f1 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
     let now_wake = now_ms_fn()
+    let clock_jump = darwin_mode && (now_wake < last_tick_ms || now_wake - last_tick_ms > 600000L)
+    last_tick_ms = now_wake
+    for rc_p in rc1 { ws.rm_dir(rc_p); let _ = ws.ensure(rc_p, is_data=(rc_p == data), is_home=(rc_p == eff_home_d)) }
+    let o1 = o1_raw || rc1.length() > 0 || clock_jump
+    if darwin_mode && (now_wake >= next_spot_probe_ms || clock_jump) && !sync_spot(true) { if c1 { cfg_dirty_next = true }; if spot_fatal { break }; continue }
     let has_rebuild_due = rebuild_pending && now_wake >= next_rebuild_try_ms
     let has_reconcile_due = needs_reconcile && now_wake >= next_reconcile_try_ms
     let has_capped_due = ws.capped && now_wake - last_capped_reconcile_ms >= capped_interval_ms
@@ -713,33 +836,25 @@ pub fn run_file_sidecar_worker(
       continue
     }
     let mut dirty = d1
+    let mut dirty_targets = darwin_targets
     let mut cfg_dirty = c1
     let mut q_ov = o1
     if d1.length() > 0 || c1 || o1 {
-      stop.wait_ms(FILE_SIDECAR_DEBOUNCE_MS.to_int64())
-      if host_runtime::cancelled(stop) { break }
+      stop.wait_ms(FILE_SIDECAR_DEBOUNCE_MS.to_int64()); if host_runtime::cancelled(stop) { break }
       if GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested() { arm_rebuild(false) }
-      let (d2, c2, o2, f2) = file_sidecar_drain_all(ws)
-      if f2 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
-      for p in d2 { dirty.push(p) }
-      dirty = file_sidecar_dedup_paths(dirty)
-      if c2 { cfg_dirty = true }
-      if o2 { q_ov = true }
+      let (d2, rc2, c2, o2, f2) = drain_worker(); if f2 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+      for rc_p in rc2 { ws.rm_dir(rc_p); let _ = ws.ensure(rc_p, is_data=(rc_p == data), is_home=(rc_p == eff_home_d)) }
+      for p in d2 { dirty.push(p) }; dirty = file_sidecar_dedup_paths(dirty)
+      match (dirty_targets, darwin_targets) { (Some(t1), Some(t2)) => { for k in t2.keys() { t1.set(k, true) }; dirty_targets = Some(t1) }; (None, Some(t2)) => dirty_targets = Some(t2); _ => () }
+      if c2 { cfg_dirty = true }; if o2 || rc2.length() > 0 { q_ov = true }
     }
     if cfg_dirty && reload_cfg() { continue }
-    if q_ov {
-      cfg_dirty_next = true
-      needs_reconcile = true
-      reconcile_full = true
-      pending_only = false
-      next_reconcile_try_ms = 0L
-      continue
-    }
+    if q_ov { arm_reconcile(); continue }
     let active_path = builders_search::file_sidecar_gen_path(data, cur_gen)
     let mut tick_changed = false
     if dirty.length() > 0 && cur_gen > 0L {
       file_sidecar_track_recent(recent_dirs, dirty)
-      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=Some(dirty), ws=Some(ws), root_ids=Some(root_ids), open_db~, is_remote~) {
+      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=Some(dirty), ws=Some(ws), root_ids=Some(root_ids), open_db~, is_remote~, darwin_ctx~, force_reread=darwin_mode, force_paths=dirty_targets) {
         Ok((rs, added, removed, root_changed)) => {
           let chg = file_sidecar_refresh_changed(rs, added, removed)
           if chg { tick_changed = true; capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() }
@@ -756,14 +871,19 @@ pub fn run_file_sidecar_worker(
       last_capped_reconcile_ms = now_after
       let was_capped = ws.capped
       ws.capped = false
+      let mut root_re_ok = true
+      if ws.root_mode {
+        let dst = ws.ensure(data, is_data=true); root_re_ok = dst is EnsureWatch::WatchedExisting || dst is EnsureWatch::WatchedNew
+        match darwin_ctx { Some(dctx) => { for vr in dctx.vroots { let st = ws.ensure(vr.orig, is_home=(vr.orig == eff_home_d)); if !(st is EnsureWatch::WatchedExisting || st is EnsureWatch::WatchedNew) { root_re_ok = false } } }; None => root_re_ok = false }
+      }
       let df_cf = FileSidecarDrainFlags::new()
       let uw : Array[String] = []
-      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=false, check_unwatched_meta=true, unwatched_out=Some(uw), drain_flags=Some(df_cf), open_db~, is_remote~) {
+      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=false, check_unwatched_meta=true, unwatched_out=Some(uw), drain_flags=Some(df_cf), open_db~, is_remote~, darwin_ctx~) {
         Ok((rs, added, removed, root_changed)) => {
           if df_cf.fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
-          if df_cf.q_ov { if was_capped { ws.capped = true }; cfg_dirty_next = true; needs_reconcile = true; reconcile_full = true; pending_only = false; next_reconcile_try_ms = 0L; continue }
-          if df_cf.cfg_dirty { cfg_dirty_next = true }
-          file_sidecar_track_recent(recent_dirs, df_cf.dirty)
+          if df_cf.q_ov { if was_capped { ws.capped = true }; arm_reconcile(); continue }
+          take_df(df_cf)
+          if ws.root_mode && !root_re_ok { ws.capped = true }
           let inc = rs.aborted || rs.early_stop
           if inc && was_capped { ws.capped = true }
           let chg = file_sidecar_refresh_changed(rs, added, removed)
@@ -779,14 +899,14 @@ pub fn run_file_sidecar_worker(
           match on_pass_done { Some(f) => f("capped_fallback", chg, now_after); None => () }
           if cont || df_cf.cfg_dirty { continue }
         }
-        Err(e) => { if was_capped { ws.capped = true }; if df_cf.cfg_dirty { cfg_dirty_next = true }; file_sidecar_track_recent(recent_dirs, df_cf.dirty); on_refresh_err("capped fallback", e) }
+        Err(e) => { if was_capped { ws.capped = true }; take_df(df_cf); on_refresh_err("capped fallback", e) }
       }
     }
     if recent_dirs.length() > 0 && cur_gen > 0L && now_after - last_recent_check_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() {
       last_recent_check_ms = now_after
       let rpaths : Array[String] = []
       for k in recent_dirs.keys() { rpaths.push(k) }
-      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=Some(rpaths), ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, open_db~, is_remote~) {
+      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=Some(rpaths), ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, open_db~, is_remote~, darwin_ctx~) {
         Ok((rs, added, removed, root_changed)) => {
           let chg = file_sidecar_refresh_changed(rs, added, removed)
           if chg {
@@ -808,6 +928,7 @@ pub fn run_file_sidecar_worker(
       }
     }
   }
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false)
   GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
   GLOBAL_FILE_SIDECAR_LIVE.detach_wake()
   r.close(w)

@@ -5,8 +5,8 @@
   private repository `AFK-surf/monoid-enterprise`.
   - **Kept in `cloud/`**:
     - Accounts & auth: email OTP, Google, Apple, AFK OIDC, sessions/tokens/logout/delete (`auth.ts`, `login.ts`,
-      `google.ts`, `apple.ts`, `afk.ts`, `password.ts`, `grants.ts`, `mail.ts`, `account.ts`, `pictures.ts`,
-      `page.ts`, `hsts.ts`, `privacy.ts`).
+      `login-limiter.ts`, `google.ts`, `apple.ts`, `afk.ts`, `password.ts`, `grants.ts`, `mail.ts`, `account.ts`,
+      `pictures.ts`, `page.ts`, `hsts.ts`, `privacy.ts`).
     - Workspaces, members & invitations: `src/directory/{workspaces,members,types,db,schema,indexes,sockets,outbox,caps}.ts`
       (caps trimmed to open-source self-hosted bounds: `free`/`standard`/`beta`/`admin` with `{workspaces,members,stations,rigs}`).
     - Station enrollment, online presence, member credentials & account move: `src/directory/stations.ts`, `src/station.ts`,
@@ -33,8 +33,16 @@
   - `monoid-enterprise` imports `cloud/src/install.ts`, `cloud/src/install-windows.ts`, `cloud/src/install-tui.ts`,
     `cloud/src/i18n.ts`, `cloud/src/release-names.ts`, `cloud/relay/limits.ts`, `cloud/relay/relay-metrics.ts`,
     `cloud/relay/relay.ts`, and `cloud/relay/relay-worker.ts` directly.
+  - It imports other `cloud/src` modules unchanged as well: treat every exported name of this directory as used downstream.
   - Keep `L4ES_IMAGE_MANIFEST` exported from `cloud/src/install.ts` and `relayTokenOf` exported from
     `cloud/relay/relay-worker.ts`. Update `monoid-enterprise` callers before renaming either symbol or changing their paths.
+  - Its `Env` replaces `DIRECTORY` with a Directory of its own, and its Directory db and host are its own types. Every
+    exported function and object it runs declares only the bindings it uses: `EnvBase` (`src/env.ts`) or a `Pick` of it,
+    plus `DirectoryCalls` naming just the Directory methods it calls, or a narrowed db/host type, never `Env`,
+    `DirectoryDb` or `DirectoryHost` as a whole. Downstream behaviour plugs in through optional host members, protected
+    methods and optional hook arguments, each doing nothing more when left out. A module takes what would pull in
+    another whole module as an argument instead (`passwordSignIn`'s required `consumeRate`, not `src/login.ts`). Keep those
+    names and signatures generic and stable, and never name downstream products in them.
 - **Production deploys**:
   - Hosted `app.monoid.build` / `app.still.fail` API and Admin deploy exclusively via `.github/deploy-enterprise.sh`
     (which bridges into `AFK-surf/monoid-enterprise` with `L4ES_PLATFORM_JSON`, `REPLICA_R2_JSON`, `AFK_OIDC_PRIMARY`, etc.).

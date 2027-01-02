@@ -23,9 +23,9 @@ pub fn js_bytes(value : Double) -> String {
   }
 }
 
-/// A round trip's time in words and how it stands (`figure`), of the milliseconds at `raw`'s `rttMs`.
-fn nl_rtt(raw : base_codec::Json) -> Option[core_bus::TypedNetFigure] {
-  guard cj_num(raw, "rttMs") is Some(ms) else { return None }
+/// Shared round-trip formatting and threshold logic (`< 300 ok`, `300..<1000 amber`, `>= 1000 red`, min `1 ms`).
+fn nl_rtt_value(ms : Double) -> Option[core_bus::TypedNetFigure] {
+  if !ms.is_finite() { return None }
   let text = if ms >= 1000.0 {
     js_fixed1(ms / 1000.0) + " s"
   } else {
@@ -33,6 +33,12 @@ fn nl_rtt(raw : base_codec::Json) -> Option[core_bus::TypedNetFigure] {
     ch_num_text(if r > 1.0 { r } else { 1.0 }) + " ms"
   }
   Some(core_bus::TypedNetFigure::{ text, level: if ms >= 1000.0 { "red" } else if ms >= 300.0 { "amber" } else { "ok" } })
+}
+
+/// A round trip's time in words and how it stands (`figure`), of the milliseconds at `raw`'s `rttMs`.
+fn nl_rtt(raw : base_codec::Json) -> Option[core_bus::TypedNetFigure] {
+  guard cj_num(raw, "rttMs") is Some(ms) else { return None }
+  nl_rtt_value(ms)
 }
 
 /// The packets lost of those sent in words, none below 1% or before 100 were sent.
@@ -95,6 +101,55 @@ pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[Strin
     hub: if cj_string(raw, "path") == Some("hub") { Some(true) } else { None },
     p2p,
   })
+}
+
+fn nl_rtt_opt(ms : Option[Double]) -> Option[core_bus::TypedNetFigure] {
+  match ms {
+    Some(n) => nl_rtt_value(n)
+    None => None
+  }
+}
+
+/// `present_net` directly from `core_bus::TypedNetView` without reading back through `base_codec::Json`.
+pub fn present_net_typed(raw : core_bus::TypedNetView, relay_name : (String) -> Option[String], lang : String) -> core_bus::TypedStationNet {
+  let samples = raw.samples.items
+  let last_sample = if samples.length() > 0 { Some(samples[samples.length() - 1]) } else { None }
+  let (down, up) = match last_sample {
+    Some(s) => (js_bytes(s.rx_bps) + "/s", js_bytes(s.tx_bps) + "/s")
+    None => ("—", "—")
+  }
+  let mut sent = 0.0
+  let mut lost = 0.0
+  for s in samples {
+    sent += s.sent
+    lost += s.lost
+  }
+  let total = match raw.today_rx_bytes {
+    Some(rx) => i18n::tr(lang, "core-views.present.net.total_today", args=[("down", js_bytes(rx.to_double())), ("up", js_bytes(raw.today_tx_bytes.unwrap_or(0L).to_double()))])
+    None => i18n::tr(lang, "core-views.present.net.total_session", args=[("down", js_bytes(raw.rx_bytes.unwrap_or(0L).to_double())), ("up", js_bytes(raw.tx_bytes.unwrap_or(0L).to_double()))])
+  }
+  let p2p = match raw.p2p {
+    None => None
+    Some(beside) =>
+    if beside.path == Some("standby") {
+      Some(core_bus::TypedNetP2p::{ standby: Some(true), path: i18n::tr(lang, "core-views.present.net.standby"), via: Some("standby"), rtt: None, loss: None })
+    } else {
+      let (path, via) = way_parts_said(beside.path, beside.relay, relay_name, lang)
+      Some(core_bus::TypedNetP2p::{ standby: None, path, via: Some(via), rtt: nl_rtt_opt(beside.rtt_ms), loss: nl_loss(beside.sent, beside.lost, lang) })
+    }
+  }
+  let (path, via) = way_parts_said(raw.path, raw.relay, relay_name, lang)
+  core_bus::TypedStationNet::{
+    path,
+    via: Some(via),
+    rtt: nl_rtt_opt(raw.rtt_ms),
+    down,
+    up,
+    total,
+    loss: nl_loss(sent, lost, lang),
+    hub: if raw.path == Some("hub") { Some(true) } else { None },
+    p2p,
+  }
 }
 
 /// A P2P reading of a link let go of idle beside the Hub (`present.ts` `net`'s standby): `standby: true` or its path
