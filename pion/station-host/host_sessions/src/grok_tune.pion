@@ -38,11 +38,6 @@ fn grok_base_model(id : String) -> String {
   if at < 0 { id } else { id.slice(0, at) }
 }
 
-// The model that a prompt ran: the one its answer names, else the one its process was on as that came (`on`).
-fn grok_ran(answer : base_codec::Json, on : String) -> String {
-  optional(grok_base_model(field(prop(prop(answer, "result"), "_meta"), "modelId").trim())).unwrap_or(on)
-}
-
 fn grok_model_matches(current : String, asked : String) -> Bool {
   current == asked || grok_base_model(current) == asked
 }
@@ -124,8 +119,6 @@ fn grok_absorb_pending_options(p : AcpProcess, sid : String) -> Unit {
 fn AcpWarmMeta::grok_options(self : AcpWarmMeta, options : base_codec::Json) -> Unit {
   let picker = match grok_option(options, "model") { Some(o) => o; None => return }
   self.config_options = options
-  // (one that names none says nothing of what it runs: `runs` goes on with the one named last)
-  if self.current_model.trim() != "" { self.grok_last = self.current_model }
   self.current_model = grok_base_model(field(picker, "currentValue").trim())
   self.current_effort = match grok_option(options, "thought_level") { Some(o) => field(o, "currentValue"); None => "" }
 }

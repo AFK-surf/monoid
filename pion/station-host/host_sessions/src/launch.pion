@@ -220,9 +220,15 @@ fn asked_model_with_config(cfg : base_codec::Json, db : sql_db::Db, data : Strin
 // models it may run, what its last check leaves (`live_catalog`).
 fn unnamed_model(db : sql_db::Db, data : String, entry : base_codec::Json, runtime : String) -> Option[String] {
   match parse_profile_entry(entry,data,field(entry,"id"),runtime,allow_disabled=true) {
-    Ok(p) => live_catalog(db, p).model
+    Ok(p) => unnamed_on(p, live_catalog(db, p))
     Err(_) => effective_profile_default_model(entry)
   }
+}
+
+// The same of a profile as it was read, its catalog `live` by then. On Grok it is the saved default, listed or not: a
+// process used again is not told what the list leaves, and goes on with what it had.
+fn unnamed_on(prof : station_drivers::Profile, live : station_drivers::Profile) -> Option[String] {
+  if prof.runtime is Some(station_drivers::RuntimeKind::Grok) { prof.model } else { live.model }
 }
 
 fn asked_model(w : World, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {

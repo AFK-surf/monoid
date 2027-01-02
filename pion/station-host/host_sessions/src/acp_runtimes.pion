@@ -709,8 +709,8 @@ fn AcpRun::answered(self : AcpRun, kept : KeptTranscript, prompt : String, answe
     "fx" => match station_drivers::fx_turn_usage(answer) { Some(u) => kept.usage_of(prompt,u,self.model,self.context[0],self.context[1]); None => () }
     "vibe" => match station_drivers::vibe_turn_usage(answer) { Some(u) => kept.usage_of(prompt,u,self.model,self.context[0],self.context[1]); None => () }
     "grok" => {
-      let window = self.windows.get(grok_ran(answer,grok_base_model(self.model)))
-      let line = match grok_usage_line(answer,host_shim::wall_ms(),window) { Some(l) => l; None => return }
+      let model = match prop(prop(prop(answer,"result"),"_meta"),"modelId") { Str(m) => m; _ => self.model }
+      let line = match grok_usage_line(answer,host_shim::wall_ms(),self.windows.get(grok_base_model(model))) { Some(l) => l; None => return }
       match grok_session_dir(self.home,sid) {
         Some(at) => {
           let dir = station_sys::realpath(at).unwrap_or(at)

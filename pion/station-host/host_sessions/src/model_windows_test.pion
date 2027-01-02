@@ -408,6 +408,24 @@ test "a turn's end is put down to the model that it began with, whatever its cha
   }
 }
 
+test "the model kept of a chat's last turn is of the account it ran on alone, and goes as the chat is deleted" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("ran-model-deleted", "{\"profiles\":[]}")
+  let owner = wt_test_owner(dir)
+  for i, key in ["s-one", "s-two"] {
+    rpf_insert_session(db, dir, key, (i + 1).to_int64(), "cc", 0)
+    owner.failover.turn_ends.ran.set(key, ("cc", "claude-opus-5-5"))
+  }
+  // (on another account a turn can fail before it begins: that one is of what its chat names)
+  for of in [("cc", "claude-opus-5-5"), ("cc2", "claude-fable-5-2")] {
+    debug_assert(model_ran(db, owner, "s-one", of.0, None, "claude", Some("claude-fable-5-2")) == Some(of.1), "on " + of.0)
+  }
+  debug_assert(start_delete_local_session_at(None, MW_NOW, db, waiting_jobs(dir), owner, "s-one", None, None, None).is_ok(), "deleted")
+  debug_assert(owner.failover.turn_ends.ran.keys() == ["s-two"], "kept: " + owner.failover.turn_ends.ran.keys().join(","))
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "an account that may run one model alone is judged by it for a chat that names none" (w : World) {
   station_sys::set_world(w)
   let (opus, fable) = ("claude-opus-5-5", "claude-fable-5-2")
@@ -439,6 +457,9 @@ test "an account that may run one model alone is judged by it for a chat that na
         let at = session_refills_at(w, db, owner, row(), MW_NOW)
         debug_assert(if stops { at == back_at } else { at <= MW_NOW + station_drivers::SPENT_FOR_MS }, what + "pinned " + pinned + ", looked at again " + (at - MW_NOW).to_string() + " ms from now")
       }
+      // (and where `cc` takes no more chats, it may go on on `cc2` as long as that has some of it left)
+      let next = cap_alternative(Some(w), db, owner, sched_j(text), Some("W1"), row(), "claude", "cc", MW_NOW)
+      debug_assert((match next { Some(p) => p.id; None => "" }) == (if stops { "" } else { "cc2" }), what + "where it may go on")
     }
     engine.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
