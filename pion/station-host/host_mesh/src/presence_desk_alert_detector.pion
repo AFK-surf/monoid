@@ -20,12 +20,20 @@ let DESK_ALERT_MAX_BYTES : Int = 8192
 let DESK_METRIC_TURN_ERRORS : String = "desk_turn_errors_total"
 let DESK_METRIC_WEBHOOK_FAILED : String = "desk_webhook_failed_total"
 
+pub struct DeskEscalationEntry {
+  pub session_id : String
+  pub escalation_version : Option[Int64]
+  pub escalation_reason : String
+  pub escalated_ms : Int64
+}
+
 pub struct DeskAlertSample {
   pub healthy : Option[Bool]
   pub health_reason : String
   pub escalation_count : Option[Int]
   pub oldest_escalation_ms : Option[Int64]
   pub oldest_escalation_session_id : String
+  pub escalations : ImmArray[DeskEscalationEntry]
   pub turn_errors : Option[Int64]
   pub webhook_failures : Option[Int64]
 }
@@ -39,6 +47,8 @@ pub struct DeskAlertEvent {
   pub session_id : String
   pub target_healthy : Option[Bool]
   pub target_escalations : Option[Int]
+  pub target_escalation_sigs : Option[ImmArray[DeskEscalationEntry]]
+  pub target_escalation_sigs_complete : Bool
   pub target_turn_errors : Option[Int64]
   pub target_webhook_failures : Option[Int64]
   pub sig : String
@@ -61,6 +71,7 @@ pub struct DeskAlertDetector {
   // Confirmed baselines advance ONLY when Cloud confirms delivery (`targets == 0` or `failed == 0`).
   mut confirmed_healthy : Option[Bool]
   mut confirmed_escalations : Option[Int]
+  mut confirmed_escalation_sigs : Map[String, (Option[Int64], String)]
   mut confirmed_turn_errors : Option[Int64]
   mut confirmed_webhook_failures : Option[Int64]
   // Previous valid counter observations, read strictly to detect process restarts / counter resets.
@@ -77,6 +88,7 @@ pub fn DeskAlertDetector::new() -> DeskAlertDetector {
   DeskAlertDetector::{
     confirmed_healthy: None,
     confirmed_escalations: None,
+    confirmed_escalation_sigs: Map::new(),
     confirmed_turn_errors: None,
     confirmed_webhook_failures: None,
     prev_turn_errors: None,
@@ -84,6 +96,65 @@ pub fn DeskAlertDetector::new() -> DeskAlertDetector {
     next_event_seq: 1L,
     last_sent: Map::new(),
     pending: Map::new(),
+  }
+}
+
+fn desk_escalation_entry_sig(e : DeskEscalationEntry) -> String {
+  match e.escalation_version {
+    Some(v) => e.session_id + "@v" + v.to_string()
+    None => if e.escalation_reason != "" {
+      e.session_id + "@r:" + station_common::truncate_utf8(e.escalation_reason, 64)
+    } else {
+      e.session_id + "@r:"
+    }
+  }
+}
+
+fn desk_escalation_is_new(
+  prev_sigs : Map[String, (Option[Int64], String)],
+  entry : DeskEscalationEntry,
+) -> Bool {
+  if entry.session_id == "" { return false }
+  match prev_sigs.get(entry.session_id) {
+    None => true
+    Some((prev_ver, prev_reason)) => match entry.escalation_version {
+      Some(v) => match prev_ver {
+        Some(pv) => v > pv
+        None => true
+      }
+      None => match prev_ver {
+        Some(_) => false
+        None => entry.escalation_reason != prev_reason
+      }
+    }
+  }
+}
+
+fn desk_pick_newest_escalation(entries : Array[DeskEscalationEntry]) -> String {
+  let mut best_sid = ""
+  let mut best_ms = -1L
+  for e in entries {
+    if e.session_id == "" { continue }
+    if best_sid == "" || e.escalated_ms >= best_ms {
+      best_sid = e.session_id
+      best_ms = e.escalated_ms
+    }
+  }
+  best_sid
+}
+
+fn desk_escalation_sig_map_update(dst : Map[String, (Option[Int64], String)], entries : ImmArray[DeskEscalationEntry]) -> Unit {
+  for e in entries {
+    if e.session_id == "" { continue }
+    match dst.get(e.session_id) {
+      None => dst.set(e.session_id, (e.escalation_version, e.escalation_reason))
+      Some((prev_ver, _)) => match (e.escalation_version, prev_ver) {
+        (Some(v), Some(pv)) => if v >= pv { dst.set(e.session_id, (Some(v), e.escalation_reason)) }
+        (Some(v), None) => dst.set(e.session_id, (Some(v), e.escalation_reason))
+        (None, Some(_)) => ()
+        (None, None) => dst.set(e.session_id, (None, e.escalation_reason))
+      }
+    }
   }
 }
 
@@ -177,6 +248,8 @@ fn DeskAlertDetector::observe_counter(
             session_id: "",
             target_healthy: None,
             target_escalations: None,
+            target_escalation_sigs: None,
+            target_escalation_sigs_complete: false,
             target_turn_errors: if is_turn { Some(sample_val) } else { None },
             target_webhook_failures: if is_turn { None } else { Some(sample_val) },
             sig: (if is_turn { "te:" } else { "wf:" }) + sample_val.to_string(),
@@ -220,6 +293,8 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
             session_id: "",
             target_healthy: Some(false),
             target_escalations: None,
+            target_escalation_sigs: None,
+            target_escalation_sigs_complete: false,
             target_turn_errors: None,
             target_webhook_failures: None,
             sig: sig,
@@ -241,6 +316,8 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
             session_id: "",
             target_healthy: Some(true),
             target_escalations: None,
+            target_escalation_sigs: None,
+            target_escalation_sigs_complete: false,
             target_turn_errors: None,
             target_webhook_failures: None,
             sig: "up",
@@ -253,55 +330,103 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
     None => ()
   }
 
-  // 2. Escalation count increase & stale wait using real `escalated_ms`.
+  // 2. Escalation signature diff (new session or incremented escalation_version; legacy fallback to escalation_reason) & stale wait.
   match sample.escalation_count {
     Some(cnt) if cnt >= 0 => {
-      match self.confirmed_escalations {
+      let has_entries = sample.escalations.length() > 0
+      let sigs_complete = cnt == 0 || (has_entries && sample.escalations.length() >= cnt)
+      let prev = match self.confirmed_escalations {
         None => {
           self.confirmed_escalations = Some(0)
-          if cnt > 0 {
-            self.enqueue(DeskAlertEvent::{
-              event_id: "",
-              kind: "escalation_new",
-              severity: "warning",
-              summary: "escalations active: " + cnt.to_string(),
-              counts_json: base_codec::json_stringify(base_codec::json_obj([("previous_count", base_codec::json_int(0)), ("count", base_codec::json_int(cnt))])),
-              session_id: sample.oldest_escalation_session_id,
-              target_healthy: None,
-              target_escalations: Some(cnt),
-              target_turn_errors: None,
-              target_webhook_failures: None,
-              sig: "esc:" + cnt.to_string(),
-            }, wall_ms)
-          }
+          0
         }
-        Some(prev) => {
-          if cnt > prev {
-            self.enqueue(DeskAlertEvent::{
-              event_id: "",
-              kind: "escalation_new",
-              severity: "warning",
-              summary: "escalations increased from " + prev.to_string() + " to " + cnt.to_string(),
-              counts_json: base_codec::json_stringify(base_codec::json_obj([("previous_count", base_codec::json_int(prev)), ("count", base_codec::json_int(cnt))])),
-              session_id: sample.oldest_escalation_session_id,
-              target_healthy: None,
-              target_escalations: Some(cnt),
-              target_turn_errors: None,
-              target_webhook_failures: None,
-              sig: "esc:" + cnt.to_string(),
-            }, wall_ms)
-          } else if cnt == prev {
-            // Returning to confirmed escalation count cancels any stale unsent escalation_new alert.
-            let _ = self.pending.remove("escalation_new")
-          } else {
-            self.confirmed_escalations = Some(cnt)
-            let _ = self.pending.remove("escalation_new")
-          }
-        }
+        Some(p) => p
       }
       if cnt == 0 {
+        self.confirmed_escalations = Some(0)
+        self.confirmed_escalation_sigs = Map::new()
+        let _ = self.pending.remove("escalation_new")
         let _ = self.pending.remove("escalation_stale")
+      } else if has_entries {
+        let new_entries : Array[DeskEscalationEntry] = []
+        for e in sample.escalations {
+          if desk_escalation_is_new(self.confirmed_escalation_sigs, e) {
+            new_entries.push(e)
+          }
+        }
+        if new_entries.length() > 0 {
+          let target_sid = desk_pick_newest_escalation(new_entries)
+          let parts : Array[String] = []
+          for e in new_entries { parts.push(desk_escalation_entry_sig(e)) }
+          parts.sort()
+          let sig = station_common::truncate_utf8("esc:" + cnt.to_string() + ":" + parts.join(","), 256)
+          let summary = if prev == 0 {
+            "escalations active: " + cnt.to_string()
+          } else if cnt > prev {
+            "escalations increased from " + prev.to_string() + " to " + cnt.to_string()
+          } else {
+            "new escalation detected: " + target_sid + " (active: " + cnt.to_string() + ")"
+          }
+          let snap = sample.escalations
+          self.enqueue(DeskAlertEvent::{
+            event_id: "",
+            kind: "escalation_new",
+            severity: "warning",
+            summary: summary,
+            counts_json: base_codec::json_stringify(base_codec::json_obj([("previous_count", base_codec::json_int(prev)), ("count", base_codec::json_int(cnt))])),
+            session_id: if target_sid != "" { target_sid } else { sample.oldest_escalation_session_id },
+            target_healthy: None,
+            target_escalations: Some(cnt),
+            target_escalation_sigs: Some(snap),
+            target_escalation_sigs_complete: sigs_complete,
+            target_turn_errors: None,
+            target_webhook_failures: None,
+            sig: sig,
+          }, wall_ms)
+        } else {
+          // No new or version-incremented escalations relative to confirmed signatures.
+          let _ = self.pending.remove("escalation_new")
+          if cnt < prev {
+            self.confirmed_escalations = Some(cnt)
+          }
+          if sigs_complete {
+            let next_sigs : Map[String, (Option[Int64], String)] = Map::new()
+            desk_escalation_sig_map_update(next_sigs, sample.escalations)
+            self.confirmed_escalation_sigs = next_sigs
+          } else {
+            desk_escalation_sig_map_update(self.confirmed_escalation_sigs, sample.escalations)
+          }
+        }
+      } else if cnt > prev {
+        // Fallback when Desk/caller provided count without session list.
+        let summary = if prev == 0 {
+          "escalations active: " + cnt.to_string()
+        } else {
+          "escalations increased from " + prev.to_string() + " to " + cnt.to_string()
+        }
+        self.enqueue(DeskAlertEvent::{
+          event_id: "",
+          kind: "escalation_new",
+          severity: "warning",
+          summary: summary,
+          counts_json: base_codec::json_stringify(base_codec::json_obj([("previous_count", base_codec::json_int(prev)), ("count", base_codec::json_int(cnt))])),
+          session_id: sample.oldest_escalation_session_id,
+          target_healthy: None,
+          target_escalations: Some(cnt),
+          target_escalation_sigs: None,
+          target_escalation_sigs_complete: false,
+          target_turn_errors: None,
+          target_webhook_failures: None,
+          sig: "esc:" + cnt.to_string(),
+        }, wall_ms)
+      } else if cnt == prev {
+        // Returning to confirmed escalation count cancels any stale unsent escalation_new alert.
+        let _ = self.pending.remove("escalation_new")
       } else {
+        self.confirmed_escalations = Some(cnt)
+        let _ = self.pending.remove("escalation_new")
+      }
+      if cnt > 0 {
         match sample.oldest_escalation_ms {
           Some(ems) if ems > 0L && wall_ms > ems && (wall_ms - ems) >= DESK_ALERT_ESCALATION_WAIT_MS => {
             let wait_ms = wall_ms - ems
@@ -319,6 +444,8 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
                 session_id: sample.oldest_escalation_session_id,
                 target_healthy: None,
                 target_escalations: None,
+                target_escalation_sigs: None,
+                target_escalation_sigs_complete: false,
                 target_turn_errors: None,
                 target_webhook_failures: None,
                 sig: sig,
@@ -393,6 +520,18 @@ pub fn DeskAlertDetector::mark_sent(self : DeskAlertDetector, kind : String, eve
     Some(c) => self.confirmed_escalations = Some(c)
     None => ()
   }
+  match ev.target_escalation_sigs {
+    Some(entries) => {
+      if ev.target_escalation_sigs_complete {
+        let next_sigs : Map[String, (Option[Int64], String)] = Map::new()
+        desk_escalation_sig_map_update(next_sigs, entries)
+        self.confirmed_escalation_sigs = next_sigs
+      } else {
+        desk_escalation_sig_map_update(self.confirmed_escalation_sigs, entries)
+      }
+    }
+    None => ()
+  }
   match ev.target_turn_errors {
     Some(te) => self.confirmed_turn_errors = Some(te)
     None => ()
@@ -465,11 +604,11 @@ fn desk_sum_counter_exact_opt(counters : base_codec::Json, exact_name : String) 
 }
 
 /// Parses a `/v1/sessions?status=escalated&limit=...` response (matching `desk_db.c` ascending `escalated_ms`).
-/// Returns `(top_escalated_count, oldest_positive_escalated_ms_and_session_id, next_cursor)`.
-fn desk_escalated_pick(body : String) -> (Option[Int], Option[(Int64, String)], Option[String]) {
+/// Returns `(top_escalated_count, oldest_positive_escalated_ms_and_session_id, next_cursor, entries)`.
+fn desk_escalated_parse(body : String) -> (Option[Int], Option[(Int64, String)], Option[String], Array[DeskEscalationEntry]) {
   let parsed = match base_codec::json_parse(body) {
     Ok(j) => j
-    Err(_) => return (None, None, None)
+    Err(_) => return (None, None, None, [])
   }
   let top_count = station_common::json_int_field(parsed, "escalated")
   let next_cursor = match station_common::json_str_field(parsed, "next_cursor") {
@@ -486,21 +625,31 @@ fn desk_escalated_pick(body : String) -> (Option[Int], Option[(Int64, String)], 
       _ => []
     }
   }
+  let entries : Array[DeskEscalationEntry] = []
   let mut best : Option[(Int64, String)] = None
   for item in sessions {
-    let ems = match station_common::json_int64_field(item, "escalated_ms") {
-      Some(v) if v > 0L => v
-      _ => continue
-    }
     let sid = station_common::json_str_field(item, "session_id")
     .unwrap_or(station_common::json_str_field(item, "id").unwrap_or(""))
-    match best {
-      None => best = Some((ems, sid))
-      Some((cur, _)) if ems < cur => best = Some((ems, sid))
-      _ => ()
+    let ems = station_common::json_int64_field(item, "escalated_ms").unwrap_or(0L)
+    let ev = station_common::json_strict_int64_field(item, "escalation_version")
+    let er = station_common::json_str_field(item, "escalation_reason").unwrap_or("")
+    if sid != "" {
+      entries.push(DeskEscalationEntry::{
+        session_id: sid,
+        escalation_version: ev,
+        escalation_reason: er,
+        escalated_ms: ems,
+      })
+    }
+    if ems > 0L {
+      match best {
+        None => best = Some((ems, sid))
+        Some((cur, _)) if ems < cur => best = Some((ems, sid))
+        _ => ()
+      }
     }
   }
-  (top_count, best, next_cursor)
+  (top_count, best, next_cursor, entries)
 }
 
 /// Builds the Enterprise-aligned alert JSON body:

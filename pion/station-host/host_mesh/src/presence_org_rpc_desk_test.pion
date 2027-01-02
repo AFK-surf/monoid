@@ -75,7 +75,7 @@ test "desk_parse_loopback_url and desk_config_from_values enforce strict loopbac
   }
 }
 
-test "desk_rpc_plan maps all 26 methods, encodes queries, rejects bad ids and non-rebind events" {
+test "desk_rpc_plan maps all 27 methods, encodes queries, rejects bad ids and non-rebind events" {
   // 1. desk.status
   match desk_rpc_plan("desk.status", None) {
     Call(m, p, b) => debug_assert(m == "GET" && p == "/v1/console/me" && b is base_codec::Json::Null, "desk.status")
@@ -100,15 +100,16 @@ test "desk_rpc_plan maps all 26 methods, encodes queries, rejects bad ids and no
     Refuse(st, err) => debug_assert(st == 400 && err == "invalid_session_id", "desk.audit rejects bad session_id")
     _ => debug_assert(false, "desk.audit rejects bad session_id")
   }
-  // 3. desk.sessions.list with encoded query params
+  // 3. desk.sessions.list with encoded query params (including channel)
   let list_p = base_codec::json_obj([
     ("q", base_codec::json_str("hello world&x=1")),
     ("status", base_codec::json_str("open")),
+    ("channel", base_codec::json_str("feishu/bot 1")),
     ("cursor", base_codec::json_str("c/1+2")),
     ("limit", base_codec::json_int(25)),
   ])
   match desk_rpc_plan("desk.sessions.list", Some(list_p)) {
-    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/sessions?q=hello%20world%26x%3D1&status=open&cursor=c%2F1%2B2&limit=25", "desk.sessions.list: " + p)
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/sessions?q=hello%20world%26x%3D1&status=open&channel=feishu%2Fbot%201&cursor=c%2F1%2B2&limit=25", "desk.sessions.list: " + p)
     _ => debug_assert(false, "desk.sessions.list")
   }
   // 4. desk.sessions.get
@@ -227,6 +228,19 @@ test "desk_rpc_plan maps all 26 methods, encodes queries, rejects bad ids and no
     Call(m, p, b) => debug_assert(m == "POST" && p == "/v1/sessions/s1/resume" && station_common::json_str_field(b, "reason") == Some("ok"), "desk.sessions.resume")
     _ => debug_assert(false, "desk.sessions.resume")
   }
+  // 16a. desk.sessions.ack_escalation
+  match desk_rpc_plan("desk.sessions.ack_escalation", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1")), ("body", base_codec::json_obj([("note", base_codec::json_str("handled"))]))]))) {
+    Call(m, p, b) => debug_assert(m == "POST" && p == "/v1/sessions/s1/ack-escalation" && station_common::json_str_field(b, "note") == Some("handled"), "desk.sessions.ack_escalation")
+    _ => debug_assert(false, "desk.sessions.ack_escalation")
+  }
+  match desk_rpc_plan("desk.sessions.ack_escalation", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1"))]))) {
+    Call(m, p, b) => debug_assert(m == "POST" && p == "/v1/sessions/s1/ack-escalation" && b is base_codec::Json::Obj(_), "desk.sessions.ack_escalation empty body")
+    _ => debug_assert(false, "desk.sessions.ack_escalation empty body")
+  }
+  match desk_rpc_plan("desk.sessions.ack_escalation", Some(base_codec::json_obj([("session_id", base_codec::json_str("../bad"))]))) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "invalid_session_id", "desk.sessions.ack_escalation rejects bad session_id")
+    _ => debug_assert(false, "desk.sessions.ack_escalation rejects bad session_id")
+  }
   // 16b. desk.kb.create
   match desk_rpc_plan("desk.kb.create", Some(base_codec::json_obj([("body", base_codec::json_obj([("scope", base_codec::json_str("customer")), ("customer_id", base_codec::json_str("c1")), ("question", base_codec::json_str("q")), ("answer", base_codec::json_str("a"))]))]))) {
     Call(m, p, b) => debug_assert(m == "POST" && p == "/v1/kb/entries" && station_common::json_str_field(b, "scope") == Some("customer") && station_common::json_str_field(b, "customer_id") == Some("c1") && station_common::json_str_field(b, "question") == Some("q") && station_common::json_str_field(b, "answer") == Some("a"), "desk.kb.create")
@@ -275,7 +289,7 @@ test "desk_rpc_plan maps all 26 methods, encodes queries, rejects bad ids and no
   }
 }
 
-test "org_rpc_is_read_only_method allows all 13 read-only desk methods and rejects all 13 write methods" {
+test "org_rpc_is_read_only_method allows all 13 read-only desk methods and rejects all 14 write methods" {
   let ro_methods : ImmArray[String] = [
     "accounts.list",
     "desk.status",
@@ -305,6 +319,7 @@ test "org_rpc_is_read_only_method allows all 13 read-only desk methods and rejec
     "desk.sessions.handoff",
     "desk.sessions.pause",
     "desk.sessions.resume",
+    "desk.sessions.ack_escalation",
     "desk.kb.create",
     "desk.kb.patch",
     "desk.kb.approve",

@@ -343,42 +343,63 @@ pub fn desk_alerts_list(data : String, ws_filter~ : String = "", limit~ : Int = 
 
 /// Scans `/v1/sessions?status=escalated&limit=1` (always reading top-level `escalated`),
 /// then continues from `start_cursor` (when saved from the previous round) or page 0's `next_cursor`
-/// for up to `DESK_ALERT_ESCALATION_MAX_PAGES - 1` pages. Returns `(count, oldest_ms, oldest_sid, next_saved_cursor)`.
-fn desk_sample_escalations_with(
+/// for up to `DESK_ALERT_ESCALATION_MAX_PAGES - 1` pages so both `oldest_escalation_ms` and the active
+/// `(session_id, escalation_version/reason)` list are collected.
+/// Returns `(count, oldest_ms, oldest_sid, entries, next_saved_cursor)`.
+fn desk_sample_escalations_full_with(
   start_cursor : Option[String],
   fetch_fn : (String) -> (Int, String),
-) -> (Option[Int], Option[Int64], String, Option[String]) {
+) -> (Option[Int], Option[Int64], String, Array[DeskEscalationEntry], Option[String]) {
   let (st0, body0) = fetch_fn("/v1/sessions?status=escalated&limit=1")
   if st0 < 200 || st0 >= 300 {
-    return (None, None, "", start_cursor)
+    return (None, None, "", [], start_cursor)
   }
-  let (top_count, pg0_oldest, pg0_next) = desk_escalated_pick(body0)
-  match pg0_oldest {
-    Some((ems, sid)) => return (top_count, Some(ems), sid, None)
-    None => ()
-  }
+  let (top_count, pg0_oldest, pg0_next, pg0_entries) = desk_escalated_parse(body0)
+  let entries : Array[DeskEscalationEntry] = []
+  for e in pg0_entries { entries.push(e) }
+  let mut best_oldest = pg0_oldest
   let mut cursor : Option[String] = match start_cursor {
     Some(c) if c != "" => Some(c)
     _ => pg0_next
   }
-  for _ in 1..<DESK_ALERT_ESCALATION_MAX_PAGES {
-    let cur = match cursor {
-      Some(c) if c != "" => c
-      _ => return (top_count, None, "", None)
-    }
-    let target = "/v1/sessions?status=escalated&limit=20&cursor=" + pt_url_encode_segment(cur)
-    let (st, body) = fetch_fn(target)
-    if st < 200 || st >= 300 {
-      // Preserve cursor across transient HTTP errors so we neither restart nor drop pending alerts.
-      return (top_count, None, "", Some(cur))
-    }
-    let (_, pg_oldest, pg_next) = desk_escalated_pick(body)
-    match pg_oldest {
-      Some((ems, sid)) => return (top_count, Some(ems), sid, None)
-      None => cursor = pg_next
+  let mut need_more = match (best_oldest, top_count) {
+    (Some(_), Some(cnt)) => entries.length() < cnt
+    _ => true
+  }
+  if need_more {
+    for _ in 1..<DESK_ALERT_ESCALATION_MAX_PAGES {
+      let cur = match cursor {
+        Some(c) if c != "" => c
+        _ => break
+      }
+      let target = "/v1/sessions?status=escalated&limit=20&cursor=" + pt_url_encode_segment(cur)
+      let (st, body) = fetch_fn(target)
+      if st < 200 || st >= 300 {
+        // Preserve cursor across transient HTTP errors when no oldest timestamp was found yet.
+        match best_oldest {
+          None => return (top_count, None, "", entries, Some(cur))
+          Some((ems, sid)) => return (top_count, Some(ems), sid, entries, None)
+        }
+      }
+      let (_, pg_oldest, pg_next, pg_entries) = desk_escalated_parse(body)
+      for e in pg_entries { entries.push(e) }
+      match (best_oldest, pg_oldest) {
+        (None, Some(o)) => best_oldest = Some(o)
+        (Some((cur_ms, _)), Some((ems, sid))) if ems < cur_ms => best_oldest = Some((ems, sid))
+        _ => ()
+      }
+      cursor = pg_next
+      need_more = match (best_oldest, top_count) {
+        (Some(_), Some(cnt)) => entries.length() < cnt
+        _ => true
+      }
+      if !need_more { break }
     }
   }
-  (top_count, None, "", cursor)
+  match best_oldest {
+    Some((ems, sid)) => (top_count, Some(ems), sid, entries, None)
+    None => (top_count, None, "", entries, cursor)
+  }
 }
 
 fn desk_sample_local(
@@ -422,10 +443,10 @@ fn desk_sample_local(
       }
     }
   }
-  let (esc_count, oldest_ms, oldest_sid, next_cursor) = if host_runtime::cancelled(stop) {
-    (None, None, "", start_esc_cursor)
+  let (esc_count, oldest_ms, oldest_sid, esc_entries, next_cursor) = if host_runtime::cancelled(stop) {
+    (None, None, "", [], start_esc_cursor)
   } else {
-    desk_sample_escalations_with(start_esc_cursor, fn(target : String) -> (Int, String) {
+    desk_sample_escalations_full_with(start_esc_cursor, fn(target : String) -> (Int, String) {
       desk_forward_http(ep, bearer, "GET", target, "", timeout_ms=DESK_ALERT_PROBE_TIMEOUT_MS, stop=stop)
     })
   }
@@ -436,6 +457,7 @@ fn desk_sample_local(
       escalation_count: esc_count,
       oldest_escalation_ms: oldest_ms,
       oldest_escalation_session_id: oldest_sid,
+      escalations: esc_entries.to_imm(),
       turn_errors: turn_errors,
       webhook_failures: webhook_failures,
     },
