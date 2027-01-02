@@ -1680,3 +1680,30 @@ test "unknown card.type falls back to Asks::Unknown with header, update notice, 
   decision_reply_reset()
   rows_reset()
 }
+
+test "question_heading_without_index strips redundant matching leading question number" {
+  let cases = [
+    ("4. 定案后下一步希望我立刻做什么？", 4, "定案后下一步希望我立刻做什么？"),
+    ("4.下一步？", 4, "下一步？"),
+    ("4、定案后下一步希望我立刻做什么？", 4, "定案后下一步希望我立刻做什么？"),
+    ("4) Next step?", 4, "Next step?"),
+    ("4）下一步？", 4, "下一步？"),
+    ("4．下一步？", 4, "下一步？"),
+    ("  1. 复刻路线", 1, "复刻路线"),
+    ("1.5x scaling or 2x?", 1, "1.5x scaling or 2x?"),
+    ("2.0 migration plan?", 2, "2.0 migration plan?"),
+    ("3.14 vs 3.15?", 3, "3.14 vs 3.15?"),
+    ("1.foo bar", 1, "1.foo bar"),
+    ("1..bar", 1, "1..bar"),
+    ("2. Other question", 4, "2. Other question"),
+    ("2027. Roadmap", 2, "2027. Roadmap"),
+    ("4. ", 4, "4. "),
+    ("Plain question", 1, "Plain question"),
+  ]
+  for c in cases {
+    let got = question_heading_without_index(c.0, c.1)
+    if got != c.2 {
+      panic("question_heading_without_index(\{c.0}, \{c.1}) = \{got}, want \{c.2}")
+    }
+  }
+}

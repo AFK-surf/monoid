@@ -762,6 +762,7 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
                       fn() { decision_option_tuples(q_of().options.items) },
                       fn() { false },
                       is_multi,
+                      picked=fn() { [] },
                       pad_start=fn() { 18.0 },
                       loc="src/sfpages/message_decision_node.pion@stillfail",
                     )
@@ -801,6 +802,7 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
                           fn() { decision_option_tuples(list()) },
                           fn() { false },
                           is_multi,
+                          picked?=if is_multi { Some(fn() { [] }) } else { Option::None },
                           loc="src/sfpages/message_decision_node.pion@stillfail",
                         )
                         |> ignore
@@ -1914,6 +1916,42 @@ fn decision_question_context_and_quote_node(
 }
 
 ///|
+/// Strip a redundant leading question number matching `index` (e.g. `"4. "`, `"4、"`, `"4) "`, `"4）"`, `"4．"`)
+/// so prepending `"{index}. "` in non-Comma mode never produces `"4. 4. ..."`.
+/// For ASCII `.`, refuse to strip when the immediately following character is an ASCII digit, letter, or `.`
+/// so decimal/version prefixes like `"1.5x ..."`, `"2.0 ..."` or `"3.14 ..."` are preserved.
+fn question_heading_without_index(raw : String, index : Int) -> String {
+  let trimmed = utf16::trim(raw, chars=" \t")
+  let prefix = index.to_string()
+  if !trimmed.starts_with(prefix) {
+    return raw
+  }
+  let p_len = utf16::len(prefix)
+  let t_len = utf16::len(trimmed)
+  if p_len >= t_len {
+    return raw
+  }
+  let sep = utf16::code_unit_at(trimmed, p_len).to_int()
+  let is_sep = sep == 0x002E || sep == 0x3001 || sep == 0x0029 || sep == 0xFF09 || sep == 0xFF0E
+  if !is_sep {
+    return raw
+  }
+  if sep == 0x002E && p_len + 1 < t_len {
+    let next = utf16::code_unit_at(trimmed, p_len + 1).to_int()
+    let is_ascii_continuation =
+    (next >= 0x0030 && next <= 0x0039) ||
+    (next >= 0x0041 && next <= 0x005A) ||
+    (next >= 0x0061 && next <= 0x007A) ||
+    next == 0x002E
+    if is_ascii_continuation {
+      return raw
+    }
+  }
+  let rest = utf16::trim(utf16::slice(trimmed, p_len + 1, t_len), chars=" \t")
+  if rest == "" { raw } else { rest }
+}
+
+///|
 /// Question header line inside a multi-question card (active or history): exact native origin/main layout,
 /// showing optional combined muted caption hint (`可多选`, `可跳过`, `可多选，可跳过`) only when set.
 fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus::TypedDecisionQuestion, first : Bool, comma : Bool, pad_x_override? : () -> Double, qi_of? : () -> Int) -> Unit {
@@ -1938,9 +1976,11 @@ fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus
         if comma {
           [text::span(cur.question, color=t.p.text, weight=600)]
         } else {
+          let index = qi_read() + 1
+          let heading = question_heading_without_index(cur.question, index)
           [
-            text::span("\{qi_read() + 1}. ", color=t.p.muted, weight=600),
-            text::span(cur.question, color=t.p.text, weight=600),
+            text::span("\{index}. ", color=t.p.muted, weight=600),
+            text::span(heading, color=t.p.text, weight=600),
           ]
         }
       }), loc="src/sfpages/message_decision_node.pion@stillfail")
