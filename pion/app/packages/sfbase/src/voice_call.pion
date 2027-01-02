@@ -131,6 +131,7 @@ struct VoiceCallRuntime {
   mut stop_pending_sid : String
   mut stop_next_batch_id : Int64
   mut stop_waves : Array[VoiceStopWave]
+  mut stop_settled_targets : Array[(VoiceStopTarget, String)]
   mut stop_cancel_del_id : String
   mut stop_cancel_awaiting_send : Bool
   mut stop_cancel_client_key : String
@@ -149,6 +150,9 @@ struct VoiceCallRuntime {
   mut delegation_seen_running : Bool
   mut delegation_running_reply_seq : Int64
   mut delegation_running_reply_text : String
+  mut delegation_pending_row_seq : Int64
+  mut delegation_best_seen_seq : Int64
+  mut delegation_best_seen_text : String
   mut delegation_idle_start_at : Double
   mut delegation_idle_extended : Bool
   mut delegation_reported : Bool
@@ -190,6 +194,9 @@ pub let voice_delegation_awaiting_sig : signals::Signal[Bool] = signals::signal(
 // monoid-process-global: whether a pending `stopAgentSeq` is waiting for the chat view to load (gates `app.pion`).
 pub let voice_pending_stop_sig : signals::Signal[Bool] = signals::signal(false)
 
+// monoid-process-global: whether any in-flight stop wave exists (gates reactive target exit tracking in `app.pion`).
+pub let voice_stop_waves_active_sig : signals::Signal[Bool] = signals::signal(false)
+
 // monoid-process-global: single mic-arbiter, capture-generation, and delegation runtime state per app process.
 let voice_rt : VoiceCallRuntime = VoiceCallRuntime::{
   mic: mic_arbiter_initial(),
@@ -204,6 +211,7 @@ let voice_rt : VoiceCallRuntime = VoiceCallRuntime::{
   stop_pending_sid: "",
   stop_next_batch_id: 0L,
   stop_waves: [],
+  stop_settled_targets: [],
   stop_cancel_del_id: "",
   stop_cancel_awaiting_send: false,
   stop_cancel_client_key: "",
@@ -222,6 +230,9 @@ let voice_rt : VoiceCallRuntime = VoiceCallRuntime::{
   delegation_seen_running: false,
   delegation_running_reply_seq: 0L,
   delegation_running_reply_text: "",
+  delegation_pending_row_seq: 0L,
+  delegation_best_seen_seq: 0L,
+  delegation_best_seen_text: "",
   delegation_idle_start_at: -1.0,
   delegation_idle_extended: false,
   delegation_reported: false,
@@ -497,6 +508,9 @@ fn voice_clear_delegation_tracking() -> Unit {
   voice_rt.delegation_seen_running = false
   voice_rt.delegation_running_reply_seq = 0L
   voice_rt.delegation_running_reply_text = ""
+  voice_rt.delegation_pending_row_seq = 0L
+  voice_rt.delegation_best_seen_seq = 0L
+  voice_rt.delegation_best_seen_text = ""
   voice_rt.delegation_idle_start_at = -1.0
   voice_rt.delegation_idle_extended = false
   voice_rt.delegation_reported = false
@@ -509,6 +523,15 @@ fn voice_sync_stop_sig() -> Unit {
   if voice_pending_stop_sig.untracked() != on {
     voice_pending_stop_sig.set(on)
   }
+  let waves_on = !voice_rt.stop_waves.is_empty()
+  if voice_stop_waves_active_sig.untracked() != waves_on {
+    voice_stop_waves_active_sig.set(waves_on)
+  }
+}
+
+/// Whether any in-flight `VoiceStopWave` exists (reactive gate for `app.pion`'s target exit observer).
+pub fn voice_has_active_stop_waves() -> Bool {
+  voice_stop_waves_active_sig.get()
 }
 
 fn voice_clear_stop_cancel() -> Unit {
@@ -524,6 +547,7 @@ fn voice_reset_stop_state() -> Unit {
   voice_rt.stop_requested_seq = 0L
   voice_rt.stop_pending_sid = ""
   voice_rt.stop_waves = []
+  voice_rt.stop_settled_targets = []
   voice_clear_stop_cancel()
   voice_sync_stop_sig()
 }
@@ -561,6 +585,13 @@ fn voice_remove_stop_wave(wave_id : Int64) -> Option[VoiceStopWave] {
 }
 
 fn voice_settle_stop_wave(w : VoiceStopWave) -> Unit {
+  if w.failed.is_empty() && w.del_id != "" {
+    for t in w.targets {
+      if !t.exited_old_run {
+        voice_rt.stop_settled_targets.push((t, w.del_id))
+      }
+    }
+  }
   voice_remove_stop_wave(w.wave_id) |> ignore
   if voice_rt.stop_waves.is_empty() {
     if voice_rt.stop_launched_seq > voice_rt.stop_completed_seq {
@@ -624,7 +655,7 @@ fn voice_mark_target_if_exited(t : VoiceStopTarget, cv : ChatView, wave_del_id :
 }
 
 fn voice_mark_exited_stop_targets(cv_opt : Option[ChatView]) -> Unit {
-  if voice_rt.stop_waves.is_empty() {
+  if voice_rt.stop_waves.is_empty() && voice_rt.stop_settled_targets.is_empty() {
     return
   }
   match cv_opt {
@@ -637,12 +668,63 @@ fn voice_mark_exited_stop_targets(cv_opt : Option[ChatView]) -> Unit {
           voice_mark_target_if_exited(t, cv, w.del_id)
         }
       }
+      if !voice_rt.stop_settled_targets.is_empty() {
+        let kept : Array[(VoiceStopTarget, String)] = []
+        for entry in voice_rt.stop_settled_targets {
+          voice_mark_target_if_exited(entry.0, cv, entry.1)
+          if !entry.0.exited_old_run {
+            kept.push(entry)
+          }
+        }
+        voice_rt.stop_settled_targets = kept
+      }
     }
     Option::None => ()
   }
 }
 
-/// Reconcile active stop waves against the current chat snapshot so retries skip targets whose old run exited.
+/// Pure reactive fingerprint of all non-exited targets across active stop waves.
+/// Subscribes only to live chat state (`chat_head` / `view_of_chat`), never cached snapshots,
+/// so `app.pion` detects `final`/`absent`/turn switches even when other agents remain running.
+pub fn voice_stop_waves_fingerprint(src : Source, r : ChatRef) -> String {
+  if !voice_has_active_stop_waves() {
+    return ""
+  }
+  let cv_opt = match chat_head(src, r).0 {
+    Some(cv) => Some(cv)
+    Option::None => view_of_chat(src, r).0
+  }
+  match cv_opt {
+    Option::None => "unloaded"
+    Some(cv) => {
+      let mut out = ""
+      for w in voice_rt.stop_waves {
+        for t in w.targets {
+          if !t.exited_old_run {
+            let mut state = "absent"
+            for a in cv.agents {
+              if a.key == t.key {
+                let ab_s = match a.about {
+                  Some(ab) => ab.to_int64().to_string()
+                  Option::None => "0"
+                }
+                state = a.status + ":" + a.last_turn + ":" + ab_s
+                break
+              }
+            }
+            if out != "" {
+              out = out + "|"
+            }
+            out = out + w.wave_id.to_string() + ":" + t.key + "=" + state
+          }
+        }
+      }
+      out
+    }
+  }
+}
+
+/// Reconcile active stop waves against the current live chat snapshot so retries skip targets whose old run exited.
 pub fn voice_reconcile_stop_waves(src : Source) -> Unit {
   if voice_rt.stop_waves.is_empty() {
     return
@@ -652,7 +734,7 @@ pub fn voice_reconcile_stop_waves(src : Source) -> Unit {
     return
   }
   let r = voice_call_chat_ref(cur)
-  let cv_opt = signals::untracked(fn() { chat_view_now(src, r) })
+  let cv_opt = voice_live_chat_view(src, r)
   voice_mark_exited_stop_targets(cv_opt)
 }
 
@@ -2023,17 +2105,28 @@ fn voice_launch_stop_wave(
   voice_send_wave_rpc(src, req_gen, req_sid, wave, targets)
 }
 
-fn voice_target_covered_wave(cand : VoiceStopTarget, del_id : String) -> Option[VoiceStopWave] {
+fn voice_target_covered_wave(cand : VoiceStopTarget) -> Option[VoiceStopWave] {
   for w in voice_rt.stop_waves {
-    if del_id == "" || w.del_id == del_id {
-      for t in w.targets {
-        if !t.exited_old_run && t.station == cand.station && t.key == cand.key && t.turn_id == cand.turn_id && t.about_seq == cand.about_seq {
-          return Some(w)
-        }
+    for t in w.targets {
+      if !t.exited_old_run && t.station == cand.station && t.key == cand.key && t.turn_id == cand.turn_id && t.about_seq == cand.about_seq {
+        return Some(w)
       }
     }
   }
   Option::None
+}
+
+fn voice_target_already_settled(cand : VoiceStopTarget, del_id : String) -> Bool {
+  if del_id == "" {
+    return false
+  }
+  for entry in voice_rt.stop_settled_targets {
+    let t = entry.0
+    if entry.1 != del_id && !t.exited_old_run && t.station == cand.station && t.key == cand.key && t.turn_id == cand.turn_id && t.about_seq == cand.about_seq {
+      return true
+    }
+  }
+  false
 }
 
 fn voice_arm_stop_cancel_timer(src : Source) -> Unit {
@@ -2083,7 +2176,10 @@ pub fn voice_on_stop_cancel_timeout(src : Source, gen : Int64, token : Int64) ->
       for a in cv.agents {
         if a.key != "" && (a.status == "running" || a.status == "queued") {
           voice_try_flush_pending_stop(src)
-          return
+          if voice_rt.stop_requested_seq <= voice_rt.stop_launched_seq {
+            return
+          }
+          break
         }
       }
     }
@@ -2129,9 +2225,12 @@ pub fn voice_try_flush_pending_stop(src : Source) -> Unit {
         },
         exited_old_run: false,
       }
-      match voice_target_covered_wave(cand, cur_stop_del_id) {
+      match voice_target_covered_wave(cand) {
         Some(w) => covered_waves.push(w)
-        Option::None => fresh_targets.push(cand)
+        Option::None =>
+        if !voice_target_already_settled(cand, cur_stop_del_id) {
+          fresh_targets.push(cand)
+        }
       }
     }
   }
@@ -2140,17 +2239,28 @@ pub fn voice_try_flush_pending_stop(src : Source) -> Unit {
     return
   }
   if !covered_waves.is_empty() {
-    for w in covered_waves {
-      if req_seq > w.covered_seq {
-        w.covered_seq = req_seq
+    let mut same_del_covered = cur_stop_del_id == ""
+    if !same_del_covered {
+      for w in covered_waves {
+        if w.del_id == cur_stop_del_id {
+          same_del_covered = true
+          break
+        }
       }
     }
-    if req_seq > voice_rt.stop_launched_seq {
-      voice_rt.stop_launched_seq = req_seq
+    if same_del_covered {
+      for w in covered_waves {
+        if req_seq > w.covered_seq {
+          w.covered_seq = req_seq
+        }
+      }
+      if req_seq > voice_rt.stop_launched_seq {
+        voice_rt.stop_launched_seq = req_seq
+      }
+      voice_clear_stop_cancel()
+      voice_sync_stop_sig()
+      return
     }
-    voice_clear_stop_cancel()
-    voice_sync_stop_sig()
-    return
   }
   if voice_rt.stop_cancel_del_id != "" {
     let ck = voice_rt.stop_cancel_client_key
@@ -2232,6 +2342,9 @@ fn voice_dispatch_delegation(src : Source, cur : VoiceCallState, del_id : String
   voice_rt.delegation_seen_running = false
   voice_rt.delegation_running_reply_seq = 0L
   voice_rt.delegation_running_reply_text = ""
+  voice_rt.delegation_pending_row_seq = 0L
+  voice_rt.delegation_best_seen_seq = 0L
+  voice_rt.delegation_best_seen_text = ""
   voice_rt.delegation_idle_start_at = -1.0
   voice_rt.delegation_idle_extended = false
   voice_rt.delegation_reported = false
@@ -2455,6 +2568,12 @@ fn voice_best_fallback_reply(effective_min : Int64, upper_bound : Int64, obs_seq
     best_seq = saved_seq
     best_text = saved_text
   }
+  let seen_seq = voice_rt.delegation_best_seen_seq
+  let seen_text = voice_rt.delegation_best_seen_text
+  if seen_seq > effective_min && (upper_bound == 0L || seen_seq < upper_bound) && seen_text.trim() != "" && seen_seq > best_seq {
+    best_seq = seen_seq
+    best_text = seen_text
+  }
   (best_seq, best_text)
 }
 
@@ -2642,19 +2761,30 @@ pub fn voice_on_agent_state(
     }
     return
   }
+  if has_new_reply && reply_seq >= voice_rt.delegation_best_seen_seq {
+    voice_rt.delegation_best_seen_seq = reply_seq
+    voice_rt.delegation_best_seen_text = reply_text
+  }
+  let row_has_newer_empty = latest_agent_seq > effective_min && (reply_seq <= effective_min || latest_agent_seq > reply_seq)
+  if row_has_newer_empty && latest_agent_seq > voice_rt.delegation_pending_row_seq {
+    voice_rt.delegation_pending_row_seq = latest_agent_seq
+  }
+  if has_new_reply && voice_rt.delegation_pending_row_seq > 0L && reply_seq >= voice_rt.delegation_pending_row_seq {
+    voice_rt.delegation_pending_row_seq = 0L
+  }
   if running {
     voice_rt.delegation_seen_running = true
     voice_cancel_idle_timer()
     voice_cancel_quiet_timer()
     voice_rt.delegation_idle_start_at = -1.0
     voice_rt.delegation_idle_extended = false
-    if has_new_reply {
+    if has_new_reply && reply_seq >= voice_rt.delegation_running_reply_seq {
       voice_rt.delegation_running_reply_seq = reply_seq
       voice_rt.delegation_running_reply_text = reply_text
     }
     return
   }
-  let has_newer_empty_agent = latest_agent_seq > effective_min && (reply_seq <= effective_min || latest_agent_seq > reply_seq)
+  let has_newer_empty_agent = row_has_newer_empty || (voice_rt.delegation_pending_row_seq > effective_min && (reply_seq <= effective_min || voice_rt.delegation_pending_row_seq > reply_seq))
   let has_saved_newer_progress = voice_rt.delegation_running_reply_seq > effective_min && (reply_seq <= effective_min || voice_rt.delegation_running_reply_seq > reply_seq) && voice_rt.delegation_running_reply_text.trim() != ""
   let is_unchanged_progress = has_new_reply &&
   voice_rt.delegation_seen_running &&
@@ -2813,6 +2943,9 @@ pub fn voice_sync_session(src : Source, raw : Option[codec::Json], expected_gen~
     voice_rt.delegation_seen_running = false
     voice_rt.delegation_running_reply_seq = 0L
     voice_rt.delegation_running_reply_text = ""
+    voice_rt.delegation_pending_row_seq = 0L
+    voice_rt.delegation_best_seen_seq = 0L
+    voice_rt.delegation_best_seen_text = ""
     voice_rt.delegation_idle_start_at = -1.0
     voice_rt.delegation_idle_extended = false
     voice_clear_delegation_payload()
