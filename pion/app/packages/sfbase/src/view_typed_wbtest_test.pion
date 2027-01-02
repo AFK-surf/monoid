@@ -1218,8 +1218,8 @@ test "notices_said_node cancels withdrawn secondary notifications from global no
     notices_said_node(root, src)
   })
   t.draw()
-  // Step 1: While staying on B, global notify advances to seq=1 with tag_b while B workspace notify stays at seq=0.
-  global_notify.set(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":1,\"tags\":[\"ws-b/st-b/s-b\"]}}")))
+  // Step 1: While staying on B, global notify advances to seq=2 with both of tag_b's tags while B workspace notify stays at seq=0.
+  global_notify.set(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":2,\"tags\":[\"ws-b/st-b/s-b\",\"ws-b/st-b/s-b#urgent\"]}}")))
   t.draw()
   let mut err = ""
   if claimed.length() != 1 || claimed[0] != "n-b1" {
@@ -1229,8 +1229,8 @@ test "notices_said_node cancels withdrawn secondary notifications from global no
   } else if cancelled.length() != 2 || cancelled[0] != tag_b || cancelled[1] != tag_b + "#urgent" {
     err = "expected global withdraw to cancel tag and tag#urgent while viewing B, got len=" + cancelled.length().to_string()
   }
-  // Step 2: Switching back to A (which also sees seq=1) must NOT cancel again.
-  ws_a_notify.set(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":1,\"tags\":[\"ws-b/st-b/s-b\"]}}")))
+  // Step 2: Switching back to A (which also sees seq=2) must NOT cancel again.
+  ws_a_notify.set(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":2,\"tags\":[\"ws-b/st-b/s-b\",\"ws-b/st-b/s-b#urgent\"]}}")))
   app.picked.set("ws-a")
   t.draw()
   if err == "" && cancelled.length() != 2 {

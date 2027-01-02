@@ -131,6 +131,23 @@ test "marks_at: a card's post said or edited, a turn ended asking and a failure 
   // (a failure key names the same time it is listed at)
   let failed_row = mat_json("{\"id\":\"c\",\"agents\":[" + mat_agent("failed", 4321L) + "]}")
   assert_eq(failure_key_of("ws/st-1", failed_row), "ws/st-1/c@4321")
+  // (and the one a message tells is its agent's, in a chat of one alone)
+  let told = fn(key : String, at : Int, seq : String) -> String {
+    "{\"key\":\"" + key + "\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":" + at.to_string() + ",\"about\":{\"thread\":7,\"seq\":" + seq + ",\"ts\":\"" + seq + ".0\"}}}"
+  }
+  let of = fn(agents : String) -> base_codec::Json { mat_json("{\"id\":\"c\",\"thread\":7,\"agents\":[" + agents + "]}") }
+  assert_eq(failure_key_told("ws/st-1", of(told("a", 5000, "4")), 4), "ws/st-1/c@5000")
+  assert_eq(failure_key_told("ws/st-1", of(told("a", 5000, "4")), 5), "")
+  // (of one that failed at no time known, or is at work again, none)
+  assert_eq(failure_key_told("ws/st-1", of(told("a", 0, "4")), 4), "")
+  let again = of(told("a", 5000, "4").replace("\"lastTurn\"", "\"process\":\"running\",\"lastTurn\""))
+  assert_eq(failure_key_told("ws/st-1", again, 4), "")
+  let two = of(told("a", 5000, "4") + "," + told("b", 4321, "5"))
+  assert_eq(failure_key_told("ws/st-1", two, 4) + failure_key_told("ws/st-1", two, 5), "")
+  // (a message tells that an agent failed, of either, and of none as what else went wrong, as it is at work again or in another
+  // chat)
+  assert(failure_told_by(two, 4) && failure_told_by(two, 5) && !failure_told_by(two, 6) && !failure_told_by(again, 4))
+  assert(!failure_told_by(of(told("a", 5000, "4").replace("\"thread\":7", "\"thread\":8")), 4))
   assert_eq(outbox_item_at(500L, mat_json("{\"createdAt\":800}")), 800L)
   assert_eq(outbox_item_at(900L, mat_json("{\"createdAt\":800}")), 900L)
   assert_eq(outbox_item_at(900L, mat_json("{}")), 900L)
