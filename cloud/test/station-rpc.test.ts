@@ -11,7 +11,7 @@ async function loadStationBundle(): Promise<{
   hasCap: (caps: string | null | undefined, cap: string) => boolean;
   stationCaps: (input: unknown) => string;
   Station: new (ctx: unknown, env: unknown) => {
-    rpc: (station: string, req: { method: string; params?: Record<string, unknown>; actor?: { email?: string; sub?: string } }, timeoutMs?: number) => Promise<unknown>;
+    request: (station: string, payload: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
     webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
     webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
     alarm: () => Promise<void>;
@@ -60,7 +60,15 @@ async function loadStationBundle(): Promise<{
     stdin: {
       contents: `
         export { CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_NO_CLAUDE_SUBAGENTS, hasCap, stationCaps } from "./station-caps.ts";
-        export { Station } from "./station.ts";
+        import { Station as PublicStation } from "./station.ts";
+        // A station object asking its station something (Station \`ask\`), as a subclass does: "test_ask" frames to a
+        // station saying it has "test-ask", answered by "test_reply" ones.
+        export class Station extends PublicStation {
+          replies = new Set(["test_reply"]);
+          request(station, payload, timeoutMs) {
+            return this.ask(station, "test-ask", { type: "test_ask", ...payload }, timeoutMs);
+          }
+        }
       `,
       resolveDir: cloudSrc,
       loader: "ts",
@@ -137,7 +145,7 @@ async function makeStationObject(sockets: FakeSocket[]) {
       getByName: () => ({
         stationLeft: async () => {},
         stationSaid: async () => {
-          throw new Error("stationSaid must not be called for org_rpc_reply");
+          throw new Error("stationSaid must not be called for a reply");
         },
         stationPersonLockAsks: async () => [],
       }),
@@ -234,83 +242,89 @@ test("station scheduled deadline reports replace, expire once and clear", async 
 });
 
 
-test("Station.rpc round-trips, enforces caps/offline/concurrency/size/timeout, and ignores stale sockets", async () => {
+test("Station.ask round-trips, enforces caps/offline/concurrency/size/timeout, and ignores stale sockets", async () => {
   // Offline
   const offline = await makeStationObject([]);
-  assert.deepEqual(await offline.rpc(STATION_ID, { method: "accounts.list" }), {
+  assert.deepEqual(await offline.request(STATION_ID, { method: "list" }), {
     ok: false,
     status: 503,
     error: "station_offline",
   });
 
-  // Old station without org-rpc cap
-  const oldWs = new FakeSocket({ station: STATION_ID, caps: "org-oneway", at: Date.now(), gen: 1 });
+  // Old station without the cap asked for
+  const oldWs = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1 });
   const oldObj = await makeStationObject([oldWs]);
-  assert.deepEqual(await oldObj.rpc(STATION_ID, { method: "accounts.list" }), {
+  assert.deepEqual(await oldObj.request(STATION_ID, { method: "list" }), {
     ok: false,
     status: 501,
     error: "station_upgrade_required",
   });
 
-  // Valid org-rpc + org-oneway station round-trip
-  const ws = new FakeSocket({ station: STATION_ID, caps: "org-oneway,org-rpc", at: Date.now(), gen: 2 });
-  const otherWs = new FakeSocket({ station: STATION_ID, caps: "org-oneway,org-rpc", at: Date.now(), gen: 1 });
+  // A station with the cap: round-trip
+  const ws = new FakeSocket({ station: STATION_ID, caps: "schedule-due,test-ask", at: Date.now(), gen: 2 });
+  const otherWs = new FakeSocket({ station: STATION_ID, caps: "schedule-due,test-ask", at: Date.now(), gen: 1 });
   const obj = await makeStationObject([ws]);
 
   // Payload too large
   assert.deepEqual(
-    await obj.rpc(STATION_ID, { method: "accounts.create", params: { pad: "x".repeat(70_000) } }),
+    await obj.request(STATION_ID, { method: "create", params: { pad: "x".repeat(70_000) } }),
     { ok: false, status: 413, error: "payload_too_large" },
   );
 
-  // Round-trip
-  const pending = obj.rpc(STATION_ID, {
-    method: "accounts.list",
-    params: { lang: "zh" },
-    actor: { email: "lin@example.com", sub: "lin" },
-  });
+  // Round-trip: the frame as given, its type first and a fresh id
+  const pending = obj.request(STATION_ID, { method: "list", params: { lang: "zh" } });
   assert.equal(ws.sent.length, 1);
   const sent = JSON.parse(ws.sent[0]!);
-  assert.equal(sent.type, "org_rpc");
-  assert.equal(sent.method, "accounts.list");
-  assert.deepEqual(sent.actor, { email: "lin@example.com", sub: "lin" });
+  assert.deepEqual(Object.keys(sent), ["type", "id", "method", "params"]);
+  assert.deepEqual([sent.type, sent.method, sent.params], ["test_ask", "list", { lang: "zh" }]);
 
   // Reply from a different socket must be ignored
   await obj.webSocketMessage(
     otherWs as unknown as WebSocket,
-    JSON.stringify({ type: "org_rpc_reply", id: sent.id, status: 200, body: { forged: true } }),
+    JSON.stringify({ type: "test_reply", id: sent.id, status: 200, body: { forged: true } }),
   );
+  // A reply to nothing asked is dropped too
+  await obj.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "test_reply", id: "nothing", status: 200, body: {} }));
   // Real socket replies
   await obj.webSocketMessage(
     ws as unknown as WebSocket,
-    JSON.stringify({ type: "org_rpc_reply", id: sent.id, status: 200, body: { profiles: [{ id: "p1" }] } }),
+    JSON.stringify({ type: "test_reply", id: sent.id, status: 200, body: { profiles: [{ id: "p1" }] } }),
   );
   assert.deepEqual(await pending, { ok: true, status: 200, data: { profiles: [{ id: "p1" }] } });
 
-  // Oversized reply rejected with 502
-  const bigPending = obj.rpc(STATION_ID, { method: "accounts.list" });
-  const bigSent = JSON.parse(ws.sent[1]!);
+  // An error reply carries its error and detail
+  const failing = obj.request(STATION_ID, { method: "check" });
+  const failingSent = JSON.parse(ws.sent[1]!);
   await obj.webSocketMessage(
     ws as unknown as WebSocket,
-    JSON.stringify({ type: "org_rpc_reply", id: bigSent.id, status: 200, body: { blob: "x".repeat(1_050_000) } }),
+    JSON.stringify({ type: "test_reply", id: failingSent.id, status: 409, body: { error: "busy_profile", detail: "in use" } }),
+  );
+  assert.deepEqual(await failing, { ok: false, status: 409, error: "busy_profile", detail: "in use" });
+
+  // Oversized reply rejected with 502
+  const bigPending = obj.request(STATION_ID, { method: "list" });
+  const bigSent = JSON.parse(ws.sent[2]!);
+  await obj.webSocketMessage(
+    ws as unknown as WebSocket,
+    JSON.stringify({ type: "test_reply", id: bigSent.id, status: 200, body: { blob: "x".repeat(1_050_000) } }),
   );
   assert.deepEqual(await bigPending, { ok: false, status: 502, error: "reply_too_large" });
 
   // Concurrency cap (16)
-  const batch = Array.from({ length: 16 }, () => obj.rpc(STATION_ID, { method: "accounts.list" }, 5_000));
-  assert.deepEqual(await obj.rpc(STATION_ID, { method: "accounts.list" }), {
+  const batch = Array.from({ length: 16 }, () => obj.request(STATION_ID, { method: "list" }, 5_000));
+  assert.deepEqual(await obj.request(STATION_ID, { method: "list" }), {
     ok: false,
     status: 429,
     error: "station_busy",
   });
 
-  // Disconnect fails all pending RPCs
+  // Disconnect fails all pending requests
   await obj.webSocketClose(ws as unknown as WebSocket, 1000);
   const results = await Promise.all(batch);
   for (const r of results) assert.deepEqual(r, { ok: false, status: 503, error: "station_disconnected" });
 });
 
-test("Station.rpc returns 503 station_offline and liveOnly deliver handles open, failed, and opening sockets", async () => {
+test("Station.ask returns 503 station_offline when the send fails, and liveOnly deliver handles open, failed, and opening sockets", async () => {
   // Open socket: liveOnly delivers and reports live: true.
   const openWs = new FakeSocket({ station: STATION_ID, caps: "org-rpc", at: Date.now(), gen: 1 });
   const openObj = await makeStationObject([openWs]);
@@ -318,14 +332,14 @@ test("Station.rpc returns 503 station_offline and liveOnly deliver handles open,
   assert.deepEqual(await openObj.deliver(STATION_ID, { frames: [liveFrame], liveOnly: true }), { live: true });
   assert.deepEqual(openWs.sent, [liveFrame]);
 
-  // Send failure: rpc returns station_offline (not station_disconnected); liveOnly returns live: false; default keeps live: true.
-  const throwingWs = new FakeSocket({ station: STATION_ID, caps: "org-rpc", at: Date.now(), gen: 1 });
+  // Send failure: ask returns station_offline (not station_disconnected); liveOnly returns live: false; default keeps live: true.
+  const throwingWs = new FakeSocket({ station: STATION_ID, caps: "test-ask", at: Date.now(), gen: 1 });
   throwingWs.send = () => {
     throw new Error("socket send failed");
   };
   const throwingObj = await makeStationObject([throwingWs]);
   assert.deepEqual(
-    await throwingObj.rpc(STATION_ID, { method: "accounts.list", params: { lang: "en" } }, 1_000),
+    await throwingObj.request(STATION_ID, { method: "accounts.list", params: { lang: "en" } }, 1_000),
     { ok: false, status: 503, error: "station_offline" },
   );
   assert.deepEqual(await throwingObj.deliver(STATION_ID, { frames: [liveFrame], liveOnly: true }), { live: false });
@@ -423,13 +437,12 @@ test("Station.rpc returns 503 station_offline and liveOnly deliver handles open,
   }
 });
 
-test("Station.rpc times out with 504 outcome_unknown", async () => {
-  const ws = new FakeSocket({ station: STATION_ID, caps: "org-rpc", at: Date.now(), gen: 1 });
+test("Station.ask times out with 504 outcome_unknown", async () => {
+  const ws = new FakeSocket({ station: STATION_ID, caps: "test-ask", at: Date.now(), gen: 1 });
   const obj = await makeStationObject([ws]);
-  const res = await obj.rpc(STATION_ID, { method: "accounts.check", params: { profile: "p1" } }, 1_000);
+  const res = await obj.request(STATION_ID, { method: "check", params: { profile: "p1" } }, 1_000);
   assert.deepEqual(res, { ok: false, status: 504, error: "outcome_unknown" });
 });
-
 
 test("pool ownership fences late reports and the same deadline starts fresh for the new owner", async () => {
   const { Station } = await loadStationBundle();

@@ -623,8 +623,9 @@ test("assembles real monoid directory, links existing node_modules, and skips ex
   assert.equal(py.cloudModulesTarget, "");
 });
 
-test("the API gets only the public installer and relay sources present at checkout", (t) => {
-  for (const dirs of [["src", "relay"], ["src"], ["relay"]]) {
+test("the API gets only the public cloud sources, self-hosted runtime, migrations and side tests present at checkout", (t) => {
+  const files: Record<string, string> = { src: "install.ts", relay: "relay-worker.ts", selfhost: "static.ts", migrations: "release-bucket.ts", side: "selfhost.test.ts" };
+  for (const dirs of [["src", "relay", "selfhost", "migrations", "side"], ["src"], ["relay"], ["selfhost", "migrations", "side"]]) {
     const f = setupFixture({ withCloudModules: true });
     t.after(f.cleanup);
     const cloud = join(f.repo, "cloud");
@@ -633,7 +634,7 @@ test("the API gets only the public installer and relay sources present at checko
     mkdirSync(join(cloud, "static"));
     const expected: string[] = [];
     for (const dir of dirs) {
-      const file = dir === "src" ? "install.ts" : "relay-worker.ts";
+      const file = files[dir]!;
       mkdirSync(join(cloud, dir, "nested", "node_modules"), { recursive: true });
       writeFileSync(join(cloud, dir, "nested", "node_modules", "marker"), "excluded");
       symlinkSync(join(cloud, "node_modules"), join(cloud, dir, "node_modules"), "dir");

@@ -20,25 +20,24 @@ export interface Mailer {
 /** Whether signing in with an email is offered: there is a binding to send with and an address to send from. */
 export const mailConfigured = (env: Pick<Env, "EMAIL" | "EMAIL_FROM">) => Boolean(env.EMAIL && env.EMAIL_FROM);
 
-/** Sends `code` to `to`, in `lang`; `device`, what is signing in when it is a device's sign-in (the name it gave), else "". */
+/** A code mail's own subject and first line, for a purpose of a caller's (what `sendCode`'s own purposes say in `tr`). */
+export type CodeWords = { subject: string; lead: string };
+
+/** Sends `code` to `to`, in `lang`; `device`, what is signing in when it is a device's sign-in (the name it gave), else "".
+ * `purpose` says what the code is for: a sign-in, linking an Apple account, or the caller's own words. */
 export async function sendCode(
   env: MailEnv,
   lang: Lang,
   to: string,
   code: string,
   device: string,
-  purpose: "login" | "apple_link" | "org_sso_link" = "login",
-  orgName?: string,
+  purpose: "login" | "apple_link" | CodeWords = "login",
 ): Promise<void> {
-  const lead = tr(
-    lang,
-    purpose === "apple_link"
-      ? "cloud.mail.appleLink.lead"
-      : purpose === "org_sso_link"
-        ? "cloud.mail.orgSsoLink.lead"
-        : "cloud.mail.code.lead",
-    purpose === "org_sso_link" ? { org: orgName || "" } : undefined,
-  );
+  const { subject, lead } = typeof purpose === "object"
+    ? purpose
+    : purpose === "apple_link"
+      ? { subject: tr(lang, "cloud.mail.appleLink.subject"), lead: tr(lang, "cloud.mail.appleLink.lead") }
+      : { subject: tr(lang, "cloud.mail.code.subject"), lead: tr(lang, "cloud.mail.code.lead") };
   const more = [...(device ? [tr(lang, "cloud.mail.code.for", { name: device })] : []), tr(lang, "cloud.mail.code.notYou")];
   // The code on a line of its own, big, to read off or copy; not in the subject, which lock screens and mail lists show.
   // Six digits read as two groups of three, as the app's code boxes group them (the sign-in page takes it with the space).
@@ -51,15 +50,7 @@ export async function sendCode(
   await env.EMAIL!.send({
     from: { email: env.EMAIL_FROM!, name: cloudProduct().name },
     to,
-    subject: tr(
-      lang,
-      purpose === "apple_link"
-        ? "cloud.mail.appleLink.subject"
-        : purpose === "org_sso_link"
-          ? "cloud.mail.orgSsoLink.subject"
-          : "cloud.mail.code.subject",
-      purpose === "org_sso_link" ? { org: orgName || "" } : undefined,
-    ),
+    subject,
     text: [lead, shown, ...more].join("\n\n"),
     html,
   });

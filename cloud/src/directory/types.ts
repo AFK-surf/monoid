@@ -1,5 +1,5 @@
 import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
-import type { Env } from "../env";
+import type { EnvBase } from "../env";
 import type { MemberGiven, MemberWant } from "../membership";
 import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
@@ -64,7 +64,7 @@ export type Attachment = { station: string; caps?: string; at: number; gen?: num
  * way back while nothing else depends on those objects. Told either way (an account's object keeps whether it is let
  * into the test channel in both). A test sets `where` to move them.
  */
-export const sockets = { where: (env: Pick<Env, "DIRECTORY_SOCKETS">): "objects" | "primary" => (env.DIRECTORY_SOCKETS === "primary" ? "primary" : "objects") };
+export const sockets = { where: (env: Pick<EnvBase, "DIRECTORY_SOCKETS">): "objects" | "primary" => (env.DIRECTORY_SOCKETS === "primary" ? "primary" : "objects") };
 
 /**
  * What an account's or a station's object is told (#deliver): frames to send on its sockets (events, revocations, what
@@ -283,13 +283,14 @@ const ORG_MANAGED: ReadonlySet<ClientFeatureKey> = new Set(ORG_MANAGED_FEATURES)
 export function defaultFeatureRule(key: ClientFeatureKey, org: boolean): "all" | "managers" {
   return org && ORG_MANAGED.has(key) ? "managers" : "all";
 }
-const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/** A plain object: not null, not an array. */
+export const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sortedSet = (xs: string[]) => [...new Set(xs)].sort();
 
 /** A rule as kept: an audience naming no one `off` (or `managers` with them), its lists each once and sorted; null
  * for none (the feature's default). What is not a rule is refused 400 (`strict`) or, as read from a kept row, passed
  * over (undefined). */
-function ruleOf(value: unknown, strict: boolean): FeatureRule | null | undefined {
+export function ruleOf(value: unknown, strict: boolean): FeatureRule | null | undefined {
   const bad = (): undefined => (strict ? fail(400, "invalid_request") : undefined);
   if (value === null) return null;
   if (value === "all" || value === "off" || value === "managers") return value;
@@ -426,7 +427,7 @@ export function validateUiConfigPatch(input: unknown, current: WorkspaceUiPolicy
 }
 
 /** `chats_mine_only` set to `value` (`null` its default) in `next`, kept only where it differs from the default. */
-function mineOnlyInto(next: WorkspaceUiPolicy, value: unknown, org: boolean): void {
+export function mineOnlyInto(next: WorkspaceUiPolicy, value: unknown, org: boolean): void {
   if (value !== true && value !== false && value !== null) fail(400, "invalid_request");
   if (value === null || value === org) delete next.chats_mine_only;
   else next.chats_mine_only = value as boolean;

@@ -6,7 +6,7 @@ import { stationCaps } from "./station-caps";
 // admin's console has its own, `adminApi`, which only the console's host
 // routes to (index.ts).
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, isSupportToken, limited, minuteLeft, readJson, readJsonSized, readText, reply, validSecret, verifyToken, nowSeconds, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, readText, reply, validSecret, verifyToken, nowSeconds, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
 import { betaOrigin, header, onceMore, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
@@ -302,34 +302,6 @@ const LOCK_BODY = 256 * 1024;
 const PERSONAL_LOCK_BODY = 2 * 1024 * 1024;
 const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
-async function readWebhookBody(request: Request, maxBytes: number): Promise<Uint8Array | Response> {
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    return reply({ error: "body_too_large" }, 413);
-  }
-  if (!request.body) return new Uint8Array(0);
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return reply({ error: "body_too_large" }, 413);
-    }
-    chunks.push(value);
-  }
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return combined;
-}
-
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
   const method = request.method;
@@ -512,9 +484,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // ── accounts ────────────────────────────────────────────────────────────
   const isAccountRoute = path === "/v1/auth/identity-token" || path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
-  const presentedToken = bearerToken(request);
-  if (path === "/v1/auth/identity-token" && isSupportToken(presentedToken)) return denied();
-  const claims = await account(presentedToken, env, request);
+  const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
   let received = 0;
@@ -642,7 +612,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "PUT") return directory(async () => dir.setOwnPicture(sub, typeof input.picture === "string" && input.picture.startsWith("data:") ? await keptIcon(env, input.picture) : input.picture));
     if (method === "DELETE") return directory(() => dir.setOwnPicture(sub, null));
   }
-  // The account's referral code, its link, and what its referrals came to; claiming someone's (directory/referrals.ts).
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
       const accountInstanceId = await env.ACCOUNTS.getByName(sub).instanceIdForSession(claims.sid);
@@ -705,7 +674,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       await dir.deleteWorkspace(sub, ws);
     });
   }
-  // The workspace's L4ES compute (l4es.ts): its binding, connected by OAuth and disconnected, and its serverless stations.
   if (kind === "invitations" && !target && method === "POST") {
     const email = text("email").trim().toLowerCase() || null;
     const origin = (onTestChannel.has(request) || header(request, "channel") === "beta" ? betaOrigin(env) : null) ?? env.PUBLIC_ORIGIN;

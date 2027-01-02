@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, CAP_ORG_RPC, CAP_SCHEDULE_DUE, hasCap, requiresOneway, requiresOnewayCtrl } from "./station-caps";
+import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, CAP_SCHEDULE_DUE, hasCap, requiresOneway, requiresOnewayCtrl } from "./station-caps";
 // One station's own object, named by its key (hex): its presence socket (hibernatable, so an idle one costs nothing),
 // and whether it is enrolled, which every request it signs asks (tracing.ts stationSender). What it is told (where it
 // is, its peers, what is revoked: the `state` frame) stays the Directory's: this object reads it there as the socket
@@ -44,12 +44,7 @@ const RPC_MAX_INFLIGHT = 16;
 const RPC_MAX_REQUEST_BYTES = 64 * 1024;
 const RPC_MAX_REPLY_BYTES = 1024 * 1024;
 
-export type StationRpcRequest = {
-  method: string;
-  params?: Record<string, unknown>;
-  actor?: { email?: string; sub?: string; readOnly?: boolean };
-};
-
+/** What a request `ask` sent the station came to: the station's reply (`data`, its `body`), or why there was none. */
 export type StationRpcResult =
   | { ok: true; status: number; data: unknown }
   | { ok: false; status: number; error: string; detail?: string };
@@ -509,44 +504,38 @@ export class Station extends DurableObject<StationEnv> {
     }
   }
 
-  /** Sends one bounded request-reply RPC over the station's live presence socket. Never buffers across reconnects. */
-  async rpc(station: string, request: StationRpcRequest, timeoutMs = RPC_DEFAULT_TIMEOUT_MS): Promise<StationRpcResult> {
-    if (typeof request?.method !== "string" || request.method.length === 0 || request.method.length > 64) {
-      return { ok: false, status: 400, error: "invalid_rpc_method" };
-    }
+  /** The types of the station's frames that answer a request `ask` sent (`{ type, id, status, body }`): none here; a
+   * subclass asking the station something names its reply's type. Each is taken as such a reply and nothing else. */
+  protected readonly replies: ReadonlySet<string> = new Set();
+
+  /**
+   * Sends one bounded request over the station's live presence socket and waits for its reply: `frame` with a fresh `id`,
+   * to a station saying it has `cap`, answered by its frame of a type in `replies` with that id. Never buffers across
+   * reconnects: the socket's close fails it, and no reply within `timeoutMs` (1 s to 30 s) leaves its outcome unknown.
+   */
+  protected async ask(station: string, cap: string, frame: Record<string, unknown> & { type: string }, timeoutMs = RPC_DEFAULT_TIMEOUT_MS): Promise<StationRpcResult> {
     const ws = this.#open()[0];
     if (!ws) return { ok: false, status: 503, error: "station_offline" };
     const attachment = ws.deserializeAttachment() as Attachment;
     if (attachment.station !== station) return { ok: false, status: 503, error: "station_offline" };
-    if (!hasCap(attachment.caps, CAP_ORG_RPC)) return { ok: false, status: 501, error: "station_upgrade_required" };
+    if (!hasCap(attachment.caps, cap)) return { ok: false, status: 501, error: "station_upgrade_required" };
     if (this.#pendingRpcs.size >= RPC_MAX_INFLIGHT) return { ok: false, status: 429, error: "station_busy" };
     const id = crypto.randomUUID();
-    const frame = JSON.stringify({
-      type: "org_rpc",
-      id,
-      method: request.method,
-      params: request.params ?? {},
-      ...(request.actor ? {
-        actor: {
-          ...(typeof request.actor.email === "string" ? { email: request.actor.email } : {}),
-          ...(typeof request.actor.sub === "string" ? { sub: request.actor.sub } : {}),
-          ...(request.actor.readOnly === true ? { readOnly: true } : {}),
-        },
-      } : {}),
-    });
-    if (new TextEncoder().encode(frame).length > RPC_MAX_REQUEST_BYTES) {
+    const { type, ...rest } = frame;
+    const sent = JSON.stringify({ type, id, ...rest });
+    if (new TextEncoder().encode(sent).length > RPC_MAX_REQUEST_BYTES) {
       return { ok: false, status: 413, error: "payload_too_large" };
     }
     const waitMs = Math.min(RPC_MAX_TIMEOUT_MS, Math.max(RPC_MIN_TIMEOUT_MS, Math.floor(Number.isFinite(timeoutMs) ? timeoutMs : RPC_DEFAULT_TIMEOUT_MS)));
     return await new Promise<StationRpcResult>((resolve) => {
-      const timer = setTimeout(() => { // timer: bound single-shot org_rpc request timeout
+      const timer = setTimeout(() => { // timer: bound single-shot station request timeout
         const entry = this.#pendingRpcs.get(id);
         if (!entry) return;
         this.#pendingRpcs.delete(id);
         entry.resolve({ ok: false, status: 504, error: "outcome_unknown" });
       }, waitMs);
       this.#pendingRpcs.set(id, { ws, timer, resolve });
-      if (!sendIfOpen(ws, frame)) {
+      if (!sendIfOpen(ws, sent)) {
         clearTimeout(timer);
         this.#pendingRpcs.delete(id);
         resolve({ ok: false, status: 503, error: "station_offline" });
@@ -702,7 +691,7 @@ export class Station extends DurableObject<StationEnv> {
       if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(due, openedGen ?? 0);
       return;
     }
-    if (parsed !== null && typeof parsed === "object" && parsed.type === "org_rpc_reply") {
+    if (parsed !== null && typeof parsed === "object" && typeof parsed.type === "string" && this.replies.has(parsed.type)) {
       this.#handleRpcReply(ws, message, parsed);
       return;
     }

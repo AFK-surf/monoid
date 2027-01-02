@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, decodeJwt, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
+import { createRemoteJWKSet, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { adminOrigins, betaOrigin, extraOauthOrigins, orgOrigin, publicOrigins } from "./compat";
@@ -219,37 +219,23 @@ export async function signToken(env: EnvBase, type: "access" | "refresh", claims
   return new SignJWT({ ...claims, type }).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer(ISSUER).setAudience(env.PUBLIC_ORIGIN).setIssuedAt(issued).setExpirationTime(expires).sign(encoder.encode(env.AUTH_SIGNING_KEY));
 }
 
-export type SupportClaims = { sub: string; email: string; org: string; type: "org_support"; gen: number; iat: number; exp: number; audit_by?: string };
-export const ORG_ID = /^org_[0-9A-HJKMNP-TV-Z]{26}$/;
-
-// Only selects the verifier. A claim grants nothing until jwtVerify checks the signature.
-export function isSupportToken(token: string | null): token is string {
-  if (!token || token.length > 4096) return false;
-  try {
-    return decodeJwt(token).type === "org_support";
-  } catch {
-    return false;
-  }
-}
-
-export function signSupportToken(env: EnvBase, claims: SupportClaims): Promise<string> {
-  return new SignJWT({ ...claims, type: "org_support" }).setProtectedHeader({ alg: "HS256", typ: "JWT" })
+/** `claims` signed as this cloud signs its tokens (its issuer, its origin as audience, its key), for a kind of token a
+ * caller keeps of its own: it sets the claims (`type`, `iat`, `exp`) and checks them again with `verifiedClaims`. */
+export function signClaims(env: EnvBase, claims: Record<string, unknown>): Promise<string> {
+  return new SignJWT(claims).setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setIssuer(ISSUER).setAudience(env.PUBLIC_ORIGIN).sign(encoder.encode(env.AUTH_SIGNING_KEY));
 }
 
-export async function verifySupportToken(env: EnvBase, token: string): Promise<SupportClaims | null> {
+/** The claims of a token `signClaims` signed, with each of `required` present and, when it says when it ends, not ended;
+ * null for any other. What the claims hold is the caller's to check. */
+export async function verifiedClaims(env: EnvBase, token: string, required: string[]): Promise<Record<string, unknown> | null> {
   if (!env.AUTH_SIGNING_KEY || token.length > 4096) return null;
   try {
-    const { payload: p } = await jwtVerify(token, encoder.encode(env.AUTH_SIGNING_KEY), {
+    const { payload } = await jwtVerify(token, encoder.encode(env.AUTH_SIGNING_KEY), {
       algorithms: ["HS256"], typ: "JWT", issuer: ACCEPTED_ISSUERS, audience: publicOrigins(env),
-      requiredClaims: ["sub", "email", "org", "gen", "iat", "exp", "type"], currentDate: new Date(clock.now()),
+      requiredClaims: required, currentDate: new Date(clock.now()),
     });
-    if (p.type !== "org_support" || typeof p.org !== "string" || !ORG_ID.test(p.org)
-      || typeof p.gen !== "number" || !Number.isInteger(p.gen) || p.gen < 0
-      || typeof p.sub !== "string" || !p.sub.trim() || typeof p.email !== "string" || !p.email.trim()
-      || (p.audit_by !== undefined && typeof p.audit_by !== "string")
-      || typeof p.iat !== "number" || p.iat > nowSeconds() || typeof p.exp !== "number" || p.exp <= nowSeconds() || p.exp - p.iat > 1800) return null;
-    return p as SupportClaims;
+    return payload as Record<string, unknown>;
   } catch {
     return null;
   }

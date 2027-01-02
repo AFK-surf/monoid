@@ -41,7 +41,8 @@ test("each refresh's outcome is told, the answer unchanged: rotated, retried, re
 
     // Endings kept in a shape this cloud never writes are passed over: still a 401, the session's end unknown.
     const account = await h.object("ACCOUNTS", tokens.subject);
-    for (const ended of ["garbage", [null, 7, { id: tokens.session_id }, { id: tokens.session_id, at: "now" }]]) {
+    // An ending saying no why, or one this cloud never writes, is passed over the same.
+    for (const ended of ["garbage", [null, 7, { id: tokens.session_id }, { id: tokens.session_id, at: "now" }], [{ id: tokens.session_id, at: 1 }], [{ id: tokens.session_id, at: 1, why: "revoked_by_moon" }], [{ id: tokens.session_id, at: 1, why: 7 }]]) {
       await account.setEnded(ended);
       assert.equal((await refresh(h, two.refresh_token, "01J0000000000000000000000E")).status, 401);
       assert.deepEqual(((await account.refreshOutcomes()) as any[]).at(-1), { ...who, presentedGeneration: 2, outcome: "no_session", gone: { why: "unknown" } });

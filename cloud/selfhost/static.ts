@@ -2,12 +2,14 @@
 // files (FILES, a directory on disk), a page's .html at its address without it, a directory's index.html, the headers
 // its _headers says, and what is not there as its wrangler file's not_found_handling says (HANDLING). The web app's
 // answers go through src/web.ts as stillfail-web's do, and its pages say where this cloud's preview host is
-// (<meta name="stillfail-preview">, web/src/previewOrigin.ts), which a build made for any cloud cannot know.
+// (<meta name="stillfail-preview">, web/src/previewOrigin.ts), which a build made for any cloud cannot know. A site of
+// another name is served by the handler `staticSites` was given for it, over the same files.
 import { serveWeb } from "../src/web.ts";
 
 export type StaticEnv = {
   FILES: Fetcher;
-  SITE: "web" | "preview";
+  /** Which site: "web" and "preview" are this cloud's; another is one `staticSites` was given. */
+  SITE: string;
   HANDLING: { html: string; notFound: string };
   PUBLIC_ORIGIN: string;
   PUBLIC_ORIGIN_ALIASES?: string | null;
@@ -138,10 +140,20 @@ function withPreview(answer: Response, preview: string, head: boolean): Response
     .transform(new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers }));
 }
 
-export default {
-  async fetch(request: Request, env: StaticEnv): Promise<Response> {
-    if (env.SITE !== "web") return serveFiles(request, env);
-    const answer = await serveWeb(request, { PUBLIC_ORIGIN: env.PUBLIC_ORIGIN, PUBLIC_ORIGIN_ALIASES: env.PUBLIC_ORIGIN_ALIASES ?? undefined, BETA_ORIGIN: env.BETA_ORIGIN ?? undefined }, (r) => serveFiles(r, env));
-    return env.PREVIEW_ORIGIN ? withPreview(answer, env.PREVIEW_ORIGIN, request.method === "HEAD") : answer;
-  },
-} satisfies ExportedHandler<StaticEnv>;
+/** A site served by a handler of its own, given the request and the site's files as `serveFiles` answers them. */
+export type StaticSite = (request: Request, files: (request: Request) => Promise<Response>) => Promise<Response>;
+
+/** The static sites' Worker: this cloud's web and preview, and each of `sites` by its SITE name, ahead of them. */
+export function staticSites(sites: Readonly<Record<string, StaticSite>> = {}): { fetch(request: Request, env: StaticEnv): Promise<Response> } {
+  return {
+    async fetch(request: Request, env: StaticEnv): Promise<Response> {
+      const site = Object.hasOwn(sites, env.SITE) ? sites[env.SITE] : undefined;
+      if (site) return site(request, (r) => serveFiles(r, env));
+      if (env.SITE !== "web") return serveFiles(request, env);
+      const answer = await serveWeb(request, { PUBLIC_ORIGIN: env.PUBLIC_ORIGIN, PUBLIC_ORIGIN_ALIASES: env.PUBLIC_ORIGIN_ALIASES ?? undefined, BETA_ORIGIN: env.BETA_ORIGIN ?? undefined }, (r) => serveFiles(r, env));
+      return env.PREVIEW_ORIGIN ? withPreview(answer, env.PREVIEW_ORIGIN, request.method === "HEAD") : answer;
+    },
+  };
+}
+
+export default staticSites();
