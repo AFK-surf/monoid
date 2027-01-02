@@ -28,6 +28,7 @@ struct CodexVoiceState {
   account_id : String
   thread_id : String
   model : String
+  sample_rate : Int
   history : Array[sync::VoiceHistoryItem]
   mut call_id : String
   mut conn_id : Int64
@@ -35,7 +36,9 @@ struct CodexVoiceState {
   mut muted : Bool
   mut closed : Bool
   mut user_text : String
+  mut user_turn_done : Bool
   mut assistant_text : String
+  mut assistant_turn_done : Bool
 }
 
 fn codex_model_of(config : base_codec::Json) -> String {
@@ -175,7 +178,12 @@ fn CodexVoiceState::handle_ws_frame(self : CodexVoiceState, cid : Int64, frame :
       Some(item) => {
         let piece = voice_json_str_or(item, "text", "")
         if piece.length() > 0 {
-          self.user_text = self.user_text + piece
+          if self.user_turn_done {
+            self.user_text = piece
+            self.user_turn_done = false
+          } else {
+            self.user_text = self.user_text + piece
+          }
           (self.ev.on_user_transcript)(self.user_text, false)
         }
       }
@@ -186,7 +194,12 @@ fn CodexVoiceState::handle_ws_frame(self : CodexVoiceState, cid : Int64, frame :
       Some(item) => {
         let piece = voice_json_str_or(item, "text", "")
         if piece.length() > 0 {
-          self.assistant_text = self.assistant_text + piece
+          if self.assistant_turn_done {
+            self.assistant_text = piece
+            self.assistant_turn_done = false
+          } else {
+            self.assistant_text = self.assistant_text + piece
+          }
           (self.ev.on_assistant_transcript)(self.assistant_text, false)
         }
       }
@@ -199,9 +212,11 @@ fn CodexVoiceState::handle_ws_frame(self : CodexVoiceState, cid : Int64, frame :
         let transcript = voice_json_str_or(turn, "transcript", "")
         if role == "user" {
           self.user_text = transcript
+          self.user_turn_done = true
           (self.ev.on_user_transcript)(transcript, true)
         } else if role == "assistant" {
           self.assistant_text = transcript
+          self.assistant_turn_done = true
           (self.ev.on_assistant_transcript)(transcript, true)
           (self.ev.on_phase)("listening")
         }
@@ -260,6 +275,7 @@ fn voice_codex_start(
     account_id: ask.account_id,
     thread_id: ask.thread_id,
     model: codex_model_of(ask.config),
+    sample_rate: if ask.sample_rate > 0L { ask.sample_rate.to_int() } else { 16000 },
     history: ask.history,
     call_id: "",
     conn_id: -1L,
@@ -267,11 +283,27 @@ fn voice_codex_start(
     muted: false,
     closed: false,
     user_text: "",
+    user_turn_done: false,
     assistant_text: "",
+    assistant_turn_done: false,
   }
   (st.webrtc.on_audio_out)(session_id, fn(pcm) {
     if !st.closed && pcm.length() > 0 {
       (st.ev.on_audio_out)(pcm)
+      (st.ev.on_phase)("speaking")
+    }
+  })
+  (st.webrtc.on_closed)(session_id, fn(reason) {
+    if !st.closed {
+      st.closed = true
+      st.webrtc_open = false
+      let clean = voice_redact_secret(reason, st.access_token)
+      st.cleanup()
+      if reason == "closed" {
+        (st.ev.on_ended)(reason)
+      } else {
+        (st.ev.on_error)("webrtc_closed", clean)
+      }
     }
   })
   (st.webrtc.create_offer_k)(session_id, fn(offer_res) {
@@ -358,7 +390,7 @@ fn voice_codex_start(
       if st.muted {
         return true
       }
-      (st.webrtc.send_audio)(st.session_id, pcm)
+      (st.webrtc.send_audio)(st.session_id, pcm, st.sample_rate)
     },
     send_text: fn(text) {
       if st.closed || st.conn_id < 0L {

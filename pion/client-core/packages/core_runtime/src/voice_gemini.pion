@@ -37,9 +37,20 @@ struct GeminiVoiceState {
   mut muted : Bool
   mut closed : Bool
   mut user_text : String
+  mut user_turn_done : Bool
   mut assistant_text : String
+  mut assistant_turn_done : Bool
+  mut assistant_started : Bool
   held : Array[GeminiHeldAudio]
   mut held_bytes : Int
+}
+
+fn gemini_merge_transcript(prev : String, next : String, turn_done : Bool) -> String {
+  if turn_done || prev.length() == 0 || next.starts_with(prev) {
+    next
+  } else {
+    prev + next
+  }
 }
 
 fn gemini_model_of(config : base_codec::Json) -> String {
@@ -235,6 +246,9 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
     Some(sc) => {
       match base_codec::json_get(sc, "interrupted") {
         Some(base_codec::Json::Bool(true)) => {
+          self.user_turn_done = true
+          self.assistant_turn_done = true
+          self.assistant_started = false
           (self.ev.on_barge_in)()
           (self.ev.on_phase)("listening")
         }
@@ -244,8 +258,13 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
         Some(t) => {
           let s = voice_json_str_or(t, "text", "")
           if s.length() > 0 {
-            self.user_text = s
-            (self.ev.on_user_transcript)(s, true)
+            if self.assistant_started {
+              self.user_turn_done = true
+              self.assistant_started = false
+            }
+            self.user_text = gemini_merge_transcript(self.user_text, s, self.user_turn_done)
+            self.user_turn_done = false
+            (self.ev.on_user_transcript)(self.user_text, true)
           }
         }
         None => ()
@@ -254,8 +273,10 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
         Some(t) => {
           let s = voice_json_str_or(t, "text", "")
           if s.length() > 0 {
-            self.assistant_text = s
-            (self.ev.on_assistant_transcript)(s, true)
+            self.assistant_started = true
+            self.assistant_text = gemini_merge_transcript(self.assistant_text, s, self.assistant_turn_done)
+            self.assistant_turn_done = false
+            (self.ev.on_assistant_transcript)(self.assistant_text, true)
           }
         }
         None => ()
@@ -272,6 +293,7 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
                     let b64 = voice_json_str_or(data_obj, "data", "")
                     match base_codec::base64_decode(b64) {
                       Some(pcm) if pcm.length() > 0 => {
+                        self.assistant_started = true
                         (self.ev.on_audio_out)(pcm)
                         (self.ev.on_phase)("speaking")
                       }
@@ -288,7 +310,12 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
         None => ()
       }
       match base_codec::json_get(sc, "turnComplete") {
-        Some(base_codec::Json::Bool(true)) => (self.ev.on_phase)("listening")
+        Some(base_codec::Json::Bool(true)) => {
+          self.user_turn_done = true
+          self.assistant_turn_done = true
+          self.assistant_started = false
+          (self.ev.on_phase)("listening")
+        }
         _ => ()
       }
     }
@@ -339,7 +366,10 @@ fn voice_gemini_start(
     muted: false,
     closed: false,
     user_text: "",
+    user_turn_done: false,
     assistant_text: "",
+    assistant_turn_done: false,
+    assistant_started: false,
     held: [],
     held_bytes: 0,
   }

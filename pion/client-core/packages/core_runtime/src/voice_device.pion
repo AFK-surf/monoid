@@ -18,7 +18,6 @@ struct VoiceDevice {
   sh : shell::Shell
   store : SttSecretStore
   mut webrtc : Option[sync::VoiceWebrtcPort]
-  mut audio_out : Option[sync::VoiceAudioOut]
   mut active : Option[VoiceDeviceRun]
 }
 
@@ -58,19 +57,11 @@ fn voice_wrap_events(d : VoiceDevice, session_id : String, ev : sync::VoiceHostE
     on_audio_out: fn(pcm) {
       if is_current() {
         (ev.on_audio_out)(pcm)
-        match d.audio_out {
-          Some(sink) => (sink.on_pcm)(session_id, pcm)
-          None => ()
-        }
       }
     },
     on_barge_in: fn() {
       if is_current() {
         (ev.on_barge_in)()
-        match d.audio_out {
-          Some(sink) => (sink.on_barge_in)(session_id)
-          None => ()
-        }
       }
     },
     on_delegation: fn(did, prompt) { if is_current() { (ev.on_delegation)(did, prompt) } },
@@ -142,7 +133,7 @@ fn voice_device_host_with(
   webrtc : Option[sync::VoiceWebrtcPort],
   make_net : Option[((Int64, String, Bool) -> Unit, (Int64) -> Unit) -> VoiceNet],
 ) -> sync::VoiceHost {
-  let d = VoiceDevice::{ sh, store, webrtc, audio_out: None, active: None }
+  let d = VoiceDevice::{ sh, store, webrtc, active: None }
   let build_net = fn(frame : (Int64, String, Bool) -> Unit, dropped : (Int64) -> Unit) -> VoiceNet {
     match make_net {
       Some(f) => f(frame, dropped)
@@ -219,8 +210,9 @@ fn voice_device_host_with(
           Ok(vals) => {
             let mut found = false
             for v in vals {
-              if v is Some(_) {
-                found = true
+              match v {
+                Some(b) if b.length() > 0 => found = true
+                _ => ()
               }
             }
             k(Ok(found))
@@ -235,9 +227,6 @@ fn voice_device_host_with(
     clear_secret: fn(account, provider, k) {
       // Only clears the voice-specific secret; never deletes the user's shared `monoid.stt.gemini` key.
       (d.store.delete)(voice_secret_name(account, provider, "api_key"), k)
-    },
-    set_audio_out: fn(sink) {
-      d.audio_out = Some(sink)
     },
   }
 }

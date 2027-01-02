@@ -22,9 +22,10 @@ pub struct VoiceAudioOut {
 pub struct VoiceWebrtcPort {
   pub create_offer_k : (String, (Result[String, (String, String)]) -> Unit) -> Unit
   pub set_answer_k : (String, String, (Result[Unit, (String, String)]) -> Unit) -> Unit
-  pub send_audio : (String, Bytes) -> Bool
+  pub send_audio : (String, Bytes, Int) -> Bool
   pub close : (String) -> Unit
   pub on_audio_out : (String, (Bytes) -> Unit) -> Unit
+  pub on_closed : (String, (String) -> Unit) -> Unit
 }
 
 /// One prior conversation turn sent when a voice session starts.
@@ -72,7 +73,6 @@ pub struct VoiceHost {
   pub secret_status : (String, String, (Result[Bool, String]) -> Unit) -> Unit
   pub set_secret : (String, String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
   pub clear_secret : (String, String, (Result[Unit, String]) -> Unit) -> Unit
-  pub set_audio_out : (VoiceAudioOut) -> Unit
 }
 
 let voice_text_bytes_most : Int = 32768
@@ -258,10 +258,6 @@ fn voice_view_of(k : VoiceKept) -> core_bus::TypedVoiceSessionView {
 /// Installs the host's full-duplex voice runner (`core_runtime` `voice_device.pion`).
 pub fn ClientCore::set_voice_host(self : ClientCore, host : VoiceHost) -> Unit {
   self.plugins.voice.host = Some(host)
-  match self.plugins.voice.audio_out {
-    Some(sink) => (host.set_audio_out)(sink)
-    None => ()
-  }
 }
 
 /// Shares the primary slot's voice host so the single-active-session limit holds across all accounts on this device.
@@ -270,13 +266,9 @@ pub fn ClientCore::voice_device_share(self : ClientCore, primary : ClientCore) -
   self.plugins.voice.audio_out = primary.plugins.voice.audio_out
 }
 
-/// Registers an outbound PCM + barge-in sink on this core and forwards it to the installed `VoiceHost`.
+/// Registers an outbound PCM + barge-in sink on this core. `cc_voice.pion` is the sole dispatch point.
 pub fn ClientCore::set_voice_audio_out(self : ClientCore, sink : VoiceAudioOut) -> Unit {
   self.plugins.voice.audio_out = Some(sink)
-  match self.plugins.voice.host {
-    Some(h) => (h.set_audio_out)(sink)
-    None => ()
-  }
 }
 
 fn ClientCore::voice_unsupported(self : ClientCore) -> protocol::CoreError {

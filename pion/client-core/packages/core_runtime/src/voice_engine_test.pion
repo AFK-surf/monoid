@@ -100,9 +100,10 @@ struct MockWebrtcState {
   offer_cbs : Array[(Result[String, (String, String)]) -> Unit]
   answers : Array[(String, String)]
   answer_cbs : Array[(Result[Unit, (String, String)]) -> Unit]
-  sent_audio : Array[(String, Bytes)]
+  sent_audio : Array[(String, Bytes, Int)]
   closed : Array[String]
   mut audio_cb : (Bytes) -> Unit
+  mut closed_cb : (String) -> Unit
 }
 
 fn MockWebrtcState::new() -> MockWebrtcState {
@@ -114,6 +115,7 @@ fn MockWebrtcState::new() -> MockWebrtcState {
     sent_audio: [],
     closed: [],
     audio_cb: fn(_b) { () },
+    closed_cb: fn(_r) { () },
   }
 }
 
@@ -127,12 +129,13 @@ fn MockWebrtcState::port(self : MockWebrtcState) -> sync::VoiceWebrtcPort {
       self.answers.push((sid, sdp))
       self.answer_cbs.push(cb)
     },
-    send_audio: fn(sid, b) {
-      self.sent_audio.push((sid, b))
+    send_audio: fn(sid, b, rate) {
+      self.sent_audio.push((sid, b, rate))
       true
     },
     close: fn(sid) { self.closed.push(sid) },
     on_audio_out: fn(_sid, cb) { self.audio_cb = cb },
+    on_closed: fn(_sid, cb) { self.closed_cb = cb },
   }
 }
 
@@ -295,6 +298,80 @@ test "voice gemini live: setup, early audio buffer cap, binary frames, audioOut,
   ve_must(rec.errors.length() == 1 && rec.errors[0].0 == "gemini_error", "error emitted")
   ve_must(!rec.errors[0].1.contains("sk-gemini-stt-fallback-999") && rec.errors[0].1.contains("[redacted]"), "api key redacted in error")
   ve_must(net_st.ws_closed == [7L], "ws closed on error")
+}
+
+test "voice gemini live: incremental and cumulative transcriptions across turns and empty secret_status" {
+  let rt = effect::Runtime::new()
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let own_name = voice_secret_name("u-lin", "gemini", "api_key")
+  let (empty_store, _) = ve_mem_store([(own_name, "")])
+  let empty_host = voice_device_host_with(sh, empty_store, None, None)
+  let mut empty_configured = true
+  (empty_host.secret_status)("u-lin", "gemini", fn(r) {
+    match r {
+      Ok(b) => empty_configured = b
+      Err(e) => panic("empty secret_status err: " + e)
+    }
+  })
+  ve_must(!empty_configured, "empty byte secret must report secret_status false")
+
+  let (store, _) = ve_mem_store([(own_name, "sk-gemini-tx-12345")])
+  let net_st = MockVoiceNetState::new()
+  let host = voice_device_host_with(sh, store, None, Some(fn(f, d) {
+    net_st.on_frame = f
+    net_st.on_dropped = d
+    net_st.net()
+  }))
+  let rec = RecordedVoiceEvents::new()
+  let ask = sync::VoiceStartAsk::{
+    account: "u-lin",
+    ws: "ws-1",
+    provider: "gemini",
+    chat_key: "ws-1/c1",
+    config: base_codec::json_obj([]),
+    history: [],
+    access_token: "",
+    account_id: "",
+    thread_id: "",
+    sample_rate: 16000L,
+    channels: 1L,
+  }
+  (host.open_k)(ask, rec.events(), fn(r) {
+    match r {
+      Ok(_) => ()
+      Err((c, m)) => panic("open failed: " + c + " " + m)
+    }
+  })
+  (net_st.ws_cbs[0])(Ok(3L))
+  (net_st.on_frame)(3L, "{\"setupComplete\":{}}", false)
+
+  // Turn 1: incremental fragments
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"Hello\"}}}", false)
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\" world\"}}}", false)
+  ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "Hello world", "incremental user transcript merged")
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"outputTranscription\":{\"text\":\"Hi\"}}}", false)
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"outputTranscription\":{\"text\":\" there\"}}}", false)
+  ve_must(rec.asst_tx[rec.asst_tx.length() - 1].0 == "Hi there", "incremental assistant transcript merged")
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"turnComplete\":true}}", false)
+
+  // Turn 2: cumulative full strings (must reset after turnComplete and replace rather than duplicate)
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"Next\"}}}", false)
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"Next question\"}}}", false)
+  ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "Next question", "cumulative user transcript replaced without pollution")
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"outputTranscription\":{\"text\":\"Sure\"}}}", false)
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"outputTranscription\":{\"text\":\"Sure thing\"}}}", false)
+  ve_must(rec.asst_tx[rec.asst_tx.length() - 1].0 == "Sure thing", "cumulative assistant transcript replaced without pollution")
+
+  // Next user turn starting while assistant spoke without an explicit turnComplete
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"Wait\"}}}", false)
+  ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "Wait", "user turn isolated after assistant started speaking")
 }
 
 test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_id, full flow with UTF-8 500B chunking and cleanup" {
@@ -471,8 +548,64 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
   (net_ok.on_frame)(12L, "{\"type\":\"turn.done\",\"turn\":{\"role\":\"assistant\",\"transcript\":\"Done!\"}}", false)
   ve_must(rec.asst_tx[rec.asst_tx.length() - 1] == ("Done!", true) && rec.phases[rec.phases.length() - 1] == "listening", "turn.done settled")
 
+  // WebRTC audio_out switches phase to speaking; send_audio forwards sampleRate
+  ve_must((host_ok.audio)(sid, ve_pcm(32, 5), 20L), "webrtc send_audio accepted")
+  ve_must(rtc_ok.sent_audio.length() == 1 && rtc_ok.sent_audio[0].2 == 16000, "sampleRate passed to WebRTC send_audio")
+  (rtc_ok.audio_cb)(ve_pcm(48, 9))
+  ve_must(rec.audio.length() == 2 && rec.phases[rec.phases.length() - 1] == "speaking", "WebRTC audio_out triggers speaking phase")
+
+  // Multi-turn transcript isolation after turn.done
+  (net_ok.on_frame)(12L, "{\"type\":\"turn.done\",\"turn\":{\"role\":\"user\",\"transcript\":\"hello world\"}}", false)
+  (net_ok.on_frame)(12L, "{\"type\":\"input_transcript.added\",\"item\":{\"text\":\"second turn\"}}", false)
+  ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "second turn", "turn 2 user transcript must not include turn 1")
+  (net_ok.on_frame)(12L, "{\"type\":\"output_transcript.added\",\"item\":{\"text\":\"reply two\"}}", false)
+  ve_must(rec.asst_tx[rec.asst_tx.length() - 1].0 == "reply two", "turn 2 assistant transcript must not include turn 1")
+
   // Error echoing access token -> redacted & both WS and WebRTC closed
   (net_ok.on_frame)(12L, "{\"type\":\"error\",\"error\":{\"message\":\"rejected tok-secret-codex-777\"}}", false)
   ve_must(rec.errors.length() == 1 && !rec.errors[0].1.contains("tok-secret-codex-777") && rec.errors[0].1.contains("[redacted]"), "token redacted")
   ve_must(net_ok.ws_closed == [12L] && rtc_ok.closed == [sid], "both WS and WebRTC closed on error")
+
+  // WebRTC media close closes sideband WS and converges session (both graceful "closed" and error reason)
+  let net_cls = MockVoiceNetState::new()
+  let rtc_cls = MockWebrtcState::new()
+  let host_cls = voice_device_host_with(sh, store, Some(rtc_cls.port()), Some(fn(f, d) {
+    net_cls.on_frame = f
+    net_cls.on_dropped = d
+    net_cls.net()
+  }))
+  let rec_cls = RecordedVoiceEvents::new()
+  let ask_24k = sync::VoiceStartAsk::{ ..ask, sample_rate: 24000L }
+  let mut sid_cls = ""
+  (host_cls.open_k)(ask_24k, rec_cls.events(), fn(r) {
+    match r {
+      Ok(s) => sid_cls = s
+      Err((c, m)) => panic("open fail: " + c + " " + m)
+    }
+  })
+  (rtc_cls.offer_cbs[0])(Ok("v=0\r\noffer"))
+  (net_cls.http_cbs[0])(Ok((200, [], "{\"call_id\":\"live_cls_1\",\"transport\":{\"type\":\"webrtc\",\"sdp\":\"v=0\\r\\nanswer\"}}")))
+  (rtc_cls.answer_cbs[0])(Ok(()))
+  (net_cls.ws_cbs[0])(Ok(21L))
+  ve_must((host_cls.audio)(sid_cls, ve_pcm(16, 1), 10L), "24k send_audio ok")
+  ve_must(rtc_cls.sent_audio.length() == 1 && rtc_cls.sent_audio[0].2 == 24000, "24000 sampleRate forwarded verbatim")
+  (rtc_cls.closed_cb)("peer_lost tok-secret-codex-777")
+  ve_must(net_cls.ws_closed == [21L], "sideband WS closed when WebRTC closes")
+  ve_must(rec_cls.errors.length() == 1 && rec_cls.errors[0].0 == "webrtc_closed" && !rec_cls.errors[0].1.contains("tok-secret-codex-777"), "webrtc_closed emitted with token redacted")
+
+  let net_grace = MockVoiceNetState::new()
+  let rtc_grace = MockWebrtcState::new()
+  let host_grace = voice_device_host_with(sh, store, Some(rtc_grace.port()), Some(fn(f, d) {
+    net_grace.on_frame = f
+    net_grace.on_dropped = d
+    net_grace.net()
+  }))
+  let rec_grace = RecordedVoiceEvents::new()
+  (host_grace.open_k)(ask, rec_grace.events(), fn(_r) { () })
+  (rtc_grace.offer_cbs[0])(Ok("v=0\r\noffer"))
+  (net_grace.http_cbs[0])(Ok((200, [], "{\"call_id\":\"live_cls_2\",\"transport\":{\"type\":\"webrtc\",\"sdp\":\"v=0\\r\\nanswer\"}}")))
+  (rtc_grace.answer_cbs[0])(Ok(()))
+  (net_grace.ws_cbs[0])(Ok(22L))
+  (rtc_grace.closed_cb)("closed")
+  ve_must(net_grace.ws_closed == [22L] && rec_grace.ended == ["closed"] && rec_grace.errors.length() == 0, "graceful WebRTC close ends session cleanly")
 }

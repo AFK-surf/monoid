@@ -77,7 +77,6 @@ fn mock_voice_host(st : MockVoiceState) -> VoiceHost {
       st.secrets.remove(account + ":" + provider)
       k(Ok(()))
     },
-    set_audio_out: fn(_sink) { () },
   }
 }
 
@@ -178,8 +177,8 @@ test "voice lifecycle, barge-in, delegation, idempotent mute, and secret safety"
   for e in drained {
     last = e.0
   }
-  vc_must(pcm_events.length() == 1 && pcm_events[0].1 == 480, "audio_out forwarded")
-  vc_must(barge_events == ["voice-test-1"], "barge_in forwarded")
+  vc_must(pcm_events.length() == 1 && pcm_events[0].1 == 480, "audio_out forwarded exactly once")
+  vc_must(barge_events == ["voice-test-1"], "barge_in forwarded exactly once")
   vc_must(last.contains("\"phase\":\"delegating\"") && last.contains("\"bargeInSeq\":1") && last.contains("\"stopAgentSeq\":1") && !last.contains("tok-mem-only-xyz"), "topic state ok without token: " + last)
 
   let del_ok = vc_wire(core, "{\"id\":7,\"call\":\"voice.delegationResult\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"delegationId\":\"del-1\",\"output\":\"all green\"}}")
