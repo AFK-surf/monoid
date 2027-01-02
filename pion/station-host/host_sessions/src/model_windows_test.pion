@@ -65,7 +65,9 @@ test "a whole account's limit stands, and stays on its card, through a reading o
   owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "rate limit", hit)
   for k in [
     (mw_read(now, [], scoped=[mw_window("Fable", 10)]), true),
+    (mw_read(now, [], scoped=[mw_window("Fable", 100)]), true),
     (mw_read(now, [], scoped=[mw_window("Opus", 10)]), true),
+    (mw_read(now, [], scoped=[mw_window("Opus", 100)]), true),
     (mw_read(now, [mw_window("", 20)], scoped=[mw_window("Opus", 100)]), false),
   ] {
     let (read, stands) = k
@@ -121,6 +123,9 @@ test "a chat that waits for its model's allowance is woken by a reading that tel
           debug_assert(read(id, group, 100) == 0 && due() == back_in, what + id + " is still used up")
           // (read again with room, either: it goes on, and waits as before once that is used up)
           debug_assert(read(id, group, 20) == 1 && due() == at && goes_on(), what + id + " has room")
+          // (read again before it was judged: that reading is kept for it too)
+          let mut kept = false
+          debug_assert(quota_read_wake_waiting(None, db, owner, id, now + at, 5000L + at, flush=fn() { kept = true }) == 0 && kept, what + id + " is read while it is due")
           debug_assert(read(id, group, 100) == 0, what + id + " is used up again")
           owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + back_in, seconds: back_in / 1000L })
         }
@@ -129,6 +134,76 @@ test "a chat that waits for its model's allowance is woken by a reading that tel
         store.close()
       }
     }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a chat that names no model is woken for the one it would run, on its own profile or another of its account" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("own-model-wake")
+  debug_assert(station_sys::mkdir_p(dir), "folder")
+  let now = 1_800_000_000_000L
+  let back_in = 7_200_000L
+  for k in [("gemini", "gemini-2.5-pro", "3p", "claude-opus-4-5"), ("3p", "claude-opus-4-5", "gemini", "gemini-2.5-pro")] {
+    let (group, model, other, other_model) = k
+    let profile = fn(id : String, runs : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"agy\",\"home\":\"homes/" + id + "\",\"model\":\"" + runs + "\",\"access\":{\"kind\":\"subscription\"}}" }
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"profiles\":[" + profile("ag", model) + "," + profile("ag2", other_model) + "]}").to_bytes()), "config")
+    // (one account signed in twice. The chat's own profile hit the limit of its model: it is kept to that profile, by a
+    // pin or by the accounts it may run on, and read while the mark stands or once that is over; or it is free)
+    for of in [(1, "NULL", 90_000L), (1, "NULL", 3_660_000L), (0, "'[\"ag\"]'", 90_000L), (0, "'[\"ag\"]'", 3_660_000L), (0, "NULL", 90_000L)] {
+      let (pinned, listed, after) = of
+      let free = pinned == 0 && listed == "NULL"
+      let what = group + ", pinned " + pinned.to_string() + ", accounts " + listed + ", " + after.to_string() + " ms after: "
+      let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+      let db = store.db
+      let owner = wt_test_owner(dir)
+      fo_seed_session(db, "s-wait", "agy", "ag", pinned, listed, "")
+      b5_insert_turn(db, "t-wait", "s-wait", "failed", "rate_limit: 5h", None, None, ended_at=now)
+      for id in ["ag", "ag2"] { fo_set_status(db, id, MW_CHECK, mw_read(now - 1000L, [mw_window(group, 100, back_at=now + back_in), mw_window(other, 100, back_at=now + back_in)])) }
+      owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "Individual quota reached", now, group~)
+      arm_waiting_after_turn(db, owner, "s-wait", "t-wait", 5000L, now_wall_ms=now)
+      let due = fn() -> Int64 { owner.waiting["s-wait"].due_mono_ms - 5000L }
+      debug_assert(due() == back_in, what + "waits until its model's allowance is back")
+      let mut at = after
+      let read = fn(id : String, whose : String) -> Int {
+        at += 1000L
+        fo_set_status(db, id, MW_CHECK, mw_read(now + at, [mw_window(whose, 20, back_at=now + back_in)]))
+        owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + back_in, seconds: back_in / 1000L })
+        quota_read_wake_waiting(None, db, owner, id, now + at, 5000L + at, flush=fn() { () })
+      }
+      let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+      let goes_on = fn() -> Bool { resolve_due_refill(db, cfg, owner, "s-wait", ma_row(db, "SELECT * FROM sessions WHERE key='s-wait'"), ma_row(db, "SELECT * FROM turns WHERE id='t-wait'"), now + at, 5000L + at) is Some(_) }
+      for id in ["ag", "ag2"] {
+        let woken = read(id, other)
+        debug_assert(if free && id == "ag2" { woken == 1 && due() == at && goes_on() } else { woken == 0 && due() == back_in }, what + id + " has room for " + other_model + ", which `ag2` alone runs: woken " + woken.to_string())
+      }
+      for id in ["ag", "ag2"] { debug_assert(read(id, group) == 1 && due() == at && goes_on(), what + id + " has room for what `ag` runs") }
+      store.close()
+    }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "Grok's weekly allowance given back wakes a chat that names no model only where its own profile runs Grok's models" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("own-model-reset")
+  debug_assert(station_sys::mkdir_p(dir), "folder")
+  let profile = fn(id : String, runs : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"grok\",\"home\":\"homes/" + id + "\",\"model\":\"" + runs + "\",\"thirdPartyModels\":true,\"access\":{\"kind\":\"subscription\"}}" }
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"profiles\":[" + profile("g", "grok-5") + "," + profile("g2", "vendor/1") + "]}").to_bytes()), "config")
+  for k in [("g", 1), ("g2", 0)] {
+    let (on, want) = k
+    let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+    let db = store.db
+    let owner = wt_test_owner(dir)
+    fo_seed_session(db, "s-wait", "grok", on, 1, "NULL", "")
+    b5_insert_turn(db, "t-wait", "s-wait", "failed", "rate_limit: weekly", None, None)
+    for id in ["g", "g2"] { fo_set_status(db, id, MW_CHECK, "") }
+    for given in ["g", "g2"] {
+      owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: owner.mono_ms() + 7_200_000L, seconds: 7200L })
+      let woken = allowance_reset_wake_waiting(Some(w), db, owner, given, on_wake=fn() { () })
+      debug_assert(woken == want, "on " + on + ", given back to " + given + ": woken " + woken.to_string())
+    }
+    store.close()
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -153,72 +228,44 @@ test "an account read with windows named for models runs those with something le
   let _ = (station_jobs::sys_fs().remove_dir_all)(owner.data)
 }
 
-test "an account says which models it is picked for and which a limit holds back, where one model group hit its limit" (w : World) {
+test "an account is said to be out for a while where a limit holds back every model it has left" (w : World) {
   station_sys::set_world(w)
   let now = 1800000000000L
   let (pro, flash, opus) = ("gemini-2.5-pro", "gemini-2.5-flash", "claude-opus-4-5")
-  let (before, after) = (now - 9000L, now - 1000L)
-  let both = ",\"models\":[\"" + pro + "\",\"" + opus + "\"]"
-  let one_group = ",\"models\":[\"" + flash + "\",\"" + pro + "\"]"
-  // Each: the models it lists, the groups whose limit was hit, how it was read before or after that, and what a chat of
-  // a model finds there: room, the account out for a while, or none for it.
-  let cases : Array[(String, Array[String], String, Array[(String, String)])] = [
-    (both, [], mw_read(after, [mw_window("3p", 15)]), [(pro, "room"), (opus, "room")]),
-    (both, [], mw_read(after, [mw_window("gemini", 100), mw_window("3p", 15)]), [(pro, "none"), (opus, "room")]),
-    (both, ["gemini"], mw_read(before, [mw_window("gemini", 78), mw_window("3p", 15)]), [(pro, "out"), (opus, "room")]),
-    (both, ["gemini"], mw_read(after, [mw_window("gemini", 100), mw_window("3p", 15)]), [(pro, "out"), (opus, "room")]),
-    (both, ["gemini"], mw_read(after, [mw_window("3p", 15)]), [(pro, "out"), (opus, "room")]),
-    (both, ["gemini"], mw_read(after, [mw_window("Opus", 15)]), [(pro, "out"), (opus, "room")]),
-    (both, ["gemini"], mw_read(after, [mw_window("gemini", 15), mw_window("3p", 15)]), [(pro, "room"), (opus, "room")]),
-    (both, ["3p"], mw_read(after, [mw_window("gemini", 15)]), [(pro, "room"), (opus, "out")]),
-    // (used up with no limit hit: no account for it, whatever became of the other group)
-    (both, ["gemini"], mw_read(after, [mw_window("3p", 100)]), [(pro, "out"), (opus, "none")]),
-    (both, ["gemini", "3p"], mw_read(before, [mw_window("gemini", 78), mw_window("3p", 15)]), [(pro, "out"), (opus, "out")]),
-    // (one of the group's models read by itself since: it runs on, and ends nothing for the others)
-    (one_group, ["gemini"], mw_read(after, [mw_window("Flash", 25)]), [(flash, "room"), (pro, "out")]),
-    (one_group, ["gemini"], mw_read(after, [mw_window("3p", 15)], scoped=[mw_window("Flash", 25)]), [(flash, "room"), (pro, "out")]),
-    (one_group, ["gemini"], mw_read(after, [mw_window("gemini", 100), mw_window("Flash", 25)]), [(flash, "out"), (pro, "out")]),
-    // (one that keeps to no list is judged by its own model)
-    ("", ["gemini"], mw_read(before, [mw_window("gemini", 78), mw_window("3p", 15)]), [(pro, "out")]),
-    ("", ["3p"], mw_read(before, [mw_window("gemini", 78), mw_window("3p", 15)]), [(pro, "room")]),
-  ]
-  for k in cases {
-    let (listed, hit, read, wants) = k
-    let cfg = sched_j("{\"profiles\":[{\"id\":\"agy-1\",\"name\":\"agy-1\",\"runtime\":\"agy\",\"home\":\"homes/agy-1\",\"model\":\"" + pro + "\",\"access\":{\"kind\":\"subscription\"}" + listed + "}]}")
+  let (both, one_group) = ([opus, pro], [flash, pro])
+  let unread = mw_read(now - 9000L, [mw_window("gemini", 78), mw_window("3p", 15)])
+  let after = now - 1000L
+  // Each: the models it lists, the groups whose limit was hit, how it was read before or after that, the models it is
+  // said to run (none: it is not said at all) and whether it is out.
+  for k in [
+    (both, ["gemini"], unread, both, false),
+    (both, ["gemini"], mw_read(after, [mw_window("gemini", 100), mw_window("3p", 15)]), [opus], false),
+    (both, ["gemini"], mw_read(after, [mw_window("3p", 100)]), [pro], true),
+    (both, ["gemini"], mw_read(after, [mw_window("Opus", 100)]), [pro], true),
+    (both, ["3p"], mw_read(after, [mw_window("Pro", 100)]), [opus], true),
+    (both, ["gemini"], mw_read(after, [mw_window("gemini", 100), mw_window("3p", 100)]), [], false),
+    (both, ["gemini", "3p"], unread, both, true),
+    // (one of the group's models read by itself since, with room: it runs on)
+    (one_group, ["gemini"], mw_read(after, [mw_window("Flash", 25)]), one_group, false),
+    (one_group, ["gemini"], mw_read(after, [mw_window("3p", 15)]), one_group, true),
+  ] {
+    let (listed, hit, read, left, out) = k
+    let cfg = sched_j("{\"profiles\":[{\"id\":\"agy-1\",\"name\":\"agy-1\",\"runtime\":\"agy\",\"home\":\"homes/agy-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + listed.join("\",\"") + "\"]}]}")
     let (db, owner) = summary_station("model-limit", cfg)
-    for group in hit { owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "Individual quota reached", now - 5000L, group~) }
     fo_set_status(db, "agy-1", MW_CHECK, read)
-    let usable = usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), now)
-    let summary = account_summary_of(summary_accounts(usable, [], "station-a", "", now))
-    let input = sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true,\"load\":{\"cpus\":8}}")], cfg, "station-a", "w1", Some("w1"), usable=Some(usable))
-    let sides = (SchedSide::of(default_policy()), SchedSide::of(default_policy()))
-    let tried = SchedCompare::{ words: spt_words(), plugins: None, ws: "w1", now_ms: now, input: input, names: Map::new(), unsaid: false, held: sched_held_models(input), before: sides, after: sides, worlds: Map::new(), decided: 0 }
-    for of in wants {
-      let (model, want) = of
-      let what = model + ", hit [" + hit.join(",") + "], " + read + ", said " + base_codec::json_stringify(summary) + ": "
-      let found = match station_account_fit(base_codec::json_obj([("scheduling", base_codec::json_obj([("accountSummary", summary)]))]), "agy", model) {
-        StationAccountFit::Available => "room"
-        StationAccountFit::CircuitOpen => "out"
-        StationAccountFit::NoMatch => "none"
-        _ => "unsaid"
-      }
-      sched_must(found == want, what + "another station finds " + found)
-      let picked = select_profile_at(Some(w), db, owner, "agy", Some(model), Some("w1"), [], [], true, now, new_chat=true) is Ok(_)
-      sched_must(picked == (want == "room"), what + "picked here: " + picked.to_string())
-      let mut taken = false
-      for a in usable { if account_runs_chat(a, "agy", Some(model)) { taken = true } }
-      sched_must(taken == (want != "none"), what + "taken when it is handed here: " + taken.to_string())
-      // (a world of this station's own accounts has it once, as the model finds it: a turn on it goes on, or why not)
-      sched_must(values(prop(sched_projected(input, model~), "accounts")).length() == 1, what + "one account")
-      let turn = prop(sched_of(sched_answer(false, default_policy(), input, sched_j("{\"request\":{\"kind\":\"turn_account_route\",\"runtime\":\"agy\",\"stationId\":\"station-a\",\"currentAccountId\":\"agy-1\",\"model\":\"" + model + "\"}}"), base_codec::json_int64(now), live=true)), "decision")
-      let goes = if field(prop(turn, "selected"), "accountId") == "agy-1" { "room" } else if field(turn, "why") == "circuit_open" { "out" } else { "none" }
-      sched_must(goes == want, what + "a turn there: " + base_codec::json_stringify(turn))
-      // (and so where a policy proposed meanwhile is tried: scheduling_compare.pion)
-      let tries = tried.goes(sides, SchedCase::{ kind: "turn_account_route", runtime: "agy", station: "station-a", named: [("model", model)], minute: None })
-      let found = if tries.places == ["agy-1"] { "room" } else if base_codec::json_stringify(tries.out).contains("CIRCUIT_OPEN") { "out" } else { "none" }
-      sched_must(found == want, what + "a policy tried there: " + base_codec::json_stringify(tries.out))
-      sched_must(want != "out" || fo_spent_row(db, MW_ACCOUNT, station_drivers::agy_scope_for_model(Some(model))).is_some(), what + "the limit said is the one kept")
-    }
+    let summary = fn() -> base_codec::Json { account_summary_of(summary_accounts(usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), now), [], "station-a", "", now)) }
+    let before = base_codec::json_stringify(summary())
+    for group in hit { owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "Individual quota reached", now - 5000L, group~) }
+    let said = values(summary())
+    let text = base_codec::json_stringify(summary())
+    let what = "hit [" + hit.join(",") + "], " + read + ": said " + text
+    sched_must(said.length() == (if left.length() == 0 { 0 } else { 1 }), what)
+    for row in said { sched_must(string_items(prop(row, "models")) == left && (field(row, "circuit") == "open") == out, what) }
+    // (any other is said as if no limit had been hit: the pick alone refuses a model its group's holds back)
+    sched_must((text == before) != out, what + ", before the limit " + before)
+    let picked : Array[String] = []
+    for m in listed { if select_profile_at(Some(w), db, owner, "agy", Some(m), Some("w1"), [], [], true, now, new_chat=true) is Ok(_) { picked.push(m) } }
+    sched_must((picked.length() > 0) == (said.length() > 0 && !out), what + ", picked for [" + picked.join(",") + "]")
     let _ = db.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(owner.data)
   }

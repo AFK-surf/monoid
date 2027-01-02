@@ -79,7 +79,7 @@ fn handoff_choose(policy : base_codec::Json, local : HandoffLocal, peers : Array
   }
   let rows = values(prop(input,"stations"))
   for pair in peers { rows.push(connect_row(pair.0,pair.1,here,0)) }
-  let world = sched_projected(with_key(input,"stations",base_codec::json_arr(rows)),runtime=field(request,"runtime"),model=field(request,"model"))
+  let world = sched_projected(with_key(input,"stations",base_codec::json_arr(rows)),runtime=field(request,"runtime"))
   let out = sched_decide_with_plugins(plugins,true,[
     ("policy",station_rules_bridge::base_to_form(policy)),("world",station_rules_bridge::base_to_form(world)),
     ("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(now))),

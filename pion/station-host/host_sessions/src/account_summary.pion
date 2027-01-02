@@ -18,9 +18,7 @@ import "station_sessions"
 //
 // An account whose circuit is open (circuit_breaker.pion) is in a bucket of its own (`circuit` "open", `quotaExhausted`
 // too where a limit spent it), never left out: a placement then finds it there but not to be used now, and spills over
-// as its rule says of `circuit_open`. The bucket beside it counts the rest alone. Where a limit holds back a part of an
-// account's models (one model group of Antigravity's, one of Grok's two allowances), that part is in such a bucket, and
-// the models it still runs in another.
+// as its rule says of `circuit_open`. The bucket beside it counts the rest alone.
 //
 // An account's sessions are one number wherever it is read (`account_loads`): what this summary says, what the pick
 // holds against its cap while a policy is in force (failover.pion `pick_among`) and what the station's own world
@@ -241,7 +239,7 @@ fn is_unsaid_borrowed(entry : base_codec::Json) -> Bool {
 // profile, the runtime it is counted under, which
 // account it is of, its session cap as the pick reads it (none for one billed per use), the sessions on its whole
 // account (`account_loads`), the models it runs (none: it keeps to no list) and, where it keeps to none, those it
-// turned off. One with a limit on a part of its models is two of these: that part, its circuit open, and those it runs.
+// turned off.
 struct UsableAccount {
   entry : base_codec::Json
   prof : station_drivers::Profile
@@ -254,14 +252,29 @@ struct UsableAccount {
   ultrafast : Array[String]
   mar_fast : Bool
   circuit : AccountCircuit
-  // (the models it lists that are not in `models`: used up, or said apart from them: `usable_profiles`)
+  // (the models it lists whose own quota is spent, left out of `models`: `usable_profiles`)
   spent_models : Array[String]
 }
 
-// Whether `model`'s own quota keeps an account from running it now: used up with no credits past it.
-fn model_quota_out(quota : Option[station_drivers::ProfileQuota], model : Option[String], now_ms : Int64) -> Bool {
+// Whether an account's quota is told apart by model: Antigravity's model groups (`gemini`, `3p`) or windows named for
+// one model, so one model's may be spent while another's is not (`station_drivers::quota_for_model`).
+fn quota_split_by_model(quota : Option[station_drivers::ProfileQuota]) -> Bool {
+  match quota {
+    Some(q) => {
+      if q.scoped.length() > 0 { return true }
+      for w in q.windows { if w.model_scope is Some(_) { return true } }
+      false
+    }
+    None => false
+  }
+}
+
+// Whether `model`'s own quota keeps an account from running it now: blocked, or used up with no credits past it (an
+// open circuit's account is said with its circuit, never left out for what opened it).
+fn model_quota_out(quota : Option[station_drivers::ProfileQuota], model : Option[String], open : Bool, now_ms : Int64) -> Bool {
   let own = station_drivers::quota_for_model(quota, model)
-  station_drivers::quota_used_max(own, now_ms) >= 100 && !station_drivers::quota_overage_credits(own)
+  match own { Some(q) if q.state == "blocked" => return true; _ => () }
+  !open && station_drivers::quota_used_max(own, now_ms) >= 100 && !station_drivers::quota_overage_credits(own)
 }
 
 // Advertise only checked capabilities. The legacy fallback is local to admission and account routing.
@@ -450,10 +463,8 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
       let account = snap.resolve_account_key(prof)
       let health = snap.health_at(id,Some(owner),now_ms,account_key=account)
       let grok = grok_subscription(entry)
-      // (one that cannot be read, or is blocked, runs nothing but the models Grok bills by use)
-      let closed = station_drivers::quota_unavailable(health) || quota_is_blocked_for(health,None)
-      if closed && !grok { continue }
-      let circuit = account_circuit(owner,id,account,health.quota,now_ms)
+      if !grok && station_drivers::quota_unavailable(health) { continue }
+      let mut circuit = account_circuit(owner,id,account,health.quota,now_ms)
       match health.check { Some(check) if check.state == "login" || (!allow_failed_check && check.state == "failed") => continue; _ => () }
       let eff_prof = snap.live_catalog(prof)
       if ((eff_prof.allowed_models is Some(_)) && eff_prof.models.length() == 0) || agy_all_live_models_disabled(eff_prof, runtime, health.check) { continue }
@@ -462,23 +473,51 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
       let listed_any = prof.models.length() > 0 || station_sessions::check_listed_models(snap.check_json(id)).length() > 0
       let models = if eff_prof.allowed_models is Some(_) { Some(eff_prof.models) } else if listed_any && eff_prof.models.length() == 0 { Some([]) } else { profile_models_kept(eff_prof) }
       match models { Some(ms) if ms.length() == 0 => continue; _ => () }
-      // Which of its models it runs now, each judged as the pick judges the one asked for (`select_profile_with_config`):
-      // by the mark on the allowance the model spends from and by what was read of that, never by another model's. One
-      // that keeps to no list is judged by its own model.
-      let agy = entry_runs_agy(entry)
-      let listed = models.unwrap_or([eff_prof.model.unwrap_or("")])
-      let left : Array[String] = []
+      // (an account that lists its models and whose quota is told apart by model runs those with quota left: one
+      // whose own model is spent still runs another group's, and says no model whose quota is spent. With a limit on
+      // the group of each model left it is out for a while, as with one on the whole account. Any other is judged by
+      // its own model's quota alone)
       let spent_models : Array[String] = []
-      let cooling : Array[String] = []
-      let rest : Array[String] = []
-      for m in listed {
-        let model = optional(m)
-        let group = spent_scope(agy,health.quota,model,grok~)
-        // (the weekly allowance says nothing of the models billed by use)
-        let quota = if group == "grok-3p" { None } else { health.quota }
-        let limited = owner.failover.is_spent(id,quota,now_ms,account_key=account,group~,model~)
-        if limited { cooling.push(m) } else { rest.push(m) }
-        if limited || (closed && group != "grok-3p") || model_quota_out(quota,model,now_ms) { spent_models.push(m) } else { left.push(m) }
+      let models = if grok {
+        // Keep an open account visible for circuit_open routing. Only split a catalog when one pool can still run.
+        let weekly = owner.failover.is_spent(id, health.quota, now_ms, account_key=account, group="grok")
+        let paid = eff_prof.third_party_models && owner.failover.is_spent(id, None, now_ms, account_key=account, group="grok-3p")
+        let weekly_out = station_drivers::quota_unavailable(health) || model_quota_out(health.quota, None, circuit.open(), now_ms)
+        let visible = models.unwrap_or([eff_prof.model.unwrap_or("")])
+        let left : Array[String] = []
+        let mut cooling = false
+        for m in visible {
+          let hosted = station_drivers::is_grok_third_party_model(m)
+          let limited = if hosted { paid } else { weekly }
+          if limited { cooling = true }
+          if limited || (!hosted && weekly_out) { spent_models.push(m) } else { left.push(m) }
+        }
+        if left.length() == 0 && cooling { circuit = AccountCircuit::{ word: "open", spent: true } }
+        if circuit.open() {
+          spent_models.clear()
+          models
+        } else if left.length() == 0 { continue }
+        else if models.is_some() { Some(left) } else { None }
+      } else {
+        match models {
+          Some(ms) if quota_split_by_model(health.quota) => {
+            let agy = entry_runs_agy(entry)
+            let left : Array[String] = []
+            let mut held = true
+            for m in ms {
+              if model_quota_out(health.quota,Some(m),circuit.open(),now_ms) { spent_models.push(m); continue }
+              left.push(m)
+              held = held && owner.failover.is_spent(id,health.quota,now_ms,account_key=account,group=spent_scope(agy,health.quota,Some(m)),model=Some(m))
+            }
+            if left.length() == 0 { continue }
+            if held { circuit = AccountCircuit::{ word: "open", spent: true } }
+            Some(left)
+          }
+          _ => {
+            if model_quota_out(health.quota,eff_prof.model,circuit.open(),now_ms) { continue }
+            models
+          }
+        }
       }
       let cap = match (eff_prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {
         (Some(a),Some(b)) => Some(if a < b { a } else { b })
@@ -486,19 +525,11 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
         (None,Some(b)) => Some(b)
         (None,None) => None
       }
-      let say = fn(runs : Array[String], spent_models : Array[String], circuit : AccountCircuit) -> Unit {
-        let models = if models.is_some() { Some(runs) } else { None }
-        let ultrafast = profile_ultrafast_models(eff_prof,runtime,snap.status(id).ultrafast,models,spent_models)
-        out.push(UsableAccount::{
-          entry:entry,prof:eff_prof,runtime:runtime,account:account,cap:if station_drivers::billed_per_use(eff_prof) { None } else { cap },
-          active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(eff_prof),ultrafast:ultrafast,mar_fast:mar_fast_here && runtime == "mar" && account_runs_fast(runtime,eff_prof),circuit:circuit,spent_models:spent_models,
-        })
-      }
-      if circuit.open() { say(listed,[],circuit); continue }
-      // (what a limit holds back is said with its circuit open, never left out: a chat of it may still wait here. First,
-      // for what the account runs stands for it where a request names no model: scheduling_world.pion)
-      if cooling.length() > 0 { say(cooling,rest,AccountCircuit::{ word: "open", spent: true }) }
-      if left.length() > 0 { say(left,spent_models,circuit) }
+      let ultrafast = profile_ultrafast_models(eff_prof,runtime,snap.status(id).ultrafast,models,spent_models)
+      out.push(UsableAccount::{
+        entry:entry,prof:eff_prof,runtime:runtime,account:account,cap:if station_drivers::billed_per_use(eff_prof) { None } else { cap },
+        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(eff_prof),ultrafast:ultrafast,mar_fast:mar_fast_here && runtime == "mar" && account_runs_fast(runtime,eff_prof),circuit:circuit,spent_models:spent_models,
+      })
     }
   }
   out

@@ -372,8 +372,8 @@ test "circuit: the summary is said again as an open circuit comes to let a turn 
   sched_must(!state.circuits_turned(due + 601000L) && state.circuits_turned(two) && state.circuits_turned(three), "each said as it ends")
   state.mark_spent("other", false, CB_T0)
   sched_must(state.circuits_delay(CB_T0 + 600000L) == SUB_SPENT_COOLDOWN_MS + 1L - 600000L, "a spent account's is over with its mark")
-  // One model group's limit is no circuit of the whole account, but the summary says its models out for a while: said
-  // again as that mark ends too.
+  // One model group's limit is no circuit of the whole account, but where it holds every model the account has left the
+  // summary says that out for a while: said again as the mark ends too.
   let db = sched_db()
   let group = FailoverState::new()
   group.mark_spent_for_limit(db, "agy", false, true, "Individual quota reached", CB_T0, group="gemini")

@@ -95,13 +95,11 @@ struct SchedCompare {
   // Whether a station says no accounts of its own: it is taken to have one of the runtime asked for, so each runtime
   // is asked over a world of its own.
   unsaid : Bool
-  // (`sched_held_models`: each of them is asked over a world of its own too)
-  held : Array[String]
   // What decides now and what would: chats, then tasks and account picks (with no policy in force the two differ:
   // chats go as the compiled default says, the rest by pion/sched's own rule).
   before : (SchedSide,SchedSide)
   after : (SchedSide,SchedSide)
-  // (each world projected and read once: by kind, runtime, model and station taken offline)
+  // (each world projected and read once: by kind, runtime and station taken offline)
   worlds : Map[String,SchedOver]
   mut decided : Int
 }
@@ -109,11 +107,10 @@ struct SchedCompare {
 fn SchedCompare::name(self : SchedCompare, id : String) -> String { sched_plain(self.names.get(id).unwrap_or(id),60) }
 
 // The world `kind` is decided over with `offline` taken away ("": as they are).
-fn SchedCompare::world(self : SchedCompare, kind : String, runtime : String, offline : String, model~ : String = "") -> SchedOver {
+fn SchedCompare::world(self : SchedCompare, kind : String, runtime : String, offline : String) -> SchedOver {
   let task = kind == "compute_task"
   let asked = if self.unsaid { runtime } else { "" }
-  let model = if self.held.contains(model) { model } else { "" }
-  let key = (if task { "task" } else { "" }) + "\u{0}" + asked + "\u{0}" + model + "\u{0}" + offline
+  let key = (if task { "task" } else { "" }) + "\u{0}" + asked + "\u{0}" + offline
   match self.worlds.get(key) { Some(w) => return w; None => () }
   let fields : Array[(String,base_codec::Json)] = match self.input { Obj(fs) => fs.copy(); _ => [] }
   if offline != "" {
@@ -128,7 +125,7 @@ fn SchedCompare::world(self : SchedCompare, kind : String, runtime : String, off
   }
   let given = base_codec::json_obj(fields)
   let input = if task { sched_task_explained(given) } else { given }
-  let world = sched_projected(input,runtime=asked,model~)
+  let world = sched_projected(input,runtime=asked)
   let made = SchedOver::{world:world,read:sched_read_world(self.plugins,world),input:input}
   self.worlds.set(key,made)
   made
@@ -142,12 +139,13 @@ fn SchedCompare::at_ms(self : SchedCompare, minute : Option[Int]) -> Int64 {
   }
 }
 
-fn SchedCase::field(self : SchedCase, name : String) -> String { for kv in self.named { if kv.0 == name { return kv.1 } }; "" }
+fn SchedCase::requester(self : SchedCase) -> String { for kv in self.named { if kv.0 == "requester" { return kv.1 } }; "" }
 
 // The request asked for it: a chat leaving its station as its account runs out asks as that station does.
 fn SchedCase::asked(self : SchedCase, key : String) -> base_codec::Json {
   if self.kind == "session_handoff" {
-    return handoff_request(key,self.station,"rate_limit",self.runtime,self.field("model"),"",self.field("connectId"),if self.field("source") == "chat" { "chat" } else { "slack" },self.field("channel"),"",speed=self.field("speed"))
+    let of = fn(name : String) -> String { for kv in self.named { if kv.0 == name { return kv.1 } }; "" }
+    return handoff_request(key,self.station,"rate_limit",self.runtime,of("model"),"",of("connectId"),if of("source") == "chat" { "chat" } else { "slack" },of("channel"),"",speed=of("speed"))
   }
   let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str(self.kind)),("key",base_codec::json_str(key))]
   if self.kind == "chat_placement" { request.push(("event",base_codec::json_str("place"))) }
@@ -159,15 +157,14 @@ fn SchedCase::asked(self : SchedCase, key : String) -> base_codec::Json {
 
 fn SchedCompare::goes(self : SchedCompare, sides : (SchedSide,SchedSide), c : SchedCase, offline~ : String = "") -> SchedGoes {
   let side = if c.kind == "chat_placement" { sides.0 } else { sides.1 }
-  let over = self.world(c.kind,c.runtime,offline,model=c.field("model"))
+  let over = self.world(c.kind,c.runtime,offline)
   let now = self.at_ms(c.minute)
   let places : Array[String] = []
   let rules : Array[String] = []
   // (only what a person asks for is held to their share, by this side's policy: the world itself is not read again)
   let mut world = over.read
-  let requester = c.field("requester")
-  if requester != "" {
-    let held = sched_fair_world(over.world,side.policy,over.input,self.ws,base_codec::json_obj([("requester",base_codec::json_str(requester))]))
+  if c.requester() != "" {
+    let held = sched_fair_world(over.world,side.policy,over.input,self.ws,base_codec::json_obj([("requester",base_codec::json_str(c.requester()))]))
     world = over.read.with_fair_usage(station_rules_bridge::base_to_form(prop(held,"fairShareUsage")))
   }
   let mut last = form::Json::Null
@@ -471,7 +468,7 @@ fn SchedCompareJob::made(self : SchedCompareJob, plugins : Option[host_plugins::
     if prop(prop(row,"scheduling"),"accountSummary") is Null && !full.contains(field(row,"id")) { unsaid = true }
   }
   let compare = SchedCompare::{
-    words:self.words,plugins:plugins,ws:self.ws,now_ms:self.now_ms,input:input,names:names,unsaid:unsaid,held:sched_held_models(input),
+    words:self.words,plugins:plugins,ws:self.ws,now_ms:self.now_ms,input:input,names:names,unsaid:unsaid,
     before:match self.stood.enforced() { Some(p) => sides(p,p); None => sides(default,default_policy()) },
     after:if mode == "off" { sides(default,default_policy()) } else { sides(now,now) },
     worlds:Map::new(),decided:0,

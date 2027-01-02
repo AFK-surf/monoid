@@ -12,8 +12,9 @@ import "sql_db"
 //   `spent_at > last_ok_checked_at` projects `state: "limited"`, `windows: []`, `last` (preserving prior unexpired
 //   windows via `with_last_reading`), `limitHitAt`, `limitRefreshState`, and a localized `detail` fallback.
 //   If the stored `state: "ok"` reading already contains an active exhausted window (`usedPercent >= 100` with
-//   future or unset `resetsAt`), keep that live reading untouched so refill countdown chips stay live (a model group's
-//   own window says so of that group alone).
+//   future or unset `resetsAt`), keep that live reading untouched so refill countdown chips stay live. That window has
+//   to tell of what the limit is of (`window_tells_of`): a model group's says nothing of the other group, a model's own
+//   nothing of the account's other models.
 // - Single-group limit (Antigravity `"gemini"` or `"3p"` alone) keeps the healthy group in live `windows` (`state: "ok"`),
 //   moves the limited group's windows into `last` (greyed historical style in UI), and annotates `limitHitAt`,
 //   `limitRefreshState`, and `limitScope`. Where the other group has no live window (the account cannot be read, or its
@@ -84,17 +85,19 @@ fn quota_last_ok_checked_at(q : base_codec::Json, group~ : Option[String] = None
   match group { Some(g) if !reading_tells_of(read, g) => 0L; _ => quota_checked_at_of(read) }
 }
 
-// Whether the reading `q` tells of model group `group` (`""`: of the whole account): it has a window of every model, of
-// that group or of a model of it (for the account, of either group: a model's own tells nothing of it), or none at all.
+// Whether window `w` tells of model group `group` (`""`: of the whole account): one of every model, of that group or of a
+// model of it does (for the account, one of either group: a model's own tells nothing of it).
+fn window_tells_of(w : base_codec::Json, group : String) -> Bool {
+  let own = field(w, "scope")
+  if field(w, "modelScope") == "" && own == "" { return true }
+  if group == "" { own == "gemini" || own == "3p" } else { window_matches_group(w, group) }
+}
+
+// Whether the reading `q` tells of model group `group` (`""`: of the whole account): a window of it does, or it has none.
 fn reading_tells_of(q : base_codec::Json, group : String) -> Bool {
-  let mut others = false
-  for w in windows_of(q) {
-    let own = field(w, "scope")
-    if field(w, "modelScope") == "" && own == "" { return true }
-    if (if group == "" { own == "gemini" || own == "3p" } else { window_matches_group(w, group) }) { return true }
-    others = true
-  }
-  !others
+  let windows = windows_of(q)
+  for w in windows { if window_tells_of(w, group) { return true } }
+  windows.length() == 0
 }
 
 // A reading's windows, those of one model alone (`scoped`) among them.
@@ -156,10 +159,12 @@ fn window_exhausted_active(w : base_codec::Json, now_ms : Int64) -> Bool {
   }
 }
 
-// Whether a live reading has an active exhausted window (with `group`, one of that model group).
-fn quota_has_active_exhausted_window(quota : base_codec::Json, now_ms : Int64, group~ : String = "") -> Bool {
+// Whether a live reading has an active exhausted window of model group `group` (`""`: one that tells of the whole account).
+fn quota_has_active_exhausted_window(quota : base_codec::Json, now_ms : Int64, group : String) -> Bool {
   if field(quota, "state") != "ok" { return false }
-  for w in windows_of(quota) { if window_exhausted_active(w, now_ms) && (group == "" || window_matches_group(w, group)) { return true } }
+  for w in windows_of(quota) {
+    if window_exhausted_active(w, now_ms) && (if group == "" { window_tells_of(w, group) } else { window_matches_group(w, group) }) { return true }
+  }
   false
 }
 
@@ -236,7 +241,7 @@ fn project_quota_with_spent(
   let whole_spent = newest(["", "grok"], quota_last_ok_checked_at(quota, group=Some("")))
   let groups_spent : Array[(String, Int64)] = []
   for group in ["gemini", "3p"] {
-    if quota_has_active_exhausted_window(quota, now_ms, group~) { continue }
+    if quota_has_active_exhausted_window(quota, now_ms, group) { continue }
     match newest([group], quota_last_ok_checked_at(quota, group=Some(group))) { Some(at) => groups_spent.push((group, at)); None => () }
   }
   // Whole-account limit OR both Antigravity groups limited -> project as whole-card limit.
@@ -245,7 +250,7 @@ fn project_quota_with_spent(
   }
   match combined_whole {
     Some(spent_at) => {
-      if quota_has_active_exhausted_window(quota, now_ms) {
+      if quota_has_active_exhausted_window(quota, now_ms, "") {
         return quota
       }
       let refresh_state = limit_refresh_state_of(tokens, id, eff_acc, spent_at, now_ms)
