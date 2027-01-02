@@ -10,7 +10,7 @@ import "station_replica"
 import "station_store"
 
 let DELETE_ROUTES : Mutex[Array[station_store::DeleteRoutes]] = Mutex::new([])
-let DELETE_WAKE : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(2)
+let DELETE_WAKE : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(2)
 let DELETE_SETTINGS : AtomicInt = AtomicInt::new(0)
 
 // A close waiting on a data directory's groups, woken as one of them settles.
@@ -153,17 +153,23 @@ pub fn run_cloud_deletes(w : World, data : String, origin : String, stop : host_
   })
 }
 
-fn drain_deletes_until(w : World, stop : host_runtime::CancelToken, archive : CloudArchive) -> Unit {
+fn drain_deletes_until(w : World, stop : host_runtime::CancelToken, archive : CloudArchive, before_wait~ : (Int64) -> Unit = fn(_ : Int64) -> Unit {}) -> Unit {
   let mut delay = 1000L
   let mut wait = -1L
   while !host_runtime::cancelled(stop) {
     let due = clock_now_ms(w) + wait
     while !host_runtime::cancelled(stop) && (wait < 0L || clock_now_ms(w) < due) {
-      // timer: check for cancellation between notifications or retry deadlines
-      match DELETE_WAKE.recv_timeout(250L) {
-        Ok(Some(_)) => { delay = 1000L; break }
-        Ok(None) => return
-        Err(_) => ()
+      before_wait(wait)
+      let waited = if wait < 0L {
+        DELETE_WAKE.recv_unless(stop)
+      } else {
+        let rem = due - clock_now_ms(w)
+        DELETE_WAKE.recv_until(stop, if rem > 0L { rem } else { 0L })
+      }
+      match waited {
+        Got(_) => { delay = 1000L; break }
+        Closed | Stopped => return
+        Late => ()
       }
     }
     if host_runtime::cancelled(stop) { break }
