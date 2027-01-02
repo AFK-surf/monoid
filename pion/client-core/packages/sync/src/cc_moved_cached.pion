@@ -251,8 +251,36 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
   let out : Map[String, String] = Map::new()
   let missing : Array[(String, String)] = []
   let asked : Map[String, Bool] = Map::new()
+  let resolved_empty = cache.resolved.length() == 0
+  let trusted = store::row_cache_trusted(self.db)
+  let walked_protected : Map[String, Bool] = Map::new()
+  let mut has_mv_st = false
+  let mut mv_st = ""
+  let mut mv_st_sep = ""
+  let mut mv_st_empty = false
   for pair in origins {
-    let k = pair.0 + "\u{1}" + pair.1
+    if !has_mv_st || pair.0 != mv_st {
+      has_mv_st = true
+      mv_st = pair.0
+      mv_st_sep = pair.0 + "\u{1}"
+      mv_st_empty = trusted && match cache.stations.get(pair.0) {
+        Some(Some(of)) => of.length() == 0
+        _ => false
+      }
+      if mv_st_empty {
+        walked_protected.set(pair.0, true)
+        cache.touch_station(pair.0)
+      }
+    }
+    if mv_st_empty { continue }
+    let k = mv_st_sep + pair.1
+    if resolved_empty {
+      if !asked.contains(k) {
+        asked.set(k, true)
+        missing.push(pair)
+      }
+      continue
+    }
     match cache.resolved.get(k) {
       Some(Some(at)) => out.set(k, at)
       Some(None) => ()
@@ -267,12 +295,11 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
   }
   // (the stations asked held whole where they hold few moves, read together; the chats of those walked in memory)
   let by_key : Array[(String, String)] = []
-  if store::row_cache_trusted(self.db) {
+  if trusted {
     // Walk pairs whose origin is already cached FIRST (touching origin + every hop/destination station to MRU)
     // and protect all visited cached stations before reading missing origin snapshots (avoids evicting
     // batch-referenced warm stations like `l0..l4` or a hop target like `B` in `[(A,x), (C,plain)]`).
     let to_read : Array[(String, String)] = []
-    let walked_protected : Map[String, Bool] = Map::new()
     for pair in missing {
       if cache.stations.contains(pair.0) {
         walked_protected.set(pair.0, true)
@@ -295,7 +322,19 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
         moved_failed(failed)
         return Map::new()
       }
+      let mut has_tr_st = false
+      let mut tr_st = ""
+      let mut tr_st_empty = false
       for pair in to_read {
+        if !has_tr_st || pair.0 != tr_st {
+          has_tr_st = true
+          tr_st = pair.0
+          tr_st_empty = match cache.stations.get(pair.0) {
+            Some(Some(of)) => of.length() == 0
+            _ => false
+          }
+        }
+        if tr_st_empty { continue }
         match cache.walk(pair.0, pair.1) {
           Some(Some(st)) => out.set(pair.0 + "\u{1}" + pair.1, st)
           Some(None) => ()
