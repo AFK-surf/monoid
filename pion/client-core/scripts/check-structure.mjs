@@ -347,7 +347,6 @@ const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_mem
 // names), which only fall.
 const R20_REPLACE_MOST = {
   "packages/store/src/chat_held.pion#entry": 2,
-  "packages/store/src/chat_tag.pion#chat_tag": 2,
   "packages/store/src/connect_active.pion#session_connect_active_row": 1,
   "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
@@ -432,11 +431,9 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/count_fill.pion#chat_tag_counts": 1,
   "packages/store/src/entry_span.pion#entry_span": 5,
   "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#md_kept_v2": 2,
-  "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
+  "packages/store/src/md_kept_bytes.pion#log_bytes": 2,
   "packages/store/src/schema.pion#*": 1,
-  "packages/store/src/transcript.pion#session": 1,
-  "packages/store/src/transcript_room.pion#log_bytes": 3,
+  "packages/store/src/transcript_room.pion#log_bytes": 2,
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
 };
