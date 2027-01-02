@@ -315,6 +315,7 @@ pub fn lr_member_name(members : Members, email : String) -> Option[String] {
 
 /// `chat-stage.ts` `otherDecider`: who else decides what the row asks, `card`, named as the workspace knows them.
 fn lr_other_decider(row : base_codec::Json, card : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Option[String] {
+  if scheduling_proposal(card) { return None }
   let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::Json::Null)
   let who = match decider_of(card, creator) {
     Some(w) => if is_viewer_match(me, w) { return None } else { w }
@@ -402,17 +403,12 @@ fn lr_ask_text(row : base_codec::Json, d : base_codec::Json, lang : String) -> S
 }
 
 /// `chat-stage.ts` `lineForViewer`: where it asks a colleague, 等 X 处理：… in place of what asks the viewer.
-pub fn line_for_viewer(line : Option[RowLine], row : base_codec::Json, me : base_codec::Json, members : Members, lang : String) -> Option[RowLine] {
-  let l = match line {
-    Some(l) => l
-    None => return None
-  }
-  match l.lead {
-    Some(lead) if lead.kind == "decision" || lead.kind == "need" => ()
+pub fn line_for_viewer(line : Option[RowLine], row : base_codec::Json, me : base_codec::Json, members : Members, lang : String, proposal_mine : Option[Bool] = None) -> Option[RowLine] {
+  match line {
+    Some(l) if l.lead is Some(lead) && (lead.kind == "decision" || lead.kind == "need") => ()
     _ => return line
   }
-  // (a list shows a chat that another one leads to whom that one's are: it says there what it asks)
-  if !has_open_ask_for_others(row, me) { return line }
+  if !has_open_ask_for_others(row, me, proposal_mine~) { return line }
   let asked = lr_ask_text(row, undecided_of_row(row)[0], lang)
   match waits_on_other(row, me, fn() { members }, asked, lang) {
     Some(text) => Some(RowLine::{ text, about: None, what: asked, lead: Some(RowLead::{ kind: "wait", text: None, rest: text }) })
@@ -879,7 +875,8 @@ pub fn listed_row_stood(
   // Dismissing this turn clears only its alert. Keep the failure text and let a decision or unread message stand.
   let failure_gone = fails_gone.length() > 0 && opt_str_is_cv(state, "failed") &&
   fails_gone.contains(failure_key_at(station, cards, failure_at_of(agents)))
-  let tone = attention(toned, me, if failure_gone { None } else { state }, true)
+  let proposal_mine = open_proposal_for(cards, me, members)
+  let tone = attention(toned, me, if failure_gone { None } else { state }, true, proposal_mine~)
   // (`presentRow`'s row: its card shown as its `decision`, `decisions.ts` `shown`)
   let stood = read
   match stood_state {
@@ -907,7 +904,7 @@ pub fn listed_row_stood(
   let stood_row = base_codec::json_obj(stood)
   // (`archivingOf`: offered to archive as the viewer's `archiveHint` says; `reviewed`, a device's from before, as `done`)
   let settled = archive_hint != "off" && archivable_row(stood_row)
-  let line = line_for_viewer(row_state_line(stood_row, lang), cards, me, members, lang)
+  let line = line_for_viewer(row_state_line(stood_row, lang), cards, me, members, lang, proposal_mine~)
   let (state_text, state_about, state_lead, state_lead_text, state_rest) = match line {
     Some(l) => match l.lead {
       Some(lead) => (Some(l.text), match l.about { Some(n) => Some(n.to_int64()); None => None }, Some(lead.kind), lead.text, Some(lead.rest))
@@ -928,7 +925,7 @@ pub fn listed_row_stood(
     }
     other => other
   }
-  let staged = stage_fields(staged_row, me, failure_gone~, lang=lang)
+  let staged = stage_fields(staged_row, me, failure_gone~, lang=lang, proposal_mine~)
   ListedStood::{
     state: stood_state, tone, settled, state_text, state_about, state_lead, state_lead_text, state_rest,
     stage: j_opt_str(staged, "stage"),
@@ -1001,7 +998,8 @@ pub fn listed_chat_row_with_overlay(
   fails_gone.contains(failure_key_at(brief.address, cards, failure_at_of(agents)))
   let me_json = eff_marks.me_json()
   let unsent_opt : Option[Bool] = if failed_send.is_some() { Some(true) } else { None }
-  let status = chat_status_of(cards, me_json, failure_gone~, unsent_opt~)
+  let proposal_mine = open_proposal_for(cards, me_json, eff_marks.member_index)
+  let status = chat_status_of(cards, me_json, failure_gone~, unsent_opt~, proposal_mine~)
   (row, status, eff_pin, eff_last, eff_arch)
 }
 

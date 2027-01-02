@@ -175,3 +175,32 @@ test "adjacent events on disk preserve holes, invalid rows, replay boundaries an
   burst_compare([burst_event(burst_message(11, "a"), id=Some("af.1")), burst_event(burst_message(12, "b"), id=Some("af.2"))], 12, 10)
   burst_compare([burst_event(burst_message(8, "old") + "," + burst_message(9, "changed")), burst_event(burst_message(10, "old"))], 10, 10, attachment=true)
 }
+
+test "thread_after leaves a card or legacy options to the station but advances past empty fields" {
+  let held = b6c2a_rst_held_summary()
+  let entry = b6c2a_rst_said_entry(4, "agent", "k", "Review")
+  for extra in [("card", dk_parse(CD_POLICY)), ("options", dk_parse("[{\"label\":\"Yes\"}]"))] {
+    let card = j_set_field(entry, extra.0, extra.1)
+    ch_must(thread_after(held, [card], "lin@example.com").is_none(), "advanced past " + extra.0)
+  }
+  let plain = j_set_field(j_set_field(entry, "card", base_codec::json_null()), "options", base_codec::json_arr([]))
+  ch_must(thread_after(held, [plain], "lin@example.com").is_some(), "empty fields blocked a plain message")
+}
+
+test "SSE thread keeps the last summary and requests a fresh one for card messages" {
+  for extra in ["\"card\":" + CD_SHARE, "\"options\":[{\"label\":\"Yes\"}]"] {
+    let (core, sh) = burst_fixture()
+    let row = "{\"n\":11,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"Review\"," + extra + "}"
+    ch_must(burst_apply(core, [burst_event(row)]) == 1, "apply")
+    ch_must(core.events.dirty_threads.contains(7L), "summary not marked dirty for " + extra)
+    ch_must(revision_lookup(core, "SELECT CAST(last AS TEXT) FROM thread WHERE id=7") == "10", "advanced past " + extra)
+    sh.dispose()
+  }
+}
+
+test "SSE thread marks change for a card or legacy options, not for empty fields" {
+  for extra in ["\"card\":" + CD_POLICY, "\"options\":[{\"label\":\"Yes\"}]"] {
+    ch_must(said_changes_marks(nr_json("{\"entries\":[{\"kind\":\"message\"," + extra + "}]}")), "marks unchanged for " + extra)
+  }
+  ch_must(!said_changes_marks(nr_json("{\"entries\":[{\"kind\":\"message\",\"card\":null,\"options\":[]}]}")), "empty card")
+}

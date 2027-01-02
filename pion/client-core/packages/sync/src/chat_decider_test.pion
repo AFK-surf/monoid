@@ -31,6 +31,8 @@ fn cd_request(who : String, mode~ : String = "tasks", over~ : Bool = false) -> S
 
 /// A request to install a plugin, which owners and admins alone answer, and one to use a vault's item, which whoever has it may.
 let CD_PLUGIN : String = "{\"type\":\"plugin\",\"plugin\":{\"request\":\"pa_1\",\"ws\":\"" + CH_WS + "\",\"kind\":\"install\",\"pluginId\":\"dev.example.ask\",\"version\":\"1.2.0\",\"name\":\"Ask demo\",\"wasmSize\":524288,\"status\":\"pending\"}}"
+let CD_POLICY : String = "{\"type\":\"options\",\"schedulingPolicy\":{\"ask\":\"policy1\"},\"options\":[{\"label\":\"Confirm\"},{\"label\":\"Decline\"}]}"
+let CD_SHARE : String = "{\"type\":\"options\",\"labelShare\":{\"ask\":\"share1\"},\"options\":[{\"label\":\"Confirm\"},{\"label\":\"Decline\"}]}"
 let CD_VAULT : String = "{\"type\":\"options\",\"options\":[],\"vault\":{\"request\":\"r1\",\"name\":\"gh\",\"reason\":\"deploy\",\"mode\":\"proxy\",\"hosts\":[\"api.github.com\"]}}"
 
 /// The workspace's members: the viewer, in `role` where its record says one, and Wu.
@@ -311,9 +313,31 @@ test "chat decider: a request owners and admins alone decide is theirs and who b
   ch_must(wrong.length() == 0, wrong.join("\n"))
 }
 
+test "chat decider: station proposals wait for an admin even when a member began the chat" {
+  for proposal in [CD_POLICY, CD_SHARE] {
+    for role in ["member", "viewer", "admin", "owner"] {
+      let manager = role == "admin" || role == "owner"
+      let want = if manager {
+        "need | 需要你处理：Try the new list | end - | back 3 | bell - | mine true | post asked | 待 管理员 决策"
+      } else {
+        "wait | 等管理员处理：Try the new list | end - | back - | bell - | mine false | post - | 待 管理员 决策"
+      }
+      for whose in [CD_LIN, CD_WU, CD_LIN + "," + CD_LED] {
+        let got = cd_said(cd_page(whose, card=proposal, role=role))
+        ch_must(got == want, role + " " + whose + " " + proposal + ": " + got)
+        let later = cd_said(cd_page(whose, card=proposal, role=role, after=true))
+        let bell = if manager { "bell true" } else { "bell -" }
+        ch_must(later == want.replace("bell -", bell), role + " after a reply: " + later)
+      }
+    }
+  }
+}
+
 test "chat decider: a view lists a chat that waits as whose its record says, of what owners and admins alone answer too" {
   let (core, st) = astra_setup_core(effect::Runtime::new(), "chat-decider-view")
   let asks : Array[(String, String)] = [
+    ("a scheduling policy", CD_POLICY),
+    ("a label share", CD_SHARE),
     ("a plugin's", CD_PLUGIN),
     ("a plugin's that names them", CD_PLUGIN.replace("\"type\":\"plugin\"", "\"type\":\"plugin\",\"assignee\":\"lin@example.com\"")),
     ("a station's", cd_request("", mode="full")),
@@ -425,6 +449,28 @@ test "chat decider: the bell leads to what the viewer decides alone" {
   for c in cases {
     let got = cd_said(c.1)
     if got != c.2 { wrong.push(c.0 + ": " + got) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "station proposals use the same decider for the list line, tone, stage and status" {
+  let wrong : Array[String] = []
+  for role in ["member", "viewer", "admin", "owner"] {
+    let members = views::Members::of(match nr_json(cd_members(role)) { base_codec::Json::Arr(list) => list; _ => [] })
+    let marks = views::ViewerMarks::new("lin@example.com").with_sub("u-alice").with_member_index(members)
+    let want = if role == "admin" || role == "owner" {
+      "need | 需要你处理：Try the new list | wait | wait | need_human"
+    } else {
+      "wait | 等管理员处理：Try the new list | busy | run | waiting"
+    }
+    for proposal in [CD_POLICY, CD_SHARE] {
+      for whose in [CD_LIN, CD_WU, CD_LIN + "," + CD_LED] {
+        let raw = nr_json(cal_row([cal_agent("a", "Try the new list", 3)], card=proposal, whose~))
+        let (row, status, _, _, _) = views::listed_chat_row_with_overlay(asub_brief("ws/st", "Maple"), false, "c", raw, None, 3L, views::empty_change_overlay(), marks, None, "done", "zh")
+        let got = [row.state_lead.unwrap_or("-"), row.state_text.unwrap_or("-"), row.tone.unwrap_or("-"), row.stage.unwrap_or("-"), status].join(" | ")
+        if got != want { wrong.push(role + " " + whose + ": " + got) }
+      }
+    }
   }
   ch_must(wrong.length() == 0, wrong.join("\n"))
 }

@@ -102,6 +102,10 @@ test "whom a card asks is told of it once, not of its message too as the turn en
   let card_of = fn(who : String) -> String { "{\"type\":\"options\",\"assignee\":\"" + who + "\",\"options\":[{\"label\":\"Yes\"}]}" }
   // (a card, whether Lin is asked with it, as whom and under which address)
   for c in [
+    (CD_POLICY, false, "member", "lin@example.com"),
+    (CD_SHARE, false, "member", "lin@example.com"),
+    (CD_POLICY, true, "admin", "lin@example.com"),
+    (CD_SHARE, true, "owner", "lin@example.com"),
     (CD_PLUGIN, false, "member", "lin@example.com"),
     (CD_PLUGIN, false, "viewer", "lin@example.com"),
     (CD_PLUGIN, false, "member", "lin@old.example"),
@@ -151,4 +155,17 @@ test "what is asked in words of somebody else is told to none of the rest, what 
 
 test "an account with no address is not who wrote a message that names nobody" {
   ch_must(!present::notice_is_viewer(views::ViewerMarks::new("").with_sub("u-alice").me_json(), "", []), "nobody")
+}
+
+test "station proposals notify managers even when a member started the chat" {
+  for card in [CD_POLICY, CD_SHARE] {
+    for whose in [CD_LIN, CD_WU] {
+      let row = cal_heard(false, whose + "," + cal_asks(card), 3)
+      for role in ["member", "viewer", "owner", "admin"] {
+        let got = cal_told(role, "lin@example.com", [row])
+        let want = if role == "admin" || role == "owner" { "wait:3;" } else { "done:3;" }
+        ch_must(got == want, role + " " + whose + ": " + got)
+      }
+    }
+  }
 }

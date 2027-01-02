@@ -235,6 +235,7 @@ test "sql_has_without_rowid detects legacy DDL variants without false positives"
 
 test "a chat_marks_row defined before its rows held all they do now is behind, one defined now or none at all is not" {
   for ddl in [
+    "CREATE TABLE chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL /* lastTurn.about */, PRIMARY KEY (station, id))",
     "CREATE TABLE chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id))",
     "CREATE TABLE chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id)) WITHOUT ROWID",
   ] {
@@ -397,6 +398,16 @@ test "chat_marks_slim preserves need.decider, legacy decision.options, and quick
         panic("from_json mismatch for " + tc)
       }
       _ => panic("invalid fixture json")
+    }
+  }
+}
+
+test "chat_marks_slim preserves station proposals for the decider" {
+  for key in ["schedulingPolicy", "labelShare"] {
+    let marker = "\"" + key + "\":{\"ask\":\"proposal\"}"
+    for holder in ["card", "decision"] {
+      let raw = "{\"id\":\"c\",\"" + holder + "\":{\"seq\":3,\"card\":{\"type\":\"options\"," + marker + "}}}"
+      if !chat_marks_slim_json(raw).contains(marker) { panic("lost " + key + " in " + holder) }
     }
   }
 }

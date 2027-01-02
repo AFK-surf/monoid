@@ -265,3 +265,17 @@ test "slack_question_blocks and slack_answer_of support multiple: true checkboxe
     _ => panic("expected multi answer")
   }
 }
+
+test "validate_and_serialize_card rejects station proposals on agent cards" {
+  for key in ["schedulingPolicy", "labelShare"] {
+    for body in [
+      "\"type\":\"options\",\"options\":[{\"label\":\"Confirm\"}]",
+      "\"type\":\"text\"",
+      "\"type\":\"login\",\"login\":\"login1\"",
+      "\"type\":\"questions\",\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]",
+    ] {
+      let raw = app_json("{" + body + ",\"" + key + "\":{\"ask\":\"proposal\"}}")
+      if validate_and_serialize_card(raw) is Ok(_) { panic("agent card accepted " + key + " on " + body) }
+    }
+  }
+}

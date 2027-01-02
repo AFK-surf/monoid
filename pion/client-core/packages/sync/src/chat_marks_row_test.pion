@@ -93,9 +93,9 @@ test "marks rows a build before kept are read by nobody where they may only be r
   let _ = cms_fill(db)
   let kept = cmr_count(db)
   mt_must(kept > 0 && cms_count(db) == 1, "kept")
-  // (in the table as it was first shipped, and not as this build makes them; a newer build's database, to begin with)
+  // (in the table that already kept lastTurn.about, and not as this build makes them; a newer build's database, to begin with)
   mt_exec(db, "CREATE TEMP TABLE was AS SELECT * FROM chat_marks_row; DROP TABLE chat_marks_row; " +
-    "CREATE TABLE chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id)); " +
+    "CREATE TABLE chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL /* lastTurn.about */, PRIMARY KEY (station, id)); " +
     "INSERT INTO chat_marks_row SELECT station, id, last_active, unread, json_set(json,'$.title','Kept before') FROM was; DROP TABLE was")
   mt_must(cmr_count(db) == kept && cms_count(db) == 1, "as a build before left it")
   let version = sql::col_int(mt_rows(db, "PRAGMA user_version")[0], 0)

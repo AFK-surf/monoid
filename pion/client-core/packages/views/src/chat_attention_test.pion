@@ -3,6 +3,7 @@
 // `the_sidebars_mark_and_the_bells_are_one_rule`): `chats_view_rows.pion` `attention`, read by `listed_row_stood`.
 
 import "base_codec"
+import "core_bus"
 
 fn ca_must(ok : Bool, what : String) -> Unit {
   if !ok {
@@ -121,4 +122,69 @@ test "chatWatch: only a pending request for this viewer has a kind, regardless o
   }
   ca_must(watch_request(ca_json("{\"tone\":\"wait\",\"stateLead\":\"need\"}"), None) == "reply", "asked")
   ca_must(watch_request(ca_json("{\"tone\":\"wait\"}"), None) == "attention", "unidentified")
+}
+
+test "station proposals keep the creator's bell mark without quick answers" {
+  for key in ["schedulingPolicy", "labelShare"] {
+    let card = "{\"type\":\"options\",\"" + key + "\":{},\"options\":[{\"label\":\"Confirm\"},{\"label\":\"Decline\"}]}"
+    let raw = "{\"thread\":7,\"creator\":{\"email\":\"lin@example.com\"},\"card\":{\"seq\":3,\"card\":" + card + "}}"
+    let mark = ca_marked(raw, false)
+    ca_must(mark.waits && mark.tone == Some("wait"), key + ": lost the creator's pending mark")
+    ca_must(mark.quick.is_none() && quick_options(ca_json(card)).is_none(), key + ": quick answers bypass the proposal")
+  }
+}
+
+fn ca_proposal_row(
+  key : String,
+  agents : String = "[]",
+  role : String = "member",
+  unsent : Bool = false,
+  failed_send : Option[String] = None,
+) -> (core_bus::TypedChatItem, String) {
+  let member = ca_json("{\"email\":\"lin@example.com\",\"role\":\"" + role + "\"}")
+  let marks = ViewerMarks::new("lin@example.com").with_member_index(Members::of([member]))
+  let card = if key == "" { "" } else { ",\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"title\":\"Review changes\",\"" + key + "\":{}}}" }
+  let raw = ca_json("{\"id\":\"c\",\"thread\":7,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"agents\":" + agents + ",\"unsent\":" + unsent.to_string() + card + "}")
+  let (row, status, _, _, _) = listed_chat_row_with_overlay(fg_brief("ws/st"), false, "c", raw, None, 3L, empty_change_overlay(), marks, None, "off", "en", failed_send~)
+  (row, status)
+}
+
+test "station proposals preserve failure alerts and stopped agent text" {
+  for outcome in ["failed", "aborted"] {
+    let agents = ca_agents("failed").replace("failed", outcome)
+    let (plain, _) = ca_proposal_row("", agents~)
+    for key in ["schedulingPolicy", "labelShare"] {
+      let (row, status) = ca_proposal_row(key, agents~)
+      if outcome == "failed" {
+        ca_must(row.tone == Some("alert") && row.stage == Some("wait") && status == "need_human", key + " failed: " + row.tone.unwrap_or("-") + " " + row.stage.unwrap_or("-") + " " + status)
+      }
+      ca_must(plain.state_text.is_some() && row.state_text == plain.state_text && row.state_lead == plain.state_lead, key + " hid " + outcome)
+    }
+  }
+}
+
+test "station proposals preserve both unsent and failed send status" {
+  for key in ["schedulingPolicy", "labelShare"] {
+    for failed_send in [Some("Retry this"), None] {
+      let (row, status) = ca_proposal_row(key, unsent=failed_send.is_none(), failed_send~)
+      ca_must(row.stage == Some("wait") && status == "need_human", key + " unsent: " + row.stage.unwrap_or("-") + " " + status)
+    }
+  }
+}
+
+test "station proposals preserve active watches for members and ask managers first" {
+  let agents = "[{\"key\":\"a\",\"watch\":{\"names\":[\"build\"]}}]"
+  for key in ["schedulingPolicy", "labelShare"] {
+    let (row, status) = ca_proposal_row(key, agents~)
+    ca_must(row.stage == Some("watch") && status == "watching", key + " watch: " + status)
+    let (admin, active) = ca_proposal_row(key, agents~, role="admin")
+    ca_must(admin.stage == Some("wait") && active == "need_human", key + " admin: " + active)
+  }
+}
+
+test "station proposals keep the decision lead and explicit title for managers" {
+  for key in ["schedulingPolicy", "labelShare"] {
+    let (row, _) = ca_proposal_row(key, role="owner")
+    ca_must(row.state_lead == Some("decision") && row.state_text.unwrap_or("").contains("Review changes"), key + " title: " + row.state_lead.unwrap_or("-"))
+  }
 }

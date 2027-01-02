@@ -26,9 +26,12 @@ fn clp_parse_opt_json(raw : Option[String]) -> Option[base_codec::Json] {
 }
 
 /// Which of the station's own requests the card at `pfx` is, as `views::asks_viewer` tells them apart: 2 one that owners
-/// and admins alone answer where it names nobody (a plugin's, a whole station's), 1 another, 0 none.
+/// and admins alone answer where it names nobody, 1 another, 0 none. A proposal (3) needs a manager even in their own chat.
 fn clp_sql_sys_card(ok : String, pfx : String) -> String {
   "CASE WHEN " + ok + " AND (" +
+  "substr(c.json -> '" + pfx + ".schedulingPolicy', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".labelShare', 1, 1) IS '{'" +
+  ") THEN 3 WHEN " + ok + " AND (" +
   "substr(c.json -> '" + pfx + ".plugin', 1, 1) IS '{' OR " +
   "(substr(c.json -> '" + pfx + ".enroll', 1, 1) IS '{' AND (c.json -> '" + pfx + ".enroll.mode') IS NOT '\"tasks\"')" +
   ") THEN 2 WHEN " + ok + " AND (" +
@@ -59,7 +62,7 @@ fn clp_build_card_body(
     None => ()
   }
   if sys != 0 {
-    fs.push((if sys == 2 { "plugin" } else { "vault" }, base_codec::json_obj([])))
+    fs.push((if sys == 3 { "schedulingPolicy" } else if sys == 2 { "plugin" } else { "vault" }, base_codec::json_obj([])))
   }
   Some(base_codec::json_obj(fs))
 }

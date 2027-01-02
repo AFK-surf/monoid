@@ -834,9 +834,12 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   }
   let (card_val, opts_val) : (Option[core_bus::TypedMessageCard], Option[core_bus::Rows[core_bus::TypedDecisionOption]]) = match fields.card {
     Some(base_codec::Json::Obj(fs)) => {
-      let (card_t, opts_opt) = project_card(base_codec::Json::Obj(fs), lang=self.lang)
+      let raw = base_codec::Json::Obj(fs)
+      let (card_t, opts_opt) = project_card(raw, lang=self.lang)
+      // The typed card omits the proposal. Resolve its role here and leave personal labels to the page.
+      let label = if scheduling_proposal(raw) { Some(proposal_label(self.lang)) } else { None }
       self.has_any_card = true
-      (Some(card_t), opts_opt)
+      (Some(core_bus::TypedMessageCard::{ ..card_t, assignee_text: label }), opts_opt)
     }
     _ => (None, None)
   }

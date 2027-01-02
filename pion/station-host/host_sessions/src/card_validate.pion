@@ -237,7 +237,7 @@ fn has_non_empty_json_arr(value : base_codec::Json, key : String) -> Bool {
 }
 
 fn has_system_card_field(value : base_codec::Json) -> Bool {
-  for k in ["vault", "adb", "rig", "password", "signin", "plugin", "enroll", "folderOrganize", "move", "retire", "mcpServer"] {
+  for k in ["vault", "adb", "rig", "password", "signin", "plugin", "enroll", "folderOrganize", "move", "retire", "mcpServer", "schedulingPolicy", "labelShare"] {
     match base_codec::json_get(value, k) {
       None | Some(Null) => ()
       Some(_) => return true
@@ -247,6 +247,9 @@ fn has_system_card_field(value : base_codec::Json) -> Bool {
 }
 
 fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") -> Result[String, String] {
+  if has_system_card_field(value) {
+    return Err("Only the station can post system cards. Remove the system card fields.")
+  }
   if field(value, "type") == "login" {
     match base_codec::json_get(value, "multiple") {
       None | Some(Null) | Some(Bool(false)) => ()
@@ -336,7 +339,7 @@ fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") ->
     if has_non_empty_json_arr(value, "options") {
       return Err("card.options is not allowed when card.type is \"questions\"")
     }
-    if !is_blank_json_str(prop(value, "placeholder")) || !is_blank_json_str(prop(value, "login")) || !is_blank_json_str(prop(value, "station")) || has_system_card_field(value) {
+    if !is_blank_json_str(prop(value, "placeholder")) || !is_blank_json_str(prop(value, "login")) || !is_blank_json_str(prop(value, "station")) {
       return Err("questions card cannot mix with other card fields")
     }
     let qs = card.questions.unwrap_or([])
