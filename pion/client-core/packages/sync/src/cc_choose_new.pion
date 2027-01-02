@@ -1086,6 +1086,18 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   self.overview_cache.new_chat_runs += 1
+  if scope_ws.length() > 0 && self.can_read_workspace(scope_ws) {
+    let _ = store::preload_workspace_prefs(self.db, scope_ws, [
+      "choice:preset",
+      "choice:last",
+      "choice:auto",
+      "choice:frequent",
+      "choice:liked",
+      "choice:presetUsage",
+      "choice:presetProjects",
+      "presetRecords",
+    ])
+  }
   // (its workspace's record parsed once, and its stations' rows made once, for the whole page; the stations whose
   // overview it read noted, so that what another says tells it only its row: `new_chat_read`)
   let (out, read) = self.noting_overview_reads(fn() -> Option[protocol::CoreEvent] {

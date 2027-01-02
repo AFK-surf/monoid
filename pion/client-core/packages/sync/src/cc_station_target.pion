@@ -169,6 +169,8 @@ fn ClientCore::choose_unset_default_target(
       let mut any_auto = false
       let mut any_enforcing = false
       let mut has_puts = self.puts.shown.length() > 0
+      let memo = self.overview_cache.station_rows
+      let accounted_ok = workspace_db_trusted(self.db) && memo.accounted.length() > 0 && self.rows_tables() == memo.accounted
       for s in self.choose_ws_stations(scope_ws) {
         if cj_string(s, "mode") == Some("tasks") { continue }
         guard cj_string(s, "id") is Some(id) else { continue }
@@ -181,15 +183,28 @@ fn ClientCore::choose_unset_default_target(
           }
         }
         if !online || !self.can_read_station(addr) { continue }
-        let cached_row_wl = match self.overview_cache.station_rows.choose_row_parts.get(addr) {
-          Some((_, Some(ov))) => present::share_selector_matches(
+        let row_ver = self.overview_cache.row_versions.get(addr).unwrap_or(0L)
+        let cached_ov = if accounted_ok {
+          match memo.choose_row_parts.get(addr) {
+            Some((v, Some(ov))) if v == row_ver => Some(ov)
+            _ => None
+          }
+        } else {
+          None
+        }
+        let cached_row_auto = match cached_ov {
+          Some(ov) => present::cj_true(present::cj_at(ov, "autoChats"), "enabled")
+          None => false
+        }
+        let cached_row_wl = match cached_ov {
+          Some(ov) => present::share_selector_matches(
             base_codec::json_obj([("matchLabels", views::station_labels_to_json(present::whitelist_labels()))]),
             present::station_labels_of(ov),
             "",
           )
-          _ => false
+          None => false
         }
-        if present::cj_true(s, "acceptAutoChats") || cached_row_wl || present::station_labels_match_row(present::whitelist_labels(), s) {
+        if present::cj_true(s, "acceptAutoChats") || cached_row_auto || cached_row_wl || present::station_labels_match_row(present::whitelist_labels(), s) {
           any_auto = true
         }
         if has_puts {
@@ -200,9 +215,11 @@ fn ClientCore::choose_unset_default_target(
             Err(_) => ()
           }
         }
+        if any_auto { break }
         if self.can_read_station_key(addr, "chats:" + addr) {
-          if !any_auto && (store::station_accepts_auto(self.db, addr) || store::station_has_whitelist_label(self.db, addr)) {
+          if store::station_accepts_auto(self.db, addr) || store::station_has_whitelist_label(self.db, addr) {
             any_auto = true
+            break
           }
           if !any_enforcing && store::station_scheduling_enforced(self.db, addr) {
             any_enforcing = true

@@ -826,3 +826,623 @@ test "profile: child-chat scale ladder 30/300/3000 (99% archived, real App param
     "child ladder steps must not scale linearly with archived children: 30=" + ladder_steps[0].to_string() + ", 300=" + ladder_steps[1].to_string() + ", 3000=" + ladder_steps[2].to_string())
   phys_test_gone(dir)
 }
+
+// ── E. profiles / profilesOverview / newChat 4 KiB WAL scale ladder (S = 2 / 10 / 40 stations x P = 4 profiles) ──
+
+let W44_MODELS : Array[String] = [
+  "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-8",
+  "gpt-6-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol-mini",
+  "gemini-4-carbon", "gemini-4-pro", "gemini-4-flash", "glm-5-2",
+]
+
+fn w44_overview_json(sid : String, si : Int, profiles_n : Int, scheduling_enforced : Bool) -> String {
+  let profs : Array[base_codec::Json] = []
+  for j in 0..<profiles_n {
+    let pid = "p-" + sid + "-" + j.to_string()
+    let rt_kind = if j % 3 == 0 { "claude" } else if j % 3 == 1 { "codex" } else { "gemini" }
+    // Mix 2 shared accounts + (P-2) distinct accounts per station (e.g. S=2->6, S=10->22, S=40->82 accounts).
+    let em = if j < 2 {
+      "shared" + j.to_string() + "@example.com"
+    } else {
+      "acct-" + sid + "-" + j.to_string() + "@example.com"
+    }
+    let ms : Array[base_codec::Json] = []
+    for k in 0..<12 {
+      ms.push(base_codec::json_str(W44_MODELS[(si + j + k) % W44_MODELS.length()]))
+    }
+    let effs : Array[(String, base_codec::Json)] = []
+    for k in 0..<4 {
+      effs.push((W44_MODELS[(j + k) % W44_MODELS.length()], base_codec::json_arr([
+        base_codec::json_str("low"), base_codec::json_str("medium"), base_codec::json_str("high"),
+      ])))
+    }
+    profs.push(base_codec::json_obj([
+      ("id", base_codec::json_str(pid)),
+      ("runtime", base_codec::json_str(rt_kind)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str(rt_kind)])),
+      ("name", base_codec::json_str("Acct " + sid + " #" + j.to_string())),
+      ("email", base_codec::json_str(em)),
+      ("models", base_codec::json_arr(ms)),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("priority", base_codec::json_int(j % 3)),
+      ("serves", base_codec::json_bool(true)),
+      ("home", base_codec::json_str("/h/" + pid)),
+      ("homeExists", base_codec::json_bool(true)),
+      ("env", base_codec::json_arr([])),
+      ("usedBy", base_codec::json_arr([base_codec::json_str("k" + j.to_string())])),
+      ("enabled", base_codec::json_bool(true)),
+      ("loginCommand", base_codec::json_str(rt_kind)),
+      ("check", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("detail", base_codec::json_str("Ready " + perf_repeat_char("c", 160))),
+        ("checkedAt", base_codec::json_int64(1_789_990_000_000L)),
+        ("modelEfforts", base_codec::json_obj([(rt_kind, base_codec::json_obj(effs))])),
+        ("plan", base_codec::json_str(if j % 2 == 0 { "max" } else { "pro" })),
+      ])),
+      ("quota", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("checkedAt", base_codec::json_int64(1_789_990_000_000L)),
+        ("windows", base_codec::json_arr([
+          base_codec::json_obj([
+            ("label", base_codec::json_str("5h")), ("kind", base_codec::json_str("rolling")),
+            ("minutes", base_codec::json_int(300)), ("usedPercent", base_codec::json_int((si * 7 + j * 13) % 90)),
+            ("resetsAt", base_codec::json_int64(1_790_003_600_000L)),
+          ]),
+          base_codec::json_obj([
+            ("label", base_codec::json_str("Weekly")), ("kind", base_codec::json_str("weekly")),
+            ("minutes", base_codec::json_int(10080)), ("usedPercent", base_codec::json_int((si * 11 + j * 17) % 90)),
+            ("resetsAt", base_codec::json_int64(1_790_500_000_000L)),
+          ]),
+        ])),
+      ])),
+      ("note", base_codec::json_str(perf_repeat_char("p", 1024))),
+    ]))
+  }
+  let makers : Array[(String, base_codec::Json)] = []
+  let windows : Array[(String, base_codec::Json)] = []
+  for m in W44_MODELS {
+    makers.push((m, base_codec::json_obj([
+      ("id", base_codec::json_str("maker")), ("name", base_codec::json_str("Maker")), ("family", base_codec::json_str("Family")),
+    ])))
+    windows.push((m, base_codec::json_int(200000)))
+  }
+  let ups : Array[base_codec::Json] = []
+  for rt in ["claude", "codex", "gemini", "station"] {
+    let uf : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(rt)), ("name", base_codec::json_str(rt)), ("installed", base_codec::json_bool(true)),
+      ("updatable", base_codec::json_bool(false)), ("newer", base_codec::json_bool(false)), ("state", base_codec::json_str("idle")),
+    ]
+    if rt == "station" { uf.push(("version", base_codec::json_str("0.1.99999"))) }
+    ups.push(base_codec::json_obj(uf))
+  }
+  let connects : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("c0")), ("name", base_codec::json_str("Bot")), ("kind", base_codec::json_str("slack")),
+      ("enabled", base_codec::json_bool(true)), ("mode", base_codec::json_str("multi-session")), ("requireMention", base_codec::json_bool(false)),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+      ("slack", base_codec::json_obj([("appToken", base_codec::json_str("")), ("botToken", base_codec::json_str(""))])),
+      ("connection", base_codec::json_obj([("state", base_codec::json_str("connected"))])), ("sessions", base_codec::json_int(0)),
+    ]),
+  ]
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(sid)),
+    ("name", base_codec::json_str("Station " + sid)),
+    ("online", base_codec::json_bool(true)),
+    ("acceptAutoChats", base_codec::json_bool(true)),
+    ("schedulingEnforced", base_codec::json_bool(scheduling_enforced)),
+    ("claudeTui", base_codec::json_bool(true)),
+    ("modelSpeeds", base_codec::json_bool(true)),
+    ("accountSubsets", base_codec::json_bool(true)),
+    ("sessionRuntimeChange", base_codec::json_bool(true)),
+    ("sharing", base_codec::json_bool(true)),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(50)), ("running", base_codec::json_int(si % 3)), ("warm", base_codec::json_int(1))])),
+    ("archiving", base_codec::json_obj([("days", base_codec::json_int(7)), ("slackDays", base_codec::json_int(0))])),
+    ("profiles", base_codec::json_arr(profs)),
+    ("modelMakers", base_codec::json_obj(makers)),
+    ("contextCaps", base_codec::json_obj([
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude"), base_codec::json_str("codex")])),
+      ("least", base_codec::json_int(200000)),
+      ("windows", base_codec::json_obj(windows)),
+    ])),
+    ("updates", base_codec::json_arr(ups)),
+    ("connects", base_codec::json_arr(connects)),
+    ("processes", base_codec::json_arr([])),
+    ("logins", base_codec::json_arr([])),
+    ("slackUsers", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
+    ("note", base_codec::json_str(perf_repeat_char("o", 8192))),
+  ]))
+}
+
+fn w44_compact_pace_json(sid : String, profiles_n : Int) -> String {
+  let profs : Array[(String, base_codec::Json)] = []
+  let hours = 24
+  for j in 0..<profiles_n {
+    let pid = "p-" + sid + "-" + j.to_string()
+    let quotas : Array[base_codec::Json] = []
+    let spend : Array[base_codec::Json] = []
+    for h in 0..<hours {
+      let hour = h - hours
+      quotas.push(base_codec::json_arr([
+        base_codec::json_int(hour),
+        base_codec::json_int64(1_790_000_000_000L + hour.to_int64() * 3600000L),
+        base_codec::json_arr([
+          base_codec::json_arr([
+            base_codec::json_int(10 + h * 2), base_codec::json_int64(1_790_500_000_000L),
+            base_codec::json_int(10080), base_codec::json_null(),
+            base_codec::json_str("Weekly"), base_codec::json_str("weekly"),
+          ]),
+        ]),
+      ]))
+      spend.push(base_codec::json_arr([
+        base_codec::json_int(hour), base_codec::json_str(""), base_codec::json_num(1.5 + (h % 4).to_double()),
+      ]))
+    }
+    profs.push((pid, base_codec::json_arr([base_codec::json_arr(quotas), base_codec::json_arr(spend)])))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("compact", base_codec::json_int(1)),
+    ("fromHour", base_codec::json_int(-hours)),
+    ("profiles", base_codec::json_obj(profs)),
+    ("speedHours", base_codec::json_arr([])),
+    ("speedQuarters", base_codec::json_arr([])),
+    ("cacheHours", base_codec::json_arr([])),
+    ("cacheQuarters", base_codec::json_arr([])),
+    ("nowAt", base_codec::json_int64(1_790_000_000_000L)),
+  ]))
+}
+
+fn w44_build_ws_db(path : String, stations_n : Int, profiles_n : Int, chats_per_st : Int, mem_docs_per_st : Int, scheduling_enforced : Bool) -> Result[Unit, String] {
+  let ws = "ws"
+  let st_ids : Array[String] = []
+  for i in 0..<stations_n { st_ids.push("s" + i.to_string()) }
+  let (tp, core) = cp_open_traced(path, ws, "ws/s0", [(ws, st_ids)])?
+  let db = core.db
+  let base_ts = 1_789_900_000_000L
+  for i in 0..<stations_n {
+    let sid = "s" + i.to_string()
+    let addr = "ws/" + sid
+    let sc = sync::ClientCore::new(ws, addr, core.rt, db, noop_transport(), fn() -> Unit {})
+    let ov = w44_overview_json(sid, i, profiles_n, scheduling_enforced)
+    match sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: ov }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); return Err("overview " + sid + ": " + e.to_string()) }
+    }
+    // Historical chats per station (mix active/archived with 2 KB notes).
+    match db.run(
+      "WITH RECURSIVE cnt(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM cnt WHERE k < ?1) " +
+      "INSERT INTO chat (station, archived, id, ord, thread, session, title, led, archived_mark, archived_at, last_active, mine, json) " +
+      "SELECT ?2, CASE WHEN k % 2 = 0 THEN 0 ELSE 1 END, 'chat-' || k, k, 10000 + ?3 * 1000 + k, 'chat-' || k, 'Chat ' || k, 0, " +
+      "CASE WHEN k % 2 = 0 THEN 0 ELSE 1 END, CASE WHEN k % 2 = 0 THEN NULL ELSE ?4 - k * 1000 END, ?4 - k * 1000, 1, " +
+      "'{\"id\":\"chat-' || k || '\",\"title\":\"Chat ' || k || '\",\"note\":\"" + perf_repeat_char("c", 1024) + "\"}' " +
+      "FROM cnt",
+      params=[
+        base_codec::json_int(chats_per_st - 1),
+        base_codec::json_str(addr),
+        base_codec::json_int(i),
+        base_codec::json_int64(base_ts),
+      ],
+    ) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); return Err("seed chats " + sid + ": " + e.to_string()) }
+    }
+    // Historical memory station_doc rows per station (2 KB each).
+    let mem_body = "{\"text\":\"" + perf_repeat_char("m", 2048) + "\"}"
+    for d in 0..<mem_docs_per_st {
+      match store::upsert_station_doc(db, addr, "memory\nagent-" + d.to_string(), mem_body, confirmed=Some(1000L)) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); return Err("station_doc " + sid + ": " + e.to_string()) }
+      }
+    }
+    // Compact 24h profile_pace row per station (for profilesOverview).
+    let pace_body = w44_compact_pace_json(sid, profiles_n)
+    match store::put_profile_pace(db, addr, "\"e-" + sid + "\"", "r1", -24, -1, -1, pace_body, 1000L) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); return Err("put_profile_pace " + sid + ": " + e.to_string()) }
+    }
+  }
+  rt_flush_all(db)?
+  // Warm `profiles`, `profilesOverview`, `newChat` and advance timers so `pc_view_gen` + `profile_pace` `ov` settle.
+  let _ = rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"ws\"}}", "warm profiles")?
+  let _ = rt_wire_must(core, "{\"id\":2,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"ws\"}}", "warm profilesOverview")?
+  let _ = rt_wire_must(core, "{\"id\":3,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"ws\"}}", "warm newChat")?
+  let turns = 3 * (stations_n + 6)
+  for _ in 0..<turns {
+    core.rt.advance(10)
+    let _ = core.rt.run_ready()
+    core.drain_station_observations()
+  }
+  core.flush_all_md_stores()
+  let _ = db.flush_soon()
+  let _ = tp.ps.checkpoint_truncate()?
+  core.stop()
+  tp.ps.close()
+  Ok(())
+}
+
+fn w44_sql_tag(sql : String) -> String {
+  let s = if sql.length() > 260 { sql.slice(0, 260) } else { sql }
+  if s.contains("f.body, o.body") || s.contains("profile_pace_part AS f") || s.contains("FROM json_each(?) AS k CROSS JOIN profile_pace_part") { return "PROFILE_PACE_OVS_FOR" }
+  if s.contains("FROM json_each(?) AS k CROSS JOIN profile_pace AS p") { return "PROFILE_PACES_FOR" }
+  if s.contains("FROM profile_pace_part") { return "profile_pace_part" }
+  if s.contains("FROM station_fit f") { return "station_fit_batch" }
+  if s.contains("station_fit") { return "station_fit_scan" }
+  if s.contains("FROM workspace_pref") { return "workspace_pref" }
+  if s.contains("FROM chat_row") { return "kept_lang_chat_row" }
+  if s.contains("FROM profile_row") { return "profile_row" }
+  if s.contains("FROM pc_station_head") { return "pc_station_head" }
+  if s.contains("FROM pc_view_gen") { return "pc_view_gen" }
+  if s.contains("pc_account") || s.contains("pc_profile") { return "pc_view_tables" }
+  if s.contains("WITH t(address,cnt)") { return "ITEMS_MADE_HELD" }
+  if s.contains("WITH raw AS MATERIALIZED") { return "MODEL_OV_BATCH" }
+  if s.contains("h.profiles_n") { return "MODEL_HEAD_BATCH" }
+  if s.contains("schedulingEnforced") || s.contains("enforcing") { return "st_enforcing" }
+  if s.contains("autoChats") || s.contains("whitelist") { return "st_auto_wl" }
+  if sql.length() > 64 { sql.slice(0, 64) } else { sql }
+}
+
+fn w44_count_tag(logs : Array[SqlLogEntry], tag : String) -> Int {
+  let mut n = 0
+  for e in logs {
+    if w44_sql_tag(e.sql) == tag { n += 1 }
+  }
+  n
+}
+
+fn w44_top_sql_summary(logs : Array[SqlLogEntry], top_n : Int) -> String {
+  let counts : Map[String, Int] = Map::new()
+  let steps_m : Map[String, Int64] = Map::new()
+  let ops_m : Map[String, Int64] = Map::new()
+  let bytes_m : Map[String, Int64] = Map::new()
+  let keys : Array[String] = []
+  for e in logs {
+    let k = w44_sql_tag(e.sql)
+    if !counts.contains(k) {
+      keys.push(k)
+      counts.set(k, 0)
+      steps_m.set(k, 0L)
+      ops_m.set(k, 0L)
+      bytes_m.set(k, 0L)
+    }
+    counts.set(k, counts.get(k).unwrap_or(0) + 1)
+    steps_m.set(k, steps_m.get(k).unwrap_or(0L) + e.steps)
+    ops_m.set(k, ops_m.get(k).unwrap_or(0L) + e.read_ops)
+    bytes_m.set(k, bytes_m.get(k).unwrap_or(0L) + e.read_bytes)
+  }
+  for i in 0..<keys.length() {
+    for j in (i + 1)..<keys.length() {
+      if steps_m.get(keys[j]).unwrap_or(0L) > steps_m.get(keys[i]).unwrap_or(0L) {
+        let tmp = keys[i]
+        keys[i] = keys[j]
+        keys[j] = tmp
+      }
+    }
+  }
+  let sb = StringBuilder::new()
+  let lim = if keys.length() < top_n { keys.length() } else { top_n }
+  for i in 0..<lim {
+    let k = keys[i]
+    if i > 0 { sb.write_string(" | ") }
+    sb.write_string(k + "(n=" + counts.get(k).unwrap_or(0).to_string() + ",st=" + steps_m.get(k).unwrap_or(0L).to_string() + ",op=" + ops_m.get(k).unwrap_or(0L).to_string() + ",B=" + bytes_m.get(k).unwrap_or(0L).to_string() + ")")
+  }
+  sb.to_string()
+}
+
+fn w44_report_one(
+  label : String,
+  stations_n : Int,
+  tp : TracePhys,
+  total_us : Int64,
+  out_b : Int64,
+  extra : String,
+) -> (Int64, Int64, Int64, Int) {
+  let ops = tp.ps.read_ops()
+  let bytes = tp.ps.read_bytes()
+  let miss = tp.ps.cache_misses()
+  let steps = tp.ps.take_vm_steps()
+  let sql_n = tp.logs.length()
+  rt_say(
+    "W44|" + label
+    + "|S=" + stations_n.to_string()
+    + "|us=" + total_us.to_string()
+    + "|sql=" + sql_n.to_string()
+    + "|st=" + steps.to_string()
+    + "|op=" + ops.to_string()
+    + "|B=" + bytes.to_string()
+    + "|miss=" + miss.to_string()
+    + "|out=" + out_b.to_string()
+    + "|" + extra
+  )
+  if tp.logs.length() > 0 {
+    rt_say("  TOP|" + label + "|S=" + stations_n.to_string() + "|" + w44_top_sql_summary(tp.logs, 5))
+  }
+  (ops, bytes, steps, sql_n)
+}
+
+test "profile: w44a profiles 4 KiB WAL scale ladder (S=2/10/40)" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let p_steps : Array[Int64] = []
+  let p_bytes : Array[Int64] = []
+  let p_outs : Array[Int64] = []
+  for s_n in [2, 10, 40] {
+    let st_ids : Array[String] = []
+    for i in 0..<s_n { st_ids.push("s" + i.to_string()) }
+    let path = dir + "/w44a_p_s" + s_n.to_string() + ".db"
+    match w44_build_ws_db(path, s_n, 4, 50, 10, true) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "w44a build S=" + s_n.to_string(), e)
+    }
+
+    let (tp1, c1) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open p1: " + e) }
+    }
+    let has_pc = match store::pc_view_of(c1.db, "ws") { sql::SqlResult::Ok(Some(_)) => true; _ => false }
+    let pc_dirty = perf_int_of(c1.db, "SELECT count(*) FROM pc_dirty WHERE address LIKE ? || '%'", "ws/")
+    let ov_n = perf_int_of(c1.db, "SELECT count(*) FROM profile_pace_part WHERE kind='ov' AND address LIKE ? || '%'", "ws/")
+    let chat_n = perf_int_of(c1.db, "SELECT count(*) FROM chat WHERE station LIKE ? || '%'", "ws/")
+    rt_say("W44_DB|S=" + s_n.to_string() + "|pc=" + has_pc.to_string() + "|dirty=" + pc_dirty.to_string() + "|ov=" + ov_n.to_string() + "|chats=" + chat_n.to_string())
+    rt_must(has_pc && pc_dirty == 0 && ov_n == s_n, "w44a S=" + s_n.to_string() + " must settle pc_view (dirty=0) and ov=" + s_n.to_string())
+
+    tp1.logs.clear(); tp1.enabled = true; tp1.phase = "profiles_cold"; tp1.ps.reset_meter()
+    let t0 = store::md_now_us()
+    let (p_resp, p_b) = match rt_wire_must(c1, "{\"id\":20,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"ws\"}}", "profiles cold") {
+      Ok(v) => v; Err(e) => { c1.stop(); tp1.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let p_us = store::md_now_us() - t0
+    tp1.enabled = false
+    let p_items = match rt_parse_json(p_resp, "p_resp") { Ok(j) => get_arr(j_get(j, "value"), "items").length(); Err(e) => { c1.stop(); tp1.ps.close(); phys_test_gone(dir); panic(e) } }
+    let (_, pb, ps, psql) = w44_report_one("profiles_cold", s_n, tp1, p_us, p_b, "items=" + p_items.to_string() + ",pc=" + has_pc.to_string())
+    rt_must(p_items == 2 + 2 * s_n, "profiles_cold items mismatch S=" + s_n.to_string())
+    rt_must(psql <= 8, "profiles_cold sql_n ceiling S=" + s_n.to_string() + ": " + psql.to_string())
+    let p_st_cap = if s_n == 2 { 350L } else if s_n == 10 { 900L } else { 3000L }
+    let p_b_cap = if s_n == 2 { 45056L } else if s_n == 10 { 102400L } else { 311296L }
+    rt_must(ps <= p_st_cap && pb <= p_b_cap, "profiles_cold ceiling S=" + s_n.to_string() + ": st=" + ps.to_string() + " B=" + pb.to_string())
+    p_steps.push(ps); p_bytes.push(pb); p_outs.push(p_b)
+
+    tp1.logs.clear(); tp1.enabled = true; tp1.phase = "profiles_warm"; tp1.ps.reset_meter()
+    let t1 = store::md_now_us()
+    let (_, pw_b) = match rt_wire_must(c1, "{\"id\":21,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"ws\"}}", "profiles warm") {
+      Ok(v) => v; Err(e) => { c1.stop(); tp1.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let pw_us = store::md_now_us() - t1
+    tp1.enabled = false
+    let (_, pwb, pws, pwsql) = w44_report_one("profiles_warm", s_n, tp1, pw_us, pw_b, "items=" + p_items.to_string())
+    rt_must(pw_b == p_b && pwsql <= 2 && pws <= 30L && pwb == 0L, "profiles_warm O(1) gate S=" + s_n.to_string() + ": sql=" + pwsql.to_string() + " st=" + pws.to_string() + " B=" + pwb.to_string())
+    c1.stop(); tp1.ps.close()
+
+    let (tp5, c5) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open p5: " + e) }
+    }
+    match c5.db.run("DELETE FROM pc_view_gen", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => { c5.stop(); tp5.ps.close(); phys_test_gone(dir); panic("del pc_view_gen: " + e.to_string()) } }
+    tp5.logs.clear(); tp5.enabled = true; tp5.phase = "profiles_fb_cold"; tp5.ps.reset_meter()
+    let t7 = store::md_now_us()
+    let (pf_resp, pf_b) = match rt_wire_must(c5, "{\"id\":22,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"ws\"}}", "profiles fb cold") {
+      Ok(v) => v; Err(e) => { c5.stop(); tp5.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let pf_us = store::md_now_us() - t7
+    tp5.enabled = false
+    let pf_items = match rt_parse_json(pf_resp, "pf_resp") { Ok(j) => get_arr(j_get(j, "value"), "items").length(); Err(e) => { c5.stop(); tp5.ps.close(); phys_test_gone(dir); panic(e) } }
+    let (_, pfb, pfs, pfsql) = w44_report_one("profiles_fb_cold", s_n, tp5, pf_us, pf_b, "items=" + pf_items.to_string())
+    rt_must(pf_items == p_items && pf_b == p_b, "profiles_fb_cold parity mismatch S=" + s_n.to_string())
+    rt_must(w44_count_tag(tp5.logs, "kept_lang_chat_row") == 0, "profiles_fb_cold must not probe chat_row S=" + s_n.to_string())
+    let pf_st_cap = if s_n == 2 { 650L } else if s_n == 10 { 2200L } else { 8000L }
+    let pf_b_cap = if s_n == 2 { 53248L } else if s_n == 10 { 73728L } else { 212992L }
+    rt_must(pfsql <= 8 && pfs <= pf_st_cap && pfb <= pf_b_cap, "profiles_fb_cold ceiling S=" + s_n.to_string() + ": sql=" + pfsql.to_string() + " st=" + pfs.to_string() + " B=" + pfb.to_string())
+    c5.stop(); tp5.ps.close()
+  }
+  // Sublinear cross-tier growth for S=2 -> S=40 (20x stations, ~13.3x output).
+  rt_must(p_steps[2] <= p_steps[0] * 12L, "profiles_cold steps scaling S=2->40: " + p_steps[0].to_string() + " -> " + p_steps[2].to_string())
+  rt_must(p_bytes[2] * 100L <= p_outs[2] * 520L, "profiles_cold S=40 read/out ratio exceeded 5.20x: B=" + p_bytes[2].to_string() + " out=" + p_outs[2].to_string())
+  phys_test_gone(dir)
+}
+
+test "profile: w44a profilesOverview 4 KiB WAL scale ladder (S=2/10/40)" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  for s_n in [2, 10, 40] {
+    let st_ids : Array[String] = []
+    for i in 0..<s_n { st_ids.push("s" + i.to_string()) }
+    let path = dir + "/w44a_o_s" + s_n.to_string() + ".db"
+    match w44_build_ws_db(path, s_n, 4, 50, 10, true) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "w44a ov build S=" + s_n.to_string(), e)
+    }
+
+    let (tp2, c2) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open p2: " + e) }
+    }
+    let ov_n = perf_int_of(c2.db, "SELECT count(*) FROM profile_pace_part WHERE kind='ov' AND address LIKE ? || '%'", "ws/")
+    rt_must(ov_n == s_n, "po_cold expected packed ov=" + s_n.to_string() + ", got " + ov_n.to_string())
+    tp2.logs.clear(); tp2.enabled = true; tp2.phase = "po_cold"; tp2.ps.reset_meter()
+    let t2 = store::md_now_us()
+    let (_, po_b) = match rt_wire_must(c2, "{\"id\":30,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"ws\"}}", "po cold") {
+      Ok(v) => v; Err(e) => { c2.stop(); tp2.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let po_us = store::md_now_us() - t2
+    tp2.enabled = false
+    let (_, pob, pos, posql) = w44_report_one("po_cold", s_n, tp2, po_us, po_b, "ov=" + ov_n.to_string())
+    rt_must(po_b > 2000L, "po_cold output unexpectedly small S=" + s_n.to_string())
+    rt_must(w44_count_tag(tp2.logs, "kept_lang_chat_row") == 0, "po_cold must not probe chat_row S=" + s_n.to_string())
+    rt_must(w44_count_tag(tp2.logs, "PROFILE_PACE_OVS_FOR") == 1 && w44_count_tag(tp2.logs, "PROFILE_PACES_FOR") == 0, "po_cold must read packed ov only S=" + s_n.to_string())
+    let po_st_cap = if s_n == 2 { 720L } else if s_n == 10 { 2600L } else { 9500L }
+    let po_b_cap = if s_n == 2 { 73728L } else if s_n == 10 { 155648L } else { 491520L }
+    rt_must(posql <= 8 && pos <= po_st_cap && pob <= po_b_cap, "po_cold ceiling S=" + s_n.to_string() + ": sql=" + posql.to_string() + " st=" + pos.to_string() + " B=" + pob.to_string())
+
+    tp2.logs.clear(); tp2.enabled = true; tp2.phase = "po_warm"; tp2.ps.reset_meter()
+    let t3 = store::md_now_us()
+    let (_, pow_b) = match rt_wire_must(c2, "{\"id\":31,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"ws\"}}", "po warm") {
+      Ok(v) => v; Err(e) => { c2.stop(); tp2.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let pow_us = store::md_now_us() - t3
+    tp2.enabled = false
+    let (_, powb, pows, powsql) = w44_report_one("po_warm", s_n, tp2, pow_us, pow_b, "ov=" + ov_n.to_string())
+    rt_must(pow_b == po_b && powsql == 0 && pows == 0L && powb == 0L, "po_warm O(1) gate S=" + s_n.to_string())
+    c2.stop(); tp2.ps.close()
+
+    let (tp2b, c2b) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open p2b: " + e) }
+    }
+    match c2b.db.run("DELETE FROM profile_pace_part WHERE kind='ov'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => { c2b.stop(); tp2b.ps.close(); phys_test_gone(dir); panic("del ov: " + e.to_string()) } }
+    tp2b.logs.clear(); tp2b.enabled = true; tp2b.phase = "po_noov_cold"; tp2b.ps.reset_meter()
+    let t2b = store::md_now_us()
+    let (_, pon_b) = match rt_wire_must(c2b, "{\"id\":32,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"ws\"}}", "po noov cold") {
+      Ok(v) => v; Err(e) => { c2b.stop(); tp2b.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let pon_us = store::md_now_us() - t2b
+    tp2b.enabled = false
+    let (_, ponb, pons, ponsql) = w44_report_one("po_noov_cold", s_n, tp2b, pon_us, pon_b, "ov=0")
+    rt_must(pon_b == po_b, "po_noov_cold output parity mismatch S=" + s_n.to_string())
+    rt_must(w44_count_tag(tp2b.logs, "kept_lang_chat_row") == 0, "po_noov_cold must not probe chat_row S=" + s_n.to_string())
+    let pon_st_cap = if s_n == 2 { 750L } else if s_n == 10 { 2650L } else { 9600L }
+    let pon_b_cap = if s_n == 2 { 86016L } else if s_n == 10 { 212992L } else { 737280L }
+    rt_must(ponsql <= 9 && pons <= pon_st_cap && ponb <= pon_b_cap, "po_noov_cold ceiling S=" + s_n.to_string() + ": sql=" + ponsql.to_string() + " st=" + pons.to_string() + " B=" + ponb.to_string())
+    rt_must(pob < ponb, "packed ov must read fewer bytes than unpacked fallback S=" + s_n.to_string() + ": ov=" + pob.to_string() + " noov=" + ponb.to_string())
+    c2b.stop(); tp2b.ps.close()
+  }
+  phys_test_gone(dir)
+}
+
+test "profile: w44a newChat 4 KiB WAL scale ladder (S=2/10/40)" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let nc_steps : Array[Int64] = []
+  let nc_bytes : Array[Int64] = []
+  for s_n in [2, 10, 40] {
+    let st_ids : Array[String] = []
+    for i in 0..<s_n { st_ids.push("s" + i.to_string()) }
+    let path = dir + "/w44a_n_s" + s_n.to_string() + ".db"
+    match w44_build_ws_db(path, s_n, 4, 50, 10, true) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "w44a nc build S=" + s_n.to_string(), e)
+    }
+
+    let (tp3, c3) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open p3: " + e) }
+    }
+    tp3.logs.clear(); tp3.enabled = true; tp3.phase = "nc_auto_cold"; tp3.ps.reset_meter()
+    let t4 = store::md_now_us()
+    let (nc_resp, nc_b) = match rt_wire_must(c3, "{\"id\":40,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"ws\"}}", "nc auto cold") {
+      Ok(v) => v; Err(e) => { c3.stop(); tp3.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let nc_us = store::md_now_us() - t4
+    tp3.enabled = false
+    let nc_v = match rt_parse_json(nc_resp, "nc_resp") { Ok(j) => j_get(j, "value"); Err(e) => { c3.stop(); tp3.ps.close(); phys_test_gone(dir); panic(e) } }
+    let nc_auto = j_b(nc_v, "autoStation")
+    let nc_pool = j_i(nc_v, "autoPoolCount")
+    let nc_sts = get_arr(nc_v, "stations").length()
+    let nc_info = "auto=" + nc_auto.to_string() + ",pool=" + nc_pool.to_string() + ",sts=" + nc_sts.to_string()
+    let (_, ncb, ncs, ncsql) = w44_report_one("nc_auto_cold", s_n, tp3, nc_us, nc_b, nc_info)
+    rt_must(nc_auto && nc_pool == s_n && nc_sts == s_n, "nc_auto_cold semantic gate S=" + s_n.to_string())
+    rt_must(w44_count_tag(tp3.logs, "st_auto_wl") == 0, "nc_auto_cold must not run redundant st_auto_wl S=" + s_n.to_string())
+    let nc_st_cap = if s_n == 2 { 560L } else if s_n == 10 { 1350L } else { 4100L }
+    let nc_b_cap = if s_n == 2 { 45056L } else if s_n == 10 { 57344L } else { 86016L }
+    rt_must(ncsql <= 10 && ncs <= nc_st_cap && ncb <= nc_b_cap, "nc_auto_cold ceiling S=" + s_n.to_string() + ": sql=" + ncsql.to_string() + " st=" + ncs.to_string() + " B=" + ncb.to_string())
+    nc_steps.push(ncs); nc_bytes.push(ncb)
+
+    tp3.logs.clear(); tp3.enabled = true; tp3.phase = "nc_auto_warm"; tp3.ps.reset_meter()
+    let t5 = store::md_now_us()
+    let (_, ncw_b) = match rt_wire_must(c3, "{\"id\":41,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"ws\"}}", "nc auto warm") {
+      Ok(v) => v; Err(e) => { c3.stop(); tp3.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let ncw_us = store::md_now_us() - t5
+    tp3.enabled = false
+    let (_, ncwb, ncws, ncwsql) = w44_report_one("nc_auto_warm", s_n, tp3, ncw_us, ncw_b, nc_info)
+    rt_must(ncw_b == nc_b && ncwsql == 0 && ncws == 0L && ncwb == 0L, "nc_auto_warm O(1) gate S=" + s_n.to_string())
+    c3.stop(); tp3.ps.close()
+
+    let (tp4, c4) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open p4: " + e) }
+    }
+    match c4.db.run("DELETE FROM station_model_head", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => { c4.stop(); tp4.ps.close(); phys_test_gone(dir); panic("del head: " + e.to_string()) } }
+    tp4.logs.clear(); tp4.enabled = true; tp4.phase = "nc_nohead_cold"; tp4.ps.reset_meter()
+    let t6 = store::md_now_us()
+    let (_, ncn_b) = match rt_wire_must(c4, "{\"id\":42,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"ws\"}}", "nc nohead cold") {
+      Ok(v) => v; Err(e) => { c4.stop(); tp4.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let ncn_us = store::md_now_us() - t6
+    tp4.enabled = false
+    let (_, ncnb, ncns, ncnsql) = w44_report_one("nc_nohead_cold", s_n, tp4, ncn_us, ncn_b, nc_info)
+    rt_must(ncn_b == nc_b && w44_count_tag(tp4.logs, "st_auto_wl") == 0, "nc_nohead_cold parity/auto_wl gate S=" + s_n.to_string())
+    let ncn_st_cap = if s_n == 2 { 1150L } else if s_n == 10 { 1900L } else { 4700L }
+    let ncn_b_cap = if s_n == 2 { 65536L } else if s_n == 10 { 73728L } else { 102400L }
+    rt_must(ncnsql <= 11 && ncns <= ncn_st_cap && ncnb <= ncn_b_cap, "nc_nohead_cold ceiling S=" + s_n.to_string() + ": sql=" + ncnsql.to_string() + " st=" + ncns.to_string() + " B=" + ncnb.to_string())
+    c4.stop(); tp4.ps.close()
+
+    let (tp6, c6) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open p6: " + e) }
+    }
+    match store::put_workspace_pref(c6.db, "ws", "choice:last", "\"s0\"") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => { c6.stop(); tp6.ps.close(); phys_test_gone(dir); panic("put last: " + e.to_string()) } }
+    tp6.logs.clear(); tp6.enabled = true; tp6.phase = "nc_fixed_cold"; tp6.ps.reset_meter()
+    let t8 = store::md_now_us()
+    let (nf_resp, nf_b) = match rt_wire_must(c6, "{\"id\":43,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"ws\"}}", "nc fixed cold") {
+      Ok(v) => v; Err(e) => { c6.stop(); tp6.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let nf_us = store::md_now_us() - t8
+    tp6.enabled = false
+    let nf_v = match rt_parse_json(nf_resp, "nf_resp") { Ok(j) => j_get(j, "value"); Err(e) => { c6.stop(); tp6.ps.close(); phys_test_gone(dir); panic(e) } }
+    let nf_auto = j_b(nf_v, "autoStation")
+    let nf_kept = j_s(nf_v, "kept")
+    let nf_info = "auto=" + nf_auto.to_string() + ",kept=" + nf_kept
+    let (_, nfb, nfs, nfsql) = w44_report_one("nc_fixed_cold", s_n, tp6, nf_us, nf_b, nf_info)
+    rt_must(!nf_auto && nf_kept == "s0", "nc_fixed_cold semantic gate S=" + s_n.to_string())
+    let nf_st_cap = if s_n == 2 { 1150L } else if s_n == 10 { 1900L } else { 4700L }
+    let nf_b_cap = if s_n == 2 { 69632L } else if s_n == 10 { 77824L } else { 106496L }
+    rt_must(nfsql <= 11 && nfs <= nf_st_cap && nfb <= nf_b_cap, "nc_fixed_cold ceiling S=" + s_n.to_string() + ": sql=" + nfsql.to_string() + " st=" + nfs.to_string() + " B=" + nfb.to_string())
+    c6.stop(); tp6.ps.close()
+  }
+  // Sublinear cross-tier growth for S=2 -> S=40 (20x stations).
+  rt_must(nc_steps[2] <= nc_steps[0] * 9L, "nc_auto_cold steps scaling S=2->40: " + nc_steps[0].to_string() + " -> " + nc_steps[2].to_string())
+  rt_must(nc_bytes[2] <= nc_bytes[0] * 3L, "nc_auto_cold bytes scaling S=2->40: " + nc_bytes[0].to_string() + " -> " + nc_bytes[2].to_string())
+  phys_test_gone(dir)
+}
+
+test "profile: w44a chats=50 vs 500 sensitivity at S=10" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let st_ids : Array[String] = []
+  for i in 0..<10 { st_ids.push("s" + i.to_string()) }
+  let p_metrics : Array[(Int64, Int64, Int64, Int, Int64)] = []
+  let nc_metrics : Array[(Int64, Int64, Int64, Int, Int64)] = []
+  for c_n in [5, 50] {
+    let path = dir + "/w44a_chat_" + c_n.to_string() + ".db"
+    match w44_build_ws_db(path, 10, 4, c_n, 10, true) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "w44a chat build C=" + c_n.to_string(), e)
+    }
+    let (tp, core) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open chat: " + e) }
+    }
+    tp.logs.clear(); tp.enabled = true; tp.phase = "p"; tp.ps.reset_meter()
+    let t0 = store::md_now_us()
+    let (_, pb) = match rt_wire_must(core, "{\"id\":50,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"ws\"}}", "p") { Ok(v) => v; Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) } }
+    let pus = store::md_now_us() - t0
+    tp.enabled = false
+    let (po, pby, pst, psql) = w44_report_one("chat_sens_p_c" + c_n.to_string(), 10, tp, pus, pb, "chats=" + (c_n * 10).to_string())
+    p_metrics.push((po, pby, pst, psql, pb))
+
+    let (tp2, c2) = match cp_open_traced(path, "ws", "ws/s0", [("ws", st_ids)]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open chat2: " + e) }
+    }
+    tp2.logs.clear(); tp2.enabled = true; tp2.phase = "nc"; tp2.ps.reset_meter()
+    let t1 = store::md_now_us()
+    let (_, nb) = match rt_wire_must(c2, "{\"id\":51,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"ws\"}}", "nc") { Ok(v) => v; Err(e) => { c2.stop(); tp2.ps.close(); phys_test_gone(dir); panic(e) } }
+    let nus = store::md_now_us() - t1
+    tp2.enabled = false
+    let (no, nby, nst, nsql) = w44_report_one("chat_sens_nc_c" + c_n.to_string(), 10, tp2, nus, nb, "chats=" + (c_n * 10).to_string())
+    nc_metrics.push((no, nby, nst, nsql, nb))
+    core.stop(); tp.ps.close(); c2.stop(); tp2.ps.close()
+  }
+  rt_must(p_metrics[0] == p_metrics[1], "profiles must be invariant to chats=50 vs 500")
+  rt_must(nc_metrics[0] == nc_metrics[1], "newChat must be invariant to chats=50 vs 500")
+  phys_test_gone(dir)
+}

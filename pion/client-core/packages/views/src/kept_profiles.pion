@@ -752,7 +752,7 @@ fn kept_stations_for_profiles(
   in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None,
   yield_now : Option[() -> Bool] = None, yielded : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Array[store::StationDocRow]] {
-  if !db.is_read_only() { store::kept_for_language(db, lang) }
+  if !db.is_read_only() { store::kept_for_language(db, lang, tables=["profile_row", "profile_item", "station_fit"]) }
   let key = profile_rows_key(lang)
   let mk = key + "\u{1}" + db.id.to_string()
   let is_ro = db.is_read_only()
