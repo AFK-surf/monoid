@@ -460,36 +460,181 @@ function expandMatrixExpr(token: string, matrix: Readonly<Record<string, readonl
   return [...(matrix[m[1]!] ?? [])];
 }
 
-/// Extracts `file: "..."` entries from an array declaration `export const <name> = [ ... ]` in JS/TS source.
-function extractSuiteArrayFiles(cleanJs: string, constName: string): string[] {
-  const startRe = new RegExp(`\\bexport\\s+const\\s+${constName}\\s*=\\s*\\[`);
-  const m = startRe.exec(cleanJs);
-  if (!m) return [];
-  let depth = 1;
-  let i = m.index + m[0].length;
-  const start = i;
-  while (i < cleanJs.length && depth > 0) {
+/// Reads a JS/TS quoted string (`"..."`, `'...'`), static template literal (`` `...` ``), or raw template literal (`` String.raw`...` ``).
+function readJsStringLiteral(
+  cleanJs: string,
+  start: number,
+): { value: string; end: number; isStatic: boolean } | null {
+  let i = start;
+  let isRaw = false;
+  if (cleanJs.startsWith("String.raw`", i)) {
+    isRaw = true;
+    i += "String.raw".length;
+  }
+  const quote = cleanJs[i];
+  if (quote !== '"' && quote !== "'" && quote !== "`") return null;
+  i++;
+  let value = "";
+  let isStatic = true;
+  while (i < cleanJs.length) {
     const ch = cleanJs[i]!;
-    if (ch === "[") depth++;
-    else if (ch === "]") depth--;
+    if (ch === "\\") {
+      if (isRaw) {
+        if (i + 1 >= cleanJs.length) return null;
+        value += ch + cleanJs[i + 1]!;
+        i += 2;
+        continue;
+      }
+      const next = cleanJs[i + 1];
+      if (next === undefined) return null;
+      if (next === "n") value += "\n";
+      else if (next === "r") value += "\r";
+      else if (next === "t") value += "\t";
+      else if (next === "b") value += "\b";
+      else if (next === "f") value += "\f";
+      else if (next === "v") value += "\v";
+      else if (next === "0") value += "\0";
+      else if (next === "x" && /^[0-9a-fA-F]{2}$/.test(cleanJs.slice(i + 2, i + 4))) {
+        value += String.fromCharCode(parseInt(cleanJs.slice(i + 2, i + 4), 16));
+        i += 4;
+        continue;
+      } else if (next === "u" && /^[0-9a-fA-F]{4}$/.test(cleanJs.slice(i + 2, i + 6))) {
+        value += String.fromCharCode(parseInt(cleanJs.slice(i + 2, i + 6), 16));
+        i += 6;
+        continue;
+      } else if (next === "\n") {
+        // Line continuation
+      } else {
+        value += next;
+      }
+      i += 2;
+      continue;
+    }
+    if (quote === "`" && ch === "$" && cleanJs[i + 1] === "{") {
+      isStatic = false;
+      let brace = 1;
+      i += 2;
+      while (i < cleanJs.length && brace > 0) {
+        const inner = cleanJs[i]!;
+        if (inner === '"' || inner === "'" || inner === "`" || cleanJs.startsWith("String.raw`", i)) {
+          const lit = readJsStringLiteral(cleanJs, i);
+          if (!lit) return null;
+          i = lit.end;
+          continue;
+        }
+        if (inner === "{") brace++;
+        else if (inner === "}") brace--;
+        i++;
+      }
+      continue;
+    }
+    if (ch === quote) return { value, end: i + 1, isStatic };
+    value += ch;
     i++;
   }
-  const slice = cleanJs.slice(start, i - 1);
-  return [...slice.matchAll(/\bfile\s*:\s*["']([^"']+)["']/g)].map((x) => x[1]!);
+  return null;
 }
 
-/// Extracts `String.raw\`...\`` script bodies from `scripts/windows-checks.ts`.
-function extractRawTemplateCommands(cleanJs: string): string[] {
-  return [...cleanJs.matchAll(/String\.raw`([\s\S]*?)`/g)].map((m) => m[1]!);
+/// Splits top-level comma-separated entries inside a balanced `[...]` or `{...}` literal starting at `openIdx`.
+function readTopLevelDelimited(cleanJs: string, openIdx: number, open: "[" | "{", close: "]" | "}"): string[] | null {
+  if (cleanJs[openIdx] !== open) return null;
+  const entries: string[] = [];
+  let i = openIdx + 1;
+  let start = i;
+  let depth = 0;
+  while (i < cleanJs.length) {
+    const ch = cleanJs[i]!;
+    if (ch === '"' || ch === "'" || ch === "`" || cleanJs.startsWith("String.raw`", i)) {
+      const lit = readJsStringLiteral(cleanJs, i);
+      if (!lit) return null;
+      i = lit.end;
+      continue;
+    }
+    if (ch === "[" || ch === "{" || ch === "(") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === "]" || ch === "}" || ch === ")") {
+      if (depth === 0) {
+        if (ch !== close) return null;
+        const tail = cleanJs.slice(start, i).trim();
+        if (tail) entries.push(tail);
+        return entries;
+      }
+      depth--;
+      i++;
+      continue;
+    }
+    if (ch === "," && depth === 0) {
+      const part = cleanJs.slice(start, i).trim();
+      if (part) entries.push(part);
+      start = i + 1;
+    }
+    i++;
+  }
+  return null;
 }
 
-type WorkItem = { file: string; base: string; command: string; matrix: Readonly<Record<string, readonly string[]>> };
+/// Extracts top-level `file` string literals (bare or quoted key) from `export const <name> = [ ... ]`.
+function extractSuiteArrayFiles(cleanJs: string, constName: string): { files: string[]; unrecognized: number } {
+  const m = new RegExp(`\\bexport\\s+const\\s+${constName}\\s*(?::[^=]+)?=\\s*\\[`).exec(cleanJs);
+  if (!m) return { files: [], unrecognized: 1 };
+  const items = readTopLevelDelimited(cleanJs, m.index + m[0].length - 1, "[", "]");
+  if (!items) return { files: [], unrecognized: 1 };
+  const files: string[] = [];
+  let unrecognized = 0;
+  for (const item of items) {
+    const props = readTopLevelDelimited(item, 0, "{", "}");
+    if (!props) {
+      unrecognized++;
+      continue;
+    }
+    let found: string | null = null;
+    for (const prop of props) {
+      const km = /^(?:file|"file"|'file')\s*:\s*/.exec(prop);
+      if (!km) continue;
+      const val = prop.slice(km[0].length).trim();
+      const lit = readJsStringLiteral(val, 0);
+      if (lit && lit.isStatic && lit.end === val.length) found = lit.value;
+      break;
+    }
+    if (found !== null) files.push(found);
+    else unrecognized++;
+  }
+  return { files, unrecognized };
+}
+
+/// Extracts static script strings from `export const checks = [ [name, script], ... ]` in `scripts/windows-checks.ts`.
+function extractWindowsCheckCommands(cleanJs: string): { commands: string[]; unrecognized: number } {
+  const m = /\bexport\s+const\s+checks\s*(?::[^=]+)?=\s*\[/.exec(cleanJs);
+  if (!m) return { commands: [], unrecognized: 1 };
+  const items = readTopLevelDelimited(cleanJs, m.index + m[0].length - 1, "[", "]");
+  if (!items) return { commands: [], unrecognized: 1 };
+  const commands: string[] = [];
+  let unrecognized = 0;
+  for (const item of items) {
+    const tuple = readTopLevelDelimited(item, 0, "[", "]");
+    if (!tuple || tuple.length < 2) {
+      unrecognized++;
+      continue;
+    }
+    const expr = tuple[1]!.trim();
+    const lit = readJsStringLiteral(expr, 0);
+    if (lit && lit.isStatic && lit.end === expr.length) commands.push(lit.value);
+    else unrecognized++;
+  }
+  return { commands, unrecognized };
+}
+
+type WorkItem = { file: string; base: string; command: string; matrix: Readonly<Record<string, readonly string[]>>; allowAnySource?: boolean };
 
 const SIDE_WORKFLOW = ".github/workflows/side.yml";
 const NON_BLOCKING_JOBS = new Map<string, ReadonlySet<string>>([
   [".github/workflows/pipeline.yml", new Set(["check-side-core"])],
 ]);
 const CACHE_HELPER_SCRIPTS = new Set(["scripts/host-sessions-made-with.sh"]);
+const WINDOWS_CHECK_HELPERS = new Set(["scripts/native.ts"]);
 
 /// Collects test files reachable from `.github/` workflows (skipping `side.yml`, non-blocking jobs, and cache helper scripts when `formalOnly`).
 export function collectReachable(
@@ -526,7 +671,7 @@ export function collectReachable(
   const queue: WorkItem[] = [];
   const visited = new Set<string>();
   const enqueue = (item: WorkItem) => {
-    const key = `${item.file}\0${item.base}\0${item.command}`;
+    const key = `${item.file}\0${item.base}\0${item.allowAnySource ? 1 : 0}\0${item.command}`;
     if (visited.has(key)) return;
     visited.add(key);
     queue.push(item);
@@ -631,7 +776,11 @@ export function collectReachable(
     for (const p of new Set(paths)) {
       if (p.includes("$")) continue;
       const rel = p.replace(/^\/+/, "");
-      for (const b of bases) take(norm(posix.join(b, rel)));
+      for (const b of bases) {
+        const candidate = norm(posix.join(b, rel));
+        if (item.allowAnySource && WINDOWS_CHECK_HELPERS.has(candidate)) continue;
+        take(candidate, item.allowAnySource);
+      }
     }
   };
 
@@ -697,10 +846,14 @@ export function collectReachable(
         continue;
       }
       const cleanJs = stripJsComments(read(file));
-      for (const f of extractSuiteArrayFiles(cleanJs, "SUITES")) take(norm(f), Boolean(opts.formalOnly));
+      const suites = extractSuiteArrayFiles(cleanJs, "SUITES");
+      if (suites.unrecognized > 0) issues.push(`${file}: ${suites.unrecognized} unrecognized entry in SUITES`);
+      for (const f of suites.files) take(norm(f), Boolean(opts.formalOnly));
       const includesQuarantined = reachedCommands.some((c) => c.command.includes("pion-station-e2e-gate.mjs") && c.command.includes("--include-quarantined"));
       if (includesQuarantined) {
-        for (const f of extractSuiteArrayFiles(cleanJs, "QUARANTINED_SUITES")) take(norm(f), Boolean(opts.formalOnly));
+        const quarantined = extractSuiteArrayFiles(cleanJs, "QUARANTINED_SUITES");
+        if (quarantined.unrecognized > 0) issues.push(`${file}: ${quarantined.unrecognized} unrecognized entry in QUARANTINED_SUITES`);
+        for (const f of quarantined.files) take(norm(f), Boolean(opts.formalOnly));
       }
     } else if (file.endsWith("windows-checks.ts")) {
       if (!isReached(file)) {
@@ -708,8 +861,10 @@ export function collectReachable(
         continue;
       }
       const cleanJs = stripJsComments(read(file));
-      for (const cmd of extractRawTemplateCommands(cleanJs)) {
-        enqueue({ file, base: ".", command: stripShellComments(cmd), matrix: {} });
+      const checks = extractWindowsCheckCommands(cleanJs);
+      if (checks.unrecognized > 0) issues.push(`${file}: ${checks.unrecognized} unrecognized entry in checks`);
+      for (const cmd of checks.commands) {
+        enqueue({ file, base: ".", command: stripShellComments(cmd), matrix: {}, allowAnySource: Boolean(opts.formalOnly) });
       }
       while (queue.length > 0) processCommand(queue.shift()!);
     } else {

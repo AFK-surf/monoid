@@ -661,11 +661,14 @@ test("formalCoverageIssues enforces all 5 invariants with 0 real-repo issues, an
   assert.equal(side.has("station/side/pion-station-cli-e2e.test.ts"), true);
   assert.equal(side.has("pion/station-host/tests/e2e/weixin-worker.test.ts"), true);
 
-  // Promoting side.sh's weixin-worker.test.ts via workflow / windows-checks.ts / package.json / printf|xargs triggers invariant #1.
+  // Promoting side.sh's weixin-worker.test.ts via workflow / windows-checks.ts checks / package.json / printf|xargs triggers invariant #1.
   const target = "pion/station-host/tests/e2e/weixin-worker.test.ts";
+  const injectWindowsChecks = (entry: string) => (f: string, s: string) => f === "scripts/windows-checks.ts"
+    ? s.replace("export const checks: Check[] = [", `export const checks: Check[] = [\n  ${entry},`)
+    : s;
   for (const [label, patch] of [
     ["pion-station-main.yml", (f: string, s: string) => f === ".github/workflows/pion-station-main.yml" ? `${s}\n  p:\n    steps:\n      - run: node --test ${target}\n` : s],
-    ["windows-checks.ts", (f: string, s: string) => f === "scripts/windows-checks.ts" ? `${s}\nconst _x = String.raw\`node --test ${target}\`;\n` : s],
+    ["windows-checks.ts", injectWindowsChecks(`["Extra", String.raw\`node --test ${target}\`]`)],
     ["package.json", (f: string, s: string) => f === "package.json" ? s.replace('"test": "node scripts/native.ts run cli -- node test/run-files.mjs \\"test/**/*.test.ts\\""', `"test": "node --test ${target}"`) : s],
     ["printf | xargs", (f: string, s: string) => f === ".github/workflows/pion-ui.yml" ? `${s}\n  p:\n    steps:\n      - run: printf '%s\\n' ${target} | xargs node --test\n` : s],
   ] as const) {
@@ -673,7 +676,23 @@ test("formalCoverageIssues enforces all 5 invariants with 0 real-repo issues, an
     assert.ok(issues.some((i) => i.startsWith(`${target}:`) && i.includes("scripts/side.sh")), `${label}: must flag side.sh overlap, got ${JSON.stringify(issues)}`);
   }
 
-  // P1-1: explicit LISTS entries (non-TEST name) and known side files (including .c) are caught in formalOnly.
+  // windows-checks.ts checks parses double-quoted scripts and String.raw non-TEST paths, ignores outside constants, and flags unrecognized entries.
+  const sideExtraTest = "station/side/extra.test.ts";
+  const winDqIssues = formalCoverageIssues([...tracked, sideExtraTest], (f) => f === sideExtraTest ? "export {};\n" : injectWindowsChecks(`["Extra", "node --test ${sideExtraTest}"]`)(f, read(f)), { lists: LISTS, picks: PICKS });
+  for (const needle of ["SCOPE", "sleeps_main"]) {
+    assert.ok(winDqIssues.some((i) => i.startsWith(`${sideExtraTest}:`) && i.includes(needle)), `windows-checks double-quoted must flag ${needle}: ${JSON.stringify(winDqIssues)}`);
+  }
+  const winRawNonTest = "station/side/test-extra.ts";
+  const winRawIssues = formalCoverageIssues([...tracked, winRawNonTest], (f) => f === winRawNonTest ? "export {};\n" : injectWindowsChecks(`["Extra", String.raw\`node --test ${winRawNonTest}\`]`) (f, read(f)), { lists: LISTS, picks: PICKS });
+  for (const needle of ["SCOPE", "sleeps_main"]) {
+    assert.ok(winRawIssues.some((i) => i.startsWith(`${winRawNonTest}:`) && i.includes(needle)), `windows-checks String.raw non-TEST must flag ${needle}: ${JSON.stringify(winRawIssues)}`);
+  }
+  const winOutsideIssues = formalCoverageIssues(tracked, (f) => f === "scripts/windows-checks.ts" ? `${read(f)}\nconst _unused = String.raw\`node --test ${target}\`;\n` : read(f), { lists: LISTS, picks: PICKS });
+  assert.deepEqual(winOutsideIssues, [], "constant outside checks must not be treated as a checks entry");
+  const winBadIssues = formalCoverageIssues(tracked, (f) => injectWindowsChecks('["Bad", dynamicCmd]')(f, read(f)), { lists: LISTS, picks: PICKS });
+  assert.ok(winBadIssues.some((i) => i.includes("scripts/windows-checks.ts") && i.includes("unrecognized entry in checks")), `non-literal checks entry must fail: ${JSON.stringify(winBadIssues)}`);
+
+  // P1-1: explicit LISTS entries (non-TEST name and JSON quoted key) and known side files (including .c) are caught in formalOnly.
   const gateExtra = "station/side/test-extra.ts";
   const gateExtraIssues = formalCoverageIssues([...tracked, gateExtra], (f) => {
     if (f === gateExtra) return "export {};\n";
@@ -687,6 +706,19 @@ test("formalCoverageIssues enforces all 5 invariants with 0 real-repo issues, an
   }, { lists: LISTS, picks: PICKS });
   for (const needle of ["SCOPE", "sleeps_main"]) {
     assert.ok(gateExtraIssues.some((i) => i.startsWith(`${gateExtra}:`) && i.includes(needle)), `SUITES extra must flag ${needle}: ${JSON.stringify(gateExtraIssues)}`);
+  }
+  const gateQuotedIssues = formalCoverageIssues([...tracked, sideExtraTest], (f) => {
+    if (f === sideExtraTest) return "export {};\n";
+    if (f === "scripts/pion-station-e2e-gate.mjs") {
+      return read(f).replace(
+        "export const SUITES = [",
+        `export const SUITES = [\n  { "id": "extra", "kind": "node-test", "file": "${sideExtraTest}", "timeoutSec": 30, "minTests": 1 },`,
+      );
+    }
+    return read(f);
+  }, { lists: LISTS, picks: PICKS });
+  for (const needle of ["SCOPE", "sleeps_main"]) {
+    assert.ok(gateQuotedIssues.some((i) => i.startsWith(`${sideExtraTest}:`) && i.includes(needle)), `SUITES quoted file key must flag ${needle}: ${JSON.stringify(gateQuotedIssues)}`);
   }
 
   const injectCheckLinux = (cmd: string) => (f: string) => f === ".github/workflows/pipeline.yml"
@@ -749,16 +781,16 @@ test("formalCoverageIssues enforces all 5 invariants with 0 real-repo issues, an
   const listIssues = formalCoverageIssues(tracked, (f) => f === "scripts/check.sh" ? read(f).replace("|windows-checks\\.ts", "") : read(f), { lists: LISTS, picks: PICKS });
   assert.ok(listIssues.some((i) => i.includes("scripts/windows-checks.ts") && i.includes("sleeps_main")));
 
-  // Removing a file from scripts/side.sh makes it non-exempt and judge() rejects its unlisted waits without a base.
+  // Removing a file from scripts/side.sh makes it non-exempt and unallowlisted, and judge() rejects any unlisted wait without a base.
   const sideWithoutWeixin = sideFiles(read("scripts/side.sh").replace("pion/station-host/tests/e2e/weixin-worker.test.ts", "true"), tracked);
   assert.equal(sideWithoutWeixin.has(target), false);
   const allow = JSON.parse(read("scripts/test-sleeps.allow.json")) as Record<string, number>;
-  const weixinCount = waits(read(target), target);
-  assert.ok(weixinCount >= 10, `expected >= 10 waits in ${target}, got ${weixinCount}`);
   assert.equal(allow[target], undefined);
+  const sampleCount = waits("setTimeout(() => {}, 10);\n", target);
+  assert.equal(sampleCount, 1);
   assert.deepEqual(
-    judge(new Map([[target, weixinCount]]), allow).off.filter((o) => o.file === target),
-    [{ file: target, now: weixinCount, allowed: undefined }],
+    judge(new Map([[target, sampleCount]]), allow).off.filter((o) => o.file === target),
+    [{ file: target, now: 1, allowed: undefined }],
   );
   assert.equal(orphans([extraWeb], () => "", { lists: [], picks: [], without: {} }).length, 1);
 });
