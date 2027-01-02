@@ -30,6 +30,66 @@ export const rowsRead = { n: 0, queries: 0 };
  */
 export type DirectorySql = Pick<DirectoryDb, "ctx" | "rows" | "one" | "run">;
 
+/**
+ * For every station (full or rig) in `workspace` that is shared with at least one other workspace, every workspace it
+ * belongs to (home first) with its name and owners.
+ */
+export function queryStationMemberships(rows: DirectorySql["rows"], workspace: string): StationMembershipsEntry[] {
+  const found = rows(
+    `SELECT m2.station, m2.workspace, w.name AS workspace_name
+     FROM station_members m1
+     JOIN station_members m2 ON m2.station = m1.station
+     JOIN workspaces w ON w.id = m2.workspace
+     WHERE m1.workspace = ?
+       AND EXISTS (
+         SELECT 1 FROM station_members m3
+         WHERE m3.station = m1.station AND m3.workspace != m1.workspace
+       )
+     ORDER BY m1.enrolled_at, m1.rowid, (m2.rig IS NOT NULL), m2.enrolled_at, m2.rowid`,
+    workspace,
+  );
+  if (found.length === 0) return [];
+  const ownerRows = rows(
+    `SELECT mem.workspace, COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email
+     FROM members mem
+     LEFT JOIN users u ON u.sub = mem.sub
+     WHERE mem.role = 'owner'
+       AND mem.workspace IN (
+         SELECT DISTINCT m2.workspace
+         FROM station_members m1
+         JOIN station_members m2 ON m2.station = m1.station
+         WHERE m1.workspace = ?
+           AND EXISTS (
+             SELECT 1 FROM station_members m3
+             WHERE m3.station = m1.station AND m3.workspace != m1.workspace
+           )
+       )
+     ORDER BY mem.added_at, mem.sub`,
+    workspace,
+  );
+  const ownersByWs = new Map<string, WorkspaceOwnerView[]>();
+  for (const r of ownerRows) {
+    const ws = r.workspace as string;
+    const list = ownersByWs.get(ws) ?? [];
+    list.push({ name: r.name as string, email: r.email as string });
+    ownersByWs.set(ws, list);
+  }
+  const byStation = new Map<string, StationMembershipItem[]>();
+  for (const r of found) {
+    const station = r.station as string;
+    const list = byStation.get(station) ?? [];
+    const ws = r.workspace as string;
+    list.push({
+      workspace_name: r.workspace_name as string,
+      home: list.length === 0,
+      ...(ws === workspace ? { here: true as const } : {}),
+      owners: ownersByWs.get(ws) ?? [],
+    });
+    byStation.set(station, list);
+  }
+  return [...byStation.entries()].map(([id, workspaces]) => ({ id, workspaces }));
+}
+
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
   readonly ctx: DurableObjectState;
@@ -101,64 +161,9 @@ export class DirectoryDb {
     ).map((r) => r.workspace as string);
   }
 
-  /**
-   * For every station (full or rig) in `workspace` that is shared with at least one other workspace, every workspace it
-   * belongs to (home first) with its name and owners.
-   */
+  /** `queryStationMemberships` of this Directory. */
   stationMemberships(workspace: string): StationMembershipsEntry[] {
-    const rows = this.rows(
-      `SELECT m2.station, m2.workspace, w.name AS workspace_name
-       FROM station_members m1
-       JOIN station_members m2 ON m2.station = m1.station
-       JOIN workspaces w ON w.id = m2.workspace
-       WHERE m1.workspace = ?
-         AND EXISTS (
-           SELECT 1 FROM station_members m3
-           WHERE m3.station = m1.station AND m3.workspace != m1.workspace
-         )
-       ORDER BY m1.enrolled_at, m1.rowid, (m2.rig IS NOT NULL), m2.enrolled_at, m2.rowid`,
-      workspace,
-    );
-    if (rows.length === 0) return [];
-    const ownerRows = this.rows(
-      `SELECT mem.workspace, COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email
-       FROM members mem
-       LEFT JOIN users u ON u.sub = mem.sub
-       WHERE mem.role = 'owner'
-         AND mem.workspace IN (
-           SELECT DISTINCT m2.workspace
-           FROM station_members m1
-           JOIN station_members m2 ON m2.station = m1.station
-           WHERE m1.workspace = ?
-             AND EXISTS (
-               SELECT 1 FROM station_members m3
-               WHERE m3.station = m1.station AND m3.workspace != m1.workspace
-             )
-         )
-       ORDER BY mem.added_at, mem.sub`,
-      workspace,
-    );
-    const ownersByWs = new Map<string, WorkspaceOwnerView[]>();
-    for (const r of ownerRows) {
-      const ws = r.workspace as string;
-      const list = ownersByWs.get(ws) ?? [];
-      list.push({ name: r.name as string, email: r.email as string });
-      ownersByWs.set(ws, list);
-    }
-    const byStation = new Map<string, StationMembershipItem[]>();
-    for (const r of rows) {
-      const station = r.station as string;
-      const list = byStation.get(station) ?? [];
-      const ws = r.workspace as string;
-      list.push({
-        workspace_name: r.workspace_name as string,
-        home: list.length === 0,
-        ...(ws === workspace ? { here: true as const } : {}),
-        owners: ownersByWs.get(ws) ?? [],
-      });
-      byStation.set(station, list);
-    }
-    return [...byStation.entries()].map(([id, workspaces]) => ({ id, workspaces }));
+    return queryStationMemberships(this.rows.bind(this), workspace);
   }
 
   /** Each account's email lowered as JavaScript lowers it (`email_lower`), where it is not yet. */

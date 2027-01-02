@@ -47,19 +47,21 @@ export type PushNotifyOutcome = {
 
 /**
  * What a cloud running this may add, each optional: `onDeliveryFailed`, told a delivery's failures in place of the
- * console lines; `onNotifyDone`, told what a station's notices came to, its answer what is answered.
+ * console lines; `onNotifyDone`, told what a station's notices came to, its answer what is answered. `D` is the device
+ * its Directory gives (`pushTargets`), a `PushRegistration` with whatever that Directory keeps beside it.
  */
-export type PushHooks = {
+export type PushHooks<D extends PushRegistration = PushRegistration> = {
   onDeliveryFailed?(failures: readonly DeliveryFailure[]): Promise<void> | void;
   onNotifyDone?(outcome: PushNotifyOutcome, response: Response): Response | Promise<Response>;
   /** Words a device is shown instead of a notice's own, or null for the notice: with them it carries none of the
    * chat's words and opens the workspace. */
-  redactDevice?(device: PushRegistration): { title: string; body: string } | null;
+  redactDevice?(device: D): { title: string; body: string } | null;
 };
 
-/** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. */
-function redacted(hooks: PushHooks, device: PushRegistration): { title: string; body: string } | null {
-  return hooks.redactDevice?.(device) ?? null;
+/** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. The caller's Directory gave it, so
+ * it is that Directory's `D`. */
+function redacted<D extends PushRegistration>(hooks: PushHooks<D>, device: PushRegistration): { title: string; body: string } | null {
+  return hooks.redactDevice?.(device as D) ?? null;
 }
 
 /** The station that signed `body` (over `tag`, or one of the `former` ones), if it is enrolled now; else null. */
@@ -335,7 +337,7 @@ async function presenceOf(env: EnvBase, subs: Iterable<string>): Promise<{ map: 
 }
 
 /** POST /v1/stations/notify `{ notices, workspace?, dismiss? }`: a station's notices, pushed to the members they name → `{ sent }`. */
-export async function stationNotify(request: Request, env: PushEnv, ctx?: Pick<ExecutionContext, "waitUntil">, hooks: PushHooks = {}): Promise<Response> {
+export async function stationNotify<D extends PushRegistration = PushRegistration>(request: Request, env: PushEnv, ctx?: Pick<ExecutionContext, "waitUntil">, hooks: PushHooks<D> = {}): Promise<Response> {
   const notifyStarted = clock.now();
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return reply({ error: "invalid_request" }, 400);
   let body: string;
@@ -724,7 +726,7 @@ async function deliver(env: EnvBase, dir: ReturnType<DirectoryCalls<DeliverCalls
  * nothing of the lock, which only the devices decide. still.fail's app is told beside monoid's (`supersededBy` is not
  * asked): either may be the device that can let them in. How many were sent.
  */
-export async function lockRequestPush(env: EnvBase & { DIRECTORY: DirectoryCalls<DeliverCalls> }, devices: PushRegistration[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string, hooks: PushHooks = {}): Promise<number> {
+export async function lockRequestPush<D extends PushRegistration = PushRegistration>(env: EnvBase & { DIRECTORY: DirectoryCalls<DeliverCalls> }, devices: D[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string, hooks: PushHooks<D> = {}): Promise<number> {
   const dir = env.DIRECTORY.getByName("primary");
   const seen = new Set<string>();
   const sends: Send[] = [];
@@ -738,7 +740,7 @@ export async function lockRequestPush(env: EnvBase & { DIRECTORY: DirectoryCalls
 }
 
 /** The earliest schedule on a station went past its deadline. Use the station's registered workspace managers. */
-export async function pushStationMissedSchedule(env: PushEnv, station: string, dueGen: number, stillCurrent: () => boolean, hooks: PushHooks = {}): Promise<"sent" | "stale" | "skipped"> {
+export async function pushStationMissedSchedule<D extends PushRegistration = PushRegistration>(env: PushEnv, station: string, dueGen: number, stillCurrent: () => boolean, hooks: PushHooks<D> = {}): Promise<"sent" | "stale" | "skipped"> {
   const dir = env.DIRECTORY.getByName("primary");
   const targets = await dir.pushTargets(station, [], null, true, dueGen);
   if (!targets) return "stale";

@@ -340,8 +340,20 @@ function cleanPolicy(kept: Record<string, unknown>, strict: boolean): WorkspaceU
 
 /** Who reads a workspace's policy: whether they are its owner or admin, their account, the paths of the org's
  * departments they are in, each department's path by id (`org_teams.path`), and whether the workspace is an org's
- * (whose defaults differ: `defaultFeatureRule`, `chats_mine_only`). */
-export interface UiReader { manager: boolean; sub: string; teamPaths: readonly string[]; teamPathById: ReadonlyMap<string, string>; org?: boolean }
+ * (whose defaults differ: `defaultFeatureRule`, `chats_mine_only`). `defaults`, when given, is what the workspace has
+ * where its policy keeps nothing, in place of those: `chatsMineOnly` for `chats_mine_only`, `featureRule` for a
+ * feature's rule (each left out falling back as before). */
+export interface UiReader {
+  manager: boolean;
+  sub: string;
+  teamPaths: readonly string[];
+  teamPathById: ReadonlyMap<string, string>;
+  org?: boolean;
+  defaults?: UiDefaults;
+}
+
+/** What a workspace has where its policy keeps nothing (`UiReader.defaults`). */
+export interface UiDefaults { chatsMineOnly?: boolean; featureRule?(key: ClientFeatureKey): "all" | "managers" }
 
 /** A reader of their role alone: no account, in no department. */
 export const roleReader = (manager: boolean, org = false): UiReader => ({ manager, sub: "", teamPaths: [], teamPathById: new Map(), org });
@@ -362,12 +374,13 @@ export function namesAudience(policy: WorkspaceUiPolicy | null | undefined): boo
  * What the policy keeps nothing for is the workspace's default: an org's hides some from its members with no policy at all. */
 export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ctx: UiReader): WorkspaceUiConfig | null {
   const org = ctx.org === true;
-  if (!policy && !org) return null;
+  const defaults = ctx.defaults;
+  if (!policy && !org && !defaults) return null;
   const out: WorkspaceUiConfig = {};
-  if (!ctx.manager && (policy?.chats_mine_only ?? org)) out.chats_mine_only = true;
+  if (!ctx.manager && (policy?.chats_mine_only ?? defaults?.chatsMineOnly ?? org)) out.chats_mine_only = true;
   const hidden: ClientFeatureKey[] = [];
   for (const key of CLIENT_FEATURE_KEYS) {
-    const rule = policy?.features?.[key] ?? defaultFeatureRule(key, org);
+    const rule = policy?.features?.[key] ?? defaults?.featureRule?.(key) ?? defaultFeatureRule(key, org);
     let shown: boolean;
     if (rule === "all") shown = true;
     else if (rule === "off") shown = false;
