@@ -169,3 +169,46 @@ test "station_task auto: a stopping station answers the call, and the tool's sch
   let typed = station_tools::typed_args(sched_j("{\"station\":\"auto\",\"action\":\"run\",\"explain\":\"true\",\"require\":{\"gpu\":true,\"cpus\":4}}"), decl.input_schema)
   sched_must(prop(typed, "explain") is Bool(true) && base_codec::json_stringify(prop(typed, "require")) == "{\"gpu\":true,\"cpus\":4}", "typed as declared: " + base_codec::json_stringify(typed))
 }
+
+test "with_readonly_disk_taint injects disk.readonly NoSchedule taint idempotently and blocks scheduling" (w : World) {
+  station_sys::set_world(w)
+  let null_s = base_codec::json_null()
+  sched_must(with_readonly_disk_taint(null_s, false) is Null, "false leaves Null unchanged")
+  let from_null = with_readonly_disk_taint(null_s, true)
+  sched_must(base_codec::json_stringify(from_null) == "{\"taints\":[{\"key\":\"disk.readonly\",\"effect\":\"NoSchedule\"}]}", "Null becomes taint object: " + base_codec::json_stringify(from_null))
+
+  let no_taints = sched_j("{\"labels\":{\"zone\":\"lab\"},\"maxSessions\":4}")
+  sched_must(base_codec::json_stringify(with_readonly_disk_taint(no_taints, false)) == base_codec::json_stringify(no_taints), "false leaves Obj unchanged")
+  let added = with_readonly_disk_taint(no_taints, true)
+  sched_must(field(prop(added, "labels"), "zone") == "lab" && prop(added, "maxSessions") is Num(_, _), "existing keys preserved")
+  sched_must(values(prop(added, "taints")).length() == 1, "one taint added")
+
+  let with_existing = sched_j("{\"labels\":{\"zone\":\"lab\"},\"taints\":[{\"key\":\"gpu\",\"effect\":\"NoSchedule\"}]}")
+  let once = with_readonly_disk_taint(with_existing, true)
+  let twice = with_readonly_disk_taint(once, true)
+  sched_must(values(prop(once, "taints")).length() == 2, "preserves existing taint and appends disk.readonly")
+  sched_must(base_codec::json_stringify(twice) == base_codec::json_stringify(once), "idempotent when disk.readonly NoSchedule already present")
+
+  let prefer_only = sched_j("{\"taints\":[{\"key\":\"disk.readonly\",\"effect\":\"PreferNoSchedule\"}]}")
+  let with_hard = with_readonly_disk_taint(prefer_only, true)
+  sched_must(values(prop(with_hard, "taints")).length() == 2, "NoSchedule still appended when only PreferNoSchedule exists")
+
+  // End-to-end through sched_target and sched_core decision door: read-only taint rejects with TAINT_NOT_TOLERATED.
+  let ro_sched = with_readonly_disk_taint(sched_j("{\"labels\":{\"zone\":\"lab\"}}"), true)
+  let ro_row = task_row("node-linux-a", "linux", "x64", base_codec::json_stringify(ro_sched), load5m="4")
+  let projected = sched_target(ro_row)
+  let mut saw_taint = false
+  for t in values(prop(projected, "taints")) {
+    if field(t, "key") == "disk.readonly" && field(t, "effect") == "NoSchedule" { saw_taint = true }
+  }
+  sched_must(saw_taint, "sched_target projects disk.readonly NoSchedule taint: " + base_codec::json_stringify(projected))
+
+  let refused = task_refused(task_placed_by(default_policy(), "builtin", [ro_row], task_call("")))
+  sched_must(task_left_out(refused, "node-linux-a") == "TAINT_NOT_TOLERATED", "read-only station rejected with TAINT_NOT_TOLERATED: " + base_codec::json_stringify(refused))
+
+  // Recovering to writable (disk_readonly=false) restores normal scheduling.
+  let rw_sched = with_readonly_disk_taint(sched_j("{\"labels\":{\"zone\":\"lab\"}}"), false)
+  let rw_row = task_row("node-linux-a", "linux", "x64", base_codec::json_stringify(rw_sched), load5m="4")
+  let admitted = task_ok(task_placed_by(default_policy(), "builtin", [rw_row], task_call("")))
+  sched_must(field(admitted, "station") == "node-linux-a", "writable station admitted again: " + base_codec::json_stringify(admitted))
+}

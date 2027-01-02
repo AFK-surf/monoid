@@ -144,6 +144,37 @@ fn sample_host_load(
   (sample, cpu, info, next_idx)
 }
 
+fn with_readonly_disk_taint(scheduling : base_codec::Json, disk_readonly : Bool) -> base_codec::Json {
+  if !disk_readonly { return scheduling }
+  let taint = base_codec::json_obj([
+    ("key", base_codec::json_str("disk.readonly")),
+    ("effect", base_codec::json_str("NoSchedule")),
+  ])
+  match scheduling {
+    Obj(fields) => {
+      let existing = match base_codec::json_obj_get(fields, "taints") {
+        Some(Arr(items)) => items
+        _ => []
+      }
+      for item in existing {
+        if field(item, "key") == "disk.readonly" && field(item, "effect") == "NoSchedule" {
+          return scheduling
+        }
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fields {
+        if kv.0 != "taints" { out.push(kv) }
+      }
+      let next_taints : Array[base_codec::Json] = []
+      for item in existing { next_taints.push(item) }
+      next_taints.push(taint)
+      out.push(("taints", base_codec::json_arr(next_taints)))
+      base_codec::json_obj(out)
+    }
+    _ => base_codec::json_obj([("taints", base_codec::json_arr([taint]))])
+  }
+}
+
 // This is the only thread that collects the host description. Both actors see complete cached snapshots.
 pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, workload : Option[WorkloadSampler] = None, serving : Option[AtomicInt] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
@@ -158,6 +189,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
   let sample_ms = host_load_sample_ms(env_get(w,"STILLFAIL_TEST_LOAD_SAMPLE_MS"))
   let mut gpus = base_codec::json_null()
   let mut sensors : Option[base_codec::Json] = None
+  let mut was_disk_readonly = false
   while !host_runtime::cancelled(stop) {
     if db.is_none() { db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=100) { Ok(d) => Some(d); Err(_) => None } }
     match db { Some(d) => counts = running_load(d).unwrap_or(counts); None => () }
@@ -171,7 +203,14 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       (Some(free), Some(total)) => Some(station_ops::DiskSpace::{ free, total })
       _ => None
     }
-    let disk_low = disk_state.step(disk_sample)
+    let disk_readonly = station_ops::is_disk_readonly(data)
+    if disk_readonly && !was_disk_readonly {
+      host_upkeep::station_log_error(w, "host_load", "data filesystem is read-only; draining automatic chats and tasks")
+    } else if !disk_readonly && was_disk_readonly {
+      host_upkeep::station_log_info(w, "host_load", "data filesystem is writable again; resuming normal scheduling")
+    }
+    was_disk_readonly = disk_readonly
+    let disk_low = disk_readonly || disk_state.step(disk_sample)
     let read_at = plane.scheduling_read_at()
     let cfg_stamp = match host_native::config_snapshot(data) {
       Ok(s) => s.stamp
@@ -190,7 +229,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
         Unknown => "unknown"
       }
     }
-    let accepts = prop(cfg,"acceptAutoChats") is Bool(true)
+    let accepts = !disk_readonly && (prop(cfg,"acceptAutoChats") is Bool(true))
     // (the table read whole first where the connectors' models read it all, so each profile's allowance after is
     // taken from it: one read of the table at most, none where nothing changed since)
     let statuses = if plane.has_hub_connectors() { Some(match db { Some(d) => statuses_kept(d); None => Map::new() }) } else { None }
@@ -199,7 +238,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     let models = match statuses { Some(st) => connector_models(cfg, cloud, st); None => base_codec::json_null() }
     // (the machine as members read it, made here as GET /host makes it: the elastic VM's dom0 asked on this thread)
     let mut host = sampled_host_json(w,stop,data,match sample.cpu_busy { Some(b) => Some(b.share); None => None })
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=with_sampled_sensors(host, sensors))
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=with_readonly_disk_taint(scheduling, disk_readonly),read_at=read_at,host=with_sampled_sensors(host, sensors))
     if host_runtime::cancelled(stop) { break }
     let gpu_sample = host_upkeep::probe_host_gpus(w,stop)
     sensors = host_upkeep::probe_host_sensors(w, stop, gpu_sample)
@@ -236,7 +275,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     } else {
       host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
     }
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=with_sampled_sensors(host, sensors))
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=with_readonly_disk_taint(scheduling, disk_readonly),read_at=read_at,host=with_sampled_sensors(host, sensors))
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
   }

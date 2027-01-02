@@ -4737,6 +4737,11 @@ void *sts_disk_of(const char *path, int64_t *out_len) {
     sb_fmt_f64(&b, "%.0f", (double)s.f_bavail * (double)s.f_frsize);
     sb_str(&b, ",\"total\":");
     sb_fmt_f64(&b, "%.0f", (double)s.f_blocks * (double)s.f_frsize);
+#ifdef ST_RDONLY
+    if ((s.f_flag & ST_RDONLY) != 0) {
+        sb_str(&b, ",\"readonly\":true");
+    }
+#endif
     sb_str(&b, "}");
     return sb_finish(&b, out_len);
 }

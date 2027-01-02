@@ -77,10 +77,12 @@ pub fn next_disk_low_paused(paused : Bool, space : DiskSpace) -> Bool {
 pub struct DiskLowGate {
   pub mut paused : Bool
   pub mut emergency : Bool
+  pub mut readonly : Bool
   pub mut has_checked : Bool
   pub mut checked_at_ms : Int64
   pub cache_ms : Int64
   persist : Option[(Option[DiskSpace]) -> Bool]
+  readonly_probe : Option[() -> Bool]
   pub probe : () -> Option[DiskSpace]
   pub now_ms : () -> Int64
 }
@@ -90,11 +92,14 @@ pub fn DiskLowGate::new(
   now_ms : () -> Int64,
   cache_ms~ : Int64 = DISK_CHECK_CACHE_MS,
   persist~ : Option[(Option[DiskSpace]) -> Bool] = None,
+  readonly_probe~ : Option[() -> Bool] = None,
 ) -> DiskLowGate {
   DiskLowGate::{
     persist,
+    readonly_probe,
     paused: false,
     emergency: true,
+    readonly: false,
     has_checked: false,
     checked_at_ms: 0L,
     cache_ms: cache_ms,
@@ -114,7 +119,20 @@ pub fn DiskLowGate::update(self : DiskLowGate, space : DiskSpace) -> Bool {
 pub fn DiskLowGate::is_paused(self : DiskLowGate) -> Bool {
   let now = (self.now_ms)()
   if self.has_checked && now - self.checked_at_ms < self.cache_ms {
-    return self.paused
+    return self.paused || self.readonly
+  }
+  match self.readonly_probe {
+    Some(f) => {
+      if f() {
+        self.readonly = true
+        self.emergency = true
+        self.has_checked = true
+        self.checked_at_ms = (self.now_ms)()
+        return true
+      }
+      self.readonly = false
+    }
+    None => ()
   }
   match (self.probe)() {
     Some(space) => return self.update(space)
@@ -147,6 +165,23 @@ pub fn parse_disk_of_json(json_text : String) -> Option[DiskSpace] {
     _ => return None
   }
   Some(DiskSpace::{ free: free, total: total })
+}
+
+/// Parse optional `"readonly": true` from `station_sys::disk_of_json`.
+pub fn parse_disk_readonly(json_text : String) -> Bool {
+  match base_codec::json_parse(json_text) {
+    base_codec::JsonParseResult::Ok(j) =>
+    base_codec::json_get(j, "readonly") is Some(base_codec::Json::Bool(true))
+    _ => false
+  }
+}
+
+/// True when the filesystem holding `path` is mounted read-only (`ST_RDONLY`).
+pub fn is_disk_readonly(path : String) -> Bool {
+  match station_sys::disk_of_json(path) {
+    Some(j) => parse_disk_readonly(j)
+    None => false
+  }
 }
 
 /// Read free & total bytes on the disk holding `path` via `station_sys::disk_of_json`.
@@ -218,6 +253,65 @@ test "relief of a paused station frees up to the mark that ends the pause" {
     debug_assert(next_disk_low_paused(true, DiskSpace::{ free: mark - 1L, total: bytes }))
     debug_assert(!next_disk_low_paused(true, DiskSpace::{ free: mark, total: bytes }))
   }
+}
+
+test "parse_disk_readonly handles present, absent, false, and malformed JSON" {
+  debug_assert(parse_disk_readonly("{\"free\":100,\"total\":200,\"readonly\":true}"))
+  debug_assert(!parse_disk_readonly("{\"free\":100,\"total\":200}"))
+  debug_assert(!parse_disk_readonly("{\"free\":100,\"total\":200,\"readonly\":false}"))
+  debug_assert(!parse_disk_readonly("{\"free\":100,\"total\":200,\"readonly\":\"true\"}"))
+  debug_assert(!parse_disk_readonly("{\"free\":100,\"total\":200,\"readonly\":1}"))
+  debug_assert(!parse_disk_readonly("not json"))
+  debug_assert(!parse_disk_readonly(""))
+}
+
+test "DiskLowGate pauses immediately on read-only filesystem and heals when writable" {
+  let gib = 1073741824L
+  let mut clock_ms = 1000L
+  let mut ro = false
+  let mut ro_calls = 0
+  let mut space = Some(DiskSpace::{ free: 80L * gib, total: 100L * gib })
+  let mut space_calls = 0
+  let gate = DiskLowGate::new(
+    fn() -> Option[DiskSpace] { space_calls += 1; space },
+    fn() -> Int64 { clock_ms },
+    cache_ms=10000L,
+    readonly_probe=Some(fn() -> Bool { ro_calls += 1; ro }),
+  )
+  // Healthy writable start: not paused, not emergency.
+  debug_assert(!gate.is_paused() && !gate.readonly && !gate.emergency)
+  debug_assert(ro_calls == 1 && space_calls == 1)
+
+  // Flip read-only with plenty of free bytes (> 20 GiB): pauses and sets emergency after TTL.
+  ro = true
+  clock_ms = 5000L
+  debug_assert(!gate.is_paused() && ro_calls == 1)
+  clock_ms = 11000L
+  debug_assert(gate.is_paused() && gate.readonly && gate.emergency)
+  debug_assert(ro_calls == 2 && space_calls == 1)
+
+  // Cached read-only stays paused within TTL without re-probing.
+  ro = false
+  clock_ms = 15000L
+  debug_assert(gate.is_paused() && gate.readonly && gate.emergency)
+  debug_assert(ro_calls == 2 && space_calls == 1)
+
+  // Once writable again past TTL, clears readonly and resumes normal probe hysteresis.
+  clock_ms = 21000L
+  debug_assert(!gate.is_paused() && !gate.readonly && !gate.emergency)
+  debug_assert(ro_calls == 3 && space_calls == 2)
+
+  // If writable returns while space is still low, normal low-disk pause remains in effect.
+  ro = true
+  space = Some(DiskSpace::{ free: 5L * gib, total: 100L * gib })
+  clock_ms = 31000L
+  debug_assert(gate.is_paused() && gate.readonly && gate.emergency)
+  ro = false
+  clock_ms = 41000L
+  debug_assert(gate.is_paused() && !gate.readonly && !gate.emergency)
+  space = Some(DiskSpace::{ free: 20L * gib, total: 100L * gib })
+  clock_ms = 51000L
+  debug_assert(!gate.is_paused() && !gate.readonly && !gate.emergency)
 }
 
 // ---------------------------------------------------------------------------

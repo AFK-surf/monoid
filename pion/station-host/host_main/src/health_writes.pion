@@ -128,7 +128,10 @@ fn run_health_writer(w : World, writes : HealthWrites, path : String, pid : Int)
   let write_fn = fn(body : String, seq : Int) -> Result[Unit, String] {
     host_upkeep::write_private_retrying(w, path, body, pid, seq, durable=false)
   }
-  let on_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
+  let on_err = fn(msg : String) -> Unit {
+    io_eprintln(w, msg)
+    host_upkeep::station_log_error(w, "health", msg)
+  }
   let err_log = HealthErrLog::new()
   let now_ms = fn() -> Int64 { clock_monotonic_us() / 1000L }
   while writes.write_next_with_log(write_fn, on_err, err_log, now_ms) { () }
