@@ -548,7 +548,7 @@ pub fn log_max_n(db : sql::Sql, table : String, station : String, thread : Int) 
 /// `entry` keeps `INSERT OR REPLACE` because `log_bytes_entry_was` is `BEFORE INSERT` and would double-count updates.
 pub fn sql_log_put(table : String) -> String {
   if table == "letter" {
-    sql_guarded_upsert("letter", ["station", "thread", "n"], ["json"])
+    sql_log_put_chunk("letter", 1)
   } else {
     "INSERT OR REPLACE INTO entry (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM entry WHERE station = ?1 AND thread = ?2 AND n = ?3 AND json IS ?4)"
   }

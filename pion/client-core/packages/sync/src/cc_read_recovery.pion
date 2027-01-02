@@ -640,7 +640,6 @@ pub fn ClientCore::effective_read_position_i64_seq(
     }
   }
   let mk = rr_mark_key_i64(station, thread)
-  let rk = rr_thread_key_i64(station, thread)
   let conf_opt = self.read_recovery.get_confirmed_i64(mk)
   let has_confirmed = conf_opt.is_some()
   // (whether it is shared asked only where it decides: its marks loaded and no read of it confirmed)
