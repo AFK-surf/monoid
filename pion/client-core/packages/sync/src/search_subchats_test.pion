@@ -220,6 +220,38 @@ test "search_subchats: stationSearch path, limit expansion, and remote merge fil
   ssc_must(got_chats == ["normal-chat"], "remote chat merge drops led: " + got_chats.join(","))
   let got_msgs = ssc_msg_chats(present::cj_arr(filtered, "messages"))
   ssc_must(got_msgs == ["normal-chat"], "remote msg merge drops led: " + got_msgs.join(","))
+
+  // Legacy station ignoring subchats=0: when all hits on the first page are locally-known led
+  // sub-chats (filtered down to 0) but the station reports `more: true`, keep `chatsMore` and
+  // `messagesMore` true so later non-subchat hits remain reachable.
+  let _ = dp_sub(core, 12, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"beta\",\"subchats\":false,\"elsewhere\":false")
+  rt.advance(200)
+  rdc_answer(
+    station,
+    "GET /search?q=beta&kinds=chat%2Cmessage%2Cjob&limit=50&subchats=0",
+    0,
+    200,
+    "{\"groups\":[{\"kind\":\"chat\",\"more\":true,\"hits\":[" +
+    "{\"chat\":\"legacy-led\",\"thread\":301,\"title\":\"beta legacy led\",\"at\":8000}" +
+    "]},{\"kind\":\"message\",\"more\":true,\"hits\":[" +
+    "{\"chat\":\"legacy-led\",\"thread\":301,\"seq\":1,\"text\":\"beta msg legacy\",\"at\":8000}" +
+    "]}]}",
+  )
+  rdc_answer(
+    station,
+    "GET /search?q=beta&kinds=file&limit=50&subchats=0",
+    0,
+    200,
+    "{\"groups\":[]}",
+  )
+  let _ = rt.run_ready()
+
+  let empty_with_more = dp_value(dp_sub(core, 13, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"beta\",\"subchats\":false,\"elsewhere\":false"))
+  ssc_must(present::cj_arr(empty_with_more, "items").is_empty(), "all-led chat page filtered to 0 items")
+  ssc_must(present::cj_arr(empty_with_more, "messages").is_empty(), "all-led message page filtered to 0 messages")
+  ssc_must(present::cj_true(empty_with_more, "chatsMore"), "chatsMore stays true when remote more=true and all hits were filtered as led")
+  ssc_must(present::cj_true(empty_with_more, "messagesMore"), "messagesMore stays true when remote more=true and all hits were filtered as led")
+
   core.stop()
   s.dispose()
 }

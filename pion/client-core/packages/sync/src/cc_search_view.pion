@@ -450,6 +450,8 @@ fn ClientCore::merge_search(
   }
   let groups : Map[String, Array[core_bus::TypedFoundItem]] = Map::new()
   let more : Map[String, Bool] = Map::new()
+  let mut subchat_dropped_chat = false
+  let mut subchat_dropped_msg = false
   let older : Array[String] = []
   let waiting : Array[String] = []
   let refreshing : Array[String] = []
@@ -598,7 +600,11 @@ fn ClientCore::merge_search(
           active_hits
         } else { raw }
         let raw = if (name == "chat" || name == "message") && filters.exclude_subchats {
-          self.search_subchats_hits(brief.address, name, raw)
+          let kept = self.search_subchats_hits(brief.address, name, raw)
+          if kept.length() < raw.length() {
+            if name == "chat" { subchat_dropped_chat = true } else { subchat_dropped_msg = true }
+          }
+          kept
         } else { raw }
         let hits = match search_project(topic) {
           Some(project) if name == "chat" || name == "message" => self.search_project_hits(brief.address, raw, project)
@@ -831,7 +837,8 @@ fn ClientCore::merge_search(
       }
     }
   }
-  let messages_more = if kind.is_none() { recent.length() > 0 && (collapsed_more || source_more) } else { messages.length() > 0 && (messages.length() > page.fetch || source_more) }
+  let remote_messages_more = subchat_dropped_msg && more.get("message").is_some()
+  let messages_more = if kind.is_none() { (recent.length() > 0 && (collapsed_more || source_more)) || remote_messages_more } else { (messages.length() > 0 && (messages.length() > page.fetch || source_more)) || remote_messages_more }
   let mut outside_count = 0
   let ranked = if page.offset == 0 && topic_text(topic, "station") == "" && search_wants(kind, "chat") && search_found_elsewhere(topic, words) {
     let outside = self.outside_found(self.search_scope(topic), filters.query.clean_query, words, active, project=search_project(topic), filters=Some(filters))
@@ -894,7 +901,7 @@ fn ClientCore::merge_search(
   match local.note { Some(note) => notes.push(note); None => () }
   core_bus::TypedSearchView::{
     items: core_bus::Rows::of(shown),
-    chats_more: ranked.length() > 0 && (ranked.length() > page.skip + chat_limit || local.chats_more || more.get("chat").is_some()),
+    chats_more: (ranked.length() > 0 && (ranked.length() > page.skip + chat_limit || local.chats_more || more.get("chat").is_some())) || (subchat_dropped_chat && more.get("chat").is_some()),
     words: if filters.query.has_operators { core_bus::Rows::of(filters.query.terms) } else { local.words },
     messages: core_bus::Rows::of(recent),
     messages_more,

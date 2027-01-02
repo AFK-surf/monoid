@@ -184,12 +184,24 @@ test "search_subchats: ReadingStepper skips led threads without eating limit and
   let noop_log = fn(_m : String) -> Unit { () }
   let now_ms = [host_shim::now_ms()]
   let clock = fn() -> Int64 { now_ms[0] }
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit { logs.push((msg, fields)) }
+  let last_cache_hit = fn() -> String {
+    for i in 0..<logs.length() {
+      let entry = logs[i]
+      if entry.0 == "search summary" {
+        return p0_log_str(entry.1, "cacheHit")
+      }
+    }
+    ""
+  }
   let raw_all = "{\"query\":\"alpha\",\"kinds\":[\"chat\"],\"limit\":10,\"typist\":\"dev1\",\"again\":true}"
   let raw_no_sub = "{\"query\":\"alpha\",\"kinds\":[\"chat\"],\"limit\":10,\"typist\":\"dev1\",\"again\":true,\"subchats\":false}"
   let run_q = fn(raw : String) -> String {
+    logs.clear()
     match run_local_search_with(
       reader, dir, stop, v_home, raw, noop_read, noop_files, noop_log,
-      typing_state=typing, again_cache=cache, source="admin_again", clock_ms=clock, corpus_state=corpus,
+      typing_state=typing, again_cache=cache, source="admin_again", log_info=cap_log, clock_ms=clock, corpus_state=corpus,
     ) {
       Ok(s) => s
       Err(e) => panic("run_local_search_with: " + e)
@@ -200,9 +212,11 @@ test "search_subchats: ReadingStepper skips led threads without eating limit and
   let r_all_1 = if r_warm.contains("\"building\":true") { run_q(raw_all) } else { r_warm }
   ssc_check(r_all_1.contains("\"building\":false") && r_all_1.contains("\"c:2\"") && r_all_1.contains("\"c:1\""), "default again search returns c:2 and c:1: " + r_all_1)
   let r_no_sub_1 = run_q(raw_no_sub)
-  ssc_check(!r_no_sub_1.contains("\"c:2\"") && r_no_sub_1.contains("\"c:1\""), "subchats=false again search misses cache and excludes c:2: " + r_no_sub_1)
+  ssc_check(last_cache_hit() == "none" && !r_no_sub_1.contains("\"c:2\"") && r_no_sub_1.contains("\"c:1\""), "subchats=false again search misses cache and excludes c:2: hit=" + last_cache_hit() + " " + r_no_sub_1)
+  let r_no_sub_hit = run_q(raw_no_sub)
+  ssc_check(last_cache_hit() == "full" && !r_no_sub_hit.contains("\"c:2\"") && r_no_sub_hit.contains("\"c:1\""), "repeat subchats=false again search hits full cache: hit=" + last_cache_hit() + " " + r_no_sub_hit)
   let r_all_2 = run_q(raw_all)
-  ssc_check(r_all_2.contains("\"c:2\"") && r_all_2.contains("\"c:1\""), "switching back to default still sees c:2: " + r_all_2)
+  ssc_check(last_cache_hit() == "full" && r_all_2.contains("\"c:2\"") && r_all_2.contains("\"c:1\""), "switching back to default hits its own full cache and still sees c:2: hit=" + last_cache_hit() + " " + r_all_2)
 
   // Unbinding led=0 on a second connection bumps search_threads_write_gen and invalidates cache.
   let gen_before = sql_db::search_threads_write_gen()
@@ -216,7 +230,7 @@ test "search_subchats: ReadingStepper skips led threads without eating limit and
 
   now_ms[0] = now_ms[0] + 1000L
   let r_no_sub_2 = run_q(raw_no_sub)
-  ssc_check(r_no_sub_2.contains("\"c:2\"") && r_no_sub_2.contains("\"c:1\""), "after unbinding led=0, subchats=false again search refreshes and includes c:2: " + r_no_sub_2)
+  ssc_check(last_cache_hit() == "none" && r_no_sub_2.contains("\"c:2\"") && r_no_sub_2.contains("\"c:1\""), "after unbinding led=0, subchats=false again search misses cache and includes c:2: hit=" + last_cache_hit() + " " + r_no_sub_2)
 
   reader.close()
   host_native::release_shell()

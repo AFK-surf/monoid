@@ -1,6 +1,9 @@
 import "codec"
 import "collections"
+import "sf"
 import "sfbase"
+import "sfpages"
+import "ui"
 
 ///|
 fn ss_offered(projects : Option[Bool]) -> Array[(String, String)] {
@@ -154,4 +157,59 @@ test "后台任务 beside a chat whose workspace's org hid jobs: asked to open b
   sfbase::reset()
   if tabs.contains("jobs") { panic("jobs opened beside the chat") }
   if !(said == []) { panic("asked: " + said.join(",")) }
+}
+
+test "⌘K 24-station in-place picker stays within bottom edge of short 1280x540 window" {
+  let ids : Array[String] = []
+  for i in 1..<25 {
+    let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    ids.push("alpha-" + n)
+  }
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let ws_obj = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", .String("ws1")),
+    ("name", .String("W")),
+    ("role", .String("member")),
+  ]))
+  let account = codec::Json::Object(collections::ordered_map_from_array([
+    ("loaded", .True),
+    ("workspaces", .Array([ws_obj])),
+  ]))
+  sfbase::workspaces_of(Some(.Array([account]))) |> ignore
+  let src = sfbase::made_source(topic=fn(k, _) {
+    match k {
+      "workspaces" => Some(.Array([account]))
+      "prefs" => Some(.Object(collections::ordered_map_new()))
+      "stations" => Some(.Array(collections::arr_map(ids, fn(id) {
+        codec::Json::Object(collections::ordered_map_from_array([("station", .String("st-" + id)), ("name", .String(id))]))
+      })))
+      _ => None
+    }
+  })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=1280.0, h=540.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/switcher_settings_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    switcher_node(root, src)
+    sf::presented_nodes(root, loc="src/sfdesk/switcher_settings_wbtest_test.pion@stillfail")
+  })
+  let settle = fn() { t.run_for(ui::move_most_ms) }
+  settle()
+  switcher_open_with("")
+  settle()
+  let cmdk = t.get(.Dialog, label=sf::t("web-main.switcher.search")).rect
+  t.click(.Button, label=sf::t("web-main.attention.filter"))
+  settle()
+  t.click(.Button, has=sf::t("core-views.search.kind.station") + ", ")
+  settle()
+  let pop = t.get(.Dialog, label=sf::t("web-main.attention.filter")).rect
+  let cmdk_bottom = cmdk.1 + cmdk.3
+  let pop_bottom = pop.1 + pop.3
+  switcher_close()
+  sfpages::finder_cleared()
+  sfbase::reset()
+  if pop_bottom > cmdk_bottom + 0.5 {
+    panic("Station picker poked below ⌘K in 1280x540 window: pop_bottom=" + pop_bottom.to_string() + " cmdk_bottom=" + cmdk_bottom.to_string() + " pop_y=" + pop.1.to_string() + " pop_h=" + pop.3.to_string() + " cmdk_y=" + cmdk.1.to_string() + " cmdk_h=" + cmdk.3.to_string())
+  }
 }

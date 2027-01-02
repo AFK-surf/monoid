@@ -295,6 +295,97 @@ test "finder filters 24 stations desktop in-place picker and mobile searchable s
   if !d_focused.v { panic("Closing filter popover did not restore focus") }
   if d.find("alpha-17") is None || d.query(.Button, has=station_title + " alpha-17") is None { panic("Selected station pill missing: " + collections::arr_map(d.words(), fn(w) { w.0 }).join("|")) }
 
+  // (a) Wrapping Up from search input activates last row (alpha-24), scrolls it into view, and Enter selects it.
+  finder_cleared()
+  d.click(.Button, label=label)
+  dsettle()
+  d.click(.Button, has=station_title + ", ")
+  dsettle()
+  d.key(ui::key_code_up)
+  dsettle()
+  if d.find("alpha-24") is None { panic("Up wrap did not scroll alpha-24 into view") }
+  d.enter()
+  dsettle()
+  if finder.v.station.get() != "st-alpha-24" && finder.v.station.get() != "w/st-alpha-24" { panic("Up wrap Enter did not select alpha-24: " + finder.v.station.get()) }
+  d.key(ui::key_escape)
+  dsettle()
+
+  // (b) Stepping Down past the 7-row viewport scrolls target (alpha-10) into view and Enter selects it.
+  finder_cleared()
+  d.click(.Button, label=label)
+  dsettle()
+  d.click(.Button, has=station_title + ", ")
+  dsettle()
+  for _ in 0..<11 {
+    d.key(ui::key_code_down)
+    dsettle()
+  }
+  if d.find("alpha-10") is None { panic("Down scroll did not bring alpha-10 into view") }
+  d.enter()
+  dsettle()
+  if finder.v.station.get() != "st-alpha-10" && finder.v.station.get() != "w/st-alpha-10" { panic("Down scroll Enter did not select alpha-10: " + finder.v.station.get()) }
+  d.key(ui::key_escape)
+  dsettle()
+
+  // (c) Tab focusing "All" row then pressing Down twice + Enter selects the highlighted row (alpha-02), not "All".
+  finder_cleared()
+  d.click(.Button, label=label)
+  dsettle()
+  d.click(.Button, has=station_title + ", ")
+  dsettle()
+  d.key(ui::key_tab)
+  dsettle()
+  d.key(ui::key_code_down)
+  dsettle()
+  d.key(ui::key_code_down)
+  dsettle()
+  d.enter()
+  dsettle()
+  if finder.v.station.get() != "st-alpha-02" && finder.v.station.get() != "w/st-alpha-02" { panic("Tab + Down x2 + Enter did not select alpha-02: " + finder.v.station.get()) }
+  d.key(ui::key_escape)
+  dsettle()
+
+  // (d) Dropping stations from 7 to 6 clears hidden search query so Escape goes back immediately and returning to 7 shows all rows.
+  let count_sig = signals::signal(7)
+  let dyn_src = sfbase::made_source(topic=fn(k, _) {
+    if k != "stations" { return None }
+    let out : Array[codec::Json] = []
+    for i in 1..<(count_sig.get() + 1) {
+      let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+      let id = "alpha-" + n
+      out.push(codec::Json::Object(collections::ordered_map_from_array([("station", .String("st-" + id)), ("name", .String(id))])))
+    }
+    Some(.Array(out))
+  })
+  finder_cleared()
+  finder_src.v = Some(dyn_src)
+  let qd = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=1280.0, h=800.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    finder_filters_node(root, dyn_src, fn() { Some(ws) }, fn() { [] }, .Side, fn() { }, false)
+    sf::presented_nodes(root, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
+  })
+  let qsettle = fn() { qd.run_for(ui::move_most_ms) }
+  qsettle()
+  qd.click(.Button, label=label)
+  qsettle()
+  qd.click(.Button, has=station_title + ", ")
+  qsettle()
+  qd.type_text("alpha-05")
+  qsettle()
+  if qd.find("alpha-01") is Some(_) { panic("7-station query did not filter out alpha-01") }
+  count_sig.set(6)
+  qsettle()
+  if qd.find(search_ph) is Some(_) { panic("6-station list should hide search box") }
+  // Returning to 7 stations must show alpha-01 (old hidden query was cleared on unmount).
+  count_sig.set(7)
+  qsettle()
+  if qd.find("alpha-01") is None { panic("Hidden search query leaked back when station count returned to 7") }
+  // Escape with empty query goes straight back to main filter view.
+  qd.key(ui::key_escape)
+  qsettle()
+  if qd.find(hide_subchats) is None { panic("Escape after 7->6->7 did not return to main filter view") }
+
   // Mobile sheet (390x844, touch): single Station row pushes searchable sheet and returns cleanly.
   finder_cleared()
   finder_src.v = Some(src)

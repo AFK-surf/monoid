@@ -2436,7 +2436,7 @@ fn finder_switch_row(
 
 fn finder_station_choice_row(
   slot : view::View,
-  key : String,
+  key_now : () -> String,
   label : () -> String,
   station : () -> Option[sfbase::Station],
   selected : () -> Bool,
@@ -2446,9 +2446,10 @@ fn finder_station_choice_row(
   row_h : Double,
   pad_x : Double,
   outer_px : Double,
-) -> Unit {
+) -> view::View {
+  let is_all = signals::untracked(key_now) == ""
   slot.padding(.Is((outer_px, 0.0, outer_px, 0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-  sf::action_box_node(slot, label, fn(_) { press() }, fn(row) {
+  let row = sf::action_box_node(slot, label, fn(_) { press() }, selected=selected, fn(row) {
     row
     .row(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail")
@@ -2469,7 +2470,7 @@ fn finder_station_choice_row(
       .lies_along(.Is(.Middle), loc="src/sfpages/switcher.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail")
       |> ignore
-      if key == "" {
+      if is_all {
         sf::icon_node(lead, "server", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
       } else {
         finder_station_mark(lead, station, 15.0)
@@ -2489,7 +2490,10 @@ fn finder_station_choice_row(
       sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.accent }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }, loc="src/sfpages/switcher.pion@stillfail")
   }, loc="src/sfpages/switcher.pion@stillfail")
-  |> ignore
+  row.reacts(fn() { row.focus_within() }, at_start=false, fn(on) {
+    if on { point() }
+  })
+  row
 }
 
 fn finder_station_picker_view(
@@ -2502,7 +2506,7 @@ fn finder_station_picker_view(
   select : (String) -> Unit,
   back : Option[() -> Unit],
   row_h : Double,
-  max_h : Double,
+  max_h : () -> Double,
   pad_x : Double,
   outer_px : Double,
   auto_focus : Bool,
@@ -2511,6 +2515,7 @@ fn finder_station_picker_view(
   let field = ui::Field::new()
   let no_active = "__none__"
   let active : signals::Signal[String] = signals::signal(no_active, same=fn(a, b) { a == b })
+  let keyed = signals::signal(0)
   let many = fn() { stations().length() > 6 }
   let opts_c = signals::computed(fn(_) {
     let q = query.get()
@@ -2518,10 +2523,25 @@ fn finder_station_picker_view(
     if !many() || q == "" { return all }
     collections::arr_filter(all, fn(o) { utf16::to_lower(o.1).contains(q) })
   })
+  let opt_keys_c = signals::computed(fn(_) {
+    collections::arr_map(opts_c.get(), fn(o) { o.0 })
+  })
+  let by_key_c = signals::computed(fn(_) {
+    let m : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    for o in opts_c.get() {
+      if !collections::ordered_map_contains_mapkey(m, o.0) {
+        m.set(o.0, o.1)
+      }
+    }
+    m
+  })
+  let mounted_rows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let pending_focus : signals::Ref[Option[String]] = signals::ref_new(None)
   let clear_query = fn() {
     field.set("")
     query.set("")
     active.set(no_active)
+    pending_focus.v = None
   }
   let choose_key = fn(key : String) {
     if !collections::arr_iter(signals::untracked(options)).any(fn(o) { o.0 == key }) { return }
@@ -2545,7 +2565,19 @@ fn finder_station_picker_view(
       let n = list.length()
       (idx + delta + n) % n
     }
-    active.set(list[next].0)
+    let target = list[next].0
+    let row_had_focus = !field.focused() && collections::ordered_map_values_iter(mounted_rows).any(fn(v) { v.alive() && v.focus_within() })
+    active.set(target)
+    keyed.set(keyed.untracked() + 1)
+    if row_had_focus {
+      match collections::ordered_map_get_mapkey(mounted_rows, target) {
+        Some(v) if v.alive() => {
+          pending_focus.v = None
+          v.ask_focus() |> ignore
+        }
+        _ => pending_focus.v = Some(target)
+      }
+    }
   }
   let go_back = fn() {
     clear_query()
@@ -2555,6 +2587,7 @@ fn finder_station_picker_view(
     }
   }
   let scroll = view::Scroll::new()
+  let place : view::ListPlace[String] = view::ListPlace::new()
   parent.box(fn(root) {
     root
     .row(.Is(false), loc="src/sfpages/switcher.pion@stillfail")
@@ -2627,6 +2660,7 @@ fn finder_station_picker_view(
       None => ()
     }
     root.show(at_once=true, many, fn(slot) {
+      slot.owns(fn() { clear_query() }) |> ignore
       slot.padding(.Is((outer_px + pad_x, 0.0, outer_px + pad_x, 0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
       let inp = sf::input_node(
         slot,
@@ -2663,30 +2697,79 @@ fn finder_station_picker_view(
     root.box(fn(wrap) {
       wrap
       .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
-      .max_height(.Is(Some(max_h)), loc="src/sfpages/switcher.pion@stillfail")
+      .max_height(.By(fn() { Some(max_h()) }), loc="src/sfpages/switcher.pion@stillfail")
       .clips(.By(fn() { scroll.goes() }), loc="src/sfpages/switcher.pion@stillfail")
       .bounds_input(.By(fn() { scroll.goes() }), loc="src/sfpages/switcher.pion@stillfail")
       |> ignore
       wrap.leaves_typing() |> ignore
-      wrap.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(list) {
-        list.row(.Is(false), loc="src/sfpages/switcher.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-        list.each(fn() { opts_c.get() }, fn(o) { o.0 }, at_once=true, fn(slot, opt) {
-          let key = signals::untracked(fn() { opt.get().0 })
-          finder_station_choice_row(
-            slot,
-            key,
-            fn() { opt.get().1 },
-            fn() { lookup(key) },
-            fn() { current() == key },
-            fn() { active.get() == key },
-            fn() { active.set(key) },
-            fn() { choose_key(key) },
-            row_h,
-            pad_x,
-            outer_px,
-          )
-        })
-      }) |> ignore
+      let active_is = wrap.selected(fn() {
+        let k = active.get()
+        if k == no_active { None } else { Some(k) }
+      })
+      wrap.reacts(fn() { keyed.get() }, at_start=false, fn(_) {
+        let k = active.untracked()
+        if k != no_active {
+          sf::list_place_reveal(place, opt_keys_c.untracked(), k, row_h, fallback_room=max_h())
+        }
+      })
+      wrap.reacts(fn() { query.get() }, at_start=false, fn(_) {
+        let ks = opt_keys_c.untracked()
+        if !ks.is_empty() {
+          place.bring(ks[0])
+        }
+      })
+      wrap.scrolls_reused(scroll, fn() { opt_keys_c.get() }, fn(cell, key_now) {
+        let row_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+        let bound_key : signals::Ref[Option[String]] = signals::ref_new(None)
+        let bind_row = fn(k : String) {
+          match row_ref.v {
+            Some(r) => {
+              match bound_key.v {
+                Some(old_k) if old_k != k =>
+                match collections::ordered_map_get_mapkey(mounted_rows, old_k) {
+                  Some(prev) if physical_equal(prev, r) => mounted_rows.remove(old_k)
+                  _ => ()
+                }
+                _ => ()
+              }
+              bound_key.v = Some(k)
+              mounted_rows.set(k, r)
+              if pending_focus.v == Some(k) {
+                pending_focus.v = None
+                r.ask_focus() |> ignore
+              }
+            }
+            None => ()
+          }
+        }
+        let r = finder_station_choice_row(
+          cell,
+          key_now,
+          fn() { collections::ordered_map_get_mapkey(by_key_c.get(), key_now()).unwrap_or("") },
+          fn() { lookup(key_now()) },
+          fn() { current() == key_now() },
+          fn() { active_is(key_now()) },
+          fn() { active.set(signals::untracked(key_now)) },
+          fn() { choose_key(signals::untracked(key_now)) },
+          row_h,
+          pad_x,
+          outer_px,
+        )
+        row_ref.v = Some(r)
+        bind_row(signals::untracked(key_now))
+        cell.reacts(key_now, at_start=false, fn(k) { bind_row(k) })
+        cell.owns(fn() {
+          match (bound_key.v, row_ref.v) {
+            (Some(old_k), Some(rv)) =>
+            match collections::ordered_map_get_mapkey(mounted_rows, old_k) {
+              Some(prev) if physical_equal(prev, rv) => mounted_rows.remove(old_k)
+              _ => ()
+            }
+            _ => ()
+          }
+        }) |> ignore
+      }, shape=fn(k) { if k == "" { 0 } else { 1 } }, est=row_h, est_by=fn() { row_h }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false })
+      |> ignore
     }, loc="src/sfpages/switcher.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/switcher.pion@stillfail")
@@ -2717,7 +2800,7 @@ fn finder_station_sheet(
       },
       None,
       42.0,
-      308.0,
+      fn() { 308.0 },
       0.0,
       0.0,
       false,
@@ -2907,6 +2990,14 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           .padding(.Is((0.0, if in_pop && !fit.comma { cvp_pad_x } else { 0.0 }, 0.0, 0.0)), loc="src/sfpages/switcher.pion@stillfail")
           .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
           |> ignore
+          let picker_max_h = fn() -> Double {
+            if !panel { return 224.0 }
+            let cmdk_h = sf::dmin(504.0, pv.window().1 * 0.72)
+            let chrome = if fit.comma { 24.0 } else { 34.0 }
+            let search_h = if stations().length() > 6 { 42.0 } else { 0.0 }
+            let used = 52.0 + finder_band_height(true) + chrome + 38.0 + search_h
+            sf::dmin(224.0, sf::dmax(64.0, cmdk_h - used))
+          }
           finder_station_picker_view(
             pick_host,
             station_title,
@@ -2920,7 +3011,7 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
             },
             Some(fn() { picking_station.set(false) }),
             32.0,
-            224.0,
+            picker_max_h,
             row_inner_px,
             row_outer_px,
             true,
