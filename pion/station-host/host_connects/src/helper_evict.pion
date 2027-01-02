@@ -36,6 +36,7 @@ fn endpoint_on_fd(
   fd : Int,
   fields : Array[(String, base_codec::Json)],
   timeout : Int,
+  deadline_us : Option[Int64] = None,
 ) -> Result[base_codec::Json, HelperRefusal] {
   let reactor : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   match reactor {
@@ -48,7 +49,7 @@ fn endpoint_on_fd(
         if !output.enqueue(wire) {
           Err(helper_refusal("EIO", "still.fail Helper request is too large"))
         } else {
-          match helper_read_head_line(w, r, fd, output, timeout) {
+          match helper_read_head_line(w, r, fd, output, timeout, deadline_us=deadline_us) {
             Ok((head, _)) => Ok(head)
             Err(e) => Err(e)
           }

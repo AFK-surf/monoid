@@ -217,6 +217,10 @@ fn search_query_with_meta(
               let eff_pre_state = match preflight_state { Some(st) => st; None => GLOBAL_FILE_SEARCH }
               let mut helper_paths : Array[String] = []
               let mut helper_left = false
+              let mut helper_access_ms = 0L
+              let mut helper_search_ms = 0L
+              let mut helper_timed_out = false
+              let mut helper_failed = false
               let mut helper_t0_us = 0L
               let mut helper_end_us = 0L
               scope(w, fn(s : Scope) -> Unit {
@@ -247,20 +251,22 @@ fn search_query_with_meta(
                 if db_res.is_ok() && !host_runtime::cancelled(t) {
                   match helper_gate.recv() {
                     Some(Some(gate)) => {
-                      if now_ms() < deadline {
-                        helper_t0_us = clock_monotonic_us()
-                        let h_combined = fn() -> Bool { host_runtime::cancelled(t) || host_runtime::cancelled(gate.turn_tok) }
-                        let h_time_ok = fn() -> Bool { now_ms() < deadline }
-                        let h_ask_ms = fn() -> Int {
-                          let rest_ms = deadline - now_ms()
-                          if rest_ms <= 0L { 0 } else { rest_ms.to_int() }
+                      let h_eff_tok = host_runtime::CancelToken::any(t, gate.turn_tok)
+                      if !host_runtime::cancelled(h_eff_tok) {
+                        if now_ms() < deadline {
+                          helper_t0_us = clock_monotonic_us()
+                          let h_combined = fn() -> Bool { host_runtime::cancelled(h_eff_tok) }
+                          let h_time_ok = fn() -> Bool { now_ms() < deadline }
+                          let h_ask_ms = fn() -> Int {
+                            let rest_ms = deadline - now_ms()
+                            if rest_ms <= 0L { 0 } else { rest_ms.to_int() }
+                          }
+                          let (hp, hl, ham, hsm, hto, hf) = file_search_run_helper(h, gate.guarded.to_array(), gate.protect.to_array(), gate.hq, h_eff_tok, h_combined, h_time_ok, h_ask_ms)
+                          helper_paths = hp; helper_left = hl; helper_access_ms = ham; helper_search_ms = hsm; helper_timed_out = hto; helper_failed = hf
+                          helper_end_us = clock_monotonic_us()
+                        } else {
+                          helper_left = true
                         }
-                        let (hp, hl) = file_search_run_helper(h, gate.guarded.to_array(), gate.protect.to_array(), gate.hq, h_combined, h_time_ok, h_ask_ms)
-                        helper_paths = hp
-                        helper_left = hl
-                        helper_end_us = clock_monotonic_us()
-                      } else {
-                        helper_left = true
                       }
                     }
                     _ => ()
@@ -289,7 +295,10 @@ fn search_query_with_meta(
                         0L
                       }
                       let fin_t0 = clock_monotonic_us()
-                      let (fg, rank_deadline_hit, fstats) = file_search_finish_preflight(pre, helper_paths, helper_left, t, deadline, now_ms, state=eff_pre_state)
+                      let (fg, rank_deadline_hit, fstats) = file_search_finish_preflight(
+                        pre, helper_paths, helper_left, t, deadline, now_ms, state=eff_pre_state,
+                        helper_access_ms~, helper_search_ms~, helper_timed_out~, helper_failed~,
+                      )
                       let fin_raw_ms = (clock_monotonic_us() - fin_t0) / 1000L
                       let fin_ms = if fin_raw_ms < 0L { 0L } else { fin_raw_ms }
                       file_ms = pre.spot_ms + (extra_us / 1000L) + fin_ms

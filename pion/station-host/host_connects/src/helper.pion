@@ -371,12 +371,18 @@ fn helper_read_head_line(
   fd : Int,
   output : host_runtime::Stream,
   timeout : Int,
+  deadline_us : Option[Int64] = None,
 ) -> Result[(base_codec::Json, Bytes), HelperRefusal] {
   let received : Array[Bytes] = []
   let mut size = 0
-  let deadline = clock_monotonic_us() + timeout.to_int64() * 1000L
-  while clock_monotonic_us() < deadline {
-    let left = (deadline - clock_monotonic_us() + 999L) / 1000L
+  let deadline = match deadline_us {
+    Some(d) => d
+    None => clock_monotonic_us() + timeout.to_int64() * 1000L
+  }
+  while true {
+    let rem_us = deadline - clock_monotonic_us()
+    if rem_us <= 0L { break }
+    let left = (rem_us + 999L) / 1000L
     let events = match reactor.wait(w, left.to_int()) {
       Ok(ev) => ev
       Err(e) => return Err(helper_refusal("EIO", e))
@@ -423,13 +429,14 @@ fn DesktopHelper::endpoint_rich(
   stop : host_runtime::CancelToken,
   fields : Array[(String, base_codec::Json)],
   timeout : Int,
+  deadline_us : Option[Int64] = None,
 ) -> Result[base_codec::Json, HelperRefusal] {
   if host_runtime::cancelled(stop) { return Err(helper_refusal("ECANCELED", "station stopping")) }
   let token = match self.token() { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
   base_codec::json_obj_set(fields, "token", base_codec::json_str(token))
   let fd = self.dial(w)
   if fd < 0 { return Err(helper_refusal("EIO", "still.fail Helper did not answer")) }
-  let answer = endpoint_on_fd(w, stop, fd, fields, timeout)
+  let answer = endpoint_on_fd(w, stop, fd, fields, timeout, deadline_us=deadline_us)
   tcp_close(w, fd)
   answer
 }
@@ -627,8 +634,8 @@ pub fn DesktopHelper::request(self : DesktopHelper, w : World, stop : host_runti
 
 /// A request of a Helper already running, never started for it (no hello, install or launch): a search's ask that
 /// must keep within its own time, answered at once with an error where none runs.
-pub fn DesktopHelper::request_ready(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000) -> Result[base_codec::Json, String] {
-  match self.endpoint_rich(w, stop, fields, timeout) {
+pub fn DesktopHelper::request_ready(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000, deadline_us : Option[Int64] = None) -> Result[base_codec::Json, String] {
+  match self.endpoint_rich(w, stop, fields, timeout, deadline_us=deadline_us) {
     Ok(doc) => Ok(doc)
     Err(r) => Err(r.message)
   }

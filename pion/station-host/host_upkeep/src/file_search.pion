@@ -714,12 +714,7 @@ struct FileSearchAsker {
   again : Bool
 }
 
-/// still.fail Helper's folders granted and its Spotlight there, each given the ms it may take (what is left of the
-/// search's deadline; its own limit where the search has none).
-pub struct FileSearchHelper {
-  pub granted : (Array[String], Int) -> Array[String]
-  pub search : (String, String, Int, Array[String], Int) -> Array[String]
-}
+/// Helper structs (`HelperAccessResult`, `HelperSearchResult`, `FileSearchHelper`) live in `file_search_spot_opt.pion`.
 
 /// Zero-PII per-query file search counters logged in `search summary`.
 pub struct FileSearchStats {
@@ -731,6 +726,7 @@ pub struct FileSearchStats {
   pub cached_incomplete : Bool
   pub spot_ms : Int64
   pub spot_deadline_hit : Bool
+  pub spot_branches : SpotBranchStats
   pub hit_visit_cap : Bool
   pub cut : Bool
   pub sidecar_used : Bool
@@ -747,6 +743,7 @@ pub fn FileSearchStats::empty() -> FileSearchStats {
     cached_incomplete: false,
     spot_ms: 0L,
     spot_deadline_hit: false,
+    spot_branches: SpotBranchStats::empty(),
     hit_visit_cap: false,
     cut: false,
     sidecar_used: false,
@@ -1675,6 +1672,7 @@ fn file_search_query(
         cached_incomplete: cached_inc,
         spot_ms: 0L,
         spot_deadline_hit: false,
+        spot_branches: SpotBranchStats::empty(),
         hit_visit_cap: false,
         cut: false,
         sidecar_used: false,
@@ -1702,10 +1700,10 @@ fn file_search_query(
   let (res, should_cache, incomplete, stats, verified_canons) = if (!writer && pinned.length() == 0) || (writer && home == "") {
     (None, false, false, FileSearchStats::empty(), None)
   } else if !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now) {
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true, sidecar_used: false, sidecar_fallback: "" }, None)
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, spot_branches: SpotBranchStats::empty(), hit_visit_cap: false, cut: true, sidecar_used: false, sidecar_fallback: "" }, None)
   } else if until_ms.is_some() && walk_left() <= 0L {
     state.release_slot()
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true, sidecar_used: false, sidecar_fallback: "" }, None)
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, spot_branches: SpotBranchStats::empty(), hit_visit_cap: false, cut: true, sidecar_used: false, sidecar_fallback: "" }, None)
   } else {
     let inner = fn() -> (Option[base_codec::Json], Bool, Bool, FileSearchStats, Option[ImmArray[String]]) {
       let listable = file_search_make_listable(home, protect, norm_protect, pinned, personal_on, writer)
@@ -1723,6 +1721,7 @@ fn file_search_query(
       let mut spot_ms = 0L
       let mut spot_timed_out = false
       let mut spot_end_timed_out = false
+      let mut spot_branches = SpotBranchStats::empty()
       let mut content_skipped = false
       let mut walk_read_err = false
       let mut sidecar_used = false
@@ -1764,6 +1763,7 @@ fn file_search_query(
             cached_incomplete: false,
             spot_ms: 0L,
             spot_deadline_hit: false,
+            spot_branches: SpotBranchStats::empty(),
             hit_visit_cap: false,
             cut: true,
             sidecar_used: false,
@@ -1794,11 +1794,11 @@ fn file_search_query(
           used_spot = true
           searched = true
           let st0 = clock_monotonic_us()
-          let (sp, sl, sc, sto) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
-          let sms = (clock_monotonic_us() - st0) / 1000L
-          spot_ms = if sms < 0L { 0L } else { sms }
+          let (sp, sl, sc, sto, sbr) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
+          spot_ms = spot_elapsed_ms(st0)
           spot_timed_out = sto
-          spot_end_timed_out = !sc && until_ms.is_some() && walk_left() <= 0L
+          spot_branches = sbr
+          spot_end_timed_out = false
           if sl { left = true }
           if sc { cut = true }
           for p in sp { raw_paths.push(p) }
@@ -1807,45 +1807,14 @@ fn file_search_query(
           Some(run_spot) => {
             used_spot = true
             searched = true
-            let guarded : Array[String] = []
-            let open_pinned : Array[String] = []
-            if writer {
-              for top in FILE_SEARCH_PROTECTED_TOP { guarded.push(home + "/" + top) }
-            } else {
-              for d in pinned {
-                if file_search_protected_top(d, home).is_some() { guarded.push(d) } else { open_pinned.push(d) }
-              }
-            }
-            // With a deadline, each ask is taken only while time is left, given what is left; what is not asked is more.
             let st0 = clock_monotonic_us()
-            let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
-            let name_q = spotlight_query(words, content=false).unwrap_or("")
-            let said_q = spotlight_query(words, content=true)
-            let writer_said_q = spotlight_writer_said_query(words, said_q)
-            if writer {
-              if in_time() { for p in run_spot(name_q, [home], 1000, eff_tok) { raw_paths.push(p) } }
-              match writer_said_q {
-                Some(sq) => if in_time() { for p in run_spot(sq, [home], 100, eff_tok) { raw_paths.push(p) } }
-                None => ()
-              }
-              if in_time() { for p in run_spot(name_q, FILE_SEARCH_APPS.to_array(), 50, eff_tok) { raw_paths.push(p) } }
-            } else if open_pinned.length() > 0 {
-              if in_time() { for p in run_spot(said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok) { raw_paths.push(p) } }
-            }
-            match helper {
-              Some(h) => {
-                let hq = said_q.unwrap_or(name_q)
-                for top in via_helper {
-                  if !combined_cancelled() && in_time() {
-                    for p in (h.search)(top, hq, 100, protect, ask_ms()) { raw_paths.push(p) }
-                  }
-                }
-              }
-              None => ()
-            }
-            let sms = (clock_monotonic_us() - st0) / 1000L
-            spot_ms = if sms < 0L { 0L } else { sms }
-            spot_end_timed_out = until_ms.is_some() && walk_left() <= 0L
+            let (sp, sl, sc, spot_end_to, sbr) = file_search_run_spot_closure(run_spot, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, in_time, ask_ms)
+            spot_ms = spot_elapsed_ms(st0)
+            spot_branches = sbr
+            if sl { left = true }
+            if sc { cut = true }
+            for p in sp { raw_paths.push(p) }
+            spot_end_timed_out = until_ms.is_some() && spot_end_to
           }
           None => {
             let sidecar_try : FileSidecarTry = if !mode.darwin_spot_fallback && (file_sidecar_db != "" || station_sys::os_name() == "linux") {
@@ -1928,6 +1897,7 @@ fn file_search_query(
             cached_incomplete: false,
             spot_ms: if used_spot { spot_ms } else { 0L },
             spot_deadline_hit: used_spot && (spot_timed_out || spot_end_timed_out),
+            spot_branches,
             hit_visit_cap,
             cut,
             sidecar_used,
@@ -1992,6 +1962,7 @@ fn file_search_query(
             cached_incomplete: false,
             spot_ms: if used_spot { spot_ms } else { 0L },
             spot_deadline_hit: used_spot && (spot_timed_out || spot_end_timed_out),
+            spot_branches,
             hit_visit_cap,
             cut,
             sidecar_used,
@@ -2018,6 +1989,7 @@ fn file_search_query(
       cached_incomplete: stats.cached_incomplete,
       spot_ms: stats.spot_ms,
       spot_deadline_hit: stats.spot_deadline_hit,
+      spot_branches: stats.spot_branches,
       hit_visit_cap: stats.hit_visit_cap,
       cut: stats.cut,
       sidecar_used: stats.sidecar_used,
