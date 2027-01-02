@@ -68,9 +68,9 @@ fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bo
       CountSource::MovedListed => moved_listed_page(page)
       CountSource::ConnectActive => connect_active_page(page)
       CountSource::Running =>
-      "INSERT INTO chat_running_counts SELECT station, 1 FROM (SELECT station, archived, id, state" + page + ") WHERE archived=0 AND state IS 'run' AND id<>'' ON CONFLICT DO UPDATE SET n=n+1"
+      "INSERT INTO chat_running_counts SELECT station, 1 FROM (SELECT station, archived, id, state" + page + ") WHERE archived=0 AND state IS 'run' AND id<>'' ON CONFLICT DO UPDATE SET n=n+excluded.n WHERE excluded.n<>0"
       CountSource::Tags =>
-      "INSERT INTO chat_tag_counts (station, tag, n) SELECT station, tag, 1 FROM (SELECT station, tag, archived, hidden, led" + page + ") WHERE archived = 0 AND hidden = 0 AND led = 0 ON CONFLICT(station, tag) DO UPDATE SET n = n + 1"
+      "INSERT INTO chat_tag_counts (station, tag, n) SELECT station, tag, 1 FROM (SELECT station, tag, archived, hidden, led" + page + ") WHERE archived = 0 AND hidden = 0 AND led = 0 ON CONFLICT(station, tag) DO UPDATE SET n = n + excluded.n WHERE excluded.n <> 0"
     }
     match db.run(put, params~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

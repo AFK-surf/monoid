@@ -54,7 +54,7 @@ pub fn md_count_cursor_triggers() -> Array[(String, String)] {
   }
   let add = fn(row : String, sign : String) -> String {
     "INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', " + row + ".station, " + row + ".of, " + sign + row + ".size WHERE " +
-    within(row) + " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;"
+    within(row) + " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0;"
   }
   let gone = fn(row : String) -> String {
     "DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = " + row + ".station AND id = " + row + ".of AND bytes = 0;"
@@ -66,7 +66,7 @@ pub fn md_count_cursor_triggers() -> Array[(String, String)] {
       "CREATE TRIGGER IF NOT EXISTS " + name +
       "was BEFORE INSERT ON md_kept BEGIN INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', w.station, w.of, -w.size FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key AND " +
       within("w") +
-      " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes; DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND bytes = 0 AND id IN (SELECT w.of FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key); END",
+      " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0; DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND bytes = 0 AND id IN (SELECT w.of FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key); END",
     ),
     (name + "put", "CREATE TRIGGER IF NOT EXISTS " + name + "put AFTER INSERT ON md_kept BEGIN " + add("new", "") + " " + gone("new") + " END"),
     (

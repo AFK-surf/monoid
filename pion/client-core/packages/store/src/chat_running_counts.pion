@@ -16,7 +16,7 @@ fn run_count_defs(filling : Bool) -> Array[(String, String)] {
   let take = " BEGIN UPDATE chat_running_counts SET n=n-1 WHERE station=old.station"
   let trim = "; DELETE FROM chat_running_counts WHERE station=old.station AND n<=0;"
   let add = "INSERT INTO chat_running_counts SELECT new.station,1 WHERE " + next
-  let bump = " ON CONFLICT DO UPDATE SET n=n+1; END"
+  let bump = " ON CONFLICT DO UPDATE SET n=n+excluded.n WHERE excluded.n<>0; END"
   let changed = "(old.station,old.archived,old.state,old.id) IS NOT (new.station,new.archived,new.state,new.id)"
   [
     (name, table),

@@ -49,7 +49,7 @@ const increment = `ON CONFLICT (${keys.join(", ")}) DO UPDATE SET ${metrics.map(
 export const refillCounts = `${insert}
 SELECT ${[...bucket("c"), ...values("c")].join(", ")}
 FROM chat AS c WHERE ${listed("c")}
-${increment}`;
+${increment} WHERE ${metrics.map((m) => `excluded.${m} <> 0`).join(" OR ")}`;
 
 const oldKey = keys.map((k, i) => `${k} = ${bucket("old")[i]}`).join(" AND ");
 const remove = (guard) => `UPDATE chat_counts SET ${metrics.map((m, i) => `${m} = ${m} - ${values("old")[i]}`).join(", ")}
@@ -173,7 +173,7 @@ const used = "(used, station, key, size)";
 const owner = "(station, of, key, size)";
 const indexes = `CREATE INDEX IF NOT EXISTS md_kept_used ON md_kept ${used}; CREATE INDEX IF NOT EXISTS md_kept_of ON md_kept ${owner};`;
 const mirror = `INSERT INTO md_kept_v2 VALUES (new.station, new.key, new.of, new.size, new.used, new.json)
-  ON CONFLICT(station, key) DO UPDATE SET of = excluded.of, size = excluded.size, used = excluded.used, json = excluded.json;`;
+  ON CONFLICT(station, key) DO UPDATE SET of = excluded.of, size = excluded.size, used = excluded.used, json = excluded.json WHERE md_kept_v2.of IS NOT excluded.of OR md_kept_v2.size IS NOT excluded.size OR md_kept_v2.used IS NOT excluded.used OR md_kept_v2.json IS NOT excluded.json;`;
 const unmirror = "DELETE FROM md_kept_v2 WHERE station = old.station AND key = old.key";
 const page = "SELECT station, key, size FROM md_kept WHERE ";
 const copy = "INSERT OR IGNORE INTO md_kept_v2 SELECT station, key, of, size, used, json FROM md_kept WHERE ";

@@ -308,7 +308,7 @@ pub fn log_count_cursor_triggers(table : String) -> Array[(String, String)] {
   let add = fn(row : String, sign : String, from : String) -> String {
     "INSERT INTO log_bytes (tbl, station, id, bytes) SELECT '" + table + "', " + row + ".station, " + row + "." + key + ", " + sign + "length(" +
     (if from == "" { row + ".json" } else { "w.json" }) + ") " + (if from == "" { "WHERE" } else { from + " AND" }) + " " + within(row) +
-    " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;"
+    " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0;"
   }
   let gone = fn(row : String) -> String {
     "DELETE FROM log_bytes WHERE tbl = '" + table + "' AND station = " + row + ".station AND id = " + row + "." + key + " AND bytes = 0;"
@@ -490,7 +490,7 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
       }
       if bytes != 0L {
         match db.run(
-          "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES (?, ?, ?, ?) ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes",
+          "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES (?, ?, ?, ?) ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0",
           params=[tbl, s, id, base_codec::json_int64(bytes)],
         ) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

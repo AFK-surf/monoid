@@ -347,8 +347,6 @@ const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_mem
 // names), which only fall.
 const R20_REPLACE_MOST = {
   "packages/store/src/chat_held.pion#entry": 2,
-  "packages/store/src/chat_tag.pion#chat_tag": 2,
-  "packages/store/src/connect_active.pion#session_connect_active_row": 1,
   "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
   "packages/store/src/md.pion#md_kept": 1,
@@ -424,21 +422,11 @@ const R23_TABLE_GEN_MOST = {
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.
 const R24_UNGUARDED_UPSERT_MOST = {
-  "packages/store/src/chat_opened_pack.pion#meta": 1,
-  "packages/store/src/chat_running_counts.pion#*": 1,
-  "packages/store/src/chat_tag_counts.pion#chat_tag_counts": 1,
-  "packages/store/src/connect_sessions.pion#session_connect_running": 2,
-  "packages/store/src/count_fill.pion#chat_running_counts": 1,
-  "packages/store/src/count_fill.pion#chat_tag_counts": 1,
-  "packages/store/src/entry_span.pion#entry_span": 5,
-  "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#md_kept_v2": 2,
-  "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
+  "packages/store/src/entry_span.pion#entry_span": 4,
+  "packages/store/src/maint_gen.pion#chat_counts": 3,
+  "packages/store/src/md_kept_bytes.pion#log_bytes": 2,
   "packages/store/src/schema.pion#*": 1,
-  "packages/store/src/transcript.pion#session": 1,
-  "packages/store/src/transcript_room.pion#log_bytes": 3,
-  "packages/sync/src/cc_jobs_kept.pion#list": 1,
-  "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
+  "packages/store/src/transcript_room.pion#log_bytes": 1,
 };
 // Rule 27: the most `json_stringify(...)` equality/inequality comparisons (`==` / `!=`) each file may hold, which only
 // fall (zero allowed on `main`).

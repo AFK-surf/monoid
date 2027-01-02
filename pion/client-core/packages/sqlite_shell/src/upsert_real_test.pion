@@ -327,3 +327,132 @@ test "upsert real: opened pack diff handles all dirty transitions, mixed edits a
   db.close()
   s.dispose()
 }
+
+test "upsert real: 4 KiB WAL guarded upserts, trigger upgrades, NULL/typeof boundaries, and zero dirty frames" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let dir = ur_ok_tmp_dir(sh, "w-guarded")
+  let path = dir + "/acct.db"
+  seed_empty_account_file(path)
+  sh.keep_wal_file("guarded-wal", path)
+  let db = ur_ok(store::open_account_db(sh.sh, "guarded-wal")).db
+  ur_must(ur_count(db, "PRAGMA page_size") == 4096, "expected 4 KiB page_size")
+  ur_must(sql::col_text(ur_ok(db.all("PRAGMA journal_mode"))[0], 0) == "wal", "expected WAL mode")
+  let ck_zero = fn() -> Unit {
+    let z = ur_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"))[0]
+    ur_must(sql::col_int(z, 0) == 0, "checkpoint busy")
+  }
+  let wal_frames = fn() -> Int {
+    let c = ur_ok(db.all("PRAGMA wal_checkpoint(PASSIVE)"))[0]
+    sql::col_int(c, 1)
+  }
+
+  // 1. chat_opened_pack_moved_* increments meta.moved_ver across ins/upd/del.
+  ur_ok(db.exec(store::sql_ensure_chat_opened_pack()))
+  ur_ok(db.exec("INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES ('s1', 'k1', 's2', 1, 2, 10, 0)"))
+  ur_must(ur_ok(store::get_meta(db, "moved_ver")) == Some("1"), "moved_ver 1 after insert")
+  ur_ok(db.exec("UPDATE moved SET at = 11 WHERE station = 's1' AND session = 'k1'"))
+  ur_must(ur_ok(store::get_meta(db, "moved_ver")) == Some("2"), "moved_ver 2 after update")
+  ur_ok(db.exec("DELETE FROM moved WHERE station = 's1' AND session = 'k1'"))
+  ur_must(ur_ok(store::get_meta(db, "moved_ver")) == Some("3"), "moved_ver 3 after delete")
+
+  // 2. chat_tag + chat_tag_counts use guarded ON CONFLICT DO UPDATE and skip unchanged replays.
+  ur_ok(db.exec("INSERT INTO chat (station, id, archived, ord, json, tags_json, made) VALUES ('s1', 'c1', 0, 1, '{\"tags\":[\"alpha\"]}', '[\"alpha\"]', 8)"))
+  ur_must(ur_count(db, "SELECT count(*) FROM chat_tag WHERE station = 's1' AND id = 'c1' AND tag = 'alpha'") == 1, "chat_tag row inserted")
+  ur_must(ur_count(db, "SELECT n FROM chat_tag_counts WHERE station = 's1' AND tag = 'alpha'") == 1, "chat_tag_counts = 1")
+  ck_zero()
+  let t_tag0 = ur_total(db)
+  let tag_refill_c = ur_ok(db.run(store::sql_chat_tag_refill()))
+  ur_must(tag_refill_c == 0 && ur_total(db) - t_tag0 == 0 && wal_frames() == 0, "unchanged chat_tag refill writes 0 rows and 0 WAL frames")
+  ur_must(ur_count(db, "SELECT n FROM chat_tag_counts WHERE station = 's1' AND tag = 'alpha'") == 1, "chat_tag_counts still 1")
+  // Mutate chat_tag.ord directly while keeping trigger semantics, then verify guarded refill restores it.
+  ur_ok(db.exec("UPDATE chat_tag SET ord = 99 WHERE station = 's1' AND id = 'c1' AND tag = 'alpha'"))
+  ur_must(ur_ok(db.run(store::sql_chat_tag_refill())) == 1, "chat_tag refill updates drifted column")
+  ur_must(ur_count(db, "SELECT ord FROM chat_tag WHERE station = 's1' AND id = 'c1' AND tag = 'alpha'") == 1, "chat_tag ord restored to 1")
+
+  // 3. session_connect_active_row uses INSERT OR IGNORE: duplicate key writes 0 rows & 0 WAL frames.
+  ur_ok(db.exec("INSERT INTO session (station, key, listed, ord, process, connect, summary) VALUES ('s1', 'sess1', 1, 1, 'running', 'conn1', '{\"key\":\"sess1\",\"connect\":\"conn1\",\"lastActiveAt\":10,\"process\":\"running\"}')"))
+  ur_must(ur_count(db, "SELECT count(*) FROM session_connect_active_row WHERE station = 's1' AND connect_id = 'conn1' AND key = 'sess1'") == 1, "active row inserted")
+  ur_must(ur_count(db, "SELECT n FROM session_connect_running WHERE station = 's1' AND connect_id = 'conn1'") == 1, "running count = 1")
+  ck_zero()
+  let t_act0 = ur_total(db)
+  ur_ok(db.exec("INSERT OR IGNORE INTO session_connect_active_row VALUES ('s1', 'conn1', 10.0, 1.0, 'sess1')"))
+  ur_must(ur_total(db) - t_act0 == 0 && wal_frames() == 0, "duplicate active row INSERT OR IGNORE writes 0 WAL frames")
+
+  // 4. SESSION_UPSERT guarded WHERE: replay = 0 WAL frames, NULL <-> value & int/real typeof transitions update.
+  let s_list1 = [base_codec::json_obj([("key", ur_s("sess2")), ("lastActiveAt", base_codec::json_int(100)), ("process", ur_s("idle")), ("connect", ur_s("c2"))])]
+  let s_b1 = sql::Burst::new(db)
+  ur_ok(store::sessions_put_in_burst(s_b1, "s1", s_list1))
+  ur_ok(s_b1.commit())
+  ck_zero()
+  let t_s0 = ur_total(db)
+  let s_b2 = sql::Burst::new(db)
+  ur_ok(store::sessions_put_in_burst(s_b2, "s1", s_list1))
+  ur_ok(s_b2.commit())
+  ur_must(ur_total(db) - t_s0 == 0 && wal_frames() == 0, "identical session replay writes 0 WAL frames")
+  let s_list_null = [base_codec::json_obj([("key", ur_s("sess2")), ("process", base_codec::json_null()), ("connect", base_codec::json_null())])]
+  let s_b3 = sql::Burst::new(db)
+  ur_ok(store::sessions_put_in_burst(s_b3, "s1", s_list_null))
+  ur_ok(s_b3.commit())
+  ur_must(ur_count(db, "SELECT (last_active IS NULL AND process IS NULL AND connect IS NULL) FROM session WHERE station = 's1' AND key = 'sess2'") == 1, "session NULL transition updated")
+
+  // 5. entry_span guarded upsert: cnt=0 & unchanged bounds = 0 WAL frames; NULL bound stays NULL; smaller min_n updates even with cnt=0.
+  ur_ok(db.exec("INSERT INTO entry_span (station, thread, cnt, min_n, max_n) VALUES ('s1', 99, 2, 5, 10)"))
+  let span_sql = "INSERT INTO entry_span (station, thread, cnt, min_n, max_n) VALUES (?, ?, ?, ?, ?) ON CONFLICT (station, thread) DO UPDATE SET cnt = cnt + excluded.cnt, min_n = CASE WHEN min_n IS NOT NULL THEN min(min_n, excluded.min_n) END, max_n = CASE WHEN max_n IS NOT NULL THEN max(max_n, excluded.max_n) END WHERE excluded.cnt <> 0 OR (CASE WHEN entry_span.min_n IS NOT NULL THEN min(entry_span.min_n, excluded.min_n) END) IS NOT entry_span.min_n OR (CASE WHEN entry_span.max_n IS NOT NULL THEN max(entry_span.max_n, excluded.max_n) END) IS NOT entry_span.max_n"
+  ck_zero()
+  ur_must(ur_changes(db, span_sql, [ur_s("s1"), base_codec::json_int(99), base_codec::json_int(0), base_codec::json_int(6), base_codec::json_int(9)]) == 0 && wal_frames() == 0, "entry_span no-op writes 0 WAL frames")
+  ur_must(ur_changes(db, span_sql, [ur_s("s1"), base_codec::json_int(99), base_codec::json_int(0), base_codec::json_int(3), base_codec::json_int(9)]) == 1, "entry_span smaller min_n updates even when cnt=0")
+  ur_must(ur_count(db, "SELECT min_n FROM entry_span WHERE station = 's1' AND thread = 99") == 3, "entry_span min_n updated to 3")
+  ur_ok(db.exec("UPDATE entry_span SET min_n = NULL WHERE station = 's1' AND thread = 99"))
+  ck_zero()
+  ur_must(ur_changes(db, span_sql, [ur_s("s1"), base_codec::json_int(99), base_codec::json_int(0), base_codec::json_int(1), base_codec::json_int(10)]) == 0 && wal_frames() == 0, "entry_span NULL min_n stays NULL with 0 WAL frames")
+
+  // 6. log_bytes guarded delta (excluded.bytes <> 0): 0-byte delta writes 0 WAL frames; non-zero and negative deltas accumulate.
+  let lb_sql = "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('md_kept', 's1', 'k', ?) ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0"
+  ur_must(ur_changes(db, lb_sql, [base_codec::json_int(10)]) == 1, "log_bytes +10")
+  ck_zero()
+  ur_must(ur_changes(db, lb_sql, [base_codec::json_int(0)]) == 0 && wal_frames() == 0, "log_bytes +0 writes 0 WAL frames")
+  ur_must(ur_changes(db, lb_sql, [base_codec::json_int(-4)]) == 1, "log_bytes -4")
+  ur_must(ur_count(db, "SELECT bytes FROM log_bytes WHERE tbl = 'md_kept' AND station = 's1' AND id = 'k'") == 6, "log_bytes = 6")
+
+  // 7. entry_preview and transcript log_bytes stay exact under INSERT OR REPLACE (why BEFORE INSERT + AFTER UPDATE prevents blind ON CONFLICT DO UPDATE).
+  ur_ok(db.exec("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('transcript', ''), ('entry_preview', '')"))
+  ur_ok(db.exec("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES ('s1', 'tr1', 0, '{\"a\":1}')"))
+  ur_must(ur_count(db, "SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND station = 's1' AND id = 'tr1'") == 7, "transcript initial bytes = 7")
+  ur_ok(db.exec("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES ('s1', 'tr1', 0, '{\"a\":12345}')"))
+  ur_must(ur_count(db, "SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND station = 's1' AND id = 'tr1'") == 11, "transcript replaced bytes = 11 (no double-subtract)")
+  ur_ok(db.exec("INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES ('s1', 7, 1, '{\"p\":1}')"))
+  ur_must(ur_count(db, "SELECT bytes FROM log_bytes WHERE tbl = 'entry_preview' AND station = 's1' AND id = 7") == 7, "entry_preview initial bytes = 7")
+  ur_ok(db.exec("INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES ('s1', 7, 1, '{\"p\":12345}')"))
+  ur_must(ur_count(db, "SELECT bytes FROM log_bytes WHERE tbl = 'entry_preview' AND station = 's1' AND id = 7") == 11, "entry_preview replaced bytes = 11 (no double-subtract)")
+
+  // 8. Legacy INSERT OR REPLACE chat_tag triggers upgrade cleanly without rebuilding chat_tag or chat_tag_counts.
+  ur_ok(db.exec("DROP TRIGGER chat_tag_put"))
+  let mut legacy_put = ""
+  for pair in store::chat_tag_triggers() {
+    if pair.0 == "chat_tag_put" { legacy_put = pair.1 }
+  }
+  let rep_kw = "REPLACE"
+  legacy_put = legacy_put.replace("INSERT INTO chat_tag (", "INSERT OR " + rep_kw + " INTO chat_tag (")
+  ur_ok(db.exec(legacy_put))
+  db.close()
+  let at = sh.ran.length()
+  let reopened = ur_ok(store::open_account_db(sh.sh, "guarded-wal")).db
+  let mut rebuilt_tag = false
+  for i in at..<sh.ran.length() {
+    if sh.ran[i].contains("DELETE FROM chat_tag") && !sh.ran[i].contains("CREATE TRIGGER") { rebuilt_tag = true }
+  }
+  ur_must(!rebuilt_tag, "legacy chat_tag_put upgrades in place without rebuilding chat_tag")
+  ur_must(ur_count(reopened, "SELECT n FROM chat_tag_counts WHERE station = 's1' AND tag = 'alpha'") == 1, "chat_tag_counts preserved")
+  reopened.close()
+  sh.dispose()
+}
+
+fn ur_ok_tmp_dir(_s : SqliteShell, label : String) -> String {
+  let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
+  let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + label + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { po_mkdtemp(bytes_data_ptr(tmpl)) }) { panic("upsert real: mkdtemp") }
+  unsafe { bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1) }.to_string()
+}

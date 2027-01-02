@@ -194,7 +194,7 @@ fn entry_span_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
     sql::SqlResult::Ok(_) => ()
   }
   for run in runs {
-    match db.run_typed("INSERT INTO entry_span (station, thread, cnt, min_n, max_n) VALUES (?, ?, ?, ?, ?) ON CONFLICT (station, thread) DO UPDATE SET cnt = cnt + excluded.cnt, min_n = CASE WHEN min_n IS NOT NULL THEN min(min_n, excluded.min_n) END, max_n = CASE WHEN max_n IS NOT NULL THEN max(max_n, excluded.max_n) END", params=[sql::SqlParam::Text(run.st), sql::SqlParam::Int(run.th), sql::SqlParam::Int(run.cnt), sql::SqlParam::Int(run.lo), sql::SqlParam::Int(run.hi)]) {
+    match db.run_typed("INSERT INTO entry_span (station, thread, cnt, min_n, max_n) VALUES (?, ?, ?, ?, ?) ON CONFLICT (station, thread) DO UPDATE SET cnt = cnt + excluded.cnt, min_n = CASE WHEN min_n IS NOT NULL THEN min(min_n, excluded.min_n) END, max_n = CASE WHEN max_n IS NOT NULL THEN max(max_n, excluded.max_n) END WHERE excluded.cnt <> 0 OR (CASE WHEN entry_span.min_n IS NOT NULL THEN min(entry_span.min_n, excluded.min_n) END) IS NOT entry_span.min_n OR (CASE WHEN entry_span.max_n IS NOT NULL THEN max(entry_span.max_n, excluded.max_n) END) IS NOT entry_span.max_n", params=[sql::SqlParam::Text(run.st), sql::SqlParam::Int(run.th), sql::SqlParam::Int(run.cnt), sql::SqlParam::Int(run.lo), sql::SqlParam::Int(run.hi)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
