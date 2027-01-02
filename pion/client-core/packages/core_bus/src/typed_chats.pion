@@ -133,6 +133,11 @@ pub enum TypedView {
   LoginSessions(TypedLoginSessionsView)
   StationSearch(TypedStationSearchView)
   Letters(TypedLettersView)
+  Session(TypedSessionDetailView)
+  Sessions(TypedSessionsView)
+  Jobs(TypedJobsView)
+  Link(TypedLink)
+  Thread(TypedChatThread)
   Screens(TypedScreensView)
   Memory(TypedStationMemory)
   StationResources(TypedStationResourcesView)
@@ -736,6 +741,11 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::LoginSessions(x), TypedView::LoginSessions(y)) => x == y
     (TypedView::StationSearch(x), TypedView::StationSearch(y)) => x == y
     (TypedView::Letters(x), TypedView::Letters(y)) => x == y
+    (TypedView::Session(x), TypedView::Session(y)) => x == y
+    (TypedView::Sessions(x), TypedView::Sessions(y)) => x == y
+    (TypedView::Jobs(x), TypedView::Jobs(y)) => x == y
+    (TypedView::Link(x), TypedView::Link(y)) => x == y
+    (TypedView::Thread(x), TypedView::Thread(y)) => x == y
     (TypedView::Screens(x), TypedView::Screens(y)) => x == y
     (TypedView::Memory(x), TypedView::Memory(y)) => x == y
     (TypedView::StationResources(x), TypedView::StationResources(y)) => x == y

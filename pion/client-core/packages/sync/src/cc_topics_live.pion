@@ -378,10 +378,20 @@ fn ClientCore::evaluate_session_topic(self : ClientCore, id : Int64, topic : pro
   }
   match self.session_value(st, topic_text(topic, "key")) {
     Some(Ok(d)) => {
-      // (`decorate`'s `session`: its session as the clients show it, its times in words; through `SessionDetail`)
       let c = self.station_clock()
+      let profile = self.chat_profile_reader(st)
+      let lang = self.lang
+      let reads = views::ChatReads::{
+        ..views::ChatReads::none(),
+        model_display: fn(raw) { present::agent_model_display(raw, profile, lang) },
+        model_short: fn(mid : String) -> Option[String] { present::short_if_shorter(mid, lang) },
+      }
+      if present::session_detail_typed_of(d, c, lang, reads) is Some(view) {
+        return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Session(view)))
+      }
+      // (`decorate`'s `session`: its session as the clients show it, its times in words; through `SessionDetail`)
       let shown = match base_codec::json_get(d, "session") {
-        Some(s) => present::cj_with(d, "session", self.session_shown_of(s, c, self.chat_profile_reader(st)))
+        Some(s) => present::cj_with(d, "session", self.session_shown_of(s, c, profile))
         None => d
       }
       Some(protocol::CoreEvent::Value(id, present::as_shaped("SessionDetail", present::present_times(shown, c)), None))
@@ -402,9 +412,30 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let c = self.station_clock()
-  let out : Array[base_codec::Json] = []
   let profile = self.chat_profile_reader(st)
-  for s in self.transcripts.sessions_rows.list(self.db, st) {
+  let lang = self.lang
+  let reads = views::ChatReads::{
+    ..views::ChatReads::none(),
+    model_display: fn(raw) { present::agent_model_display(raw, profile, lang) },
+    model_short: fn(mid : String) -> Option[String] { present::short_if_shorter(mid, lang) },
+  }
+  let rows = self.transcripts.sessions_rows.list(self.db, st)
+  let typed_out : Array[core_bus::TypedSession] = Array::with_capacity(rows.length())
+  let mut all_typed = true
+  for s in rows {
+    match present::session_typed_of(s, c, lang, reads) {
+      Some(ts) => typed_out.push(ts)
+      None => {
+        all_typed = false
+        break
+      }
+    }
+  }
+  if all_typed {
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Sessions(core_bus::TypedSessionsView::{ items: core_bus::Rows::of(typed_out) })))
+  }
+  let out : Array[base_codec::Json] = []
+  for s in rows {
     out.push(present::as_shaped("Session", present::present_times(self.session_shown_of(s, c, profile), c)))
   }
   Some(protocol::CoreEvent::Value(id, base_codec::json_arr(out), None))
