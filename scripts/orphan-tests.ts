@@ -617,8 +617,47 @@ export function extractSuiteArrayFiles(cleanJs: string, constName: string): { fi
   return { files, unrecognized };
 }
 
-/// Extracts declarative `{ files, command }` entries from `export const CHECK_SPECS = [ ... ]` in `scripts/windows-checks.ts`.
-export type WindowsCheckSpec = { files: string[]; command: string };
+const NODE_TEST_VALUE_FLAGS = new Set([
+  "--import", "--require", "-r", "--conditions", "-C", "--loader",
+  "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
+  "--test-concurrency", "--test-shard", "--test-timeout",
+]);
+
+function parseStaticStringArray(cleanJs: string, val: string): string[] | null {
+  const arr = readTopLevelDelimited(val, 0, "[", "]");
+  if (!arr) return null;
+  const out: string[] = [];
+  for (const elem of arr) {
+    const lit = readJsStringLiteral(elem, 0);
+    if (!lit || !lit.isStatic || lit.end !== elem.length) return null;
+    out.push(lit.value);
+  }
+  return out;
+}
+
+function validateNodeTestArgs(args: readonly string[]): string | null {
+  let expectValue = false;
+  for (const arg of args) {
+    if (/\s/.test(arg) && !/^--[a-zA-Z0-9-]+=(?:'[^']*'|"[^"]*")$/.test(arg)) {
+      return "node --test args must not contain whitespace outside quoted --flag=value";
+    }
+    if (expectValue) {
+      expectValue = false;
+      continue;
+    }
+    if (arg === "--" || !arg.startsWith("-")) {
+      return "node --test args must not contain positional paths";
+    }
+    if (NODE_TEST_VALUE_FLAGS.has(arg)) expectValue = true;
+  }
+  return expectValue ? "node --test args ends with flag missing its value" : null;
+}
+
+/// Extracts declarative entries from `export const CHECK_SPECS = [ ... ]` in `scripts/windows-checks.ts`.
+export type WindowsCheckSpec =
+  | { files: string[]; command: string }
+  | { files: string[]; prefix?: string; nodeArgs?: string[]; testArgs?: string[] };
+
 export function extractWindowsCheckSpecs(cleanJs: string): { specs: WindowsCheckSpec[]; unrecognized: number; issues: string[] } {
   const m = /\bexport\s+const\s+CHECK_SPECS\s*(?::[^=]+)?=\s*\[/.exec(cleanJs);
   if (!m) return { specs: [], unrecognized: 1, issues: [] };
@@ -635,6 +674,9 @@ export function extractWindowsCheckSpecs(cleanJs: string): { specs: WindowsCheck
     }
     const seen = new Set<string>();
     let command: string | null = null;
+    let prefix: string | undefined;
+    let nodeArgs: string[] | undefined;
+    let testArgs: string[] | undefined;
     let files: string[] | null = null;
     let invalid = false;
     for (const prop of props) {
@@ -655,40 +697,52 @@ export function extractWindowsCheckSpecs(cleanJs: string): { specs: WindowsCheck
       }
       seen.add(key);
       const val = prop.slice(km[0].length).trim();
-      if (key === "command") {
+      if (key === "command" || key === "prefix") {
         const lit = readJsStringLiteral(val, 0);
-        if (lit && lit.isStatic && lit.end === val.length) command = lit.value;
-        else {
+        if (!lit || !lit.isStatic || lit.end !== val.length) {
           invalid = true;
           break;
         }
-      } else if (key === "files") {
-        const arr = readTopLevelDelimited(val, 0, "[", "]");
-        if (!arr) {
+        if (key === "command") command = lit.value;
+        else prefix = lit.value;
+      } else if (key === "files" || key === "nodeArgs" || key === "testArgs") {
+        const parsed = parseStaticStringArray(cleanJs, val);
+        if (!parsed) {
           invalid = true;
           break;
         }
-        const parsedFiles: string[] = [];
-        for (const fExpr of arr) {
-          const lit = readJsStringLiteral(fExpr, 0);
-          if (lit && lit.isStatic && lit.end === fExpr.length) parsedFiles.push(lit.value);
-          else {
-            invalid = true;
-            break;
-          }
-        }
-        if (invalid) break;
-        files = parsedFiles;
+        if (key === "files") files = parsed;
+        else if (key === "nodeArgs") nodeArgs = parsed;
+        else testArgs = parsed;
       }
     }
-    if (invalid || command === null || files === null) {
+    if (invalid || files === null || (command !== null && (prefix !== undefined || nodeArgs !== undefined || testArgs !== undefined))) {
       unrecognized++;
       continue;
     }
-    if (/(?:^|\s)--test(?:\s|$)/.test(command) && !/\$FILES\s*$/.test(command)) {
-      issues.push("--test command must declare test paths in files and end with $FILES");
+    for (const f of files) {
+      if (/\s/.test(f)) issues.push("files entry must not contain whitespace");
     }
-    specs.push({ files, command });
+    if (command !== null) {
+      if (/(?:^|\s)--test(?:\s|$)/.test(command)) {
+        issues.push("command must not invoke --test directly; use structured nodeArgs/testArgs/files");
+      }
+      specs.push({ files, command });
+    } else {
+      if (prefix !== undefined && /(?:^|\s)--test(?:\s|$)/.test(prefix)) {
+        issues.push("prefix must not contain --test");
+      }
+      for (const arr of [nodeArgs, testArgs]) {
+        if (!arr) continue;
+        const err = validateNodeTestArgs(arr);
+        if (err) issues.push(err);
+      }
+      const spec: { files: string[]; prefix?: string; nodeArgs?: string[]; testArgs?: string[] } = { files };
+      if (prefix !== undefined) spec.prefix = prefix;
+      if (nodeArgs !== undefined) spec.nodeArgs = nodeArgs;
+      if (testArgs !== undefined) spec.testArgs = testArgs;
+      specs.push(spec);
+    }
   }
   return { specs, unrecognized, issues };
 }
@@ -926,8 +980,15 @@ export function collectReachable(
       if (parsed.unrecognized > 0) issues.push(`${file}: ${parsed.unrecognized} unrecognized entry in CHECK_SPECS`);
       for (const msg of parsed.issues) issues.push(`${file}: ${msg}`);
       for (const spec of parsed.specs) {
-        for (const f of spec.files) take(norm(f), Boolean(opts.formalOnly));
-        enqueue({ file, base: ".", command: stripShellComments(spec.command), matrix: {} });
+        for (const f of spec.files) {
+          const matched = /[*{]/.test(f)
+            ? tracked.some((t) => patternOf(f).test(t))
+            : has.has(norm(f));
+          if (!matched) issues.push(`${file}: files entry ${JSON.stringify(f)} matches no tracked file`);
+          take(norm(f), Boolean(opts.formalOnly));
+        }
+        const shellCmd = "command" in spec ? spec.command : (spec.prefix ?? "");
+        if (shellCmd) enqueue({ file, base: ".", command: stripShellComments(shellCmd), matrix: {} });
       }
       while (queue.length > 0) processCommand(queue.shift()!);
     } else {

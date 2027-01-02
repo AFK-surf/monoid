@@ -5,27 +5,28 @@ import { closeSync, mkdtempSync, openSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
 type Check = readonly [name: string, script: string];
-export type CheckSpec = { name: string; files: readonly string[]; cwd?: string; command: string };
+export type CheckSpec =
+  | { name: string; files: readonly string[]; cwd?: string; command: string }
+  | { name: string; files: readonly string[]; cwd?: string; prefix?: string; nodeArgs?: readonly string[]; testArgs?: readonly string[] };
 export const CHECK_SPECS: readonly CheckSpec[] = [
   {
     name: "Admin wrappers",
     files: ["test/stillfail-admin-wrapper.test.ts"],
-    command: String.raw`node scripts/native.ts run cli -- node --test $FILES`,
+    prefix: "node scripts/native.ts run cli --",
   },
   {
     name: "Installer diagnostics",
     files: ["cloud/test/install-windows.test.ts"],
-    command: String.raw`STILLFAIL_TEST_PION_BIN="$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" STILLFAIL_TEST_PION_ARCH=x64 node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast|searches no modules|a home with other than ASCII|TurnsRun|zero-Node' $FILES`,
+    prefix: String.raw`STILLFAIL_TEST_PION_BIN="$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" STILLFAIL_TEST_PION_ARCH=x64`,
+    testArgs: [String.raw`--test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast|searches no modules|a home with other than ASCII|TurnsRun|zero-Node'`],
   },
   {
     name: "Windows station move",
     files: ["cloud/test/install-move-windows.test.ts"],
-    command: String.raw`node --test $FILES`,
   },
   {
     name: "Two installers at once",
     files: ["cloud/test/install-windows-waiting.test.ts"],
-    command: String.raw`node --test $FILES`,
   },
   {
     name: "Agent tree",
@@ -74,7 +75,8 @@ test "$failed" = 0
     name: "Runner",
     cwd: "station",
     files: ["station/test/runner-windows.test.ts"],
-    command: String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test $FILES`,
+    prefix: "cd station && node ../scripts/native.ts run runner pion-reader --",
+    nodeArgs: ["--import", "./test/setup-env.mjs"],
   },
   {
     name: "Identity",
@@ -87,7 +89,8 @@ test "$failed" = 0
     name: "Job CLI",
     cwd: "station",
     files: ["station/test/job-cli.test.ts"],
-    command: String.raw`cd station && node ../scripts/native.ts run cli -- node --import ./test/setup-env.mjs --test $FILES`,
+    prefix: "cd station && node ../scripts/native.ts run cli --",
+    nodeArgs: ["--import", "./test/setup-env.mjs"],
   },
   {
     name: "Command lookup",
@@ -149,10 +152,19 @@ echo "$out" | grep -q 'target=win32-x64'`,
   },
 ];
 
-export const checks: Check[] = CHECK_SPECS.map((spec) => [
-  spec.name,
-  spec.command.replace("$FILES", () => spec.files.map((f) => (spec.cwd ? posix.relative(spec.cwd, f) : f)).join(" ")),
-]);
+export const checks: Check[] = CHECK_SPECS.map((spec) => {
+  for (const f of spec.files) {
+    if (/\s/.test(f)) throw new Error(`CHECK_SPECS ${JSON.stringify(spec.name)}: file path must not contain whitespace: ${JSON.stringify(f)}`);
+  }
+  const renderedFiles = spec.files.map((f) => (spec.cwd ? posix.relative(spec.cwd, f) : f));
+  if ("command" in spec) {
+    return [spec.name, spec.command.replace("$FILES", () => renderedFiles.join(" "))];
+  }
+  return [
+    spec.name,
+    [spec.prefix, "node", ...(spec.nodeArgs ?? []), "--test", ...(spec.testArgs ?? []), ...renderedFiles].filter(Boolean).join(" "),
+  ];
+});
 
 // A file per process keeps stdout and stderr together and drains even a large failing test's log.
 export async function runChecks(bash: string, root: string, jobs: Check[], timeout = 180_000, log = console.log) {
