@@ -510,7 +510,7 @@ test "verified_packs R5: lock-busy ordering, cancel preserves disk, post-evict r
     "live_publish sweep retry retains packs and disk file: packs=" + vp_sw.packs.length().to_string() +
     " kind=" + station_sys::entry_info(path).kind.to_string() + " clear=" + ss_sw.vp_clear_reason +
     " retries=" + retry_reasons.join(","))
-  debug_assert(vp_sw.step.pin != "" && retry_reasons.length() > 0, "live_publish sweep retry retried and final ok commit repopulated vp.step")
+  debug_assert(vp_sw.step.pin == "", "live_publish sweep retry cleared vp.step")
   let _ = bumped
   rig.close()
 }

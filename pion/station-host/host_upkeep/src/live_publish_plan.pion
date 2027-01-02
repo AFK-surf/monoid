@@ -164,8 +164,11 @@ fn live_build_plan(
   let mut heads : Map[String, LiveHead] = Map::new()
   let mut head_attempts = 0
   let t_heads0 = clock_monotonic_us() / 1000L
+  let note_heads_ms = fn() -> Unit {
+    if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_heads0; ss.plan_heads_ms += if dt > 0L { dt } else { 0L } }
+  }
   while true {
-    if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+    if host_runtime::cancelled(level.stop) { note_heads_ms(); return Err(S3_STOPPED) }
     let prev_res : Result[Option[LiveHead], String] = if !retire && pass == 0 {
       s3_step("heads", fn() { snap.view.previous_head(head, prior, stamp) })
     } else {
@@ -174,10 +177,12 @@ fn live_build_plan(
     verified = match prev_res {
       Ok(v) => v
       Err(e) if live_is_stale_read_error(e) && snap.has_changed() => {
-        if head_attempts >= LIVE_MAX_SNAPSHOT_REFRESHES { return Ok(PlanRetry(false)) }
-        head_attempts += 1; snap.refresh()?; continue
+        if head_attempts >= LIVE_MAX_SNAPSHOT_REFRESHES { note_heads_ms(); return Ok(PlanRetry(false)) }
+        head_attempts += 1
+        match snap.refresh() { Ok(()) => (); Err(re) => { note_heads_ms(); return Err(re) } }
+        continue
       }
-      Err(e) => return Err(e)
+      Err(e) => { note_heads_ms(); return Err(e) }
     }
     base = match verified { Some(h) if live_append(h, head, tf) => verified; _ => None }
     let heads_res : Result[Map[String, LiveHead], String] = match base {
@@ -187,13 +192,15 @@ fn live_build_plan(
     match heads_res {
       Ok(hs) => { heads = hs; break }
       Err(e) if live_is_stale_read_error(e) && snap.has_changed() => {
-        if head_attempts >= LIVE_MAX_SNAPSHOT_REFRESHES { return Ok(PlanRetry(false)) }
-        head_attempts += 1; snap.refresh()?; continue
+        if head_attempts >= LIVE_MAX_SNAPSHOT_REFRESHES { note_heads_ms(); return Ok(PlanRetry(false)) }
+        head_attempts += 1
+        match snap.refresh() { Ok(()) => (); Err(re) => { note_heads_ms(); return Err(re) } }
+        continue
       }
-      Err(e) => return Err(e)
+      Err(e) => { note_heads_ms(); return Err(e) }
     }
   }
-  if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_heads0; ss.plan_heads_ms += if dt > 0L { dt } else { 0L } }
+  note_heads_ms()
   let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
   let gens : Array[station_replica::Holding] = []
   let legacy : Array[LiveHead] = []

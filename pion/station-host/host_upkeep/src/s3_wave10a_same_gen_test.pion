@@ -211,7 +211,6 @@ test "s3_wave10a_same_gen: verified_packs retained on transient errors and evict
     debug_assert(state.verified_packs.packs.length() == 0, "S3 412 must clear verified_packs")
 
     warm(exports, 12L)
-    state.verified_packs.step.clear()
     mode = "zero"
     s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(13L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     debug_assert(state.verified_packs.packs.length() == 0, "Invalid S3 object size must clear verified_packs")

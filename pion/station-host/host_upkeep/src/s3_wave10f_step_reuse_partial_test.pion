@@ -173,8 +173,8 @@ test "s3_wave10f: logs_left yield seeds vp.step at commit_ms=0 and next step hit
   "step 2 final commit succeeds")
   debug_assert(ss2.step_reuse == "hit", "step 2 expected hit after logs_left yield, got " + ss2.step_reuse)
   debug_assert(plan_leaf_gets[2] == 0, "step 2 must perform 0 cold B leaf GETs, got " + plan_leaf_gets[2].to_string())
-  debug_assert(vp.step.pin != "" && vp.step.pages.length() > 0 && vp.step.present.length() > 0,
-    "final ok commit retains vp.step for next sync")
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0 && vp.step.present.length() == 0 && vp.step.absent.length() == 0,
+    "final commit cleared vp.step")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }
@@ -276,7 +276,7 @@ test "s3_wave10f: single-bucket edit yields hit:partial, rereads only changed bu
   debug_assert(missing == 1, "only intentionally absent abs_h remains missing, got " + missing.to_string())
   debug_assert(live_ok(open_cat().get("c:" + target_h)) == Some(repaired_rel), "repaired binding preserved")
   debug_assert(live_ok(open_cat().get("c:" + abs_h)).is_none(), "absent abs_h stayed absent")
-  debug_assert(vp.step.pin != "" && vp.step.pages.length() > 0, "final ok commit retains vp.step for next sync")
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0, "final commit cleared vp.step")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }
@@ -691,7 +691,7 @@ test "s3_wave10f: adopt cold leaf defers Retry(false) with 0 locked leaf_gets, k
   }
   let leaf_gets2 = match cstats2.cat { Some(c) => c.last_stats.leaf_gets; None => -1 }
   debug_assert(leaf_gets2 == 0 && locked_leaf_gets == 0, "retry commit must do 0 locked leaf GETs")
-  debug_assert(vp.step.pin != "" && vp.step.pages.length() > 0, "final retry ok commit retains vp.step for next sync")
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0, "final retry commit cleared vp.step")
   debug_assert(live_ok(open_cat().get("c:" + m.stored_sha256)) == Some(cas_key), "adopted CAS binding persisted")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
@@ -782,11 +782,10 @@ test "s3_wave10f: hit:partial does not slide TTL, sweep_seq clears vp.step, comp
   "step 4 completes after sweep")
   debug_assert(ss4.step_reuse == "miss:empty", "prepare cleared vp.step on sweep_seq bump, got " + ss4.step_reuse)
   debug_assert(leaf_gets[4] >= 25, "step 4 cold-rescanned after sweep, got " + leaf_gets[4].to_string())
-  debug_assert(vp.step.pin != "" && vp.step.pages.length() > 0 && vp.step.present.length() > 0,
-    "final ok commit after sweep repopulates vp.step for next sync")
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0 && vp.step.present.length() == 0 && vp.step.absent.length() == 0,
+    "final commit cleared vp.step completely")
 
   // Error helper check: LIVE_STEP_YIELDED preserves vp.step while fatal errors clear it.
-  vp.step.clear()
   vp.step.pin = "p-err"
   vp.step.pages.set("B0", "pid0")
   vp.step.present.set("h0", true)

@@ -1,35 +1,8 @@
 // Bounded concurrent bundle-TOC prefetch and verification for `live_inventory_verified`.
-// Reuses `ReplicaSink.get_range_batch` (`<= S3_READ_BATCH_CONCURRENCY`) and
-// `station_replica::open_bundle` without duplicating bundle framing or verification logic.
+// Reuses `ReplicaSink.get_range_batch` (`<= S3_READ_BATCH_CONCURRENCY`),
+// `catalog_parse_pack_locator`, and `Catalog::open_pack_prefetched`.
 import "host_runtime"
 import "station_replica"
-
-struct LivePackPrefetchItem {
-  locator : String
-  path : String
-  id : String
-  size : Int64
-  toc : Int
-}
-
-fn live_parse_pack_locator(base : String, locator : String) -> Result[LivePackPrefetchItem, String] {
-  let fields = locator.split(" ")
-  if fields.length() != 4 || !station_replica::is_hash(fields[0]) || !station_replica::is_hash(fields[1]) {
-    return Err(catalog_bad)
-  }
-  let size = base_codec::parse_int64_str(fields[2]).unwrap_or(-1L)
-  let toc = base_codec::parse_int64_str(fields[3]).unwrap_or(-1L)
-  if size < 0L || size >= 16777216L || toc <= 0L || toc > 196608L {
-    return Err(catalog_bad)
-  }
-  Ok(LivePackPrefetchItem::{
-    locator: locator,
-    path: base + "/objects/bundle/" + fields[0] + ".enc",
-    id: fields[1],
-    size: size,
-    toc: toc.to_int(),
-  })
-}
 
 fn live_finish_verified_pack(
   locator : String,
@@ -39,6 +12,7 @@ fn live_finish_verified_pack(
   verified_packs : Option[LiveVerifiedPacks],
   now_mono_ms : () -> Int64,
   active_locators : Option[Map[String, Bool]],
+  evict_cursor : Option[VpEvictCursor],
 ) -> Result[Int, String] {
   let verified_entries : Map[String, Bool] = Map::new()
   let missing : Map[String, Bool] = Map::new()
@@ -54,7 +28,10 @@ fn live_finish_verified_pack(
   }
   for hash in hashes { st.verified_small.set(hash, locator) }
   if let Some(vp) = verified_packs {
-    if vp.record(locator, verified_entries, now_mono_ms(), active_locators=active_locators) {
+    if vp.record(
+      locator, verified_entries, now_mono_ms(),
+      active_locators=active_locators, evict_cursor=evict_cursor,
+    ) {
       return Ok(1)
     }
   }
@@ -73,8 +50,9 @@ fn live_verify_pack_open_err(
 }
 
 /// Verifies a batch of uncached bundle locators (`<= S3_READ_BATCH_CONCURRENCY`).
-/// Prefetches tail TOC bytes in one `get_range_batch` call when `batch_locs.length() > 1`
-/// and the sink provides `get_range_batch`, then delegates parsing/auth to `open_bundle`.
+/// Validates full descriptor tail bounds before queueing `get_range_batch`, preserves
+/// deterministic per-slot errors even when another slot in the same batch cancels, and
+/// delegates LRU caching and ETag retention to `Catalog::open_pack_prefetched`.
 fn live_verify_pack_batch(
   snap : LiveSnapshot,
   batch_locs : Array[String],
@@ -83,6 +61,7 @@ fn live_verify_pack_batch(
   verified_packs : Option[LiveVerifiedPacks],
   now_mono_ms : () -> Int64,
   active_locators : Map[String, Bool],
+  evict_cursor : Option[VpEvictCursor] = None,
 ) -> Array[Result[Int, String]] {
   let n = batch_locs.length()
   let out : Array[Result[Int, String]] = []
@@ -96,14 +75,14 @@ fn live_verify_pack_batch(
       }
       let hashes = groups[locator]
       match snap.cat.open_pack(locator) {
-        Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators)))
+        Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators), evict_cursor))
         Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
       }
     }
     return out
   }
   let get_batch = match get_batch_opt { Some(f) => f; None => return out }
-  let parsed : Array[Option[LivePackPrefetchItem]] = []
+  let parsed : Array[Option[(String, String, Int64, Int)]] = []
   let parse_errs : Array[String] = []
   let reqs : Array[(String, Option[Int64], Int, Option[String])] = []
   let req_idx : Array[Int] = []
@@ -114,18 +93,13 @@ fn live_verify_pack_batch(
       parse_errs.push("")
       continue
     }
-    match live_parse_pack_locator(snap.cat.base, locator) {
+    match catalog_parse_pack_locator(snap.cat.base, locator) {
       Ok(item) => {
-        let offset = item.size - item.toc.to_int64()
-        if offset < 0L {
-          parsed.push(None)
-          parse_errs.push(catalog_bad)
-        } else {
-          parsed.push(Some(item))
-          parse_errs.push("")
-          reqs.push((item.path, Some(offset), item.toc, None))
-          req_idx.push(i)
-        }
+        let offset = item.2 - item.3.to_int64()
+        parsed.push(Some(item))
+        parse_errs.push("")
+        reqs.push((item.0, Some(offset), item.3, None))
+        req_idx.push(i)
       }
       Err(e) => {
         parsed.push(None)
@@ -156,57 +130,48 @@ fn live_verify_pack_batch(
   }
   for i in 0..<n {
     let locator = batch_locs[i]
-    if batch_cancelled || host_runtime::cancelled(snap.level.stop) {
-      batch_cancelled = true
-      out.push(Err(S3_STOPPED))
-      continue
-    }
     if parse_errs[i] != "" {
       out.push(Err(live_verify_pack_open_err(locator, parse_errs[i], verified_packs)))
       continue
     }
     let hashes = groups[locator]
-    match parsed[i] {
-      None => {
-        // Already present in `snap.cat.opened`.
-        match snap.cat.open_pack(locator) {
-          Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators)))
-          Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
-        }
-      }
-      Some(item) => {
-        match reply_by_slot.get(i) {
-          Some(reply) => {
-            let prefetched = match catalog_s3(reply) {
-              Ok(r) => if r.total != item.size { Err(catalog_bad) } else { Ok(r.body) }
-              Err(e) => Err(e)
-            }
-            match prefetched {
-              Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
-              Ok(toc_bytes) => {
-                let want_off = (item.size - item.toc.to_int64()).to_int()
-                let want_len = item.toc
-                let fallback_range = catalog_pack_range(snap.cat.sink, item.path, item.size)
-                let range_cb = fn(off : Int, len : Int) -> Result[Bytes, String] {
-                  if off == want_off && len == want_len { Ok(toc_bytes) } else { fallback_range(off, len) }
-                }
-                let descriptor = station_replica::BundleRef::{
-                  id: item.id,
-                  size: item.size.to_int(),
-                  toc_bytes: Some(item.toc),
-                }
-                match station_replica::open_bundle(snap.cat.key, snap.cat.ctx("bundles/v1"), descriptor, range_cb) {
-                  Ok(dir) => out.push(live_finish_verified_pack(locator, hashes, dir, st, verified_packs, now_mono_ms, Some(active_locators)))
-                  Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
-                }
+    match reply_by_slot.get(i) {
+      Some(reply) => {
+        match reply {
+          Err(station_replica::S3ErrorKind::Cancelled) => {
+            batch_cancelled = true
+            out.push(Err(S3_STOPPED))
+          }
+          Err(k) => {
+            // Preserve deterministic per-slot errors even when another slot in the batch cancelled.
+            let msg = s3_error_text(k)
+            out.push(Err(live_verify_pack_open_err(locator, msg, verified_packs)))
+          }
+          Ok(r) => {
+            let size = match parsed[i] { Some(item) => item.2; None => -1L }
+            if r.total != size {
+              out.push(Err(live_verify_pack_open_err(locator, catalog_bad, verified_packs)))
+            } else if batch_cancelled || host_runtime::cancelled(snap.level.stop) {
+              batch_cancelled = true
+              out.push(Err(S3_STOPPED))
+            } else {
+              let etag = if r.etag == "" { None } else { Some(r.etag) }
+              match snap.cat.open_pack_prefetched(locator, r.body, etag) {
+                Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators), evict_cursor))
+                Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
               }
             }
           }
-          None => {
-            match snap.cat.open_pack(locator) {
-              Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators)))
-              Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
-            }
+        }
+      }
+      None => {
+        if batch_cancelled || host_runtime::cancelled(snap.level.stop) {
+          batch_cancelled = true
+          out.push(Err(S3_STOPPED))
+        } else {
+          match snap.cat.open_pack(locator) {
+            Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators), evict_cursor))
+            Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
           }
         }
       }

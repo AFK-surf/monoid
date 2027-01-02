@@ -143,52 +143,10 @@ pub fn BrokerClient::get_range(
   length : Int,
   etag : Option[String] = None,
 ) -> Result[S3Range, S3ErrorKind] {
-  let invalid = S3ErrorKind::ProtocolError("Invalid S3 range")
   self.check_prefix(key)?
-  if length <= 0 || length > s3_range_max {
-    return Err(invalid)
-  }
-  let n = length.to_int64()
-  let range = match offset {
-    None => "bytes=-" + length.to_string()
-    Some(at) => {
-      if at < 0L || at > s3_safe_int - n { return Err(invalid) }
-      "bytes=" + at.to_string() + "-" + (at + n - 1L).to_string()
-    }
-  }
-  let headers : Map[String, String] = Map::new()
-  headers.set("range", range)
-  headers.set("accept-encoding", "identity")
-  match etag {
-    Some(tag) => headers.set("if-match", strong_tag(tag)?)
-    None => ()
-  }
+  let headers = build_range_headers(offset, length, etag)?
   let res = self.broker_request("GET", self.object_url(key), headers, Bytes::new(0), limit=length)?
-  if res.status != 206 {
-    return Err(s3_status_error(res.status, res.body))
-  }
-  s3_check_body(res, length)?
-  let cr = header_get_ci(res.headers, "content-range").unwrap_or("")
-  let slash = cr.index_of("/")
-  let dash = cr.index_of("-")
-  if !cr.starts_with("bytes ") || dash <= 6 || slash <= dash + 1 {
-    return Err(invalid)
-  }
-  let total = s3_decimal(cr.slice(slash + 1, cr.length()))
-  let start = offset.unwrap_or(if total > n { total - n } else { 0L })
-  let end = if offset is None { total - 1L } else { start + n - 1L }
-  if total <= 0L || total <= end || s3_decimal(cr.slice(6, dash)) != start ||
-  s3_decimal(cr.slice(dash + 1, slash)) != end || res.body.length().to_int64() != end - start + 1L {
-    return Err(invalid)
-  }
-  let answer = header_get_ci(res.headers, "etag")
-  if etag.is_some() && answer.is_none() {
-    return Err(S3ErrorKind::ProtocolError(missing_range_tag))
-  }
-  if etag.is_some() && answer != etag {
-    return Err(invalid)
-  }
-  Ok(S3Range::{ status: 206, total: total, etag: answer.unwrap_or(""), body: res.body })
+  parse_get_range_reply(res, offset, length, etag)
 }
 
 pub fn BrokerClient::head_version(self : BrokerClient, key : String, etag : String) -> Result[Option[S3Version], S3ErrorKind] {
@@ -214,15 +172,7 @@ pub fn BrokerClient::head_version(self : BrokerClient, key : String, etag : Stri
 pub fn BrokerClient::head_object(self : BrokerClient, key : String) -> Result[Option[Int64], S3ErrorKind] {
   self.check_prefix(key)?
   let res = self.broker_request("HEAD", self.object_url(key), Map::new(), Bytes::new(0))?
-  if res.status == 404 { return Ok(None) }
-  if res.status >= 200 && res.status < 300 {
-    let sz = match header_get_ci(res.headers, "content-length") {
-      Some(s) => s3_decimal(station_common::trim_ascii(s))
-      None => 0L
-    }
-    return Ok(Some(if sz < 0L { 0L } else { sz }))
-  }
-  Err(s3_status_error(res.status, res.body))
+  parse_head_object_reply(res)
 }
 
 pub fn BrokerClient::list_prefix(self : BrokerClient, prefix : String, start_after : String, token : Option[String]) -> Result[Bytes, S3ErrorKind] {

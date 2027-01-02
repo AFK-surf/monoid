@@ -238,3 +238,165 @@ test "BrokerClient::{head_object_batch, get_range_batch} enforce prefix, auth he
   debug_assert(range_batches == 1, "aborted batch never dispatched")
   debug_assert(cres[0] is Err(S3ErrorKind::Cancelled) && cres[1] is Err(S3ErrorKind::Cancelled), "aborted returns Cancelled")
 }
+
+fn sbr_err_tag(r : Result[S3Range, S3ErrorKind]) -> String {
+  match r {
+    Ok(v) => "ok:" + v.total.to_string() + ":" + v.etag + ":" + v.body.to_string()
+    Err(S3ErrorKind::Offline) => "offline"
+    Err(S3ErrorKind::Cancelled) => "cancelled"
+    Err(S3ErrorKind::Auth) => "auth"
+    Err(S3ErrorKind::NotFound) => "not_found"
+    Err(S3ErrorKind::HttpError(c, _)) => "http:" + c.to_string()
+    Err(S3ErrorKind::ProtocolError(m)) => "proto:" + m
+  }
+}
+
+fn sbr_head_tag(r : Result[Option[Int64], S3ErrorKind]) -> String {
+  match r {
+    Ok(Some(n)) => "ok:" + n.to_string()
+    Ok(None) => "none"
+    Err(S3ErrorKind::Offline) => "offline"
+    Err(S3ErrorKind::Cancelled) => "cancelled"
+    Err(S3ErrorKind::Auth) => "auth"
+    Err(S3ErrorKind::NotFound) => "not_found"
+    Err(S3ErrorKind::HttpError(c, _)) => "http:" + c.to_string()
+    Err(S3ErrorKind::ProtocolError(m)) => "proto:" + m
+  }
+}
+
+test "S3Client serial vs batch differential parity, exact 1+retry_max attempts, and retry_sleep cancel" {
+  let target = sbp_target()
+  let ambig_h : Map[String, String] = Map::new()
+  ambig_h.set("content-length", "4,4")
+  let ok_range_h : Map[String, String] = Map::new()
+  ok_range_h.set("content-range", "bytes 0-3/10")
+  ok_range_h.set("content-length", "4")
+  ok_range_h.set("etag", "\"e1\"")
+  let bad_range_h : Map[String, String] = Map::new()
+  bad_range_h.set("content-range", "bytes 0-9/10")
+  bad_range_h.set("content-length", "4")
+
+  let replies : Array[S3HttpResponse] = [
+    S3HttpResponse::{ status: 200, headers: ambig_h, body: "abcd".to_bytes() },
+    S3HttpResponse::{ status: 206, headers: ok_range_h, body: "abcd".to_bytes() },
+    S3HttpResponse::{ status: 206, headers: bad_range_h, body: "abcd".to_bytes() },
+    S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) },
+    S3HttpResponse::{ status: 403, headers: Map::new(), body: Bytes::new(0) },
+    S3HttpResponse::{ status: 412, headers: Map::new(), body: Bytes::new(0) },
+  ]
+  let pick_idx = fn(url : String) -> Int {
+    for i in 0..<replies.length() {
+      if url.ends_with("/p/" + i.to_string()) { return i }
+    }
+    0
+  }
+  let send_one = fn(_m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    Ok(replies[pick_idx(u)])
+  }
+  let send_many = fn(reqs : Array[(String, String, ImmArray[(String, String)], Bytes)]) -> Array[Result[S3HttpResponse, String]] {
+    let out : Array[Result[S3HttpResponse, String]] = []
+    for r in reqs { out.push(Ok(replies[pick_idx(r.1)])) }
+    out
+  }
+  let serial_c = S3Client::new(target, fn() { 1000L }, send_one, retry_max=0)
+  let batch_c = S3Client::new(target, fn() { 1000L }, send_one, retry_max=0, send_batch=Some(send_many))
+
+  let h_keys : Array[String] = []
+  let r_items : Array[(String, Option[Int64], Int, Option[String])] = []
+  for i in 0..<replies.length() {
+    h_keys.push("p/" + i.to_string())
+    r_items.push(("p/" + i.to_string(), Some(0L), 4, None))
+  }
+  let h_batch = batch_c.head_object_batch(h_keys)
+  let r_batch = batch_c.get_range_batch(r_items)
+  for i in 0..<replies.length() {
+    let hs = s3_head_object(serial_c, h_keys[i])
+    let rs = serial_c.get_range(r_items[i].0, r_items[i].1, r_items[i].2, etag=r_items[i].3)
+    debug_assert(sbr_head_tag(hs) == sbr_head_tag(h_batch[i]), "HEAD parity idx=" + i.to_string() + ": " + sbr_head_tag(hs) + " vs " + sbr_head_tag(h_batch[i]))
+    debug_assert(sbr_err_tag(rs) == sbr_err_tag(r_batch[i]), "RANGE parity idx=" + i.to_string() + ": " + sbr_err_tag(rs) + " vs " + sbr_err_tag(r_batch[i]))
+  }
+  // Ambiguous 200 header on Range must yield ProtocolError on both serial and batch.
+  debug_assert(sbr_err_tag(r_batch[0]) == "proto:Ambiguous S3 response headers", "200 ambiguous header parity")
+  debug_assert(sbr_head_tag(h_batch[0]) == "proto:Ambiguous S3 response headers", "HEAD 200 ambiguous header parity")
+
+  // Persistent 503 and offline: total attempts must be EXACTLY 1 + retry_max (4), with [100, 250, 600] backoff.
+  let mut serial_503 = 0
+  let mut batch_503 = 0
+  let sleeps : Array[Int] = []
+  let retry_c = S3Client::new(
+    target,
+    fn() { 1000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      serial_503 += 1
+      Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })
+    },
+    retry_max=3,
+    retry_sleep=Some(fn(ms : Int) -> Bool { sleeps.push(ms); true }),
+    send_batch=Some(fn(reqs) {
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for _ in reqs {
+        batch_503 += 1
+        out.push(Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) }))
+      }
+      out
+    }),
+  )
+  let r503 = retry_c.get_range_batch([("p/a", Some(0L), 2, None), ("p/b", Some(0L), 2, None)])
+  debug_assert(batch_503 == 2 && serial_503 == 6, "2 items x (1 batch + 3 retries) = 4 attempts each")
+  debug_assert(sleeps.length() == 6 && sleeps[0] == 100 && sleeps[1] == 250 && sleeps[2] == 600, "backoff sequence exact")
+  debug_assert(sbr_err_tag(r503[0]) == "http:503" && sbr_err_tag(r503[1]) == "http:503", "503 preserved after retries")
+
+  // First retry_sleep returning false immediately cancels without calling serial send.
+  let mut sleep_calls = 0
+  let mut post_sleep_sends = 0
+  let cancel_sleep_c = S3Client::new(
+    target,
+    fn() { 1000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      post_sleep_sends += 1
+      Err("offline")
+    },
+    retry_max=3,
+    retry_sleep=Some(fn(ms : Int) -> Bool { sleep_calls += 1; debug_assert(ms == 100, "first backoff is 100ms"); false }),
+    send_batch=Some(fn(reqs) {
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for _ in reqs { out.push(Err("offline")) }
+      out
+    }),
+  )
+  let rc = cancel_sleep_c.head_object_batch(["p/a", "p/b"])
+  debug_assert(sleep_calls == 1 && post_sleep_sends == 0, "retry_sleep=false stops immediately")
+  debug_assert(sbr_head_tag(rc[0]) == "cancelled" && sbr_head_tag(rc[1]) == "cancelled", "cancelled after sleep refusal")
+
+  // BrokerClient serial vs batch parity for 404, 2xx, and ambiguous header ProtocolError.
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let cfg = match BrokerConfig::new("http://127.0.0.1:9000", "dom.example", "pfx", "tok", key_hex) {
+    Ok(c) => c
+    Err(e) => panic("bad broker cfg: " + e)
+  }
+  let b_pick = fn(u : String) -> S3HttpResponse {
+    if u.contains("miss") { S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) } }
+    else if u.contains("ambig") { S3HttpResponse::{ status: 200, headers: ambig_h, body: "abcd".to_bytes() } }
+    else { S3HttpResponse::{ status: 206, headers: ok_range_h, body: "abcd".to_bytes() } }
+  }
+  let b_send = fn(_m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] { Ok(b_pick(u)) }
+  let b_batch = fn(reqs : Array[(String, String, ImmArray[(String, String)], Bytes)]) -> Array[Result[S3HttpResponse, String]] {
+    let out : Array[Result[S3HttpResponse, String]] = []
+    for r in reqs { out.push(Ok(b_pick(r.1))) }
+    out
+  }
+  let bs = BrokerClient::new(cfg, fn() { 1000L }, b_send)
+  let bb = BrokerClient::new(cfg, fn() { 1000L }, b_send, send_batch=Some(b_batch))
+  let b_keys = ["pfx/ws/miss", "pfx/ws/ambig", "pfx/ws/ok"]
+  let b_items : Array[(String, Option[Int64], Int, Option[String])] = [
+    ("pfx/ws/miss", Some(0L), 4, None),
+    ("pfx/ws/ambig", Some(0L), 4, None),
+    ("pfx/ws/ok", Some(0L), 4, None),
+  ]
+  let b_hr = bb.head_object_batch(b_keys)
+  let b_rr = bb.get_range_batch(b_items)
+  for i in 0..<b_keys.length() {
+    debug_assert(sbr_head_tag(bs.head_object(b_keys[i])) == sbr_head_tag(b_hr[i]), "Broker HEAD parity " + i.to_string())
+    debug_assert(sbr_err_tag(bs.get_range(b_items[i].0, b_items[i].1, b_items[i].2)) == sbr_err_tag(b_rr[i]), "Broker RANGE parity " + i.to_string())
+  }
+}
