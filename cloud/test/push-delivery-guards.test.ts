@@ -425,7 +425,8 @@ test("stationNotify shows a device the words redactDevice gives instead of the n
   const plainToken = "c3".repeat(32);
   const markedToken = "d4".repeat(32);
   const plain: PushRegistration = { id: "01ARZ3NDEKTSV4RRFFQ69G5FC1", lang: "en", shows: null, sub: "u_alice", sid: "s_1", kind: "apns", token: plainToken, sandbox: false };
-  const marked: PushRegistration = { ...plain, id: "01ARZ3NDEKTSV4RRFFQ69G5FC2", sid: "s_2", token: markedToken, sso_required: true };
+  // (a field a downstream Directory keeps beside a registration: it changes nothing here without the hook)
+  const marked: PushRegistration & { redacted?: true } = { ...plain, id: "01ARZ3NDEKTSV4RRFFQ69G5FC2", sid: "s_2", token: markedToken, redacted: true };
   const env = {
     PUBLIC_ORIGIN: origin,
     APNS_KEY: apns,

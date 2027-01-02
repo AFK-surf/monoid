@@ -1,9 +1,8 @@
-// The console keeps its own preferences and loads only the words it uses. Find each key or prefix
-// in the modules in its build, and emit one table per language with catalog fallback applied.
+// What an operator console's build needs to load only the words it uses: the catalogs by language, a word with the
+// catalog's fallback applied, and the keys or key prefixes its modules say. The build's own plugin lives beside it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Plugin } from "vite";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -48,59 +47,4 @@ export function keysIn(codes: Iterable<string>, keys: readonly string[]): Set<st
   }
   if (prefixes.size) for (const key of keys) for (const p of prefixes) if (key.startsWith(p)) { found.add(key); break; }
   return found;
-}
-
-const VIRTUAL = "virtual:admin-words/";
-
-const MARK = "__STILLFAIL_ADMIN_WORDS__";
-
-/** The console's words. */
-export function adminPlugins(options?: { extraCatalogDirs?: readonly string[] }): Plugin[] {
-  const codes = new Map<string, string>();
-  let all: Record<Lang, Words> | null = null;
-  const catalogs = () => (all ??= Object.fromEntries(LANGS.map((l) => [l, catalog(l, undefined, options?.extraCatalogDirs)])) as Record<Lang, Words>);
-  const everyKey = () => [...new Set(LANGS.flatMap((l) => Object.keys(catalogs()[l])))];
-  let serving = false;
-  return [
-    {
-      name: "stillfail-admin-words",
-      configResolved(config) {
-        serving = config.command === "serve";
-      },
-      resolveId(source) {
-        return source.startsWith(VIRTUAL) ? `\0${source}` : null;
-      },
-      load(id) {
-        if (!id.startsWith(`\0${VIRTUAL}`)) return null;
-        const lang = id.slice(VIRTUAL.length + 1) as Lang;
-        if (!(LANGS as readonly string[]).includes(lang)) throw new Error(`no such language: ${lang}`);
-        // (served for development: every word, as nothing is bundled to look in)
-        if (serving) {
-          const words = catalogs();
-          return `export default ${JSON.stringify(Object.fromEntries(everyKey().map((k) => [k, said(words, lang, k)])))};`;
-        }
-        return `export default "${MARK}:${lang}";`;
-      },
-      transform: {
-        order: "post",
-        handler(code, id) {
-          if (!id.startsWith("\0") && !id.endsWith(".json") && !id.includes(".css")) codes.set(id, code);
-          return null;
-        },
-      },
-      renderChunk(code) {
-        if (!code.includes(MARK)) return null;
-        const words = catalogs();
-        const keys = [...keysIn(codes.values(), everyKey())].sort();
-        return code.replace(new RegExp(`(["'\`])${MARK}:([A-Za-z-]+)\\1`, "g"), (_all, _q, lang: Lang) => {
-          const out: Words = {};
-          for (const k of keys) {
-            const v = said(words, lang, k);
-            if (v !== undefined) out[k] = v;
-          }
-          return `JSON.parse(${JSON.stringify(JSON.stringify(out))})`;
-        });
-      },
-    },
-  ];
 }

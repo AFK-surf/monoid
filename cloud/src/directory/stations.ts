@@ -666,8 +666,8 @@ export class DirectoryStations {
 /** In-flight push language changes by push row (`pushLanguage`); only the Directory's memory holds them. */
 export type LanguageTickets = Map<number, { ticket: string; confirm: boolean }>;
 
-/** Where a station's notices go (`pushTargets`). */
-export type PushTargets = { workspace: string; stationName?: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] };
+/** Where a station's notices go (`pushTargets`): `D` each device as the Directory keeps it (push.ts `PushHooks`). */
+export type PushTargets<D extends PushRegistration = PushRegistration> = { workspace: string; stationName?: string; devices: Record<string, D[]>; managers?: D[]; moved?: MovedApp[]; normalDevices?: Record<string, D[]>; normalManagers?: D[] };
 
 /** What `pushTargets` reads of a db: its SQL, a station's workspaces, whether a schedule report is still the station's,
  * and its emails kept lowercased. */
