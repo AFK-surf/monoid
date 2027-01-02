@@ -13,16 +13,16 @@ pub struct DroppassRuntime {
 
 /// Native Pion host entry for a preconfigured account. Existing ABI callers
 /// continue to start without an external vault.
-pub fn start_with_droppass(dir : String, origin : String, config : DroppassRuntime, beta : Bool = false) -> Int {
-  start_runtime(dir, origin, beta=beta, droppass=Some(config))
+pub fn start_with_droppass(dir : String, origin : String, config : DroppassRuntime, beta : Bool = false, lease_issuer : Option[dp::DroppassLeaseIssuer] = None) -> Int {
+  start_runtime(dir, origin, beta=beta, droppass=Some(config), lease_issuer=lease_issuer)
 }
 
-fn mount_droppass_runtime(core : sync::ClientCore, sub : String, session : String, runtime : Option[DroppassRuntime]) -> Unit {
+fn mount_droppass_runtime(core : sync::ClientCore, sub : String, session : String, runtime : Option[DroppassRuntime], lease_issuer : Option[dp::DroppassLeaseIssuer] = None) -> Unit {
   guard runtime is Some(r) else { return }
   guard r.bridge.config is Some(cfg) else { return }
   if sub == "" || session == "" || sub != r.sub || !cfg.base_url.starts_with("https://") || !(r.current)() { return }
   let db = core.db
-  core.set_droppass_hook(Some(dp::bridge_as_sync_hook(r.bridge, current=r.current)))
+  core.set_droppass_hook(Some(dp::bridge_as_sync_hook(r.bridge, current=r.current, lease_issuer=lease_issuer)))
   core.set_droppass_routes(Some(sync::DroppassVaultRoutes::{
     active: fn(ws : String, id : String) -> Result[Bool, protocol::CoreError] {
       if (r.current)() {

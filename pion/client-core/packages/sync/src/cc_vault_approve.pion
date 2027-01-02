@@ -639,16 +639,16 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
             Some(_) => vj_strings(base_codec::json_get(r, "hosts"))
             None => match base_codec::json_get(granted_item, "listing") { Some(l) => vj_strings(base_codec::json_get(l, "hosts")); None => [] }
           }
-          let make = fn(box_key : String) -> Result[base_codec::Json, protocol::CoreError] {
+          let make = fn(box_key : String, payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
             match self.vault_check_item_current(ws, vid, iid, granted_item, mine) {
               Err(e) => Err(e)
-              Ok(_) => self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, timeout, None, mine, bytes, box_key)
+              Ok(_) => self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, timeout, None, mine, payload, box_key)
             }
           }
           if hook_decided {
             self.vault_droppass_send_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k)
           } else {
-            self.vault_droppass_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k)
+            self.vault_droppass_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k, mine=mine)
           }
         }
         if is_ro {
@@ -982,6 +982,11 @@ fn ClientCore::vault_renewed_k(
         ws, rid, DroppassDecisionKind::Approve, Some(grant_scope), timeout, text,
         fn(verdict : DroppassDecisionVerdict) -> Unit {
           match verdict {
+            DroppassDecisionVerdict::ProceedWithPayload(lease) => {
+              vault_core::zero_bytes(text)
+              vault_core::zero_bytes(bytes)
+              abort_k(Err(self.reject_lease(ws, rid, lease)))
+            }
             DroppassDecisionVerdict::AlreadyDecided(outcome) => {
               vault_core::zero_bytes(text)
               vault_core::zero_bytes(bytes)
@@ -1472,10 +1477,10 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
         Some(_) => vj_strings(base_codec::json_get(r, "hosts"))
         None => vj_strings(base_codec::json_get(listing, "hosts"))
       }
-      let make = fn(box_key : String) -> Result[base_codec::Json, protocol::CoreError] {
-        self.vault_grant(ws, r, vid, iid, vj_text(r, "mode"), hosts, grant_scope, timeout, Some(src), false, bytes, box_key)
+      let make = fn(box_key : String, payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
+        self.vault_grant(ws, r, vid, iid, vj_text(r, "mode"), hosts, grant_scope, timeout, Some(src), false, payload, box_key)
       }
-      self.vault_droppass_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k)
+      self.vault_droppass_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k, cross_ws=true)
     })
   }
   // (the source workspace's lock read from the device first, as this one's)

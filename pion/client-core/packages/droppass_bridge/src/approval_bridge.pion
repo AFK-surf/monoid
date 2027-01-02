@@ -846,10 +846,11 @@ pub fn terminal_record_to_monoid_outcome(terminal : ApprovalRecordDto) -> base_c
 
 /// Builds a `sync::DroppassApprovalHook` so `ClientCore::set_droppass_hook` delegates bridged
 /// chat approvals to this Profile 4 CAS bridge while leaving unbridged requests 100% untouched.
-pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool = fn() -> Bool { true }) -> sync::DroppassApprovalHook {
+pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool = fn() -> Bool { true }, lease_issuer : Option[DroppassLeaseIssuer] = None) -> sync::DroppassApprovalHook {
+  let pending : Map[String,String] = Map::new()
   sync::DroppassApprovalHook::{
     decide: fn(
-      _ws : String,
+      ws : String,
       req_id : String,
       kind : sync::DroppassDecisionKind,
       grant_scope : Option[String],
@@ -861,32 +862,46 @@ pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool
         k(sync::DroppassDecisionVerdict::Rejected(protocol::CoreError::{ code: "auth_stale", message: "auth_stale" }))
         return
       }
-      // The legacy station consumes plaintext grants. Never submit a lease
-      // as a normal CAS payload or pass it to that delivery path.
-      if bridge.config.is_some() && kind is sync::DroppassDecisionKind::Approve {
-        let lease = match bridge.hook_contexts.get(req_id) {
-          Some(ctx) => ctx.approval.grant_kind != "once"
-          None => bridge.active_requests.get(req_id).is_some()
-        }
-        if lease || timeout.is_some() || !(grant_scope is Some("once")) {
-          k(sync::DroppassDecisionVerdict::Rejected(protocol::CoreError::{
-            code: "droppass_lease_unavailable", message: "droppass_lease_unavailable",
-          }))
+      let key = base_codec::json_stringify(base_codec::json_str(ws)) + req_id
+      let timed = bridge.config.is_some() && !(kind is .Deny) && (timeout.is_some() || !(grant_scope is Some("once")) || match bridge.hook_contexts.get(req_id) {
+        Some(ctx) => ctx.approval.grant_kind != "once"
+        None => bridge.active_requests.get(req_id).is_some()
+      })
+      if pending.get(key).is_some() || (timed && bridge.local_decisions.get(req_id).is_some()) { k(lease_unavailable()); return }
+      let grant = if timed {
+        guard lease_issuer is Some(issuer) else { k(lease_unavailable()); return }
+        guard kind is .Grant(meta) else { k(lease_unavailable()); return }
+        if !meta.allows_lease() || meta.exp_secs <= 0L || meta.exp_secs > 86400L {
+          k(lease_unavailable())
           return
+        }
+        guard lease_value(payload) is Some(value) else { k(lease_unavailable()); return }
+        Some((issuer,meta.exp_secs,value))
+      } else { None }
+      let proceed = fn() -> Unit {
+        guard grant is Some((issuer,secs,value)) else { k(.Proceed); return }
+        if !current() { k(lease_unavailable()); return }
+        match issue_station_grant(issuer,secs,value,pending,key) {
+          Ok(b) => k(.ProceedWithPayload(b))
+          Err(_) => {
+            commit_hook_decision(bridge, req_id, false)
+            k(lease_unavailable())
+          }
         }
       }
       let ctx = match bridge.hook_contexts.get(req_id) {
         Some(c) => c
         None => {
-          k(sync::DroppassDecisionVerdict::Proceed)
+          proceed()
           return
         }
       }
       let decision : p4::ApprovalDecisionP4 = match kind {
-        sync::DroppassDecisionKind::Approve => .Approved
+        sync::DroppassDecisionKind::Approve | sync::DroppassDecisionKind::Grant(_) => .Approved
         sync::DroppassDecisionKind::Deny => .Denied
       }
-      let effective_payload = if decision == .Approved { payload } else { Bytes::new(0) }
+      // CAS records only the decision. A caller must never receive a reusable secret for a lease.
+      let effective_payload = if decision == .Approved && !timed { payload } else { Bytes::new(0) }
       match decide_approval_cas(
         bridge,
         ctx.approval,
@@ -903,8 +918,11 @@ pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool
         effective_payload,
         defer_local_record=true,
       ) {
-        Ok(.Won(_)) => k(sync::DroppassDecisionVerdict::Proceed)
-        Ok(.OfflineFallback(_, _)) => k(sync::DroppassDecisionVerdict::OfflineFallback)
+        Ok(.Won(_)) => proceed()
+        Ok(.OfflineFallback(_, _)) => if timed {
+          commit_hook_decision(bridge, req_id, false)
+          k(lease_unavailable())
+        } else { k(.OfflineFallback) }
         Ok(.LostAlreadyDecided(terminal)) =>
         k(sync::DroppassDecisionVerdict::AlreadyDecided(terminal_record_to_monoid_outcome(terminal)))
         Err(e) =>
@@ -914,7 +932,16 @@ pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool
         }))
       }
     },
-    commit: fn(_ws : String, req_id : String, succeeded : Bool) -> Unit {
+    commit: fn(ws : String, req_id : String, succeeded : Bool) -> Unit {
+      let key = base_codec::json_stringify(base_codec::json_str(ws)) + req_id
+      if let Some(id) = pending.get(key) {
+        pending.remove(key)
+        if !succeeded && lease_issuer is Some(issuer) {
+          if let Ok(token) = (issuer.bearer)() {
+            let _ = delete_lease(issuer.client,issuer.vault,id,token)
+          }
+        }
+      }
       commit_hook_decision(bridge, req_id, succeeded)
     },
   }
