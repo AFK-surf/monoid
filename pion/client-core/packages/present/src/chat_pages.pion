@@ -390,11 +390,14 @@ fn label_assignee(assignee : Option[String], system : Bool, login : Bool, p : Pa
 
 /// `card` with who decides it (`label_assignee`).
 pub fn card_with_decider(card : core_bus::TypedMessageCard, p : PagePeople, lang : String) -> core_bus::TypedMessageCard {
+  // Only the station proposal label set before projection replaces a personal decider.
+  if card.card_type == "options" && card.assignee.is_none() && card.assignee_text is Some(label) && label == views::proposal_label(lang) { return card }
   let (text, other) = label_assignee(card.assignee, views::is_shown_system_card(card), card.card_type == "login", p, lang)
   core_bus::TypedMessageCard::{ ..card, assignee_text: Some(text), assignee_other: if other { Some(true) } else { None } }
 }
 
 fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
+  if views::scheduling_proposal(card) { return cj_with(card, "assigneeText", base_codec::json_str(views::proposal_label(lang))) }
   let (text, other) = label_assignee(cj_text(card, "assignee"), views::is_system_card(card), cj_text(card, "type") == Some("login"), p, lang)
   let named = cj_with(card, "assigneeText", base_codec::json_str(text))
   if other { cj_with(named, "assigneeOther", base_codec::json_bool(true)) } else { named }

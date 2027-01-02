@@ -96,7 +96,7 @@ pub fn quick_options(card : base_codec::Json) -> Option[Quick] {
   if j_str(card, "type") != "options" || j_bool(card, "multiple") || system_card_kind(card) is Some(_) {
     return None
   }
-  for ask in ["vault", "password", "signin", "adb", "rig", "plugin", "enroll", "folderOrganize"] {
+  for ask in ["vault", "password", "signin", "adb", "rig", "plugin", "enroll", "folderOrganize", "schedulingPolicy", "labelShare"] {
     if is_obj_at(card, ask) {
       return None
     }

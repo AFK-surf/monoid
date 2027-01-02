@@ -82,6 +82,15 @@ pub fn is_viewer_match(me : base_codec::Json, person : String) -> Bool {
   }
 }
 
+/// A scheduling proposal needs a manager's confirmation regardless of who began the chat.
+pub fn scheduling_proposal(card : base_codec::Json) -> Bool {
+  j_is_obj(base_codec::json_get(card, "schedulingPolicy")) || j_is_obj(base_codec::json_get(card, "labelShare"))
+}
+
+pub fn proposal_label(lang : String) -> String {
+  i18n::tr(lang, "core-logic.decisions.assignee", args=[("name", role_text("admin", lang))])
+}
+
 /// `decisions.ts decider(card, creator)`.
 pub fn decider_of(card : base_codec::Json, creator : base_codec::Json) -> Option[String] {
   match j_trimmed(base_codec::json_get(card, "assignee")) {
@@ -289,7 +298,7 @@ fn asked_card_of_row(row : base_codec::Json) -> (base_codec::Json, Bool) {
     Some(d) => base_codec::json_get(d, "card").unwrap_or(base_codec::json_null())
     None => base_codec::json_null()
   }
-  (card, is_led_subchat(row) && !is_system_card(card))
+  (card, is_led_subchat(row) && !is_system_card(card) && !scheduling_proposal(card))
 }
 
 /// Whether `who`, who decides what a chat asks (`decider_of`), is another than the viewer `me`: another member here. Anyone
@@ -302,10 +311,10 @@ pub fn is_another_decider(who : String, request~ : Bool, named~ : Bool, me : bas
   members().of_email_ascii(who) is Some(_) || members().of_id_ascii(who) is Some(_)
 }
 
-/// Whether owners and admins alone decide the request `card` where it names nobody: a plugin's, a whole station's.
+/// Whether owners and admins alone decide the request `card` where it names nobody.
 fn managers_decide(card : base_codec::Json) -> Bool {
   let enroll = base_codec::json_get(card, "enroll")
-  j_is_obj(base_codec::json_get(card, "plugin")) || (j_is_obj(enroll) && !(j_opt_str(enroll.unwrap_or(base_codec::json_null()), "mode") == Some("tasks")))
+  scheduling_proposal(card) || j_is_obj(base_codec::json_get(card, "plugin")) || (j_is_obj(enroll) && !(j_opt_str(enroll.unwrap_or(base_codec::json_null()), "mode") == Some("tasks")))
 }
 
 /// Whether the viewer `me` is known here as a member who is neither an owner nor an admin.
@@ -320,19 +329,28 @@ fn is_plain_member(me : base_codec::Json, members : Members) -> Bool {
 
 /// Whether what the row asks is the viewer's to decide, asked still or let go of: what its page offers 忽略 and 撤销 for.
 /// What nobody known here decides is anyone's, but what owners and admins alone do (`managers_decide`) no other member's,
-/// unless they began the chat: it is among what waits on them, to be let go of there.
+/// unless the card names them or falls back to them as the creator. Proposals always require a manager.
 pub fn asks_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
   let (card, by_lead) = asked_card_of_row(row)
   if by_lead || !(card is base_codec::Json::Obj(_)) { return false }
-  let request = is_system_card(card) && j_str(card, "type") != "login"
+  let proposal = scheduling_proposal(card)
+  if proposal && is_plain_member(me, members()) { return false }
+  let request = proposal || (is_system_card(card) && j_str(card, "type") != "login")
   let named = j_trimmed(base_codec::json_get(card, "assignee")) is Some(_)
   let who = decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null()))
   if who is Some(w) && is_viewer_match(me, w) { return true }
-  if managers_decide(card) && is_plain_member(me, members()) { return false }
+  if !proposal && managers_decide(card) && is_plain_member(me, members()) { return false }
   match who {
     Some(w) => !is_another_decider(w, request~, named~, me, members)
     None => true
   }
+}
+
+/// A list knows the viewer's role. Only an open proposal replaces the creator-based decision used without members.
+fn open_proposal_for(row : base_codec::Json, me : base_codec::Json, members : Members) -> Option[Bool] {
+  let d = match card_of_row(row) { Some(c) => c; None => return None }
+  if is_dismissed_card(d) || !scheduling_proposal(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)) { return None }
+  Some(asks_viewer(row, me, fn() { members }))
 }
 
 /// Whether a `need_human` chat row waits on the viewer `me`: uses `asks_viewer` when an asked card, decision,
@@ -391,8 +409,8 @@ pub fn failed_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Bool 
 /// started; `busy` (the sidebar's alone): at work, or a colleague/leader deciding an open card or need; `done`: unread,
 /// of a chat they take part in (`mine`). `state` is its agents' before a let-go ask is taken off it; with `asks` false
 /// what it asks is left out, as though let go.
-pub fn attention(row : base_codec::Json, me : base_codec::Json, state : Option[String], asks : Bool) -> Option[String] {
-  if asks && decision_for_viewer(row, me).is_some() {
+pub fn attention(row : base_codec::Json, me : base_codec::Json, state : Option[String], asks : Bool, proposal_mine : Option[Bool] = None) -> Option[String] {
+  if asks && (match proposal_mine { Some(mine) => mine; None => decision_for_viewer(row, me).is_some() }) {
     return Some("wait")
   }
   let mine = j_bool(row, "mine")
@@ -414,7 +432,9 @@ pub fn needs_viewer(
   me : base_codec::Json,
   failure_gone : Bool = false,
   unsent_opt : Option[Bool] = None,
+  proposal_mine : Option[Bool] = None,
 ) -> Bool {
+  if proposal_mine == Some(true) { return true }
   if is_led_subchat(row) {
     return false
   }
@@ -425,14 +445,15 @@ pub fn needs_viewer(
   if unsent_flag || j_bool(row, "unsent") {
     return true
   }
-  if decision_for_viewer(row, me).is_some() {
+  if proposal_mine.is_none() && decision_for_viewer(row, me).is_some() {
     return true
   }
   !failure_gone && failed_for_viewer(row, me)
 }
 
 /// `chat-stage.ts hasOpenAskForOthers(row, me)`.
-pub fn has_open_ask_for_others(row : base_codec::Json, me : base_codec::Json) -> Bool {
+pub fn has_open_ask_for_others(row : base_codec::Json, me : base_codec::Json, proposal_mine : Option[Bool] = None) -> Bool {
+  if proposal_mine is Some(mine) { return !mine }
   !is_led_subchat(row) && undecided_of_row(row).length() > 0 && decision_for_viewer(row, me).is_none()
 }
 
@@ -526,15 +547,16 @@ pub fn chat_status_of(
   me : base_codec::Json,
   failure_gone : Bool = false,
   unsent_opt : Option[Bool] = None,
+  proposal_mine : Option[Bool] = None,
 ) -> String {
-  if needs_viewer(row, me, failure_gone~, unsent_opt~) {
+  if needs_viewer(row, me, failure_gone~, unsent_opt~, proposal_mine~) {
     return "need_human"
   }
   let agents = session_state::raw_sessions_of_row(row)
   if session_state::has_active_watch(agents) {
     return "watching"
   }
-  if has_open_ask_for_others(row, me) {
+  if has_open_ask_for_others(row, me, proposal_mine~) {
     return "waiting"
   }
   if j_bool(row, "pending") {
@@ -566,8 +588,9 @@ pub fn board_stage_of(
   me : base_codec::Json,
   failure_gone : Bool = false,
   unsent_opt : Option[Bool] = None,
+  proposal_mine : Option[Bool] = None,
 ) -> String {
-  match chat_status_of(row, me, failure_gone~, unsent_opt~) {
+  match chat_status_of(row, me, failure_gone~, unsent_opt~, proposal_mine~) {
     "need_human" => "wait"
     "watching" => "watch"
     "working" | "waiting" => "run"
@@ -601,8 +624,9 @@ pub fn stage_fields(
   failure_gone : Bool = false,
   unsent_opt : Option[Bool] = None,
   lang : String = "zh",
+  proposal_mine : Option[Bool] = None,
 ) -> base_codec::Json {
-  let stage = board_stage_of(row, me, failure_gone~, unsent_opt~)
+  let stage = board_stage_of(row, me, failure_gone~, unsent_opt~, proposal_mine~)
   let out : Array[(String, base_codec::Json)] = []
   if stage != "done" {
     out.push(("stage", base_codec::json_str(stage)))

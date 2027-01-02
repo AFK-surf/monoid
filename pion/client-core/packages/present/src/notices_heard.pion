@@ -749,7 +749,9 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   // (not the viewer's: asked of them by name (`decisions.ts` `named`), or, while it keeps watch, as whom it decides
   // (its assignee, else whoever started it); never where it names no one, which in a chat of theirs is theirs but for
   // what admins alone may answer)
-  let asks_me = if mine_row {
+  let asks_me = if asked_card is Some(c) && views::scheduling_proposal(c) {
+    (mine_row || watching) && views::asks_viewer(row, me, fn() { members })
+  } else if mine_row {
     match decider {
       Some(d) => notice_is_viewer(me, d, slack_users)
       None => asked_card is None || views::asks_viewer(row, me, fn() { members })

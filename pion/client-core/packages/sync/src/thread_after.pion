@@ -4,6 +4,10 @@ import "base_codec"
 import "present"
 import "views"
 
+fn entry_has_card(e : base_codec::Json) -> Bool {
+  nonnull_field(e, "card") || present::cj_arr(e, "options").length() > 0
+}
+
 fn message_of_entry(e : base_codec::Json) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("agentIdentity", match base_codec::json_get(e, "agentIdentity") { Some(v) => v; None => base_codec::json_null() }),
@@ -106,6 +110,8 @@ pub fn thread_after(
     }
     let kind = j_str(e, "kind")
     if kind == "message" {
+      // Only the station can include the pending decision in the summary.
+      if entry_has_card(e) { return None }
       // (a notice no chat shows, as an older station still writes them, is neither unread nor last said)
       if !j_has(e, "letter") && !views::notice_hidden(e) {
         let ak = j_str(e, "authorKind")

@@ -10,7 +10,7 @@ let MARKS_AGENT_KEYS : Array[String] = ["key", "process", "startFailed", "pendin
 let MARKS_TURN_KEYS : Array[String] = ["ending", "declared", "outcome", "detail", "need", "about", "waitFor", "waitWatch", "startedAt", "endedAt"]
 let MARKS_HOLDER_KEYS : Array[String] = ["seq", "dismissed", "text", "card", "message", "decider", "options"]
 let MARKS_MSG_KEYS : Array[String] = ["seq", "authorKind", "author", "createdAt", "editedAt", "text"]
-let MARKS_CARD_KEYS : Array[String] = ["type", "title", "multiple", "assignee", "login", "options", "questions", "mcpServer", "retire", "move", "vault", "vaultAsk", "adb", "phoneAsk", "rig", "rigAsk", "password", "passwordAsk", "signin", "signinAsk", "plugin", "pluginAsk", "enroll", "enrollAsk", "folderOrganize", "folderOrganizeAsk"]
+let MARKS_CARD_KEYS : Array[String] = ["type", "title", "multiple", "assignee", "login", "options", "questions", "mcpServer", "retire", "move", "vault", "vaultAsk", "adb", "phoneAsk", "rig", "rigAsk", "password", "passwordAsk", "signin", "signinAsk", "schedulingPolicy", "labelShare", "plugin", "pluginAsk", "enroll", "enrollAsk", "folderOrganize", "folderOrganizeAsk"]
 let MARKS_OPT_KEYS : Array[String] = ["label", "detail", "recommended"]
 
 fn marks_row_ready(names : Map[String, Bool]) -> Bool {
@@ -52,7 +52,7 @@ pub fn sql_has_without_rowid(ddl : String) -> Bool {
 
 /// What its rows hold and those of a table made before lack, written in the table's definition: a change to what they hold
 /// changes it, and an open makes a table without it afresh (`marks_row_behind`).
-let MARKS_ROW_HOLDS : String = "/* lastTurn.about */"
+let MARKS_ROW_HOLDS : String = "/* lastTurn.about, card.schedulingPolicy, card.labelShare */"
 
 /// Normal rowid table so binary search on `PRIMARY KEY (station, id)` never touches overflow pages under
 /// `SQLITE_DIRECT_OVERFLOW_READ` (legacy `WITHOUT ROWID` caused `O(log N) * overflow` uncached reads per lookup).

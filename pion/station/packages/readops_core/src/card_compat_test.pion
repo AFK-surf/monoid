@@ -151,3 +151,18 @@ test "readops_core card_compat: capability matrix, images, reply_hint, options/t
     panic("shared_scope must isolate legacy and full card capabilities")
   }
 }
+
+test "card_compat keeps station proposals when the client lacks options" {
+  for key in ["schedulingPolicy", "labelShare"] {
+    let entry = match base_codec::json_parse("{\"seq\":3,\"text\":\"Approve?\",\"card\":{\"type\":\"options\",\"" + key + "\":{\"ask\":\"proposal\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("invalid proposal")
+    }
+    for types in ["text", "login"] {
+      let compat = card_compat_from_headers(base_codec::json_obj([("stillfail-card-types", base_codec::json_str(types))]), "en")
+      if base_codec::json_stringify(project_entry_card(entry, compat)) != base_codec::json_stringify(entry) {
+        panic("degraded " + key + " for " + types)
+      }
+    }
+  }
+}

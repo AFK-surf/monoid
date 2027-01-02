@@ -252,8 +252,8 @@ fn cc_without_key(v : base_codec::Json, k : String) -> base_codec::Json {
 fn cc_is_system_card(card : base_codec::Json) -> Bool {
   if !cc_is_obj(card) { return false }
   if cc_str(card, "type") == "login" { return true }
-  // Match readops_core/src/cards.pion `system_card_sql` object fields.
-  for k in ["vault", "adb", "rig", "signin", "password", "plugin", "enroll", "folderOrganize"] {
+  // Keep station proposals as well as the system cards in `system_card_sql`.
+  for k in ["vault", "adb", "rig", "signin", "password", "plugin", "enroll", "folderOrganize", "schedulingPolicy", "labelShare"] {
     match json_val(card, k) {
       Some(base_codec::Json::Obj(_)) => return true
       _ => ()

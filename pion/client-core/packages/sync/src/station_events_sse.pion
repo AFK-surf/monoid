@@ -99,8 +99,7 @@ fn said_changes_marks(payload : base_codec::Json) -> Bool {
           base_codec::Json::Obj(_) => ()
           _ => continue
         }
-        let card = match base_codec::json_get(e, "card") { Some(base_codec::Json::Null) | None => false; Some(_) => true }
-        if card || j_opt_str(e, "authorKind") == Some("person") || j_opt_str(e, "kind") == Some("edit") {
+        if entry_has_card(e) || j_opt_str(e, "authorKind") == Some("person") || j_opt_str(e, "kind") == Some("edit") {
           return true
         }
       }
