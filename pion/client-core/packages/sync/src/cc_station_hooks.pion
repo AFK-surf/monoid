@@ -958,6 +958,30 @@ fn ClientCore::event_chat_scope(self : ClientCore, ev : CoreEvent, st : String, 
   sc
 }
 
+fn ClientCore::waiting_chat_id_matches_scope(
+  self : ClientCore,
+  t : protocol::Topic,
+  eff_tst : String,
+  sc : ChatsChangedScope,
+) -> Bool {
+  let cid = match t.param_nonempty_str("chatId") {
+    Some(c) => c
+    None => return false
+  }
+  let in_row_ids = match sc.row_ids { Some(m) => m.get(cid).is_some(); None => false }
+  if !sc.all_dirty && !in_row_ids && sc.batch_sessions.get(cid).is_none() {
+    return false
+  }
+  let sk = {
+    let s0 = topic_text(t, "session")
+    if s0.length() > 0 { s0 } else { topic_text(t, "key") }
+  }
+  let sess_opt = if sk.length() > 0 { Some(sk) } else { None }
+  self.explicit_chat_id_moved_to(eff_tst, cid, sess_opt, fn(dst : String) -> Bool {
+    self.membership.canonicalize(dst, fallback_ws=self.workspace) == sc.canon_st
+  })
+}
+
 pub fn ClientCore::chat_sub_matches_changed_scope(
   self : ClientCore,
   sid : Int64,
@@ -981,16 +1005,24 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
       if sc.has_unfound_ids {
         match store::get_chat_id_by_thread(self.db, res_st, res_th) {
           sql::SqlResult::Ok(Some(id)) => return sc.batch_sessions.get(id).is_some()
-          _ => ()
+          _ => if let Some(cid) = t.param_nonempty_str("chatId") {
+            let in_row_ids = match sc.row_ids { Some(m) => m.get(cid).is_some(); None => false }
+            if in_row_ids || sc.batch_sessions.get(cid).is_some() { return true }
+          }
         }
       }
       false
     }
     Some((res_st, None)) => if self.membership.canonicalize(res_st, fallback_ws=self.workspace) != sc.canon_st {
-      false
+      self.waiting_chat_id_matches_scope(t, eff_tst, sc)
     } else if sc.all_dirty {
       true
     } else {
+      let cid = t.param_nonempty_str("chatId")
+      if let Some(c) = cid {
+        let in_row_ids = match sc.row_ids { Some(m) => m.get(c).is_some(); None => false }
+        if in_row_ids || sc.batch_sessions.get(c).is_some() { return true }
+      }
       let sk = {
         let s0 = topic_text(t, "session")
         if s0.length() > 0 { s0 } else { topic_text(t, "key") }
@@ -1009,7 +1041,7 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
         false
       }
     }
-    None => eff_tst == sc.canon_st
+    None => eff_tst == sc.canon_st || self.waiting_chat_id_matches_scope(t, eff_tst, sc)
   }
 }
 

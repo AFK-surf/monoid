@@ -974,14 +974,27 @@ fn ClientCore::project_i64_chat_in_view(
   let raw_read_c : Array[Option[Int64]] = []
   let mut suppress_chat_id_w = false
   let explicit_meta_w : Option[base_codec::Json] = match chat_id {
-    Some(cid) if cid.length() > 0 => match store::rows_typed(
-      self.db,
-      "SELECT json FROM chat WHERE station = ?1 AND id = ?2 AND thread = ?3 LIMIT 1",
-      [sql::SqlParam::Text(dst), sql::SqlParam::Text(cid), sql::SqlParam::Int64(dth)],
-      fn(r : sql::SqlRow) -> String { r.col_text(0) },
-    ) {
-      sql::SqlResult::Ok(rs) if rs.length() == 1 => match base_codec::json_parse(rs[0]) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
-      _ => None
+    Some(cid) if cid.length() > 0 => {
+      let hit_0 = store::row_typed(
+        self.db,
+        "SELECT json FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND thread = ?3 LIMIT 1",
+        [sql::SqlParam::Text(dst), sql::SqlParam::Text(cid), sql::SqlParam::Int64(dth)],
+        fn(r : sql::SqlRow) -> String { r.col_text(0) },
+      )
+      let hit = match hit_0 {
+        sql::SqlResult::Ok(Some(s)) => sql::SqlResult::Ok(Some(s))
+        sql::SqlResult::Ok(None) => store::row_typed(
+          self.db,
+          "SELECT json FROM chat WHERE station = ?1 AND archived = 1 AND id = ?2 AND thread = ?3 LIMIT 1",
+          [sql::SqlParam::Text(dst), sql::SqlParam::Text(cid), sql::SqlParam::Int64(dth)],
+          fn(r : sql::SqlRow) -> String { r.col_text(0) },
+        )
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      }
+      match hit {
+        sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
+        _ => None
+      }
     }
     _ => None
   }
