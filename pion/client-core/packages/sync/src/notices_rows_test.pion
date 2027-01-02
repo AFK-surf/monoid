@@ -193,6 +193,44 @@ test "notices: a page that does not listen is shown nothing; rows told before a 
   ch_must(nr_kinds(core) == "done;" && core.notices.show.length() == 0, "noticed, no page listening: " + nr_kinds(core))
 }
 
+test "notices: a chat new since its station was first read is heard of as any other: what it says or asks while first seen at work is told as it stops, once" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  let rows : Map[String, String] = Map::new()
+  let now = fn(row : (String, String), told : String, what : String) {
+    rows.set(row.0, row.1)
+    let all = [nr_row("c1", 7, "", 3, true, "agent", "fixed"), nr_row("c2", 8, "run", 3, true, "agent", "on it")]
+    for id in rows.keys() { all.push(rows.get(id).unwrap_or("")) }
+    nr_listed(core, all)
+    ch_must(nr_kinds(core) == told, what + ": " + nr_kinds(core))
+  }
+  // it asked in words, and works on
+  now(("n1", nr_row("n1", 9, "run", 2, true, "agent", "need a key", need_seq=2)), "", "asks, at work")
+  now(("n1", nr_row("n1", 9, "block", 2, true, "agent", "need a key")), "block;", "stops on what it asked")
+  now(("n1", nr_row("n1", 9, "run", 2, true, "agent", "need a key", need_seq=2)), "block;", "woken by a job")
+  now(("n1", nr_row("n1", 9, "block", 2, true, "agent", "need a key")), "block;", "stops on it again")
+  // it said something, and stops with no more; so does somebody else's message with no answer
+  now(("n2", nr_row("n2", 10, "run", 2, true, "agent", "half way")), "block;", "says, at work")
+  now(("n2", nr_row("n2", 10, "", 2, true, "agent", "half way")), "block;done;", "stops with no more said")
+  now(("n3", nr_row("n3", 11, "run", 1, true, "bo@example.com", "look at this")), "block;done;", "asked by another, at work")
+  now(("n3", nr_row("n3", 11, "", 1, true, "bo@example.com", "look at this")), "block;done;message;", "stops with no answer")
+  // what the viewer said, or has read, is no news
+  now(("n4", nr_row("n4", 12, "run", 1, false, "lin@example.com", "fix it")), "block;done;message;", "the viewer's, at work")
+  now(("n4", nr_row("n4", 12, "", 1, false, "lin@example.com", "fix it")), "block;done;message;", "the viewer's, with no answer")
+  now(("n5", nr_row("n5", 13, "run", 2, true, "agent", "half way")), "block;done;message;", "says, at work, to be read")
+  now(("n5", nr_row("n5", 13, "", 2, false, "agent", "half way")), "block;done;message;", "read before it stops")
+  // it asked somebody else: that is not told to the viewer, what is said after it is
+  let of_bo = fn(row : String) -> String { row.replace("\"need\":{", "\"need\":{\"decider\":\"bo@example.com\",") }
+  now(("n6", of_bo(nr_row("n6", 14, "run", 2, true, "agent", "need a key", need_seq=2))), "block;done;message;", "asks another, at work")
+  now(("n6", of_bo(nr_row("n6", 14, "block", 2, true, "agent", "need a key"))), "block;done;message;", "stops on what it asked another")
+  now(("n6", of_bo(nr_row("n6", 14, "block", 3, true, "agent", "the rest is done", need_seq=2))), "block;done;message;done;", "says more")
+  // the station's first rows are where it starts from
+  let core = ch_core(rt, ChStation::new())
+  nr_listed(core, [nr_row("n1", 9, "run", 2, true, "agent", "need a key", need_seq=2), nr_row("n2", 10, "run", 2, true, "agent", "half way")])
+  nr_listed(core, [nr_row("n1", 9, "block", 2, true, "agent", "need a key"), nr_row("n2", 10, "", 2, true, "agent", "half way")])
+  ch_must(nr_kinds(core) == "", "at first: " + nr_kinds(core))
+}
+
 test "notices: a block told once by what it needs; a session or a thread removed forgets its rows" {
   let rt = effect::Runtime::new()
   let core = nr_core(rt)

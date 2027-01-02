@@ -127,6 +127,19 @@ test "whom a card asks is told of it once, not of its message too as the turn en
   }
 }
 
+test "what is asked in words of somebody else is told to none of the rest, what is said after it is, as any message: till it is answered too" {
+  for who in ["lin@example.com", "wu@example.com"] {
+    let needs = "\"need\":{\"decider\":\"" + who + "\",\"seq\":3,\"message\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Is the new list right?\"}},"
+    let told = fn(what : String, rows : Array[String], to_them : String, to_others : String) {
+      let got = cal_told("member", "lin@example.com", rows)
+      ch_must(got == (if who == "lin@example.com" { to_them } else { to_others }), what + ", asked of " + who + ": " + got)
+    }
+    told("as the turn ends on it, and twice more is said", [cal_heard(true, needs, 3), cal_heard(false, needs, 3), cal_heard(false, needs, 4), cal_heard(false, needs, 5)], "block:3;done:4;done:5;", "done:4;done:5;")
+    told("with more said before the turn ends", [cal_heard(true, needs, 3), cal_heard(true, needs, 4), cal_heard(false, needs, 4), cal_heard(false, needs, 4)], "block:4;", "done:4;")
+    told("all of it at once", [cal_heard(false, needs, 4)], "block:4;", "done:4;")
+  }
+}
+
 test "an account with no address is not who wrote a message that names nobody" {
   ch_must(!present::notice_is_viewer(views::ViewerMarks::new("").with_sub("u-alice").me_json(), "", []), "nobody")
 }
