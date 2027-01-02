@@ -40,9 +40,9 @@ fn lgu_offers(t : ui::Tester, label : String) -> Bool {
 let lgu_why : String = "发版要用"
 
 ///|
-/// A post's card that asks for `ask`, over as its `status` says ("" where it waits).
+/// A post's card that asks for `ask`, over as its `status` says ("" where it waits); a password's, one this device can give.
 fn lgu_card(ask : String, status~ : String = "") -> String {
-  "{\"type\":\"options\",\"" + ask + "\":{\"name\":\"gh\",\"query\":\"gh\",\"request\":\"r1\",\"reason\":\"" + lgu_why + "\"" + (if status == "" { "" } else { ",\"status\":\"" + status + "\"" }) + "}}"
+  "{\"type\":\"options\",\"" + ask + "\":{\"name\":\"gh\",\"query\":\"gh\",\"request\":\"r1\",\"reason\":\"" + lgu_why + "\"" + (if ask == "passwordAsk" { ",\"provider\":\"bitwarden\",\"answer\":\"approve\"" } else { "" }) + (if status == "" { "" } else { ",\"status\":\"" + status + "\"" }) + "}}"
 }
 
 ///|
@@ -659,7 +659,62 @@ fn lgu_last_line(t : ui::Tester, words : String, act : String) -> String {
 }
 
 ///|
-test "Comma's look: whom a request waits for on its card's last line, 忽略 at that line's end, 已忽略 and 撤销 there once let go of, the card as it was and nothing under it; neither where a colleague is asked" {
+/// How what says that a card was let go of stands, but as it should: 已忽略 16 in from the card's start, 撤销 12 after it, the
+/// middle of each `over` over the card's foot; "" as it should.
+fn lgu_gone_line(t : ui::Tester, over : Double, w~ : Double = 390.0) -> String {
+  let (_, foot, _) = lgu_card_at(t, w~)
+  guard t.rect_of("已忽略") is Some(at) && t.query(.Button, label="撤销") is Some(k) else { return "no 已忽略 or no 撤销" }
+  let stands = [at.0 - row_side(w), k.rect.0 - at.0 - at.2, foot - at.1 - at.3 / 2.0, foot - k.rect.1 - k.rect.3 / 2.0]
+  let off = collections::arr_map(stands, fn(x) { x.to_string() }).join(", ")
+  for i in 0..<4 { if (stands[i] - [16.0, 12.0, over, over][i]).abs() > 0.6 { return "已忽略 and 撤销 stand " + off + ", not \{over} over the foot" } }
+  ""
+}
+
+///|
+/// What can be pressed on the card `t` shows, along it: each one's name, where it starts, how wide it is, and how high its
+/// middle is over the card's foot.
+fn lgu_keys(t : ui::Tester, w~ : Double = 390.0) -> Array[(String, Double, Double, Double)] {
+  let (top, foot, _) = lgu_card_at(t, w~)
+  let keys : Array[(String, Double, Double, Double)] = []
+  for b in t.all(.Button) {
+    if b.label != "" && b.rect.1 >= top && b.rect.1 < foot { keys.push((b.label, b.rect.0, b.rect.2, foot - b.rect.1 - b.rect.3 / 2.0)) }
+  }
+  collections::arr_sort_by(keys, fn(a, b) { a.1.compare(b.1) })
+  keys
+}
+
+///|
+/// That of them named `label`.
+fn lgu_key(t : ui::Tester, label : String) -> (String, Double, Double, Double) {
+  let keys = lgu_keys(t)
+  let i = collections::arr_search_by(keys, fn(k) { k.0 == label }).unwrap_or(-1)
+  if i < 0 { panic("no " + label + ": " + lgu_keys_said(keys)) }
+  keys[i]
+}
+
+///|
+/// Those keys in words, to whole pixels.
+fn lgu_keys_said(keys : Array[(String, Double, Double, Double)]) -> String {
+  collections::arr_map(keys, fn(k) { "\{k.0} at \{k.1.round()}, \{k.2.round()} wide, \{k.3.round()} up" }).join("; ")
+}
+
+///|
+/// How 忽略 stands among what answers the card `t` shows, but as it should: on those keys' line, 12 before the next of them,
+/// the last 16 from the card's end and its foot, and nobody said to be waited for; "" as it should.
+fn lgu_among_keys(t : ui::Tester, w~ : Double = 390.0) -> String {
+  let keys = lgu_keys(t, w~)
+  let (_, _, ends) = lgu_card_at(t, w~)
+  let i = collections::arr_search_by(keys, fn(k) { k.0 == "忽略" }).unwrap_or(-1)
+  if i < 0 || i + 1 >= keys.length() { return "no 忽略 before a key: " + lgu_keys_said(keys) }
+  let (me, next, last) = (keys[i], keys[i + 1], keys[keys.length() - 1])
+  if (next.1 - me.1 - me.2 - 12.0).abs() > 0.6 || (next.3 - me.3).abs() > 0.6 || (ends - last.1 - last.2 - 16.0).abs() > 0.6 || (last.3 - 32.0).abs() > 0.6 {
+    return "忽略 stands elsewhere: " + lgu_keys_said(keys) + "; the card ends at \{ends}"
+  }
+  if t.find("待你决策") is Some(_) { "待你决策 said over the keys that decide" } else { "" }
+}
+
+///|
+test "Comma's look: whom a request with nothing to press waits for on its card's last line, 忽略 at that line's end; let go of, 已忽略 there and 撤销 beside it, the card as it was and nothing under it; neither where a colleague is asked" {
   let feature = sfbase::plugins_feature.get()
   sfbase::plugins_feature.set(true)
   for card in lgu_requests() {
@@ -674,11 +729,12 @@ test "Comma's look: whom a request waits for on its card's last line, 忽略 at 
     let at = lgu_card_at(t)
     let wrong = lgu_last_line(t, "待你决策", "忽略")
     if wrong != "" || below != at.1 { panic(name + ": " + wrong + "; the card ends at \{at.1}, what is under the post begins at \{below}") }
+    let middle = lgu_key(t, "忽略").3
     t.click(.Button, label="忽略")
     (held[0])(lgu_done())
     m.set(said(true))
     let below = lgu_room(t)
-    let wrong = lgu_last_line(t, "已忽略", "撤销")
+    let wrong = lgu_gone_line(t, middle)
     if wrong != "" || lgu_card_at(t) != at || below != at.1 { panic(name + ", let go of: " + wrong + "; or its card moved") }
     m.set(sfbase::Message::{ ..said(false), asked: false })
     if lgu_room(t) >= below || lgu_says(t) { panic(name + ": a colleague's, and said the viewer's, or its room left") }
@@ -690,7 +746,7 @@ test "Comma's look: whom a request waits for on its card's last line, 忽略 at 
 }
 
 ///|
-test "Comma's look: what admins alone may answer says whom it waits on, to the member told of it as they began the chat or are named: 忽略 at that line's end, 已忽略 and 撤销 there once let go of; and the card, why it has nothing to press; to a member not asked, as before" {
+test "Comma's look: what admins alone may answer says whom it waits on, to the member told of it as they began the chat or are named: 忽略 at that line's end; let go of, 已忽略 there and 撤销 beside it; and the card, why it has nothing to press; to a member not asked, as before" {
   let feature = sfbase::plugins_feature.get()
   sfbase::plugins_feature.set(true)
   for card in lgu_requests() { for words in ["待管理员决策", "指定的人不能批准，让 agent 改找管理员"] {
@@ -706,15 +762,17 @@ test "Comma's look: what admins alone may answer says whom it waits on, to the m
     decision_reply_reset()
     let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let m = signals::signal(of(false))
-    let t = lgu_post(dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, true, dec_still(back=of(false).seq), answered=true)
+    let src = lgu_member(dec_src(signals::signal(Option::None), [], held=held))
+    let t = lgu_post(src, fn() { m.get() }, true, dec_still(back=of(false).seq), answered=true)
     lgu_room(t) |> ignore
     let wrong = lgu_last_line(t, words, "忽略")
     if wrong != "" || t.find("待你决策") is Some(_) { panic(at + ": " + wrong + "; or said to be the viewer's") }
+    let middle = lgu_key(t, "忽略").3
     t.click(.Button, label="忽略")
     (held[0])(lgu_done())
     m.set(of(true))
     lgu_room(t) |> ignore
-    let wrong = lgu_last_line(t, "已忽略", "撤销")
+    let wrong = lgu_gone_line(t, middle)
     if wrong != "" || t.find(words) is Some(_) { panic(at + ", let go of: " + wrong) }
     // (a station's card says by itself whom it waits on, to who has nothing to press there)
     m.set(sfbase::Message::{ ..of(false), asked: false })
@@ -767,6 +825,164 @@ test "Comma's look: a card of a kind this app does not know is as wide as an opt
 }
 
 ///|
+/// `src`, the viewer a member of its workspace who manages nothing.
+fn lgu_member(src : sfbase::Source) -> sfbase::Source {
+  let who = settings::obj([("id", settings::str("ws1")), ("name", settings::str("星火工作室")), ("role", settings::str("member"))])
+  sfbase::Source::{ ..src, topic_read: fn(name, params) {
+    if name == "workspace" { sfbase::Topic::{ value: Some(who), error: Option::None, version: 1 } } else { (src.topic_read)(name, params) }
+  } }
+}
+
+///|
+test "Comma's look: 忽略 stands among what answers a request, before the first of it: nothing is under those keys, and its card is as tall as one nothing lets go of, a line taller where a chooser has not the room beside them; pressed, 已忽略 and 撤销 have the place of all that answers it, the card no taller at any moment; 撤销 brings it back as it was" {
+  let feature = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(true)
+  for w in [390.0, 900.0] { for card in lgu_requests() {
+    let (name, said) = card
+    let at = "\{name}, \{w} wide"
+    // (where nothing lets it go: what it has to press, and its room)
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let plain = lgu_post(dec_src(signals::signal(Option::None), []), fn() { sfbase::Message::{ ..said(false), asked: false } }, true, dec_still(), answered=true, w~)
+    let below = lgu_room(plain)
+    let stands = lgu_card_at(plain, w~)
+    let keys = lgu_keys_said(lgu_keys(plain, w~))
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(said(false))
+    let t = lgu_post(dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, true, dec_still(back=said(false).seq), answered=true, w~)
+    // (the sign-in's chooser, the widest of them, has not the room beside 忽略 on a phone: on a line of its own over them)
+    let more = if name == "sign-in" && w < 400.0 { 40.0 } else { 0.0 }
+    let asked = fn(when : String) {
+      let room = lgu_room(t)
+      let wrong = lgu_among_keys(t, w~)
+      if wrong != "" { panic(at + when + ": " + wrong) }
+      let others : Array[(String, Double, Double, Double)] = []
+      for k in lgu_keys(t, w~) { if k.0 != "忽略" { others.push((k.0, k.1, k.2, if k.3 > 32.6 { k.3 - more } else { k.3 })) } }
+      let (top, foot, ends) = lgu_card_at(t, w~)
+      if lgu_keys_said(others) != keys || (top - stands.0).abs() + (foot - more - stands.1).abs() + (ends - stands.2).abs() > 0.1 || (room - more - below).abs() > 0.1 {
+        panic(at + when + ": " + lgu_keys_said(others) + "; where nothing lets it go, " + keys + "; or its card \{foot - top} tall, not \{stands.1 - stands.0 + more}")
+      }
+    }
+    let on_the_way = fn(when : String) {
+      let (_, was, _) = lgu_card_at(t, w~)
+      let feet : Array[Double] = []
+      for _ in 0..<40 {
+        t.run_for(1000.0 / 60.0)
+        let (top, foot, _) = lgu_card_at(t, w~)
+        if (top - stands.0).abs() > 0.5 || t.find("待你决策") is Some(_) { panic(at + when + ": its card's top at \{top}, not \{stands.0}, or a last line on the way") }
+        feet.push(foot)
+      }
+      let now = feet[feet.length() - 1]
+      for foot in feet { if foot < sf::dmin(was, now) - 0.5 || foot > sf::dmax(was, now) + 0.5 { panic(at + when + ": its card's foot at \{foot} on the way from \{was} to \{now}") } }
+    }
+    asked("")
+    t.click(.Button, label="忽略")
+    (held[0])(lgu_done())
+    m.set(said(true))
+    on_the_way(", let go of")
+    let wrong = lgu_gone_line(t, 32.0, w~)
+    // (a station's name is typed in over its buttons, and goes with them; what reads a plugin again, higher up, stays)
+    let (_, foot, _) = lgu_card_at(t, w~)
+    let less = stands.1 - foot
+    if wrong != "" || lgu_keys(t, w~).length() != (if name == "plugin" { 2 } else { 1 }) || (if name == "station" { less < 30.0 } else { less.abs() > 0.1 }) || (lgu_room(t) + less - below).abs() > 0.1 {
+      panic(at + ", let go of: " + wrong + "; or more to press than 撤销 (" + lgu_keys_said(lgu_keys(t, w~)) + "), or its card \{less} shorter")
+    }
+    t.click(.Button, label="撤销")
+    (held[1])(lgu_done())
+    m.set(said(false))
+    on_the_way(", asked again")
+    asked(", asked again")
+  } }
+  sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "Comma's look: what is typed in for a request (a token to keep, a new station's name) goes with its buttons as it is let go of, and is there as it was once it is asked again" {
+  let token = "{\"type\":\"options\",\"vaultAsk\":{\"request\":\"r1\",\"name\":\"gh\",\"kind\":\"token\",\"reason\":\"" + lgu_why + "\",\"mode\":\"proxy\",\"hosts\":[\"api.github.com\"],\"answer\":\"approve\",\"save\":{\"kind\":\"token\",\"typed\":true}}}"
+  for c in [("a token to keep", token), ("a new station's name", lgu_card("enrollAsk"))] {
+    let (name, card) = c
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let m = signals::signal(bluedot_post(card, true))
+    let t = lgu_post(dec_src(signals::signal(Option::None), []), fn() { m.get() }, true, dec_still(back=12.0), answered=true)
+    lgu_room(t) |> ignore
+    // (what is in its field, by pressing it)
+    let typed = fn() {
+      guard t.query(.TextField) is Some(f) else { return "no field" }
+      t.tap(f.rect.0 + f.rect.2 / 2.0, f.rect.1 + f.rect.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      t.field_words()
+    }
+    let was = typed()
+    t.type_text("xyz-789")
+    t.run_for(ui::move_most_ms)
+    if typed() != was + "xyz-789" { panic(name + ": " + typed() + " typed in") }
+    m.set(bluedot_post(card, false, decision="{\"dismissed\":true}"))
+    lgu_room(t) |> ignore
+    let wrong = lgu_gone_line(t, 32.0)
+    if wrong != "" || typed() != "no field" { panic(name + ", let go of: " + wrong + "; or its field is still there") }
+    m.set(bluedot_post(card, true))
+    lgu_room(t) |> ignore
+    if typed() != was + "xyz-789" { panic(name + ", asked again: " + typed() + " in its field") }
+  }
+  sf::set_comma_look(false)
+  settings::reset()
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "Comma's look: 忽略 and 撤销 among a request's keys pressed twice at once, and where 允许 was pressed as it goes or before it is back: one call each, nothing decided" {
+  let feature = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(true)
+  for card in lgu_requests() {
+    let (name, said) = card
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(said(false))
+    let t = lgu_post(dec_src(signals::signal(Option::None), calls, held=held), fn() { m.get() }, true, dec_still(back=said(false).seq), answered=true)
+    lgu_room(t) |> ignore
+    // (where a key is as it is read: pressed again there, whatever its card does meanwhile)
+    let spot = fn(k : (String, Double, Double, Double)) { let (_, foot, _) = lgu_card_at(t); (k.1 + k.2 / 2.0, foot - k.3) }
+    let tap = fn(at : (Double, Double)) { t.tap(at.0, at.1) }
+    let keys = lgu_keys(t)
+    let (me, allow) = (spot(lgu_key(t, "忽略")), spot(keys[keys.length() - 1]))
+    // (the calls that are no reads)
+    let made = fn() { collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == "decision.dismiss" || c.0.contains("approve") || c.0.contains("decide") || c.0.contains("deny") || c.0.contains("allow") || c.0.contains("organize") || c.0.contains("enroll") }), fn(c) { c.0 }).join(", ") }
+    tap(me)
+    t.run_for(1000.0 / 60.0)
+    tap(me)
+    tap(allow)
+    t.run_for(1000.0 / 60.0)
+    tap(allow)
+    if made() != "decision.dismiss" { panic(name + ", 忽略 pressed twice, then 允许: " + made()) }
+    (held[0])(lgu_done())
+    m.set(said(true))
+    lgu_room(t) |> ignore
+    let back = spot(lgu_key(t, "撤销"))
+    tap(back)
+    t.run_for(1000.0 / 60.0)
+    tap(back)
+    if made() != "decision.dismiss, decision.dismiss" { panic(name + ", 撤销 pressed twice: " + made()) }
+  }
+  sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
 /// The made-up chat on a phone in Comma's look, `entries` its posts: its real list, whose rows let what goes by itself go at
 /// once.
 fn lgu_chat(entries : () -> Array[sfbase::Entry]) -> ui::Tester {
@@ -796,7 +1012,7 @@ fn lgu_chat(entries : () -> Array[sfbase::Entry]) -> ui::Tester {
 }
 
 ///|
-test "Comma's look: a request over while it shows leaves its chat's list with its last line as it stood, saying nothing else on its way" {
+test "Comma's look: a request over while it shows leaves its chat's list as it stood, what it has to press or 已忽略 and 撤销 on it, saying nothing else on its way" {
   let feature = sfbase::plugins_feature.get()
   sfbase::plugins_feature.set(true)
   // (each as it waits, and over)
@@ -804,8 +1020,12 @@ test "Comma's look: a request over while it shows leaves its chat's list with it
     (ask, bluedot_post(lgu_card(ask), true), bluedot_post(lgu_card(ask, status="denied"), false, decision="{\"resolved\":true}"))
   })
   asks.push(("pluginAsk", dec_plugin_msg("", true, false), dec_plugin_msg("approved", false, false)))
-  for one in asks {
+  for one in asks { for gone in [false, true] {
     let (ask, waits, over) = one
+    let waits = if gone { sfbase::Message::{ ..waits, asked: false, decision: bluedot_post(lgu_card("vaultAsk"), false, decision="{\"dismissed\":true}").decision } } else { waits }
+    let deny = if ask == "signinAsk" { "取消" } else { "拒绝" }
+    let keeps = if gone { ["已忽略", "撤销"] } else { ["忽略", deny] }
+    let others = if gone { ["待你决策", "忽略", deny] } else { ["待你决策", "已忽略", "撤销"] }
     sf::presenters_reset()
     rows_reset()
     decision_reply_reset()
@@ -821,7 +1041,14 @@ test "Comma's look: a request over while it shows leaves its chat's list with it
     let seen = fn(said : String) { collections::arr_fold(t.words(), 0.0, fn(most, w) { if w.0 == said && w.5 > most { w.5 } else { most } }) }
     let tall = fn() { let at = lgu_card_at(t); at.1 - at.0 }
     let was = tall()
-    if seen(why) < 1.0 || seen("待你决策") < 1.0 || seen("忽略") < 1.0 { panic(ask + ": not asked in its chat, \{seen(why)}, \{seen("待你决策")} and \{seen("忽略")}") }
+    let ask = if gone { ask + ", let go of" } else { ask }
+    let off = fn(card : Double) -> String {
+      let wrong : Array[String] = []
+      for x in keeps { if (seen(x) - card).abs() > 0.02 { wrong.push("\{seen(x)} of \{x}") } }
+      for x in others { if seen(x) > 0.02 { wrong.push("\{seen(x)} of \{x}, which it did not say") } }
+      wrong.join(", ")
+    }
+    if seen(why) < 1.0 || off(1.0) != "" { panic(ask + ": not as it waits in its chat: " + off(1.0)) }
     entries.set(said(over))
     let mut frames = 0
     for _ in 0..<40 {
@@ -829,12 +1056,10 @@ test "Comma's look: a request over while it shows leaves its chat's list with it
       let card = seen(why)
       if card < 0.02 { continue }
       frames += 1
-      if (seen("待你决策") - card).abs() > 0.02 || (seen("忽略") - card).abs() > 0.02 || (tall() - was).abs() > 0.5 {
-        panic(ask + ": its last line not as its card, \{seen("待你决策")} and \{seen("忽略")} of \{card}, \{tall()} tall, was \{was}")
-      }
+      if off(card) != "" || (tall() - was).abs() > 0.5 { panic(ask + ": \{card} of its card, and " + off(card) + "; \{tall()} tall, was \{was}") }
     }
     if frames < 3 { panic(ask + ": its card gone in \{frames} frames, not faded") }
-  }
+  } }
   sfbase::plugins_feature.set(feature)
   sf::set_comma_look(false)
   rows_reset()
@@ -1076,7 +1301,7 @@ test "what was pressed, done and never said by the view (another device pressed 
 }
 
 ///|
-test "Comma's look: a request in a chat on its way to another station says once whom it waits on, with nothing to press; there, its last line is as before" {
+test "Comma's look: a request in a chat on its way to another station says once whom it waits on, with nothing to press; there, 忽略 is among its keys again" {
   let feature = sfbase::plugins_feature.get()
   sfbase::plugins_feature.set(true)
   for card in lgu_requests() {
@@ -1095,7 +1320,7 @@ test "Comma's look: a request in a chat on its way to another station says once 
     if times != 1 || lgu_offers(t, "忽略") { panic(name + ": 待你决策 \{times} times, or 忽略 on its way") }
     view.set(here)
     lgu_room(t) |> ignore
-    let wrong = lgu_last_line(t, "待你决策", "忽略")
+    let wrong = lgu_among_keys(t)
     if wrong != "" { panic(name + ", there: " + wrong) }
   }
   sfbase::plugins_feature.set(feature)
@@ -1142,7 +1367,7 @@ test "whose a request is to answer is the core's word, never how its card names 
 }
 
 ///|
-test "a plugin's ask while plugins are off here, in Comma's look: let go of, its card stays as it was with 已忽略 and 撤销 on its last line while it can be asked again, and goes then; a colleague's says whom it waits on alone" {
+test "a plugin's ask while plugins are off here, in Comma's look: let go of, its card stays as it was with 已忽略 on its last line and 撤销 beside it while it can be asked again, and goes then; a colleague's says whom it waits on alone" {
   let feature = sfbase::plugins_feature.get()
   sfbase::plugins_feature.set(false)
   sf::presenters_reset()
@@ -1154,6 +1379,7 @@ test "a plugin's ask while plugins are off here, in Comma's look: let go of, its
   let t = lgu_post(dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, true, fn() { view.get() })
   let title = sf::t("web-pages.plugins.ask.featureOffTitle")
   let below = lgu_room(t)
+  let middle = lgu_key(t, "忽略").3
   for one in [("忽略", "撤销", dec_plugin_msg("", false, true)), ("撤销", "忽略", dec_plugin_msg("", true, false))] {
     let (press, then, said) = one
     t.click(.Button, label=press)
@@ -1163,7 +1389,7 @@ test "a plugin's ask while plugins are off here, in Comma's look: let go of, its
       t.run_for(1000.0 / 60.0)
       if t.find(title) is Option::None { panic(press + ": its card gone on the way") }
     }
-    let wrong = lgu_last_line(t, if press == "忽略" { "已忽略" } else { "待你决策" }, then)
+    let wrong = if press == "忽略" { lgu_gone_line(t, middle) } else { lgu_last_line(t, "待你决策", then) }
     if wrong != "" || lgu_room(t) != below { panic(press + ": " + wrong + "; or its card moved") }
   }
   t.click(.Button, label="忽略")
