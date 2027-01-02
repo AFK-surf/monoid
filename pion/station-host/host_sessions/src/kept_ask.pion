@@ -5,28 +5,45 @@ import "sql_db"
 // How many of a session's threads are looked at (store.ts `RECENT_THREADS`).
 let KEPT_ASK_THREADS : Int = 20
 
+// How many of its last turns are: the one before that which its work woke, past those that go on with that one.
+let KEPT_ASK_TURNS : Int = 16
+
 // A turn its background work woke that ends waiting again, with nobody heard in it, while what the turn before asked of
 // a person still stands (sessions_actors `asked_now_k`, mb-actor.ts `keepAsk`): it ends needing that person as before,
 // about the same message, and its own wait still runs. The wait's seconds where so. Not one that asked for a new
-// conversation, where it goes on with what it asked people too.
-fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Option[Int64] {
+// conversation, where it goes on with what it asked people too. So does one that goes on with such a turn, whose wait was put off
+// (open_choice.pion).
+// One that word of a pick began, and that said nothing, stands by what its chat did before: by that wait too, for what is left of it.
+fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now_ms : Int64) -> Option[Int64] {
   let _ = owner.failover.turn_ends.kept_waits.remove(key)
+  if wait_beside(db, key, run.turn, now_ms) is Some(left) {
+    owner.failover.turn_ends.kept_waits.set(key, run.turn)
+    return Some(left)
+  }
   if run.queue.said || run.unread { return None }
   let k = base_codec::json_str(key)
   let id = base_codec::json_str(run.turn)
-  let turns = match db.all("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 2", [k]) { Ok(rs) => rs; Err(_) => return None }
+  let turns = match db.all("SELECT * FROM turns WHERE session_key=?1 AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC, rowid DESC LIMIT ?2", [k, base_codec::json_int(KEPT_ASK_TURNS)]) { Ok(rs) => rs; Err(_) => return None }
   if turns.length() < 2 || text_column(turns[0], "id") != run.turn { return None }
-  let (turn, before) = (turns[0], turns[1])
-  if text_column(turn, "kind") != "job" || text_column(turn, "declared") != "waiting" || asks_for(turn) != "" { return None }
+  let mut woken = 0
+  while woken + 2 < turns.length() && goes_on_with_wait(turns[woken], turns[woken + 1]) {
+    woken += 1
+    if heard_somebody(db, key, turns[woken]) { return None }
+  }
+  let (turn, before) = (turns[0], turns[woken + 1])
+  if text_column(turns[woken], "kind") != "job" || text_column(turn, "declared") != "waiting" || asks_for(turn) != "" { return None }
   if text_column(before, "declared") != "need_help" { return None }
   let ended = sql_db::row_val(before, "ended_at")
   if !(ended is Num(_, _)) { return None }
   let seconds = wait_seconds_of(turn)
   let threads = match db.all("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at DESC, rowid DESC LIMIT ?2", [k, base_codec::json_int(KEPT_ASK_THREADS)]) { Ok(rs) => rs; Err(_) => return None }
-  for t in threads {
-    match db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND at>=?2 LIMIT 1", [sql_db::row_val(t, "thread"), ended]) {
-      Ok(None) => ()
-      _ => return None
+  // (a card closed since may have answered it, but where it is asked with one that is up)
+  if !asks_with_one_up(db, key, before) {
+    for t in threads {
+      match db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND at>=?2 LIMIT 1", [sql_db::row_val(t, "thread"), ended]) {
+        Ok(None) => ()
+        _ => return None
+      }
     }
   }
   let mut about = (sql_db::row_val(before, "about_thread"), sql_db::row_val(before, "about_n"), sql_db::row_val(before, "about_ts"))
@@ -44,14 +61,59 @@ fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> 
     }
   }
   match db.run_outflow_session(
-    "UPDATE turns SET declared='need_help',need=COALESCE(?1,need),wait_seconds=NULL,about_thread=?2,about_n=?3,about_ts=?4 WHERE id=?5 AND session_key=?6 AND ended_at IS NULL",
-    [sql_db::row_val(before, "need"), about.0, about.1, about.2, id, k],
+    "UPDATE turns SET declared='need_help',need=COALESCE(?1,need),wait_seconds=NULL,about_thread=?2,about_n=?3,about_ts=?4,put_off=json_insert(COALESCE(put_off,'{}'),'$.wait_seconds',?7) WHERE id=?5 AND session_key=?6 AND ended_at IS NULL",
+    [sql_db::row_val(before, "need"), about.0, about.1, about.2, id, k, sql_db::int64_to_json(seconds)],
     key,
   ) {
     Ok(n) if n > 0 => {
       owner.failover.turn_ends.kept_waits.set(key, run.turn)
       Some(seconds)
     }
+    _ => None
+  }
+}
+
+// Whether `turn` goes on with the turn `before`, whose wait was put off.
+fn goes_on_with_wait(turn : Map[String, base_codec::Json], before : Map[String, base_codec::Json]) -> Bool {
+  match text_column(turn, "kind") { "nudge" | "resume" | "auth_retry" => (); _ => return false }
+  let none = match text_column(before, "declared") { "" => true; "waiting" => text_column(before, "wait_for") == ""; _ => false }
+  none && (match base_codec::json_parse(text_column(before, "put_off")) { Ok(said) => field(said, "declared") == "waiting"; Err(_) => false })
+}
+
+// Whether the agent of `key` was given in `turn` what somebody said. (A store that lacks the column has noted of none which turn it was given to.)
+fn heard_somebody(db : sql_db::Db, key : String, turn : Map[String, base_codec::Json]) -> Bool {
+  let args = [base_codec::json_str(key), sql_db::row_val(turn, "id"), sql_db::row_val(turn, "started_at")]
+  for its in [("deliveries", "deliveries d WHERE"), ("letter_deliveries", "thread_sessions m JOIN letter_deliveries d ON d.thread=m.thread WHERE m.session=?1 AND")] {
+    match db.has_column(its.0, "turn") {
+      Ok(false) => ()
+      Ok(true) if db.first("SELECT 1 FROM " + its.1 + " d.session=?1 AND d.delivered_at>=?3 AND d.turn=?2 LIMIT 1", args) is Ok(None) => ()
+      _ => return true
+    }
+  }
+  false
+}
+
+// Whether the state `said`, as `turns.put_off` keeps it, has a wait beside it.
+fn has_wait_beside(said : Map[String, base_codec::Json]) -> Bool {
+  text_column(said, "declared") != "waiting" && !matches_null(sql_db::row_val(said, "wait_seconds"))
+}
+
+// Whether turn `last` asks with a wait beside that, by what it keeps (`turns.put_off`). A station from before kept that nowhere: then it is one that
+// its background work woke and that asks.
+fn keeps_wait_beside(last : Map[String, base_codec::Json]) -> Bool {
+  match text_column(last, "declared") {
+    "" | "waiting" => false
+    "need_help" if text_column(last, "kind") == "job" => true
+    _ => match base_codec::json_parse(text_column(last, "put_off")) { Ok(said) => !matches_null(prop(said, "wait_seconds")); Err(_) => false }
+  }
+}
+
+// What is left of the wait beside what turn `turn` stands by, where that is what its chat stood by before it.
+fn wait_beside(db : sql_db::Db, key : String, turn : String, now_ms : Int64) -> Option[Int64] {
+  // (not one whose state is asked later: nudge.pion `ask_later`)
+  if !(db.first("SELECT 1 FROM turns WHERE id=?1 AND declared IS NOT 'waiting'", [base_codec::json_str(turn)]) is Ok(Some(_))) { return None }
+  match put_off_of(db, key, turn) {
+    Some(said) if has_wait_beside(said) => Some(seconds_left(said, now_ms))
     _ => None
   }
 }

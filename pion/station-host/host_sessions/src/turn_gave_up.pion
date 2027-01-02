@@ -278,7 +278,7 @@ fn complete_turn_after_settle(
     _ => error
   }
   let turn = run.turn
-  let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
+  let kept = if error.is_none() { keep_ask(db, owner, key, run, now_ms) } else { None }
   let opener_said = gave_up_kept(owner, key, turn)
   let opener = opener_of_end(owner, key, turn, kept.is_some())
   let ctx_opt = owner.failover.rate_limit_ctx.get(key)

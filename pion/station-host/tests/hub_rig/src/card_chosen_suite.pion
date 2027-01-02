@@ -179,7 +179,10 @@ fn suite_card_chosen_other_open(w : World) -> Unit {
     rig_assert(rig.stands_by(key) == "need_help " + theirs, "for the reference: " + rig.stands_by(key))
     rig_assert(rig.send_message(theirs, "it is 417").status == 200, "typed")
     let (one, two) = (rig.wait_turn(), rig.wait_turn())
-    let t2 = if one.key == key { one } else { two }
+    let (t2, also) = if one.key == key { (one, two) } else { (two, one) }
+    // (left open, the other's would be tried again once its start timed out)
+    also.mark_written()
+    rig.is_done(also)
     rig_assert(t2.key == key && t2.prompt.contains("it is 417"), "goes on with it: " + t2.prompt)
     t2.mark_written()
     rig_assert(rig.waits_for_it(t2).contains("Recorded state waiting"), "with no card up")

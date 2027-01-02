@@ -85,6 +85,11 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     Ok(None) => return Ok(None)
     Err(err) => return Err(err.message)
   }
+  // (one put off, which the store did not take as the turn was settled: written with its end, `turn_ended_in_tx`)
+  if error.is_none() && !keep_running && text_column(row,"declared") == "" && put_off_yet(db,key,turn) is Some(state) {
+    for name in ["declared","need","about_thread"] { row.set(name,sql_db::row_val(state,name)) }
+    row.set("wait_seconds",stands_for(state,now_ms))
+  }
   let mut unsaid : Option[(String, station_store::EntryNotice)] = None
   match error {
     Some(msg) => {

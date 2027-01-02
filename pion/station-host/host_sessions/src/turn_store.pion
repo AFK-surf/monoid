@@ -76,7 +76,7 @@ fn keep_turn_start(
       key,
     )?
     turn_marked_in_tx(t, turn, false)?
-    carries_put_off(t, key, turn, kind)?
+    carries_put_off(t, key, turn, kind, prop(by, "picks") is Bool(true))?
     // (the job runs a turn before it took and left unsettled, saying no state: this one goes on with them)
     let _ = job_runs::job_runs_inherit(job_runs::RunsDb::of(t), key, turn, kind)?
     if arg(args, 6) is Bool(true) {
@@ -143,6 +143,10 @@ fn turn_ended_in_tx(t : sql_db::Db, turn : String, key : String, end : TurnEnd) 
     match end.at { Num(n, _) => n.to_int64(); _ => 0L },
   )?
   let id = base_codec::json_str(turn)
+  // (the state it ends by is one that it had put off, all of which is yet to be written: open_choice.pion)
+  if end.outcome is Str("completed") && end.declared is Str(said) && put_off_yet(t, key, turn) is Some(state) && text_column(state, "declared") == said {
+    let _ = stands_as(t, key, turn, state, match end.at { Num(n, _) => n.to_int64(); _ => 0L })?
+  }
   let _ = t.run_outflow_session(
     "UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?",
     [end.at, end.outcome, end.detail, end.declared, end.wait_seconds, id],

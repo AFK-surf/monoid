@@ -168,7 +168,7 @@ test "open choice: a card posted in a Slack thread stops nothing there either" (
 /// Which card the turn under way is told of as it says `said` (the state, why, its seconds, what for, whether a watch, what it is about).
 fn oc_stops(f : AgentPostFixture, said : String) -> String {
   let state = values(app_json(said))
-  match stops_on_choice(f.db, f.key, "turn-1", state[0], state[3]) { Ok(Some(card)) => card.mark; Ok(None) => "none"; Err(e) => panic(e.message) }
+  match stops_on_choice(f.db, f.key, "turn-1", state[0], state[3], cards_up(f.db, f.key)) { Ok(Some(card)) => card.mark; Ok(None) => "none"; Err(e) => panic(e.message) }
 }
 
 test "open choice: whichever state its agent would stop by with a card up that has them choose, whatever that is about" (w : World) {

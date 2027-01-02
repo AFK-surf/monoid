@@ -98,9 +98,10 @@ fn SaidState::why_not(self : SaidState) -> String {
 /// state is put off, and nothing that it said before stands either.
 fn says_state_in_tx(t : sql_db::Db, key : String, turn : String, said : Array[base_codec::Json], asked : Int64) -> Result[SaidState, sql_db::SqlError] {
   let (id, at) = (base_codec::json_str(turn), sql_db::int64_to_json(asked))
-  let card = match stops_on_choice(t, key, turn, said[0], said[3])? { Some(c) if !c.told => Some(c); _ => None }
+  let up = cards_up(t, key)
+  let card = match stops_on_choice(t, key, turn, said[0], said[3], up)? { Some(c) if !c.told => Some(c); _ => None }
   let args = said.copy()
-  for more in [id, at, base_codec::json_int(if card is Some(_) { 1 } else { 0 })] { args.push(more) }
+  for more in [id, at, base_codec::json_int(if card is Some(_) { 1 } else { 0 }), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj([("cards", cards_named(up))])))] { args.push(more) }
   if t.first_outflow_session(SAYS_STATE_SQL, args, key)? is Some(r) {
     if let Some(c) = card {
       c.mark_told(t, turn)?
@@ -131,7 +132,7 @@ fn turn_marked_in_tx(t : sql_db::Db, turn : String, over : Bool) -> Result[Unit,
 
 /// `what` of `turn`, in the write `t` that makes it so: the number of no call.
 fn turn_says_in_tx(t : sql_db::Db, turn : String, what : String) -> Result[Unit, sql_db::SqlError] {
-  if !t.has_column("turns", "put_off")? { station_store::ensure_turn_seq_columns(t)? }
+  if !t.has_column("turns", "posted")? { station_store::ensure_turn_seq_columns(t)? }
   posted_says(t, turn, what, 0L)
 }
 

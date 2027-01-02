@@ -339,7 +339,7 @@ test "a turn that asked keeps no question of the turn before it standing, as one
     co_put(db, "UPDATE turns SET kind='job' WHERE id='t1'", [])
     aa_another(db, "t0", 50, "completed", "", "need_help", "which one")
     let stood = co_stands(db)
-    let kept = keep_ask(db, owner, CO_KEY, owner.active[CO_KEY])
+    let kept = keep_ask(db, owner, CO_KEY, owner.active[CO_KEY], 100L)
     if asks {
       cac_check(kept.is_none() && co_stands(db) == stood, "it ends as it said: " + co_stands(db))
     } else {

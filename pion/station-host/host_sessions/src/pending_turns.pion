@@ -512,7 +512,6 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      if first && only_picks(pending, snap_notices) == Some(true) { begun_by_picks(db, key, run.turn)? }
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,read_at=run.queue.given_at())?
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
@@ -1648,11 +1647,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           }
         }
       }
-      let by_fields : Array[(String, base_codec::Json)] = [("profile", sql_db::row_val(row, "profile")), ("thread", batch.trigger)]
-      match batch.person { Some(p) => by_fields.push(("person", base_codec::json_str(p))); None => () }
-      let by = base_codec::json_obj(by_fields)
-      // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
-      let kind = if batch.person.is_some() { "message" } else if batch.deliveries.length() == 0 { "job" } else { "input" }
+      let (kind, by) = batch.begins(owner, key, row, pending)
       let gated = match owner.notices.sleep_plane {
         Some(p) => {
           if !p.try_begin_work() {

@@ -26,19 +26,23 @@ fn Nudging::new() -> Nudging {
   Nudging::{count:0,answer:"",since:base_codec::json_null(),posted:false,lost:false,lost_heard:-1,choice:None}
 }
 
-// As the turn begins that asks what `last` ended without, its state asked later (`ask_later`): how often its chat was asked
-// in a row by then, as its turns tell. The turn that an agent's own wait brings is of the kind of one that asks.
-fn Nudging::asked_later(db : sql_db::Db, key : String, last : Map[String,base_codec::Json]) -> Nudging {
+// As the turn `turn` begins that asks what `last` ended without, its state asked later (`ask_later`): how often its chat was asked
+// in a row by then, as its turns tell, and the card that it is told of. The turn that an agent's own wait brings is of the kind of
+// one that asks.
+fn Nudging::asked_later(w : World, db : sql_db::Db, key : String, turn : String, last : Map[String,base_codec::Json]) -> Nudging {
   let before = match db.all("SELECT kind,outcome,started_at,declared,wait_seconds,wait_for,wait_watch FROM turns WHERE session_key=?1 AND (started_at,rowid)<(SELECT started_at,rowid FROM turns WHERE id=?2) AND ended_at IS NOT NULL AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT ?3",[base_codec::json_str(key),sql_db::row_val(last,"id"),base_codec::json_int(NUDGES_MOST)]) { Ok(rows) => rows; Err(_) => [] }
   let mut first = last
   let mut count = 1
-  for turn in before {
+  for earlier in before {
     // (after one that failed or was cut off the count begins anew)
-    if text_column(first,"kind") != "nudge" || text_column(turn,"outcome") != "completed" || waited_itself(turn) { break }
-    first = turn
+    if text_column(first,"kind") != "nudge" || text_column(earlier,"outcome") != "completed" || waited_itself(earlier) { break }
+    first = earlier
     count = count + 1
   }
-  Nudging::{..Nudging::new(),count,since:sql_db::row_val(first,"started_at"),posted:text_column(first,"kind") == "title"}
+  let since = sql_db::row_val(first,"started_at")
+  let n = Nudging::{..Nudging::new(),count,since,posted:text_column(first,"kind") == "title",choice:choice_owed(db,key,turn,put_off_of(db,key,turn),cards_up(db,key),entry_no(since))}
+  n.tells_choice(w,db,turn)
+  n
 }
 
 // A turn's result, said by its runner before its end (runner.pion).
@@ -86,6 +90,7 @@ fn owes_state(row : Map[String,base_codec::Json], progress : Bool) -> Bool {
 fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now~ : Bool = true) -> Option[(Map[String,base_codec::Json],Nudging,Map[String,base_codec::Json])] {
   let id = base_codec::json_str(run.turn)
   let k = base_codec::json_str(key)
+  let again = done_again(db,key,run.turn,owner.wall_ms(w))
   let row = match db.first("SELECT id,kind,declared,started_at,thread,person,about_ts,wait_for FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k]) {
     Ok(Some(r)) => r
     _ => { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return None }
@@ -95,7 +100,7 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
     let said = unposted_said_text(owner, key, run.turn)
     if said != "" {
       match is_unreplied_person_turn_in_tx(db, key, row) {
-        Ok(true) => match db.run_outflow_session("UPDATE turns SET declared=NULL,need=NULL,end_seq=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k], key) {
+        Ok(true) => match db.run_outflow_session("UPDATE turns SET declared=NULL,need=NULL,end_seq=NULL" + (if again { ",put_off=NULL" } else { "" }) + " WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,k], key) {
           Ok(changed) if changed > 0 => {
             row.set("declared", base_codec::json_null())
             unposted_all_done = true
@@ -121,15 +126,14 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
   let mut choice : Option[OpenChoice] = None
   if text_column(row,"declared") == "" {
     let (asked,since) = match owner.nudging.get(key) { Some(n) if !matches_null(n.since) => (n.count,entry_no(n.since)); _ => (0,int_column(row,"started_at")) }
-    let (up,stops) = (cards_up(db,key),said_stops(said))
-    let held : Array[Map[String,base_codec::Json]] = []
-    for card in up { if stops != "" || put_up_since(card,said,since) { held.push(card) } }
-    match choice_up(db,key,run.turn,if stops == "" { "choice" } else { stops },held) { Ok(Some(open)) if asked < most && (asked == 0 || !open.told) => choice = Some(open); _ => () }
+    let up = cards_up(db,key)
+    match choice_owed(db,key,run.turn,said,up,since) { Some(open) if asked < most && (asked == 0 || !open.told) => choice = Some(open); _ => () }
     if choice is None && ends_by(db,key,said,up,since) is Some(state) {
       match stands_as(db,key,run.turn,state,owner.wall_ms(w)) {
         Ok(changed) if changed > 0 => { let _ = owner.nudging.remove(key); return None }
         Ok(_) => ()
-        Err(err) => io_eprintln(w, "nudge: cardAsks update failed: " + err.message)
+        // (what its agent said is written with the turn's end: turn_finish.pion)
+        Err(err) => { io_eprintln(w, "nudge: cardAsks update failed: " + err.message); if said.is_some() { let _ = owner.nudging.remove(key); return None } }
       }
     }
   }
@@ -200,7 +204,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Err(err) => { cancel_model_switch(owner,key,turn=run.turn); io_eprintln(w,err); let _ = owner.nudging.remove(key); let _ = e.store("setRunning",[k,base_codec::json_bool(false)]); return false }
     _ => ()
   }
-  if let Some(open) = n.choice { if let Err(err) = open.mark_told(db,turn) { io_eprintln(w,"nudge: "+err.message) } }
+  n.tells_choice(w,db,turn)
   match start_nudge_with(Some(w), Some(s), e, db, owner, key, srow, turn, words, run, owner.wall_ms(w)) {
     Err(err) => {
       cancel_model_switch(owner,key,turn=run.turn)
@@ -235,7 +239,17 @@ fn nudge_words(n : Nudging, replied : Bool) -> (String, String) {
     if !replied { n.choice = None; return ("resume", station_drivers::TOOLS_LOST) }
   }
   n.count = n.count + 1
-  ("nudge", match n.choice { Some(open) => "Your turn ended without a state: " + open.words; None => station_drivers::NUDGE })
+  ("nudge", n.asks())
+}
+
+// The words of a nudge.
+fn Nudging::asks(self : Nudging) -> String {
+  match self.choice { Some(open) => "Your turn ended without a state: " + open.words; None => station_drivers::NUDGE }
+}
+
+// That the agent of `turn`, which begins with those, is told of its card.
+fn Nudging::tells_choice(self : Nudging, w : World, db : sql_db::Db, turn : String) -> Unit {
+  if let Some(open) = self.choice { if let Err(err) = open.mark_told(db,turn) { io_eprintln(w,"nudge: "+err.message) } }
 }
 
 // Who a nudge turn is by: the session's profile, and the thread of the turn it follows (startTurnFor would take the

@@ -90,6 +90,8 @@ fn handoff_stands_by_here(t : sql_db::Db, key : String, thread : Int64, said : b
   row.set("session_key", k)
   row.set("thread", tid)
   if row.contains("about_n") { row.set("about_thread", tid) }
+  // (a store that could not gain it as it was opened)
+  if field(turn, "put_off") != "" && !ix(t.has_column("turns", "put_off"))? { ix(station_store::ensure_turn_seq_columns(t))? }
   let newest = match ix(t.first("SELECT MAX(started_at) AS at FROM turns WHERE session_key=?1 AND id!=?2", [k, base_codec::json_str(id)]))? { Some(r) => int_column(r, "at"); None => 0L }
   let came = if began < since { began } else { since - 1L }
   row.set("started_at", sql_db::int64_to_json(if came > newest { came } else { newest + 1L }))
