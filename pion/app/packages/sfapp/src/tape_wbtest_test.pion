@@ -2429,7 +2429,20 @@ test "medium tape Page keeps peeking sidebar live without view::transition" {
 test "medium tape Panel pauses hidden sidebar without unsubscribing chats" {
   new_run()
   let p = tape_chats_probe()
-  let t = ui::Tester::new(fn(c) { view(c, p.src) }, tree=app_tree(p.src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1901@stillfail")
+  // Answer `history` immediately so the opened Panel renders loaded steps rather than
+  // an endless `sf::waiting_node` skeleton cycle (`View::cycle(skeleton_ms)`).
+  let hist = sffixture::fix_history()
+  let base_read = p.src.topic_read
+  let src = sfbase::Source::{
+    ..p.src,
+    topic_read: fn(name, params) {
+      if name == "history" {
+        return sfbase::TopicState::{ value: Some(hist), error: Option::None, version: 1, waiting: false }.snapshot()
+      }
+      base_read(name, params)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=692.0, h=763.0, platform=2, scale=3.0, loc="src/sfapp/tape_wbtest.mbt:1901@stillfail")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms * 2.0 + 300.0)
@@ -2443,7 +2456,7 @@ test "medium tape Panel pauses hidden sidebar without unsubscribing chats" {
   let subs_base = tape_map_sum(p.subs)
   let rels_base = tape_map_sum(p.rels)
   let keys_base = collections::ordered_map_keys_iter(p.sigs).collect()
-  let pane_key = sfbase::pane_scroll_key(p.src, "ws1", sfbase::filter_of(p.src, "ws1"))
+  let pane_key = sfbase::pane_scroll_key(src, "ws1", sfbase::filter_of(src, "ws1"))
 
   tap_said(t, "打开侧栏")
   t.leave()
@@ -2455,6 +2468,13 @@ test "medium tape Panel pauses hidden sidebar without unsubscribing chats" {
     panic("expected sidebar pane marked paused while resting on Panel")
   }
   tape_chats_assert_same_subs(p, subs_base, rels_base, keys_base, "Panel entry")
+
+  // Idle control frame with zero deltas must already stay unlaid and unpainted.
+  t.frame_at(t.next_frame_time())
+  let fp0 = t.frame_perf()
+  if fp0.tree_laid != 0 || fp0.laid != 0 || fp0.painted {
+    panic("expected Panel paused sidebar idle before deltas, got tree_laid=\{fp0.tree_laid} laid=\{fp0.laid} painted=\{fp0.painted} why=[\{t.painted_why()}]")
+  }
 
   // Other chat and current chat deltas while paused on Panel: 0 tree_laid, 0 laid, not painted, 0 releases/resubs.
   signals::start_batch()
