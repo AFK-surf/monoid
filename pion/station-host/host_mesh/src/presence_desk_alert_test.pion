@@ -789,4 +789,22 @@ test "desk_alert pagination cursor reaches tail past 81 positive escalated_ms ro
   d3.observe(s82_r3, 61000L + d3_retry_ms, wall0 + 93000L)
   let d3_kept = d3.due_pending(61000L + d3_retry_ms)
   debug_assert(d3_kept.length() == 1 && d3_kept[0].kind == "escalation_new" && d3_kept[0].session_id == "s082" && d3_kept[0].event_id == d3_ev_r2[0].event_id, "prefix-only incomplete scan preserves partially delivered pending event_id")
+
+  // 7. When confirmed_escalations stays at 81 (round 1 fallback was partial) and tail s082 is also partial,
+  //    a later prefix-only scan (!sigs_complete, cnt=82 > prev=81) must NOT overwrite s082 or its event_id with generic esc:82.
+  let d4 = DeskAlertDetector::new()
+  d4.observe(s_init, 1000L, wall0 + 90000L)
+  d4.mark_sent("escalation_new", d4.due_pending(1000L)[0].event_id, 1000L)
+  d4.observe(s82_r1, 31000L, wall0 + 91000L)
+  let d4_ev_r1 = d4.due_pending(31000L)
+  debug_assert(d4_ev_r1.length() == 1 && d4_ev_r1[0].session_id == "", "81->82 round 1 fallback has empty session_id")
+  let _ = d4.mark_partial("escalation_new", d4_ev_r1[0].event_id, 31000L)
+  debug_assert(d4.confirmed_escalations == Some(81), "partial round 1 leaves confirmed_escalations at 81")
+  d4.observe(s82_r2, 61000L, wall0 + 92000L)
+  let d4_ev_r2 = d4.due_pending(61000L)
+  debug_assert(d4_ev_r2.length() == 1 && d4_ev_r2[0].session_id == "s082", "tail scan refines pending alert to s082")
+  let d4_retry_ms = d4.mark_partial("escalation_new", d4_ev_r2[0].event_id, 61000L)
+  d4.observe(s82_r3, 61000L + d4_retry_ms, wall0 + 93000L)
+  let d4_kept = d4.due_pending(61000L + d4_retry_ms)
+  debug_assert(d4_kept.length() == 1 && d4_kept[0].kind == "escalation_new" && d4_kept[0].session_id == "s082" && d4_kept[0].event_id == d4_ev_r2[0].event_id, "prefix count-increase fallback preserves specific pending s082 retry and event_id")
 }
