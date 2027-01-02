@@ -198,7 +198,7 @@ fn execute_post_with_refs(
   }
 }
 
-fn run_registered_group_worker(
+pub fn run_group_worker(
   w : World,
   data : String,
   id : String,

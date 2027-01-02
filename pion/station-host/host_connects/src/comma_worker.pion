@@ -440,7 +440,7 @@ fn handle_pending_reply(
   }
 }
 
-fn run_registered_comma_worker(
+pub fn run_comma_worker(
   w : World,
   data : String,
   id : String,

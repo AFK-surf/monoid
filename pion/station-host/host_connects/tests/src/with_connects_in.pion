@@ -17,3 +17,37 @@ fn with_connects_in(w : World, s : Scope, data : String, run : (Scope, host_conn
   over.close()
   ended.recv().unwrap_or(Err("the connects' thread ended untold"))
 }
+
+fn run_e2e_comma_worker(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  host : host_connects::CommaHostInfo,
+  handle : host_connects::ConnectsHandle,
+  bridge : host_connects::CommaBridge,
+  on_change : host_runtime::BoundedChan[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let queue = match bridge.claim_worker(cfg.id) {
+    Some(ch) => ch
+    None => panic("Comma worker already registered: " + cfg.id)
+  }
+  host_connects::run_comma_worker(w, data, cfg.id, host, handle, bridge, on_change, stop, queue)
+}
+
+fn run_e2e_group_worker(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  handle : host_connects::ConnectsHandle,
+  bridge : host_connects::GroupBridge,
+  transport : host_connects::GroupShellTransport,
+  on_change : host_runtime::BoundedChan[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let (queue, worker_stop, ended) = match bridge.claim_worker(cfg.id) {
+    Some(worker) => worker
+    None => panic("Group worker already registered: " + cfg.id)
+  }
+  host_connects::run_group_worker(w, data, cfg.id, handle, bridge, transport, on_change, stop, queue, worker_stop, ended)
+}

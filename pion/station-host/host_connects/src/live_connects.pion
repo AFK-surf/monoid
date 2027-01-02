@@ -460,7 +460,7 @@ pub fn start_live_connects(
                 let wb = sup_gb.clone()
                 let wtr = sup_gs.clone()
                 spawn(inner, fn() -> Unit { host_upkeep::sessions_thread(inner, "connect:group", fn(inner : Scope) -> Unit {
-                  run_registered_group_worker(w, data, id, move wh, move wb, move wtr, on_change, stop, out_ch, worker_stop, worker_ended)
+                  run_group_worker(w, data, id, move wh, move wb, move wtr, on_change, stop, out_ch, worker_stop, worker_ended)
                 }) })
               }
             }
@@ -670,12 +670,12 @@ struct CommaRun {
   stop : host_runtime::CancelToken
 }
 
-fn CommaBridge::claim_worker(self : CommaBridge, id : String) -> Option[host_runtime::BoundedChan[CommaOutboundCmd]] {
+pub fn CommaBridge::claim_worker(self : CommaBridge, id : String) -> Option[host_runtime::BoundedChan[CommaOutboundCmd]] {
   let out_ch : host_runtime::BoundedChan[CommaOutboundCmd] = host_runtime::BoundedChan::new(64)
   if self.register_worker(id, out_ch) { Some(out_ch) } else { None }
 }
 
-fn GroupBridge::claim_worker(
+pub fn GroupBridge::claim_worker(
   self : GroupBridge,
   id : String,
 ) -> Option[(host_runtime::BoundedChan[GroupOutboundCmd], host_runtime::CancelToken, Channel[Bool])] {
@@ -717,38 +717,7 @@ fn start_comma_worker(
     let wh = handle.clone()
     let wb = bridge.clone()
     spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:comma", fn(s : Scope) -> Unit {
-      run_registered_comma_worker(w, data, id, move hi, move wh, move wb, on_change, stop, out_ch)
+      run_comma_worker(w, data, id, move hi, move wh, move wb, on_change, stop, out_ch)
     }) })
-  }
-}
-
-// Direct callers register their own worker and run it on the calling thread.
-pub fn run_comma_worker(
-  w : World,
-  data : String,
-  initial_cfg : LiveConnectConfig,
-  host : CommaHostInfo,
-  handle : ConnectsHandle,
-  bridge : CommaBridge,
-  on_change : host_runtime::BoundedChan[Bool],
-  stop : host_runtime::CancelToken,
-) -> Unit {
-  if let Some(out_ch) = bridge.claim_worker(initial_cfg.id) {
-    run_registered_comma_worker(w, data, initial_cfg.id, host, handle, bridge, on_change, stop, out_ch)
-  }
-}
-
-pub fn run_group_worker(
-  w : World,
-  data : String,
-  initial_cfg : LiveConnectConfig,
-  handle : ConnectsHandle,
-  bridge : GroupBridge,
-  transport : GroupShellTransport,
-  on_change : host_runtime::BoundedChan[Bool],
-  stop : host_runtime::CancelToken,
-) -> Unit {
-  if let Some((out_ch, worker_stop, worker_ended)) = bridge.claim_worker(initial_cfg.id) {
-    run_registered_group_worker(w, data, initial_cfg.id, handle, bridge, transport, on_change, stop, out_ch, worker_stop, worker_ended)
   }
 }

@@ -176,7 +176,7 @@ fn run_group_late_card_case(w : World, base : String, mode : String) -> Result[U
       spawn(s, fn() -> Unit {
         let cfgs = host_connects::read_connects_config(w, data)
         if cfgs.length() == 1 {
-          host_connects::run_group_worker(w, data, cfgs[0], move wh, move wb, move wt, on_change, stop)
+          run_e2e_group_worker(w, data, cfgs[0], move wh, move wb, move wt, on_change, stop)
         }
       })
 

@@ -39,15 +39,17 @@ test "live_connects: Comma keeps a worker exit queued before startup and retries
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", invalid.to_bytes()))
   let cfg = read_connects_config_path(dir)[0]
   let sig = comma_scope_signature(dir, cfg)
-  let stale = LiveConnectConfig::{ ..cfg, comma_token: "older" }
   let handle = cpf_make_handle(dir, [])
   let bridge = CommaBridge::new(data=dir)
   let changes : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
   let stop = host_runtime::CancelToken::new()
-  let run = fn() -> Unit { run_comma_worker(w, dir, stale, CommaHostInfo::default(), handle, bridge.clone(), changes, stop) }
+  let run = fn() -> Unit {
+    let queue = match bridge.claim_worker(cfg.id) { Some(ch) => ch; None => panic("expected a free Comma worker") }
+    run_comma_worker(w, dir, cfg.id, CommaHostInfo::default(), handle, bridge.clone(), changes, stop, queue)
+  }
   let owner : host_runtime::BoundedChan[CommaOutboundCmd] = host_runtime::BoundedChan::new(1)
   debug_assert(bridge.register_worker("cm", owner))
-  run()
+  debug_assert(bridge.clone().claim_worker(cfg.id) is None, "duplicate worker rejected")
   debug_assert(bridge.try_send_outbound("cm", CommaOutboundCmd::Disconnect("owner")).is_ok())
   debug_assert(owner.try_recv() is Ok(Some(Disconnect("owner"))) && bridge.reconcile.try_recv() is Err(_), "duplicate neither displaces nor signals for the owner")
   bridge.unregister_worker("cm")
@@ -88,7 +90,7 @@ test "live_connects: Group reconciles immediately and a change during the first 
   debug_assert(bridge.register_worker("two", host_runtime::BoundedChan::new(1), two, Channel::new(1)))
   let stop = host_runtime::CancelToken::new()
   let changes : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
-  run_group_worker(w, dir, read_connects_config_path(dir)[0], handle, bridge.clone(), GroupShellTransport::new(), changes, stop)
+  debug_assert(bridge.clone().claim_worker("one") is None, "duplicate worker rejected")
   debug_assert(bridge.has_worker("one") && bridge.reconcile.try_recv() is Err(_), "rejected worker leaves the owner alone")
   let ctl = ConnectsCtlQueue::new()
   let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
@@ -168,7 +170,7 @@ test "live_connects: reload and reconnect keep a live Comma status and restart a
   let reply : Channel[Result[String, String]] = Channel::new(1)
   debug_assert(bridge.try_send_outbound("live", CommaOutboundCmd::Ask("w", "test", "{}", COMMA_ASK_TIMEOUT_MS, reply)).is_ok())
   host_runtime::cancel(stop)
-  run_registered_comma_worker(w, dir, "live", CommaHostInfo::default(), handle, bridge, host_runtime::BoundedChan::new(1), stop, owner)
+  run_comma_worker(w, dir, "live", CommaHostInfo::default(), handle, bridge, host_runtime::BoundedChan::new(1), stop, owner)
   debug_assert(reply.try_recv() is Ok(Some(Err("comma worker stopped"))), "even a worker stopped before it ran answers its queue")
   debug_assert(!bridge.has_worker("live") && !owner.try_send(CommaOutboundCmd::Disconnect("late")))
   let _ = station_sys::unlink(path)
@@ -228,7 +230,7 @@ test "live_connects: Group can cancel and await the registered worker before its
   debug_assert(bridge.try_send_outbound("g", GroupOutboundCmd::Places(reply)))
   let ended = match bridge.begin_disconnect("g") { Some(ch) => ch; None => panic("missing stop and completion") }
   debug_assert(host_runtime::cancelled(worker_stop) && ended.try_recv() is Err(_), "cancelled but still registered")
-  run_registered_group_worker(w, dir, "g", cpf_make_handle(dir, []), bridge, GroupShellTransport::new(),
+  run_group_worker(w, dir, "g", cpf_make_handle(dir, []), bridge, GroupShellTransport::new(),
     host_runtime::BoundedChan::new(1), host_runtime::CancelToken::new(), queue, worker_stop, worker_ended)
   debug_assert(reply.try_recv() is Ok(Some(Err("group worker stopped"))), "the worker refused the queued request")
   debug_assert(ended.try_recv() is Ok(Some(true)) && !bridge.has_worker("g"), "the caller saw this worker finish")

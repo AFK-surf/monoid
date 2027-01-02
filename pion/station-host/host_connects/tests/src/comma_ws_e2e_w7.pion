@@ -135,7 +135,7 @@ fn test_w7_comma_ws_restart_blocked_build(w : World, base : String) -> Result[Un
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
+        run_e2e_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
       })
       // Wait for initial comma_build to enter and block in-flight.
       let mut w_ent = 0
@@ -303,7 +303,7 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
+        run_e2e_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
       })
       let mut w1 = 0
       while (meta_ok.load() == 0 || task_pages.load() == 0 || rpc_ok.load() == 0) && w1 < 400 { sleep_ms(w, 10); w1 = w1 + 1 }
@@ -429,7 +429,7 @@ fn test_w7_comma_ws_models_refresh(w : World, base : String) -> Result[Unit, Str
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
+        run_e2e_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
       })
       let expect = fn(stage : String, count : Int, model : String) -> Result[Unit, String] {
         let unchanged = model == ""
@@ -647,12 +647,12 @@ fn test_w7_comma_ws_workspace_guard(w : World, base : String) -> Result[Unit, St
       let h1 = connects.clone()
       let b1 = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg_home, host_connects::CommaHostInfo::default(), move h1, move b1, on_change1, stop)
+        run_e2e_comma_worker(w, dir, move cfg_home, host_connects::CommaHostInfo::default(), move h1, move b1, on_change1, stop)
       })
       let h2 = connects.clone()
       let b2 = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg_joined, host_connects::CommaHostInfo::default(), move h2, move b2, on_change2, stop)
+        run_e2e_comma_worker(w, dir, move cfg_joined, host_connects::CommaHostInfo::default(), move h2, move b2, on_change2, stop)
       })
       let mut w1 = 0
       while (home_saw_home.load() == 0 || joined_saw_joined.load() == 0 || joined_read_resp_ok.load() == 0 || joined_reset_cleared_old.load() == 0) && w1 < 400 {

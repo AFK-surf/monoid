@@ -111,7 +111,7 @@ fn test_w6_comma_ws_adaptive_surface(w : World, base : String) -> Result[Unit, S
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
+        run_e2e_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
       })
       let mut waited = 0
       while copy_cnt.load() < 32 && waited < 600 {
@@ -228,7 +228,7 @@ fn test_w6_comma_ws_index_refusal(w : World, base : String) -> Result[Unit, Stri
         let h = connects.clone()
         let bw = bridge.clone()
         spawn(s, fn() -> Unit {
-          host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
+          run_e2e_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
         })
         let mut waited = 0
         while refused_rows.load() < 0 && waited < 400 {
@@ -315,7 +315,7 @@ fn test_w6_comma_ws_locked_guard_stop(w : World, base : String) -> Result[Unit, 
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
+        run_e2e_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
       })
       let mut waited = 0
       while got_meta.load() == 0 && waited < 300 { sleep_ms(w, 10); waited = waited + 1 }
@@ -425,7 +425,7 @@ fn test_w6_comma_ws_restart_reset(w : World, base : String) -> Result[Unit, Stri
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
+        run_e2e_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
       })
       let mut waited = 0
       while saw_empty_reset.load() == 0 && waited < 400 { sleep_ms(w, 20); waited = waited + 1 }
@@ -515,7 +515,7 @@ fn test_w6_comma_ws_metadata_push_and_unsubscribe(w : World, base : String) -> R
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
+        run_e2e_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
       })
       let mut waited = 0
       while meta_cnt.load() < 1 && waited < 300 { sleep_ms(w, 10); waited = waited + 1 }
