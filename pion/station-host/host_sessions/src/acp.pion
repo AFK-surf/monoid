@@ -166,10 +166,11 @@ fn acp_refusal(run : AcpRun, method : String, error : base_codec::Json) -> Strin
 // under way on a process taken up, adopt_turn.pion: nothing written, its answer read as whatever prompt's it is).
 // `stop` cancels the process (second stop / shutdown / eviction); `input.stop` cancels the running turn via
 // `session/cancel`, giving the process `stop_grace_ms` (default `STOP_GRACE_MS`) to answer before ending it. A turn whose
-// prompt was given says, before its end is told, what model the process is on by then.
+// prompt was given says, before its end is told, what model it ran: by the answer to a Grok's prompt, else what the
+// process is on by then.
 fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, force_fold~ : Bool = false, skills_dir~ : Option[String] = None, stop_grace_ms~ : Int64 = STOP_GRACE_MS, grok_setup~ : Option[String] = None, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
   let result = acp_exchanged(w,p,spec,prompt,input,stop,retry_open,force_fold,skills_dir,stop_grace_ms,grok_setup,fail_kind)
-  let model = p.runs()
+  let model = optional(p.warm.grok_work.ran).unwrap_or(p.runs())
   if !p.opening && model != "" { let _ = input.report(Request::RanModel(input.key,input.turn,model)) }
   result
 }
@@ -505,6 +506,7 @@ fn acp_exchanged(w : Option[World], p : AcpProcess, spec : station_drivers::Driv
       let pid = o.prompt_id
       let sid = o.session
       if spec.runtime is Grok && o.stage == 4 {
+        match prop(frame,"id") { Str(id) if method == "" && o.expects(id) => work.ran = grok_ran(frame,p.runs()); _ => () }
         work.heard(frame,sid,clock_monotonic_us()/1000L)
         stall.background_count = work.moved.length()
         if asked_stop < 0L && work.holds(frame,o.waiting.id,clock_monotonic_us()/1000L) {

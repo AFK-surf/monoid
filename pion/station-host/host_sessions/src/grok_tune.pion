@@ -38,6 +38,11 @@ fn grok_base_model(id : String) -> String {
   if at < 0 { id } else { id.slice(0, at) }
 }
 
+// The model that a prompt ran: the one its answer names, else the one its process was on as that came (`on`).
+fn grok_ran(answer : base_codec::Json, on : String) -> String {
+  match prop(prop(prop(answer, "result"), "_meta"), "modelId") { Str(m) if m.trim() != "" => grok_base_model(m.trim()); _ => on }
+}
+
 fn grok_model_matches(current : String, asked : String) -> Bool {
   current == asked || grok_base_model(current) == asked
 }

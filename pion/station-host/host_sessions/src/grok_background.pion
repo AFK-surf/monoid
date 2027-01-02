@@ -34,12 +34,14 @@ struct GrokWork {
   // The prompt it runs, as it last said, and whether a message no prompt read is to begin one.
   mut current : String
   mut given : Bool
+  // The model that the turn's prompt ran, from its answer on: one that goes on after that may be set to another by then.
+  mut ran : String
   // When it last said anything, on the monotonic clock.
   mut heard_at : Int64
 }
 
 fn GrokWork::new() -> GrokWork {
-  GrokWork::{ running: [], asked: [], ahead: 0, answering: true, counts: false, moved: [], owed: [], answered: false, current: "", given: false, heard_at: 0L }
+  GrokWork::{ running: [], asked: [], ahead: 0, answering: true, counts: false, moved: [], owed: [], answered: false, current: "", given: false, ran: "", heard_at: 0L }
 }
 
 let GROK_WAKES : String = "task-completed-"
@@ -67,6 +69,7 @@ fn GrokWork::prompted(self : GrokWork) -> Unit {
   self.answered = false
   self.current = ""
   self.given = false
+  self.ran = ""
 }
 
 // Grok took a message into its turn.
@@ -209,7 +212,7 @@ fn GrokWork::snapshot(self : GrokWork) -> base_codec::Json {
     ("counts", base_codec::json_bool(self.counts)),
     ("moved", station_common::json_str_arr(self.moved)), ("owed", station_common::json_str_arr(self.owed)),
     ("answered", base_codec::json_bool(self.answered)), ("current", base_codec::json_str(self.current)),
-    ("given", base_codec::json_bool(self.given)),
+    ("given", base_codec::json_bool(self.given)), ("ran", base_codec::json_str(self.ran)),
   ])
 }
 
@@ -230,6 +233,7 @@ fn GrokWork::take(self : GrokWork, snap : base_codec::Json) -> Unit {
   self.answered = prop(snap, "answered") is Bool(true)
   self.current = field(snap, "current")
   self.given = prop(snap, "given") is Bool(true)
+  self.ran = field(snap, "ran")
 }
 
 // The prompt's answer as it is read once the turn is over: its counts were kept as the first came.
