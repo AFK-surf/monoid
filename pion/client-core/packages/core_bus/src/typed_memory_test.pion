@@ -15,13 +15,15 @@ test "memory typed view: roundtrip, sections/diff/share, exact i54 at, and same_
   guard view_read("memory", empty) is Some(TypedView::Memory(ev)) else { panic("empty memory rejected") }
   if view_text(TypedView::Memory(ev)).1 != empty { panic("empty memory wire mismatch: " + view_text(TypedView::Memory(ev)).1) }
 
-  // Real station null/empty/extra preservation (P1 #8): share:null, allow:null, explicit conflicts:[], no invented users/missing, open number precision.
-  let station_wire = "{\"global\":{\"text\":\"hi\",\"sections\":[],\"gExtra\":9007199254740993},\"skills\":[{\"name\":\"builtin-a\",\"description\":\"\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[],\"sExtra\":\"ok\"},{\"name\":\"borrowed\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"s\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[],\"shExtra\":true},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  // Real station null/empty/extra preservation (P1 #8): share:null, allow:null, by:null, prev:null, conflicts:null/[], no invented users/missing, open number precision.
+  let station_wire = "{\"global\":{\"text\":\"hi\",\"by\":null,\"prev\":null,\"sections\":[],\"gExtra\":9007199254740993},\"skills\":[{\"name\":\"builtin-a\",\"description\":\"\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[],\"sExtra\":\"ok\"},{\"name\":\"nullconf\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"files\":[{\"name\":\"ref.md\",\"text\":\"r\",\"x\":9007199254740993}],\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p1\",\"label\":\"P1\",\"text\":\"t\",\"n\":0.10000000000000001}],\"conflicts\":null},{\"name\":\"borrowed\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"s\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[],\"shExtra\":true},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
   guard view_read("memory", station_wire) is Some(TypedView::Memory(sv)) else { panic("station_wire memory rejected") }
   let (_, sw_out) = view_text(TypedView::Memory(sv))
   if sw_out != station_wire { panic("station_wire mismatch:\n got: " + sw_out + "\nwant: " + station_wire) }
   if sw_out.contains("\"users\"") || sw_out.contains("\"missing\"") { panic("invented users/missing arrays: " + sw_out) }
-  if !sw_out.contains("9007199254740993") { panic("lost exact open number precision in memory extra: " + sw_out) }
+  if !sw_out.contains("9007199254740993") || !sw_out.contains("0.10000000000000001") {
+    panic("lost exact open number precision in memory extra/files/pages: " + sw_out)
+  }
 
   // Invalid Int64 timestamps rejected (out of I54, fractional, string).
   let bad_i54 = "{\"global\":{\"text\":\"hi\",\"at\":9007199254740992,\"sections\":[]},\"skills\":[]}"

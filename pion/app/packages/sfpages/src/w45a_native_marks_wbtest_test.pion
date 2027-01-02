@@ -1,6 +1,7 @@
 import "codec"
 import "core_bus"
 import "settings"
+import "sf"
 import "sfbase"
 import "signals"
 
@@ -35,25 +36,56 @@ test "native view N mark: machineLogins (P1 #1) keeps flags, logins, tools, and 
   with_native_mark(tv, fn(mark) {
     let core = w45_mark_core("machineLogins", mark)
     guard logins_of(core, "ws1/st1") is Some(v) else { panic("logins_of returned None on native mark") }
-    if !v.supported || !v.loaded || !v.can_login || v.logins.items.length() != 1 || v.tools.items.length() != 1 {
+    if !v.supported || !v.loaded || !v.can_login || v.can_relay || v.logins.items.length() != 1 || v.tools.items.length() != 1 {
       panic("logins_of dropped fields from native mark")
+    }
+    if v.logins.items[0].id != "ml1" || !v.logins.items[0].waiting || v.tools.items[0].name != "gh" || v.tools.items[0].summary_text != "Pending" {
+      panic("logins_of corrupted login/tool fields on native mark")
     }
   })
 }
 
 test "native view N mark: screens (P1 #2/#3) preserves confirmed/outdated/denied/browser/control/note" {
-  let raw = "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Box\",\"width\":1280,\"height\":720,\"line\":\"\",\"link\":\"\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true,\"denied\":false,\"note\":\"ok\"}"
-  guard core_bus::view_read("screens", raw) is Some(tv) else { panic("screens view_read failed") }
-  with_native_mark(tv, fn(mark) {
+  let stations : Option[codec::Json] = Option::None
+  let raw_ready = "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Box\",\"width\":1280,\"height\":720,\"line\":\"\",\"link\":\"\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true,\"denied\":false,\"note\":\"ok\"}"
+  guard core_bus::view_read("screens", raw_ready) is Some(tv_ready) else { panic("screens view_read failed") }
+  with_native_mark(tv_ready, fn(mark) {
     let read = settings::Read::{ value: Some(mark), error: Option::None, version: 1 }
-    let stations = Some(codec::Json::Array([settings::obj([("id", settings::str("ws1/st1")), ("name", settings::str("Box"))])]))
     guard sfbase::screens_typed_only(Some(mark)) is Some(sv) else { panic("screens_typed_only returned None") }
     if !sv.confirmed || !sv.known || !sv.control || sv.browser != Some(true) || sv.note != Some("ok") {
       panic("screens_typed_only lost capabilities")
     }
-    let _ = settings::station_wait_words(stations, "ws1/st1", read)
+    let words = settings::station_wait_words(stations, "ws1/st1", read)
+    let want_no_browser = sf::t("web-pages.remote.noBrowser", args=[("name", "st1")])
+    if words != want_no_browser {
+      panic("expected noBrowser wait words on confirmed control screen, got: " + words)
+    }
+    let opened = signals::ref_new(0)
+    let screen = settings::browser_screen_to_open(fn(_, _, _) { opened.v += 1 }, "ws1/st1", sfbase::screens_view_of(Some(mark)), answered=true, wait=fn() { opened.v += 100 }, fn(_) { })
+    if opened.v != 1 || screen is None {
+      panic("expected browser_screen_to_open to open a new tab on confirmed control native mark")
+    }
     guard sfbase::screens_view_of(Some(mark)) is Some(sv2) && sv2.screens.items.length() == 1 else {
       panic("screens_view_of dropped screen items on native mark")
+    }
+  })
+  let raw_outdated = "{\"screens\":[],\"browser\":false,\"outdated\":true,\"control\":true,\"known\":true,\"confirmed\":true,\"denied\":false,\"note\":\"please update\"}"
+  guard core_bus::view_read("screens", raw_outdated) is Some(tv_old) else { panic("screens outdated view_read failed") }
+  with_native_mark(tv_old, fn(mark) {
+    let read = settings::Read::{ value: Some(mark), error: Option::None, version: 1 }
+    let words = settings::station_wait_words(stations, "ws1/st1", read)
+    if words != "please update" {
+      panic("expected outdated note on native mark, got: " + words)
+    }
+  })
+  let raw_denied = "{\"screens\":[],\"browser\":true,\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true,\"denied\":true}"
+  guard core_bus::view_read("screens", raw_denied) is Some(tv_den) else { panic("screens denied view_read failed") }
+  with_native_mark(tv_den, fn(mark) {
+    let read = settings::Read::{ value: Some(mark), error: Option::None, version: 1 }
+    let words = settings::station_wait_words(stations, "ws1/st1", read)
+    let want_denied = sf::t("web-pages.remote.connectDenied", args=[("name", "st1")])
+    if words != want_denied {
+      panic("expected denied wait words on native mark, got: " + words)
     }
   })
 }

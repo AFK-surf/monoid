@@ -24,15 +24,29 @@ test "machine_logins_typed_value: direct builder omits optional tool fields and 
     panic("tool missing required failed/tries: " + wire)
   }
 
-  // Fractional startedAt and out-of-I54 startedAt must return None (matching legacy shape failure / wire check).
+  // Fractional startedAt and out-of-I54 startedAt must return None (matching legacy shape failure / wire check),
+  // including near-integers that round to integers under Double (`1.0000000000000001`, `4294967295.0000001`).
   let bad_frac = mlt_parse("{\"id\":\"l2\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":1.5,\"expiresAt\":2000}")
+  let bad_near_int = mlt_parse("{\"id\":\"l2b\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":1.0000000000000001,\"expiresAt\":2000}")
   let bad_i54 = mlt_parse("{\"id\":\"l3\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":9007199254740992,\"expiresAt\":2000}")
   let bad_port = mlt_parse("{\"id\":\"l4\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":1000,\"expiresAt\":2000,\"callback\":{\"port\":4294967296}}")
-  for item in [("startedAt=1.5", bad_frac), ("startedAt=2^53", bad_i54), ("port=2^32", bad_port)] {
+  let bad_port_near = mlt_parse("{\"id\":\"l4b\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":1000,\"expiresAt\":2000,\"callback\":{\"port\":4294967295.0000001}}")
+  for item in [
+    ("startedAt=1.5", bad_frac),
+    ("startedAt=1.0000000000000001", bad_near_int),
+    ("startedAt=2^53", bad_i54),
+    ("port=2^32", bad_port),
+    ("port=4294967295.0000001", bad_port_near),
+  ] {
     let (why, rec) = item
     let h = LoginsHeld::{ supported: Some(true), logins: [rec] }
     if machine_logins_typed_value("en", h, "ws1/st1", "Box", true, 3000L, 0, false, no_relay).is_some() {
       panic("machine_logins_typed_value accepted invalid " + why)
     }
+  }
+  // Exact boundary integers (`startedAt=1`, `port=4294967295`) must succeed.
+  let ok_bounds = mlt_parse("{\"id\":\"l5\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":1,\"expiresAt\":2000,\"callback\":{\"port\":4294967295}}")
+  if machine_logins_typed_value("en", LoginsHeld::{ supported: Some(true), logins: [ok_bounds] }, "ws1/st1", "Box", true, 3000L, 0, false, no_relay).is_none() {
+    panic("machine_logins_typed_value rejected exact boundary ints")
   }
 }

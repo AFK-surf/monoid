@@ -47,4 +47,19 @@ test "project_screens_typed: strips help from access and rejects u32 overflow an
   if project_screens_typed(env, Some(ScreensHeld::{ screens: [bad_panel], outdated: false, browser: true, phones: [] }), true, true, false).is_some() {
     panic("accepted panels:[null]")
   }
+
+  // Outer non-array panels:null / chrome:null must behave like empty lists (matching legacy projection), not drop screens.
+  let null_outer = stp_parse("{\"id\":\"desktop\",\"kind\":\"desktop\",\"panels\":null,\"chrome\":null}")
+  guard project_screens_typed(env, Some(ScreensHeld::{ screens: [null_outer], outdated: false, browser: true, phones: [] }), true, true, false) is Some(nv) else {
+    panic("panels:null/chrome:null dropped valid screen")
+  }
+  if nv.screens.items.length() != 1 || nv.screens.items[0].panels.items.length() != 0 || nv.screens.items[0].chrome.items.length() != 0 {
+    panic("panels:null/chrome:null did not project as empty arrays")
+  }
+
+  // Non-bool chrome.buttons[].front must be rejected (matching legacy shape check).
+  let bad_front = stp_parse("{\"id\":\"desktop\",\"kind\":\"desktop\",\"chrome\":[{\"key\":\"c\",\"width\":10,\"height\":10,\"frame\":{\"width\":10,\"height\":10},\"screen\":{\"x\":0,\"y\":0,\"width\":10,\"height\":10},\"buttons\":[{\"name\":\"b\",\"x\":0,\"y\":0,\"width\":1,\"height\":1,\"dx\":0,\"dy\":0,\"front\":\"bad\"}]}]}")
+  if project_screens_typed(env, Some(ScreensHeld::{ screens: [bad_front], outdated: false, browser: true, phones: [] }), true, true, false).is_some() {
+    panic("accepted non-bool chrome button front")
+  }
 }

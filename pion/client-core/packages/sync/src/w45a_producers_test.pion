@@ -10,24 +10,31 @@ fn w45_parse(s : String) -> base_codec::Json {
 }
 
 test "memory_view_typed: preserves null/empty/extra and rejects invalid at" {
-  let raw = w45_parse("{\"global\":{\"text\":\"hi\",\"sections\":[],\"gExtra\":\"x\"},\"skills\":[{\"name\":\"builtin\",\"description\":\"\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[]},{\"name\":\"borrowed\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"s\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}")
+  let raw = w45_parse("{\"global\":{\"text\":\"hi\",\"by\":null,\"prev\":null,\"sections\":[],\"gExtra\":\"x\"},\"skills\":[{\"name\":\"builtin\",\"description\":\"\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[]},{\"name\":\"nullconf\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":null,\"files\":[{\"name\":\"ref.md\",\"text\":\"r\",\"x\":9007199254740993}]},{\"name\":\"borrowed\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"s\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}")
   guard memory_view_typed(raw) is Some(mv) else { panic("expected Some(TypedStationMemory)") }
   let (_, wire) = core_bus::view_text(core_bus::TypedView::Memory(mv))
+  if !wire.contains("\"by\":null") || !wire.contains("\"prev\":null") || !wire.contains("\"conflicts\":null") {
+    panic("memory wire lost explicit nullable fields: " + wire)
+  }
   if !wire.contains("\"share\":null") || !wire.contains("\"allow\":null") || !wire.contains("\"conflicts\":[]") || !wire.contains("\"gExtra\":\"x\"") {
     panic("memory wire lost null/empty/extra: " + wire)
+  }
+  if !wire.contains("9007199254740993") {
+    panic("memory wire lost nested exact number: " + wire)
   }
   if wire.contains("\"users\"") || wire.contains("\"missing\"") {
     panic("memory invented users/missing: " + wire)
   }
   for bad in [
     "{\"global\":{\"text\":\"hi\",\"at\":1.5,\"sections\":[]},\"skills\":[]}",
+    "{\"global\":{\"text\":\"hi\",\"at\":1.0000000000000001,\"sections\":[]},\"skills\":[]}",
     "{\"global\":{\"text\":\"hi\",\"at\":9007199254740992,\"sections\":[]},\"skills\":[]}",
   ] {
     if memory_view_typed(w45_parse(bad)).is_some() { panic("memory_view_typed accepted invalid at: " + bad) }
   }
 }
 
-test "station_resources_typed: preserves machine/total extras and nulls, rejects malformed arrays and bad ints" {
+test "station_resources_typed: preserves machine/total extras, nulls, exact numbers, and legacy hub id groups" {
   let raw1 = w45_parse("{\"groups\":[],\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":2}}")
   let raw2 = w45_parse("{\"groups\":[],\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":3}}")
   guard station_resources_typed(raw1) is Some(v1) else { panic("raw1 rejected") }
@@ -37,16 +44,38 @@ test "station_resources_typed: preserves machine/total extras and nulls, rejects
   if core_bus::same_view(Some(core_bus::TypedView::StationResources(v1)), Some(core_bus::TypedView::StationResources(v2))) {
     panic("total.gpu delta dropped")
   }
-  let nulls = w45_parse("{\"at\":null,\"total\":{\"cpu\":null},\"chats\":null,\"groups\":[{\"key\":\"g\",\"session\":null}],\"history\":null}")
+  // Exact frozen live-contract-hub sample: legacy group with string id, omitted key/processes.
+  let hub_raw = w45_parse("{\"at\":1700000000000,\"machine\":{\"cores\":4,\"memory\":4294967296},\"groups\":[{\"id\":\"station\",\"kind\":\"station\",\"name\":\"station\",\"cpu\":12.5,\"memory\":268435456,\"count\":1}],\"chats\":[]}")
+  guard station_resources_typed(hub_raw) is Some(hv) else { panic("live-contract-hub sample rejected") }
+  let (_, hw) = core_bus::view_text(core_bus::TypedView::StationResources(hv))
+  if !hw.contains("\"id\":\"station\"") || !hw.contains("\"cpu\":12.5") || !hw.contains("\"memory\":268435456") || !hw.contains("\"count\":1") {
+    panic("hub sample lost fields: " + hw)
+  }
+  if hw.contains("\"key\"") || hw.contains("\"processes\"") {
+    panic("hub sample fabricated key or processes: " + hw)
+  }
+  // Explicit nulls (machine:null, total:null, group.cpu:null) and exact raw number text.
+  let nulls = w45_parse("{\"at\":null,\"machine\":null,\"total\":null,\"chats\":null,\"groups\":[{\"key\":\"g\",\"session\":null,\"cpu\":null}],\"history\":null}")
   guard station_resources_typed(nulls) is Some(vn) else { panic("nulls rejected") }
   let (_, wn) = core_bus::view_text(core_bus::TypedView::StationResources(vn))
-  if !wn.contains("\"at\":null") || !wn.contains("\"cpu\":null") || !wn.contains("\"chats\":null") || !wn.contains("\"history\":null") {
+  if !wn.contains("\"at\":null") || !wn.contains("\"machine\":null") || !wn.contains("\"total\":null") || !wn.contains("\"cpu\":null") || !wn.contains("\"chats\":null") || !wn.contains("\"history\":null") {
     panic("stationResources lost explicit nulls: " + wn)
+  }
+  if wn.contains("\"processes\"") {
+    panic("omitted group.processes fabricated: " + wn)
+  }
+  let exact_nums = w45_parse("{\"total\":{\"memory\":9007199254740993,\"cpu\":0.10000000000000001},\"groups\":[]}")
+  guard station_resources_typed(exact_nums) is Some(ve) else { panic("exact_nums rejected") }
+  let (_, we) = core_bus::view_text(core_bus::TypedView::StationResources(ve))
+  if !we.contains("9007199254740993") || !we.contains("0.10000000000000001") {
+    panic("stationResources rounded exact numeric literals: " + we)
   }
   for bad in [
     "{\"at\":1.5,\"groups\":[]}",
+    "{\"at\":1.0000000000000001,\"groups\":[]}",
     "{\"at\":9007199254740992,\"groups\":[]}",
     "{\"groups\":[null]}",
+    "{\"groups\":[{\"kind\":\"station\"}]}",
     "{\"groups\":[{\"key\":\"g\",\"processes\":[null]}]}",
     "{\"at\":1}",
   ] {
@@ -54,14 +83,17 @@ test "station_resources_typed: preserves machine/total extras and nulls, rejects
   }
 }
 
-test "workspace_view_typed: preserves garden:null, relays:[null,\"r\"], and strips member tokens" {
-  let raw = w45_parse("{\"id\":\"w\",\"name\":\"W\",\"garden\":null,\"relays\":[null,\"r\"],\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"accessToken\":\"sec\"}],\"x\":null}")
+test "workspace_view_typed: preserves garden:null, relays:[null,\"r\"], strips member tokens, and keeps exact open numbers" {
+  let raw = w45_parse("{\"id\":\"w\",\"name\":\"W\",\"garden\":null,\"relays\":[null,\"r\"],\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"accessToken\":null,\"future\":9007199254740993}],\"x\":null}")
   let wv = views::workspace_view_typed(raw)
   let (_, wire) = core_bus::view_text(core_bus::TypedView::Workspace(wv))
   if !wire.contains("\"garden\":null") || !wire.contains("\"relays\":[null,\"r\"]") || !wire.contains("\"x\":null") {
     panic("workspace lost null/relays: " + wire)
   }
-  if wire.contains("sec") || wire.contains("accessToken") {
-    panic("workspace leaked member secret: " + wire)
+  if !wire.contains("9007199254740993") {
+    panic("workspace lost exact member number after accessToken removal: " + wire)
+  }
+  if wire.contains("accessToken") {
+    panic("workspace leaked member accessToken: " + wire)
   }
 }

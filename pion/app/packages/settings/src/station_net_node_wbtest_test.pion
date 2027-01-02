@@ -546,6 +546,7 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
   }
   let terminals = said_last([("open", codec::Json::True), ("terminals", codec::Json::Array([obj([("id", str("term-1")), ("by", str("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", str("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)])]))])
   let read = fn(v : () -> codec::Json) { signals::computed(fn(_) { Read::{ value: Some(v()), error: Option::None, version: 1 } }, loc="src/settings/station_net_node_wbtest_test.pion@stillfail") }
+  let ws_read_was = workspace_view_read.v
   let base = first_core(["ws1/st1"], "member")
   let did : Array[String] = []
   let core = Core::{
@@ -595,6 +596,7 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
   open_terminal_of.v = terminal_was
   screens_view_read.v = screens_read_was
   terminals_view_read.v = terminals_read_was
+  workspace_view_read.v = ws_read_was
   if now != "closed; screen ws1/st1 browser:u_1 " { halt::saying(browser + ": " + now, loc="station_net_node_wbtest.kept_tab") }
 }
 

@@ -52,7 +52,19 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
         // leaving it a guest's alone, deleting it the org's: no block where neither is left)
         let org = ws_org(view())
         let ways_off = match ways() { Some(ww) => ww.off > 0L; None => false }
-        let has_relays = match wv.relays { Some(rs) => rs.items.length() > 0, None => false }
+        let has_relays = match wv.relays {
+          Some(rs) => {
+            let mut found = false
+            for r in rs.items {
+              if r is core_bus::BusJson::Str(_) {
+                found = true
+                break
+              }
+            }
+            found
+          }
+          None => false
+        }
         let has_stations = match wv.stations { Some(rs) => rs.items.length() > 0, None => false }
         ws_block_keys(manager() || has_relays || ways_off, auto_chats=has_stations, switch_monoid=l is Some(lv) && lv.locked && lv.legacy_origin.unwrap_or("") != "", git_identity=wv.role.unwrap_or("") != "viewer", l4es=manager() && !org, garden=(!manager() && garden_slug != "") || (org && manager()), leave=!org || ws_member_source(view(), here().sub) == "guest")
       }

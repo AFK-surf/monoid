@@ -827,9 +827,8 @@ fn sv_chrome_rect_checked(j : base_codec::Json) -> Result[core_bus::TypedScreenC
 
 fn sv_panels_typed_checked(v : Option[base_codec::Json]) -> Result[core_bus::Rows[core_bus::TypedScreenPanel], Unit] {
   let xs = match v {
-    None => return Ok(core_bus::Rows::of([]))
     Some(base_codec::Json::Arr(xs)) => xs
-    Some(_) => return Err(())
+    _ => return Ok(core_bus::Rows::of([]))
   }
   let out : Array[core_bus::TypedScreenPanel] = Array::with_capacity(xs.length())
   for p in xs {
@@ -845,9 +844,8 @@ fn sv_panels_typed_checked(v : Option[base_codec::Json]) -> Result[core_bus::Row
 
 fn sv_chrome_typed_checked(v : Option[base_codec::Json]) -> Result[core_bus::Rows[core_bus::TypedScreenChrome], Unit] {
   let xs = match v {
-    None => return Ok(core_bus::Rows::of([]))
     Some(base_codec::Json::Arr(xs)) => xs
-    Some(_) => return Err(())
+    _ => return Ok(core_bus::Rows::of([]))
   }
   let out : Array[core_bus::TypedScreenChrome] = Array::with_capacity(xs.length())
   for ch in xs {
@@ -891,6 +889,11 @@ fn sv_chrome_typed_checked(v : Option[base_codec::Json]) -> Result[core_bus::Row
         Some(base_codec::Json::Num(n, _)) if n.is_finite() => Some(n)
         Some(_) => return Err(())
       }
+      let front = match base_codec::json_get(b, "front") {
+        None => false
+        Some(base_codec::Json::Bool(f)) => f
+        Some(_) => return Err(())
+      }
       buttons.push(core_bus::TypedScreenChromeButton::{
         name: bname,
         x: sv_req_finite(b, "x")?,
@@ -899,7 +902,7 @@ fn sv_chrome_typed_checked(v : Option[base_codec::Json]) -> Result[core_bus::Row
         height: sv_req_finite(b, "height")?,
         dx: sv_req_finite(b, "dx")?,
         dy: sv_req_finite(b, "dy")?,
-        front: sv_true(b, "front"),
+        front,
         page,
         usage,
       })

@@ -878,6 +878,7 @@ fn memory_sample() -> core_bus::TypedStationMemory {
       line: sf::sample_words(line),
       pages: core_bus::Rows::of([]),
       conflicts: Option::None,
+      conflicts_null: false,
       extra: core_bus::Rows::of([]),
     }
   }
@@ -894,17 +895,24 @@ fn memory_sample() -> core_bus::TypedStationMemory {
   core_bus::TypedStationMemory::{
     global: Some(core_bus::TypedMemoryFile::{
       path: Option::None,
+      path_null: false,
       text: "",
       hash: Option::None,
+      hash_null: false,
       at: Option::None,
       at_null: false,
       by: Option::None,
+      by_null: false,
       prev: Option::None,
+      prev_null: false,
       when_changed: Option::None,
+      when_changed_null: false,
       diff: Option::None,
+      diff_null: false,
       sections: core_bus::Rows::of(secs),
       has_sections: true,
       size: Some(sf::sample_words(3)),
+      size_null: false,
       extra: core_bus::Rows::of([]),
     }),
     skills: core_bus::Rows::of([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]),

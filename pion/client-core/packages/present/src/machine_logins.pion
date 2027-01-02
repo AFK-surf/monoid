@@ -745,16 +745,16 @@ pub fn machine_login_value(
 
 fn ml_opt_i54_checked(j : base_codec::Json, k : String) -> Result[Option[Int64], Unit] {
   match ml_get(j, k) {
-    Some(base_codec::Json::Num(n, _)) =>
-    if core_bus::cb_is_i54_double(n) { Ok(Some(n.to_int64())) } else { Err(()) }
+    Some(base_codec::Json::Num(n, raw)) =>
+    if core_bus::cb_is_i54_json_num(n, raw) { Ok(Some(n.to_int64())) } else { Err(()) }
     _ => Ok(None)
   }
 }
 
 fn ml_opt_u32_checked(j : base_codec::Json, k : String) -> Result[Option[Int64], Unit] {
   match ml_get(j, k) {
-    Some(base_codec::Json::Num(n, _)) =>
-    if core_bus::cb_is_u32_double(n) { Ok(Some(n.to_int64())) } else { Err(()) }
+    Some(base_codec::Json::Num(n, raw)) =>
+    if core_bus::cb_is_u32_json_num(n, raw) { Ok(Some(n.to_int64())) } else { Err(()) }
     _ => Ok(None)
   }
 }

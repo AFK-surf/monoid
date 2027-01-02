@@ -171,16 +171,36 @@ pub impl json::WriteJson for BusJson {
   }
 }
 
+/// Reads any JSON number preserving its exact source token text (`repr`) on the first pass.
+/// Fast path uses `read_int_in` (zero allocations for exact Int64); floats, exponents, and out-of-range
+/// integers extract the raw slice embedded in `DecodeError.reason` (`std/json/stream.pion:1086,1158`).
+fn read_exact_num_raw(r : json::Reader) -> Result[(Double, String), json::DecodeError] {
+  match r.read_int_in(-9223372036854775808L, 9223372036854775807L, "Int64") {
+    Ok(v) => Ok((v.to_double(), v.to_string()))
+    Err(e) => {
+      let fpfx = "expected integer (Int64), found number `"
+      let rpfx = "number `"
+      let rsfx = "` is out of range for Int64"
+      let raw = if e.reason.starts_with(fpfx) && e.reason.ends_with("`") {
+        e.reason.slice(fpfx.length(), e.reason.length() - 1)
+      } else if e.reason.starts_with(rpfx) && e.reason.ends_with(rsfx) {
+        e.reason.slice(rpfx.length(), e.reason.length() - rsfx.length())
+      } else {
+        return Err(e)
+      }
+      let d = r.read_double()?
+      Ok((d, raw))
+    }
+  }
+}
+
 pub impl json::FromJson for BusJson {
   fn read_json(r : json::Reader) -> Result[BusJson, json::DecodeError] {
     match r.peek()? {
       json::ValueKind::Null => { r.expect_null()?; Ok(BUS_NULL) }
       json::ValueKind::Bool => Ok(if r.read_bool()? { BUS_TRUE } else { BUS_FALSE })
       json::ValueKind::Number => {
-        let d = r.read_double()?
-        let repr = if d.is_finite() && d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 {
-          d.to_int64().to_string()
-        } else { "" }
+        let (d, repr) = read_exact_num_raw(r)?
         Ok(BusJson::Num(d, repr))
       }
       json::ValueKind::String => {

@@ -3780,8 +3780,8 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
     (
       "stationResources",
       Topic::{ name: "stationResources", params: [("station", base_codec::json_str("ws1/st1"))] },
-      "{\"at\":null,\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":null,\"gpu\":2},\"chats\":null,\"groups\":[{\"key\":\"g1\",\"session\":null,\"processes\":[]}],\"history\":null}",
-      "{\"at\":2000,\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":3},\"chats\":null,\"groups\":[{\"key\":\"g1\",\"session\":null,\"processes\":[]}],\"history\":[]}",
+      "{\"at\":null,\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":null,\"gpu\":2},\"chats\":null,\"groups\":[{\"id\":\"station\",\"kind\":\"station\",\"name\":\"station\",\"cpu\":12.5,\"memory\":268435456,\"count\":1}],\"history\":null}",
+      "{\"at\":2000,\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":3},\"chats\":null,\"groups\":[{\"id\":\"station\",\"kind\":\"station\",\"name\":\"station\",\"cpu\":12.5,\"memory\":268435456,\"count\":1}],\"history\":[]}",
     ),
     (
       "workspace",
@@ -3794,6 +3794,14 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
     let (label, topic, frozen0, frozen1) = cases[i]
     let v0 = match core_bus::view_read(label, frozen0) { Some(v) => v; None => panic(label + " v0") }
     let v1 = match core_bus::view_read(label, frozen1) { Some(v) => v; None => panic(label + " v1") }
+    if label == "workspace" {
+      rv_must(core_bus::view_text(v0).1.contains("9007199254740993"), "workspace v0 lost exact 9007199254740993 text")
+      rv_must(core_bus::view_text(v1).1.contains("9007199254740993"), "workspace v1 lost exact 9007199254740993 text")
+    }
+    if label == "stationResources" {
+      let s0 = core_bus::view_text(v0).1
+      rv_must(s0.contains("\"id\":\"station\"") && !s0.contains("\"key\"") && !s0.contains("\"processes\""), "hub legacy group altered: " + s0)
+    }
     let cur = [v0]
     let want0 = rv_parse_json(frozen0)
     let want1 = rv_parse_json(frozen1)
@@ -3802,7 +3810,12 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
     let sub_unkeyed = (i * 2 + 1).to_int64()
     cur[0] = v0
     match r.handle(CoreRequest::Subscribe(sub_unkeyed, topic, false, None, None, SubGen::none())) {
-      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_unkeyed && json_equal(v, want0), label + " unkeyed frame 1 != frozen0")
+      Some(CoreEvent::Value(id, v, None)) => {
+        rv_must(id == sub_unkeyed && json_equal(v, want0), label + " unkeyed frame 1 != frozen0")
+        if label == "workspace" {
+          rv_must(base_codec::json_stringify(v).contains("9007199254740993"), "workspace unkeyed frame 1 rounded 9007199254740993")
+        }
+      }
       _ => rv_must(false, "expected " + label + " unkeyed frame 1 Value")
     }
     cur[0] = v1
@@ -3816,7 +3829,12 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
     let sub_keyed = (i * 2 + 2).to_int64()
     cur[0] = v0
     match r.handle(CoreRequest::Subscribe(sub_keyed, topic, true, None, None, SubGen::none())) {
-      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_keyed && json_equal(v, want0), label + " keyed frame 1 != frozen0")
+      Some(CoreEvent::Value(id, v, None)) => {
+        rv_must(id == sub_keyed && json_equal(v, want0), label + " keyed frame 1 != frozen0")
+        if label == "workspace" {
+          rv_must(base_codec::json_stringify(v).contains("9007199254740993"), "workspace keyed frame 1 rounded 9007199254740993")
+        }
+      }
       _ => rv_must(false, "expected " + label + " keyed frame 1 Value")
     }
     cur[0] = v1

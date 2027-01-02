@@ -175,9 +175,17 @@ fn mem_read_opt_str(v : base_codec::Json) -> Result[Option[String], Unit] {
   }
 }
 
+fn mem_read_opt_str_n(v : base_codec::Json) -> Result[(Option[String], Bool), Unit] {
+  match v {
+    base_codec::Json::Str(s) => Ok((Some(s), false))
+    base_codec::Json::Null => Ok((None, true))
+    _ => Err(())
+  }
+}
+
 fn mem_read_opt_i54(v : base_codec::Json) -> Result[(Option[Int64], Bool), Unit] {
   match v {
-    base_codec::Json::Num(n, _) => if core_bus::cb_is_i54_double(n) { Ok((Some(n.to_int64()), false)) } else { Err(()) }
+    base_codec::Json::Num(n, raw) => if core_bus::cb_is_i54_json_num(n, raw) { Ok((Some(n.to_int64()), false)) } else { Err(()) }
     base_codec::Json::Null => Ok((None, true))
     _ => Err(())
   }
@@ -342,30 +350,37 @@ fn mem_section_typed(j : base_codec::Json) -> Option[core_bus::TypedMemorySectio
 fn mem_global_typed(j : base_codec::Json) -> Option[core_bus::TypedMemoryFile] {
   let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
   let mut path : Option[String] = None
+  let mut path_null = false
   let mut text : Option[String] = None
   let mut hash : Option[String] = None
+  let mut hash_null = false
   let mut at : Option[Int64] = None
   let mut at_null = false
   let mut by : Option[String] = None
+  let mut by_null = false
   let mut prev : Option[String] = None
+  let mut prev_null = false
   let mut when_changed : Option[String] = None
+  let mut when_changed_null = false
   let mut diff : Option[core_bus::Rows[core_bus::StringList]] = None
+  let mut diff_null = false
   let secs : Array[core_bus::TypedMemorySection] = []
   let mut has_sections = false
   let mut size : Option[String] = None
+  let mut size_null = false
   let extra : Array[core_bus::TypedBusField] = []
   for kv in fs {
     match kv.0 {
-      "path" => match mem_read_opt_str(kv.1) { Ok(v) => path = v; Err(_) => return None }
+      "path" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { path = v; path_null = is_null }; Err(_) => return None }
       "text" => match kv.1 { base_codec::Json::Str(s) => text = Some(s); _ => return None }
-      "hash" => match mem_read_opt_str(kv.1) { Ok(v) => hash = v; Err(_) => return None }
+      "hash" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { hash = v; hash_null = is_null }; Err(_) => return None }
       "at" => match mem_read_opt_i54(kv.1) { Ok((v, is_null)) => { at = v; at_null = is_null }; Err(_) => return None }
-      "by" => match mem_read_opt_str(kv.1) { Ok(v) => by = v; Err(_) => return None }
-      "prev" => match mem_read_opt_str(kv.1) { Ok(v) => prev = v; Err(_) => return None }
-      "whenChanged" => match mem_read_opt_str(kv.1) { Ok(v) => when_changed = v; Err(_) => return None }
+      "by" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { by = v; by_null = is_null }; Err(_) => return None }
+      "prev" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { prev = v; prev_null = is_null }; Err(_) => return None }
+      "whenChanged" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { when_changed = v; when_changed_null = is_null }; Err(_) => return None }
       "diff" => match kv.1 {
-        base_codec::Json::Null => diff = None
-        other => match mem_read_diff_rows(other) { Ok(v) => diff = Some(v); Err(_) => return None }
+        base_codec::Json::Null => { diff = None; diff_null = true }
+        other => match mem_read_diff_rows(other) { Ok(v) => { diff = Some(v); diff_null = false }; Err(_) => return None }
       }
       "sections" => match kv.1 {
         base_codec::Json::Arr(xs) => {
@@ -376,23 +391,30 @@ fn mem_global_typed(j : base_codec::Json) -> Option[core_bus::TypedMemoryFile] {
         }
         _ => return None
       }
-      "size" => match mem_read_opt_str(kv.1) { Ok(v) => size = v; Err(_) => return None }
+      "size" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { size = v; size_null = is_null }; Err(_) => return None }
       _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
     }
   }
   Some(core_bus::TypedMemoryFile::{
     path,
+    path_null,
     text: match text { Some(v) => v; None => return None },
     hash,
+    hash_null,
     at,
     at_null,
     by,
+    by_null,
     prev,
+    prev_null,
     when_changed,
+    when_changed_null,
     diff,
+    diff_null,
     sections: core_bus::Rows::of(secs),
     has_sections,
     size,
+    size_null,
     extra: core_bus::Rows::of(extra),
   })
 }
@@ -425,6 +447,7 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
   let mut line = ""
   let pages : Array[core_bus::TypedMemoryPage] = []
   let mut conflicts : Option[core_bus::Rows[core_bus::TypedSkillConflict]] = None
+  let mut conflicts_null = false
   let extra : Array[core_bus::TypedBusField] = []
   for kv in fs {
     match kv.0 {
@@ -514,7 +537,7 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
         _ => return None
       }
       "conflicts" => match kv.1 {
-        base_codec::Json::Null => conflicts = None
+        base_codec::Json::Null => { conflicts = None; conflicts_null = true }
         base_codec::Json::Arr(cs) => {
           let out : Array[core_bus::TypedSkillConflict] = []
           for c in cs {
@@ -556,6 +579,7 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
             })
           }
           conflicts = Some(core_bus::Rows::of(out))
+          conflicts_null = false
         }
         _ => return None
       }
@@ -589,6 +613,7 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
     line,
     pages: core_bus::Rows::of(pages),
     conflicts,
+    conflicts_null,
     extra: core_bus::Rows::of(extra),
   })
 }

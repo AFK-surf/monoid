@@ -139,20 +139,57 @@ pub impl json::FromJson for TypedMemorySection {
   }
 }
 
+fn mem_w_opt_str_n(sb : StringBuilder, first : Bool, k : String, v : Option[String], is_null : Bool) -> Bool {
+  match v {
+    Some(s) => mem_w_str(sb, first, k, s)
+    None => if is_null {
+      let f = mem_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":null")
+      f
+    } else {
+      first
+    }
+  }
+}
+
+fn mem_w_opt_diff_n(sb : StringBuilder, first : Bool, k : String, v : Option[Rows[StringList]], is_null : Bool) -> Bool {
+  match v {
+    Some(d) => mem_w_diff(sb, first, k, d)
+    None => if is_null {
+      let f = mem_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":null")
+      f
+    } else {
+      first
+    }
+  }
+}
+
 #derive(Eq)
 pub struct TypedMemoryFile {
   pub path : Option[String]
+  pub path_null : Bool
   pub text : String
   pub hash : Option[String]
+  pub hash_null : Bool
   pub at : Option[Int64]
   pub at_null : Bool
   pub by : Option[String]
+  pub by_null : Bool
   pub prev : Option[String]
+  pub prev_null : Bool
   pub when_changed : Option[String]
+  pub when_changed_null : Bool
   pub diff : Option[Rows[StringList]]
+  pub diff_null : Bool
   pub sections : Rows[TypedMemorySection]
   pub has_sections : Bool
   pub size : Option[String]
+  pub size_null : Bool
   pub extra : Rows[TypedBusField]
 }
 
@@ -160,20 +197,20 @@ pub impl json::WriteJson for TypedMemoryFile {
   fn write_json(self : TypedMemoryFile, sb : StringBuilder) -> Unit {
     sb.write_char('{')
     let mut f = true
-    f = mem_w_opt_str(sb, f, "path", self.path)
+    f = mem_w_opt_str_n(sb, f, "path", self.path, self.path_null)
     f = mem_w_str(sb, f, "text", self.text)
-    f = mem_w_opt_str(sb, f, "hash", self.hash)
+    f = mem_w_opt_str_n(sb, f, "hash", self.hash, self.hash_null)
     f = mem_w_opt_i64(sb, f, "at", self.at, self.at_null)
-    f = mem_w_opt_str(sb, f, "by", self.by)
-    f = mem_w_opt_str(sb, f, "prev", self.prev)
-    f = mem_w_opt_str(sb, f, "whenChanged", self.when_changed)
-    f = mem_w_opt_diff(sb, f, "diff", self.diff)
+    f = mem_w_opt_str_n(sb, f, "by", self.by, self.by_null)
+    f = mem_w_opt_str_n(sb, f, "prev", self.prev, self.prev_null)
+    f = mem_w_opt_str_n(sb, f, "whenChanged", self.when_changed, self.when_changed_null)
+    f = mem_w_opt_diff_n(sb, f, "diff", self.diff, self.diff_null)
     if self.has_sections || self.sections.items.length() > 0 {
       f = mem_sep(sb, f)
       sb.write_string("\"sections\":")
       self.sections.write_json(sb)
     }
-    f = mem_w_opt_str(sb, f, "size", self.size)
+    f = mem_w_opt_str_n(sb, f, "size", self.size, self.size_null)
     let _ = mem_w_extra(sb, f, self.extra)
     sb.write_char('}')
   }
@@ -183,47 +220,61 @@ pub impl json::FromJson for TypedMemoryFile {
   fn read_json(r : json::Reader) -> Result[TypedMemoryFile, json::DecodeError] {
     r.begin_object()?
     let mut path : Option[String] = None
+    let mut path_null = false
     let mut text : Option[String] = None
     let mut hash : Option[String] = None
+    let mut hash_null = false
     let mut at : Option[Int64] = None
     let mut at_null = false
     let mut by : Option[String] = None
+    let mut by_null = false
     let mut prev : Option[String] = None
+    let mut prev_null = false
     let mut when_changed : Option[String] = None
+    let mut when_changed_null = false
     let mut diff : Option[Rows[StringList]] = None
+    let mut diff_null = false
     let mut sections : Rows[TypedMemorySection] = Rows::of([])
     let mut has_sections = false
     let mut size : Option[String] = None
+    let mut size_null = false
     let extra : Array[TypedBusField] = []
     while r.next_key()? {
       let k = r.key()
       match k {
-        "path" => path = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "path")?) }
+        "path" => if r.take_null() { path = None; path_null = true } else { path = Some(json::at_key(r.read_string(), "path")?); path_null = false }
         "text" => text = Some(json::at_key(r.read_string(), "text")?)
-        "hash" => hash = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "hash")?) }
+        "hash" => if r.take_null() { hash = None; hash_null = true } else { hash = Some(json::at_key(r.read_string(), "hash")?); hash_null = false }
         "at" => if r.take_null() { at = None; at_null = true } else { at = Some(read_exact_i64_key(r, "at")?); at_null = false }
-        "by" => by = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "by")?) }
-        "prev" => prev = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "prev")?) }
-        "whenChanged" => when_changed = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "whenChanged")?) }
-        "diff" => diff = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "diff")?) }
+        "by" => if r.take_null() { by = None; by_null = true } else { by = Some(json::at_key(r.read_string(), "by")?); by_null = false }
+        "prev" => if r.take_null() { prev = None; prev_null = true } else { prev = Some(json::at_key(r.read_string(), "prev")?); prev_null = false }
+        "whenChanged" => if r.take_null() { when_changed = None; when_changed_null = true } else { when_changed = Some(json::at_key(r.read_string(), "whenChanged")?); when_changed_null = false }
+        "diff" => if r.take_null() { diff = None; diff_null = true } else { diff = Some(json::at_key(Rows::read_json(r), "diff")?); diff_null = false }
         "sections" => { sections = json::at_key(Rows::read_json(r), "sections")?; has_sections = true }
-        "size" => size = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "size")?) }
+        "size" => if r.take_null() { size = None; size_null = true } else { size = Some(json::at_key(r.read_string(), "size")?); size_null = false }
         _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
       }
     }
     Ok(TypedMemoryFile::{
       path,
+      path_null,
       text: match text { Some(v) => v; None => return Err(r.missing_key("text")) },
       hash,
+      hash_null,
       at,
       at_null,
       by,
+      by_null,
       prev,
+      prev_null,
       when_changed,
+      when_changed_null,
       diff,
+      diff_null,
       sections,
       has_sections,
       size,
+      size_null,
       extra: Rows::of(extra),
     })
   }
@@ -586,6 +637,7 @@ pub struct TypedSkillFile {
   pub line : String
   pub pages : Rows[TypedMemoryPage]
   pub conflicts : Option[Rows[TypedSkillConflict]]
+  pub conflicts_null : Bool
   pub extra : Rows[TypedBusField]
 }
 
@@ -631,10 +683,16 @@ pub impl json::WriteJson for TypedSkillFile {
     f = mem_sep(sb, f)
     sb.write_string("\"pages\":")
     self.pages.write_json(sb)
-    if self.conflicts is Some(cs) {
-      f = mem_sep(sb, f)
-      sb.write_string("\"conflicts\":")
-      cs.write_json(sb)
+    match self.conflicts {
+      Some(cs) => {
+        f = mem_sep(sb, f)
+        sb.write_string("\"conflicts\":")
+        cs.write_json(sb)
+      }
+      None => if self.conflicts_null {
+        f = mem_sep(sb, f)
+        sb.write_string("\"conflicts\":null")
+      }
     }
     let _ = mem_w_extra(sb, f, self.extra)
     sb.write_char('}')
@@ -670,6 +728,7 @@ pub impl json::FromJson for TypedSkillFile {
     let mut line = ""
     let mut pages : Rows[TypedMemoryPage] = Rows::of([])
     let mut conflicts : Option[Rows[TypedSkillConflict]] = None
+    let mut conflicts_null = false
     let extra : Array[TypedBusField] = []
     while r.next_key()? {
       let k = r.key()
@@ -696,7 +755,7 @@ pub impl json::FromJson for TypedSkillFile {
         "whenText" => when_text = json::at_key(r.read_string(), "whenText")?
         "line" => line = json::at_key(r.read_string(), "line")?
         "pages" => pages = json::at_key(Rows::read_json(r), "pages")?
-        "conflicts" => conflicts = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "conflicts")?) }
+        "conflicts" => if r.take_null() { conflicts = None; conflicts_null = true } else { conflicts = Some(json::at_key(Rows::read_json(r), "conflicts")?); conflicts_null = false }
         _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
       }
     }
@@ -727,6 +786,7 @@ pub impl json::FromJson for TypedSkillFile {
       line,
       pages,
       conflicts,
+      conflicts_null,
       extra: Rows::of(extra),
     })
   }
