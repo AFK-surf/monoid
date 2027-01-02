@@ -351,6 +351,47 @@ test "chat decider: a view lists a chat that waits as whose its record says, of 
   ch_must(wrong.length() == 0, wrong.join("\n"))
 }
 
+/// The next of a view's pages of the chats that wait on the viewer, a chat a page: its chat, of how many, whether the list
+/// began anew, and where it goes on.
+fn cd_next(core : ClientCore, from : Option[String]) -> (String, Option[String]) {
+  let at = match from { Some(cursor) => ",\"cursor\":\"" + cursor + "\""; None => "" }
+  let v = r18_clp_view(core, "{\"scope\":\"all\",\"needsHuman\":true,\"decider\":\"me\",\"limit\":1" + at + "}")
+  (r18_clp_ids(v) + " of " + v.page.total.to_string() + (if v.page.reset == Some(true) { ", anew" } else { "" }), v.page.cursor)
+}
+
+test "chat decider: a view's next page begins the list anew once whom a chat waits on is read otherwise, so none is passed over" {
+  let alone = "[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"member\"}]"
+  let cases : Array[(String, String, String, String)] = [
+    ("a plugin's, as their role is read", CD_WU + ",\"card\":{\"seq\":3,\"card\":" + CD_PLUGIN + "}", cd_members(""), cd_members("member")),
+    ("a station's, as their role is read", CD_WU + ",\"card\":{\"seq\":3,\"card\":" + cd_request("", mode="full") + "}", cd_members(""), cd_members("member")),
+    ("a card's, as who it names is read", CD_LIN + ",\"card\":{\"seq\":3,\"card\":" + CD_OPTIONS.replace("\"type\":\"options\"", "\"type\":\"options\",\"assignee\":\"wu@example.com\"") + "}", alone, cd_members("member")),
+  ]
+  let wrong : Array[String] = []
+  for i, c in cases {
+    let (core, st) = astra_setup_core(effect::Runtime::new(), "chat-decider-pages-" + i.to_string())
+    let read = fn(members : String) {
+      let said = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}],\"members\":" + members + "}"
+      pcb_ok(core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(said), base_codec::json_int64(2000L)])) |> ignore
+    }
+    let mine = CD_LIN + ",\"card\":{\"seq\":3,\"card\":" + CD_OPTIONS + "}"
+    read(c.2)
+    astra_seed_need(core, st, "other", 100L, 900L, 0, c.1)
+    astra_seed_need(core, st, "first", 100L, 800L, 1, mine)
+    astra_seed_need(core, st, "second", 100L, 700L, 1, mine)
+    // (the tables a view reads its chats of: a list goes on by its cursor once they are made)
+    clpt_make_ready(core)
+    let begun = cd_next(core, None)
+    let same = cd_next(core, begun.1)
+    read(c.3)
+    let anew = cd_next(core, begun.1)
+    let last = cd_next(core, anew.1)
+    let got = [begun.0, same.0, anew.0, last.0].join("; ")
+    if got != "other of 3; first of 3; first of 2, anew; second of 2" || last.1 is Some(_) { wrong.push(c.0 + ": " + got) }
+    core.stop()
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
 test "chat decider: the chat's row names the post it waits on to who decides it, this device's own space too" {
   let local = "\"creator\":{\"id\":\"local\",\"name\":\"Lin\",\"via\":\"web\"}"
   let cases : Array[(String, base_codec::Json, String)] = [
