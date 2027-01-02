@@ -73,13 +73,14 @@ fn live_record_committed_packs(
   if skip || adopted_packs.length() == 0 { return }
   if let Some(vp) = verified_packs {
     let ts = now_mono_ms()
+    let evict_cursor = VpEvictCursor::new(None)
     for pair in adopted_packs {
       let b = pair.0
       let adopted = pair.1
       if adopted.length() == 0 { continue }
       let entries : Map[String, Bool] = Map::new()
       for h in adopted { entries.set("b:s:" + h, true) }
-      let _ = vp.record(b.locator, entries, ts)
+      let _ = vp.record(b.locator, entries, ts, evict_cursor=Some(evict_cursor))
     }
   }
 }

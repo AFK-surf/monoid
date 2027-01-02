@@ -62,7 +62,7 @@ pub fn S3Client::head_object_batch(
         continue
       }
       let first = replies[j]
-      let will_retry = match first {
+      let will_retry = self.retry_max > 0 && self.can_retry_now() && match first {
         Ok(res) => s3_is_retryable_status(res.status)
         Err(msg) => msg != "S3 request cancelled"
       }
@@ -145,7 +145,7 @@ pub fn S3Client::get_range_batch(
         continue
       }
       let first = replies[j]
-      let will_retry = match first {
+      let will_retry = self.retry_max > 0 && self.can_retry_now() && match first {
         Ok(res) => s3_is_retryable_status(res.status)
         Err(msg) => msg != "S3 request cancelled"
       }
@@ -229,7 +229,7 @@ pub fn BrokerClient::head_object_batch(
       }
       out[orig_i] = match replies[j] {
         Ok(res) => parse_head_object_reply(res)
-        Err(msg) => if msg == "S3 request cancelled" || cancelled { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
+        Err(msg) => if msg == "S3 request cancelled" || self.is_aborted() { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
       }
     }
     pos = end
@@ -308,7 +308,7 @@ pub fn BrokerClient::get_range_batch(
       }
       out[orig_i] = match replies[j] {
         Ok(res) => parse_get_range_reply(res, offset, length, etag)
-        Err(msg) => if msg == "S3 request cancelled" || cancelled { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
+        Err(msg) => if msg == "S3 request cancelled" || self.is_aborted() { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
       }
     }
     pos = end

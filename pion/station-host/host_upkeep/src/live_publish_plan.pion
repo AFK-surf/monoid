@@ -200,7 +200,6 @@ fn live_build_plan(
       Err(e) => { note_heads_ms(); return Err(e) }
     }
   }
-  note_heads_ms()
   let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
   let gens : Array[station_replica::Holding] = []
   let legacy : Array[LiveHead] = []
@@ -213,9 +212,10 @@ fn live_build_plan(
   let held = station_replica::Held::{ gens: gens, files: [], has_unverified_head: false, unverified_gens: [] }
   let tombstone = match snap.read_cat_get("h:" + gen) {
     Ok(v) => v == Some("-")
-    Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
-    Err(e) => return Err(e)
+    Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => { note_heads_ms(); return Ok(PlanRetry(false)) }
+    Err(e) => { note_heads_ms(); return Err(e) }
   }
+  note_heads_ms()
   if behind(head, held) || tombstone { return Err("S3 already holds a newer generation") }
   let current = heads.get(gen)
   match current {

@@ -347,20 +347,23 @@ fn live_inventory_verified_inner(
     Ok(v) => v
     Err(e) => { note_list0(); return Err(e) }
   }
-  note_list0()
   for hash in objects.keys() {
     let path = objects[hash]
     if keys.contains(path) {
       st.inv.present.set(hash, true)
       st.verified_cas.set(hash, path)
     } else if snap.has_changed() || c_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
-      live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
+      match live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs) {
+        Ok(()) => ()
+        Err(e) => { note_list0(); return Err(e) }
+      }
       last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
     } else {
       st.confirmed_broken_paths.set(hash, path)
       st.inv.broken.set(hash, true)
     }
   }
+  note_list0()
   objects.clear(); keys.clear(); c_seq.clear()
   let t_list1 = clock_monotonic_us() / 1000L
   let note_list1 = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_list1; ss.plan_list_ms += if dt > 0L { dt } else { 0L } } }
@@ -368,7 +371,6 @@ fn live_inventory_verified_inner(
     Ok(v) => v
     Err(e) => { note_list1(); return Err(e) }
   }
-  note_list1()
   let groups : Map[String, Array[String]] = Map::new()
   let missing_locs : Array[String] = []
   for locator in raw_loc_groups.keys() {
@@ -385,7 +387,10 @@ fn live_inventory_verified_inner(
   for locator in missing_locs {
     for hash in raw_loc_groups[locator] {
       if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
-        live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
+        match live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs) {
+          Ok(()) => ()
+          Err(e) => { note_list1(); return Err(e) }
+        }
         last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
       } else {
         st.confirmed_broken_locators.set(hash, locator)
@@ -393,6 +398,7 @@ fn live_inventory_verified_inner(
       }
     }
   }
+  note_list1()
   distinct_packs.clear(); packs.clear(); raw_loc_groups.clear()
   let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
   let inv_yield_at_ms = now_mono_ms() + yield_ms
@@ -402,7 +408,6 @@ fn live_inventory_verified_inner(
   let note_pack_ms = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_pack0; ss.plan_pack_ms += if dt > 0L { dt } else { 0L } } }
   let active_locs : Map[String, Bool] = Map::new()
   let uncached_locs : Array[String] = []
-  let mut pack_hits = 0
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { note_pack_ms(); return Err(S3_STOPPED) }
     active_locs.set(locator, true)
@@ -413,12 +418,11 @@ fn live_inventory_verified_inner(
     }
     if covered {
       for hash in hashes { st.verified_small.set(hash, locator) }
-      pack_hits += 1
+      if let Some(ss) = step_stats { ss.plan_pack_hits += 1 }
     } else {
       uncached_locs.push(locator)
     }
   }
-  if let Some(ss) = step_stats { ss.plan_pack_hits += pack_hits }
   let evict_cursor = VpEvictCursor::new(Some(active_locs))
   let pack_batch_cap = if snap.cat.sink.get_range_batch.is_some() && !(allow_inv_yield && yield_ms <= 0L && has_newer_head()) {
     station_replica::S3_READ_BATCH_CONCURRENCY
@@ -449,6 +453,8 @@ fn live_inventory_verified_inner(
     }
     if let Some(ss) = step_stats { ss.plan_pack_misses += batch_locs.length() }
     let batch_res = live_verify_pack_batch(snap, batch_locs, groups, st, verified_packs, now_mono_ms, active_locs, evict_cursor=Some(evict_cursor))
+    let mut saw_stopped = false
+    let mut first_fatal = ""
     for j in 0..<batch_locs.length() {
       let locator = batch_locs[j]
       let hashes = groups[locator]
@@ -469,29 +475,39 @@ fn live_inventory_verified_inner(
             }
           }
         }
+        Err(e) if e == S3_STOPPED => saw_stopped = true
         Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
           let mut stale = snap.has_changed()
           if !stale {
             for hash in hashes { if b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq { stale = true; break } }
           }
-          if !stale { note_pack_ms(); return Err(e) }
-          if snap.has_changed() {
-            match snap.refresh() {
-              Ok(()) => ()
-              Err(re) => { note_pack_ms(); return Err(re) }
+          if !stale {
+            if first_fatal == "" { first_fatal = e }
+          } else if !saw_stopped && first_fatal == "" {
+            if snap.has_changed() {
+              match snap.refresh() {
+                Ok(()) => ()
+                Err(re) if re == S3_STOPPED => { saw_stopped = true; continue }
+                Err(re) => { first_fatal = re; continue }
+              }
+            }
+            for hash in hashes {
+              match live_recheck_entry(snap, hash, st, verified_packs=verified_packs) {
+                Ok(()) => ()
+                Err(re) if re == S3_STOPPED => { saw_stopped = true; break }
+                Err(re) => { first_fatal = re; break }
+              }
+            }
+            if !saw_stopped && first_fatal == "" {
+              last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
             }
           }
-          for hash in hashes {
-            match live_recheck_entry(snap, hash, st, verified_packs=verified_packs) {
-              Ok(()) => ()
-              Err(re) => { note_pack_ms(); return Err(re) }
-            }
-          }
-          last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
         }
-        Err(e) => { note_pack_ms(); return Err(e) }
+        Err(e) => if first_fatal == "" { first_fatal = e }
       }
     }
+    if first_fatal != "" { note_pack_ms(); return Err(first_fatal) }
+    if saw_stopped { note_pack_ms(); return Err(S3_STOPPED) }
     upos = uend
   }
   groups.clear(); b_seq.clear()

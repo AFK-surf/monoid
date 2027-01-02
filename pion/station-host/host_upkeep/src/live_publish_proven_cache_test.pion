@@ -587,7 +587,7 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
     let full_vp = LiveVerifiedPacks::new()
     full_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
     for i in 0..<LIVE_VERIFIED_PACKS_MAX {
-      full_vp.packs.set("dummy-" + i.to_string(), LiveVerifiedPack::{ entries: e_map, expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: 0L })
+      full_vp.packs.set("dummy-" + i.to_string(), LiveVerifiedPack::{ entries: e_map, expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: 0L, recorded_seq: (i + 1).to_int64() })
       full_vp.total_entries += e_map.length()
     }
     let full_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)

@@ -292,6 +292,7 @@ fn s3_verified_packs_decode(
       entries: entries,
       expires_at_mono_ms: exp_mono,
       expires_at_wall_ms: exp_wall,
+      recorded_seq: (loaded.length() + 1).to_int64(),
     }))
     total_entries += entries.length()
     if !has_mono || exp_mono < e_mono { e_mono = exp_mono; has_mono = true }
@@ -300,6 +301,7 @@ fn s3_verified_packs_decode(
   if off != plain.length() { return Err("verified_packs trailing bytes") }
   out.packs.clear()
   for pair in loaded { out.packs.set(pair.0, pair.1) }
+  out.next_record_seq = loaded.length().to_int64()
   out.total_entries = total_entries
   out.earliest_expires_at_mono_ms = if has_mono { e_mono } else { 0L }
   out.earliest_expires_at_wall_ms = if has_wall { e_wall } else { 0L }

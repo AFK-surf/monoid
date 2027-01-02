@@ -400,3 +400,67 @@ test "S3Client serial vs batch differential parity, exact 1+retry_max attempts, 
     debug_assert(sbr_err_tag(bs.get_range(b_items[i].0, b_items[i].1, b_items[i].2)) == sbr_err_tag(b_rr[i]), "Broker RANGE parity " + i.to_string())
   }
 }
+
+test "P2-1: without retry budget batch preserves 503/Offline over sibling cancel and Broker ignores sibling cancel" {
+  let target = sbp_target()
+  let mix_503_send = fn(_m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    if u.ends_with("/p/c") { Err("S3 request cancelled") }
+    else { Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) }) }
+  }
+  let mix_503_batch = fn(reqs : Array[(String, String, ImmArray[(String, String)], Bytes)]) -> Array[Result[S3HttpResponse, String]] {
+    let out : Array[Result[S3HttpResponse, String]] = []
+    for r in reqs {
+      if r.1.ends_with("/p/c") { out.push(Err("S3 request cancelled")) }
+      else { out.push(Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })) }
+    }
+    out
+  }
+  let s_no_retry = S3Client::new(target, fn() { 1000L }, mix_503_send, retry_max=0)
+  let b_no_retry = S3Client::new(target, fn() { 1000L }, mix_503_send, retry_max=0, send_batch=Some(mix_503_batch))
+  let h0 = b_no_retry.head_object_batch(["p/a", "p/c"])
+  let r0 = b_no_retry.get_range_batch([("p/a", Some(0L), 4, None), ("p/c", Some(0L), 4, None)])
+  debug_assert(sbr_head_tag(h0[0]) == sbr_head_tag(s3_head_object(s_no_retry, "p/a")) && sbr_head_tag(h0[0]) == "http:503", "retry_max=0 HEAD keeps 503")
+  debug_assert(sbr_head_tag(h0[1]) == "cancelled", "retry_max=0 HEAD sibling stays cancelled")
+  debug_assert(sbr_err_tag(r0[0]) == sbr_err_tag(s_no_retry.get_range("p/a", Some(0L), 4)) && sbr_err_tag(r0[0]) == "http:503", "retry_max=0 RANGE keeps 503")
+  debug_assert(sbr_err_tag(r0[1]) == "cancelled", "retry_max=0 RANGE sibling stays cancelled")
+
+  let mix_off_send = fn(_m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    if u.ends_with("/p/c") { Err("S3 request cancelled") } else { Err("offline") }
+  }
+  let mix_off_batch = fn(reqs : Array[(String, String, ImmArray[(String, String)], Bytes)]) -> Array[Result[S3HttpResponse, String]] {
+    let out : Array[Result[S3HttpResponse, String]] = []
+    for r in reqs {
+      if r.1.ends_with("/p/c") { out.push(Err("S3 request cancelled")) } else { out.push(Err("offline")) }
+    }
+    out
+  }
+  let s_cant_retry = S3Client::new(target, fn() { 1000L }, mix_off_send, retry_max=3, can_retry=Some(fn() { false }))
+  let b_cant_retry = S3Client::new(target, fn() { 1000L }, mix_off_send, retry_max=3, can_retry=Some(fn() { false }), send_batch=Some(mix_off_batch))
+  let hc = b_cant_retry.head_object_batch(["p/a", "p/c"])
+  let rc = b_cant_retry.get_range_batch([("p/a", Some(0L), 4, None), ("p/c", Some(0L), 4, None)])
+  debug_assert(sbr_head_tag(hc[0]) == sbr_head_tag(s3_head_object(s_cant_retry, "p/a")) && sbr_head_tag(hc[0]) == "offline", "can_retry=false HEAD keeps offline")
+  debug_assert(sbr_err_tag(rc[0]) == sbr_err_tag(s_cant_retry.get_range("p/a", Some(0L), 4)) && sbr_err_tag(rc[0]) == "offline", "can_retry=false RANGE keeps offline")
+
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let cfg = match BrokerConfig::new("http://127.0.0.1:9000", "dom.example", "pfx", "tok", key_hex) {
+    Ok(c) => c
+    Err(e) => panic("bad broker cfg: " + e)
+  }
+  let brk = BrokerClient::new(
+    cfg,
+    fn() { 1000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] { Err("offline") },
+    abort_send=Some(fn() { false }),
+    send_batch=Some(fn(reqs) {
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for r in reqs {
+        if r.1.ends_with("%2Fc") || r.1.ends_with("/c") { out.push(Err("S3 request cancelled")) } else { out.push(Err("offline")) }
+      }
+      out
+    }),
+  )
+  let bh = brk.head_object_batch(["pfx/ws/o", "pfx/ws/c"])
+  let br = brk.get_range_batch([("pfx/ws/o", Some(0L), 4, None), ("pfx/ws/c", Some(0L), 4, None)])
+  debug_assert(sbr_head_tag(bh[0]) == "offline" && sbr_head_tag(bh[1]) == "cancelled", "Broker HEAD keeps Offline over sibling cancel")
+  debug_assert(sbr_err_tag(br[0]) == "offline" && sbr_err_tag(br[1]) == "cancelled", "Broker RANGE keeps Offline over sibling cancel")
+}
