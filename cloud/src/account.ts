@@ -998,7 +998,7 @@ export class Account extends DurableObject<AccountEnv> {
   }
 
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has
-   * a budget of its own (telemetry, tracing.ts's by sender), so that it uses up none of the account system's. */
+   * a budget of its own, so that it uses up none of the account system's. */
   signedIn(claims: Pick<Claims, "sub" | "sid">): boolean {
     return this.session(this.data(), claims) !== undefined;
   }

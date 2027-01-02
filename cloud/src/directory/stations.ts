@@ -466,8 +466,7 @@ export class DirectoryStations {
 
   /**
    * Takes a station out of this workspace only; it stays in the others it is in. A rig: its person may too. `gone`: a
-   * managed station whose sandbox its provider already deleted (directory/l4es.ts `deleted`), let go whatever the lock
-   * says (it can never come back to say otherwise).
+   * station its host already deleted, let go whatever the lock says (it can never come back to say otherwise).
    */
   async removeStation(sub: string, workspace: string, station: string, gone = false): Promise<WorkspaceView> {
     const mine = this.#db.role(sub, workspace);
@@ -573,12 +572,12 @@ export class DirectoryStations {
   }
 
   // ── revocations ─────────────────────────────────────────────────────────
-  // A mstill.fail's credential lasts 30 days and stations check it offline, so what takes one back is told to them: every
+  // A member's credential lasts 30 days and stations check it offline, so what takes one back is told to them: every
   // credential of an account (`sub`) or of a sign-in session (`sid`) issued up to `at` is refused from then on. Each
   // station hears it at once if connected, and all of its workspaces' (of the last 31 days) when it connects.
 
-  /** Takes back an account's credentials in a workspace, or one session's.
-   * For `kind === "sub"`, also enqueues a signed enterprise Hub kick in the caller's transaction unless `opts.kick === false`. */
+  /** Takes back an account's credentials in a workspace, or one session's, as of `opts.at` (now by default). `opts.kick`
+   * is for a host that also acts on a revocation elsewhere (false: not for this one); this one does nothing more. */
   revoke(workspace: string, kind: "sub" | "sid", id: string, opts?: { kick?: boolean; at?: number }): void {
     const at = opts?.at ?? nowSeconds();
     const stored = this.#db.one(

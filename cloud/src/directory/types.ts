@@ -426,10 +426,10 @@ export function validateUiConfigPatch(input: unknown, current: WorkspaceUiPolicy
   return Object.keys(next).length > 0 ? next : null;
 }
 
-/** `chats_mine_only` set to `value` (`null` its default) in `next`, kept only where it differs from the default. */
-export function mineOnlyInto(next: WorkspaceUiPolicy, value: unknown, org: boolean): void {
+/** `chats_mine_only` set to `value` (`null` its default, `fallback`) in `next`, kept only where it differs from the default. */
+export function mineOnlyInto(next: WorkspaceUiPolicy, value: unknown, fallback: boolean): void {
   if (value !== true && value !== false && value !== null) fail(400, "invalid_request");
-  if (value === null || value === org) delete next.chats_mine_only;
+  if (value === null || value === fallback) delete next.chats_mine_only;
   else next.chats_mine_only = value as boolean;
 }
 

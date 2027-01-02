@@ -61,7 +61,7 @@ export class LoginLimiter extends DurableObject<LimiterEnv> {
   }
 
   /**
-   * Checks auth-failure and burst quotas for API keys (`sfa_` / `sfpk_`) in one RPC before hitting the singleton
+   * Checks auth-failure and burst quotas for API keys in one RPC before hitting the singleton
    * Directory DO, reusing LOGIN_LIMITS with zero new bindings.
    */
   async checkAndConsumeApi(
@@ -89,7 +89,7 @@ export class LoginLimiter extends DurableObject<LimiterEnv> {
     return { ok: true, retryAfter: 0 };
   }
 
-  /** Records a failed API-key authentication (`sfa_` / `sfpk_` 401) in the same per-address limiter bucket. */
+  /** Records a failed API-key authentication (a 401) in the same per-address limiter bucket. */
   async recordApiFailure(failWindowSec: number): Promise<void> {
     const now = nowSeconds();
     const failWin = Math.floor(now / failWindowSec);
@@ -104,13 +104,14 @@ export class LoginLimiter extends DurableObject<LimiterEnv> {
   }
 }
 
-async function apiKeyLimiter(env: LimitsEnv, request: Request, kind: "sfa" | "sfpk" | "sfsc") {
+/** The limiter of one kind of API key (`bucket`, the caller's name for it, such as its prefix) at the request's address. */
+async function apiKeyLimiter(env: LimitsEnv, request: Request, bucket: string) {
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:apikey:${kind}:${ip}`));
+  return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:apikey:${bucket}:${ip}`));
 }
 
-export async function checkApiKeyRate(env: LimitsEnv, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<{ ok: boolean; retryAfter: number }> {
-  return (await apiKeyLimiter(env, request, kind)).checkAndConsumeApi(
+export async function checkApiKeyRate(env: LimitsEnv, request: Request, bucket: string): Promise<{ ok: boolean; retryAfter: number }> {
+  return (await apiKeyLimiter(env, request, bucket)).checkAndConsumeApi(
     API_KEY_RATE.windowSec,
     API_KEY_RATE.maxReq,
     API_KEY_RATE.failWindowSec,
@@ -118,8 +119,8 @@ export async function checkApiKeyRate(env: LimitsEnv, request: Request, kind: "s
   );
 }
 
-export async function recordApiKeyFailure(env: LimitsEnv, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<void> {
-  await (await apiKeyLimiter(env, request, kind)).recordApiFailure(API_KEY_RATE.failWindowSec);
+export async function recordApiKeyFailure(env: LimitsEnv, request: Request, bucket: string): Promise<void> {
+  await (await apiKeyLimiter(env, request, bucket)).recordApiFailure(API_KEY_RATE.failWindowSec);
 }
 
 /** One sign-in started from the request's address (LoginLimiter `consume`): false, refused as too many. */

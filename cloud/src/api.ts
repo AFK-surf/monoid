@@ -2,9 +2,7 @@ import { stationCaps } from "./station-caps";
 // The account-facing API: workspaces, members, invitations, stations and
 // grants, each device's event socket and push registration; plus what
 // stations do with their own key (enroll, hold their presence socket, send
-// traces and notices). `api` returns null for paths it does not own. The
-// admin's console has its own, `adminApi`, which only the console's host
-// routes to (index.ts).
+// notices). `api` returns null for paths it does not own.
 import { revokeAppleToken, unsealAppleToken } from "./apple";
 import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, readText, reply, validSecret, verifyToken, nowSeconds, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
@@ -377,8 +375,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     );
   }
 
-  // Spans from a signed-in client, or from a station signing them with its key (tracing.ts).
-  // (their own budget by sender, tracing.ts: not the account's, which the account system's requests need)
   if (path === "/v1/changelog" && method === "GET") return serveChangelog(request, env, ctx);
   // What models can do and cost, for stations (models.ts): models.dev's, as still.fail reads it. No secret.
   if (path === "/v1/models" && method === "GET") return serveModels(request);
@@ -388,9 +384,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // A release is out (status.ts): every device and station is told.
   if (path === "/v1/releases/out" && method === "POST") return receiveReleased(request, env);
 
-  // Notices of a station's chats, signed with its key like its spans, pushed to the people they are for (push.ts).
+  // Notices of a station's chats, signed with its key, pushed to the people they are for (push.ts).
   if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env, ctx);
-  // Post-quantum ML-DSA-87 `monoid-hub+jwt` for an enrolled station, signed with the Directory's dynamic seed.
+  // The VAPID public key a browser subscribes to pushes with (push.ts).
   if (path === "/v1/push/key" && method === "GET") return pushKey(env);
   // A desktop or web app in front or not (account.ts `presence`): straight to its account's object, never the
   // Directory, on a minute's budget of its own (an app says it each minute while in front), so pushes to the person's
