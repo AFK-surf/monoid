@@ -21,6 +21,7 @@ pub struct Lease {
   device : String
   sign_key : String
   filename : String
+  droppass : Option[String]
   secret : String
   username : String
   once : Bool
@@ -225,10 +226,11 @@ fn verify_grant(g : base_codec::Json, r : base_codec::Json, box : Bytes, item : 
     }
     None => ()
   }
-  let secret = open_secret(box, g)?
+  let (secret,droppass) = open_secret(box, g)?
+  if droppass.is_some() && base_codec::json_get(r,"runOn").is_some() { return Err(bad) }
   if secret.kind != field(item.listing, "kind") { return Err(bad) }
   let env = field(item.listing, "env")
-  let record = station_vault::GrantRecord::{
+  let record = station_vault::GrantRecord::{ droppass,
     id: field(r, "id"), session: field(r, "session"), mode: mode, grant_scope: scope_kind, hosts: hosts, env_var: if env == "" {
       None
     } else {
@@ -355,7 +357,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
         Ok((checked, signer, device, "", "", r_on_id, r_on_name))
       }
     }, storage)?
-    let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
+    let lease = Lease::{ droppass: grant.droppass,signer:signer,device:device,sign_key:sign_key,
       vault: v, item: field(g, "item"), cross_ws: cross_ws, cross_owner: cross_owner, scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec, run_on: run_on_id, run_on_name: run_on_name, at: integer(g, "at").unwrap_or(0L), exp: integer(g, "exp").unwrap_or(grant.expires_sec),
       mine: base_codec::json_get(g, "mine") is Some(Bool(true)), reused: "", fixed_sec: grant_fixed_sec(g), mine_rev: mine_rev, mine_end: 0L, amend_at: 0L,
     }

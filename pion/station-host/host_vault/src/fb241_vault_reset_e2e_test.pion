@@ -196,7 +196,7 @@ test "FB-241 R2 #1/#4/#6/#9/#10/#11/#12 + P0-1/2/3 + P1-7/9 + P2-3/5: atomic res
   let actor = e2e_actor("")
   actor.unsaved.with_lock(fn(m) { m.set(unsaved_key(ws, "req_save"), unsaved_pack(email, "{\"token\":\"SUPER_SECRET\"}")) })
   // P1-7: Seed a held grant hosted in `dest_ws` whose `cross_ws == ws`!
-  let cross_lease = Lease::{
+  let cross_lease = Lease::{ droppass: None,
     vault: "v_old", item: "it_1", cross_ws: ws, cross_owner: email, scope_name: "hour", session: "s_cross",
     mode: "env", hosts: ImmArray::new(), signer: sub, device: old_dev, sign_key: "ed25519:" + cg_ed_pub_hex(old_sign),
     filename: "", secret: "secret-x", username: "", once: false, idle_sec: 0L, run_on: "", run_on_name: "",
@@ -480,7 +480,7 @@ test "FB-241 R2 P0-5: shared workspace vault browser renewal seals ONLY to (devi
   let _ = fc_ok(db.exec("INSERT INTO vault_items VALUES('w_shared','v_team','i_cookie',1,'{\"listing\":{\"kind\":\"browser\",\"modes\":[\"browser\"],\"hosts\":[\"signin.example.test\"]}}');"), "item")
 
   let actor = e2e_actor(path)
-  let leased = Lease::{
+  let leased = Lease::{ droppass: None,
     vault: "v_team", item: "i_cookie", cross_ws: "", cross_owner: "", scope_name: "hour", session: "s_bob",
     mode: "browser", hosts: ["signin.example.test"].to_imm(), signer: "sub_bob", device: bob_dev,
     sign_key: bob_signer, filename: "", secret: "old-cookie", username: "", once: false, idle_sec: 0L,

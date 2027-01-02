@@ -214,18 +214,29 @@ fn seal_to_box(box_str : String, aad : String, plain : Bytes) -> Result[String, 
   }
 }
 
-fn open_secret(private_key : Bytes, g : base_codec::Json) -> Result[station_vault::VaultSecret, GrantError] {
+fn open_secret(private_key : Bytes, g : base_codec::Json) -> Result[(station_vault::VaultSecret,Option[String]), GrantError] {
   let bad = GrantError::Refused(409, "the grant's secret does not open")
   let aad = station_vault::TAG_GRANT + "\x00" + field(g, "ws") + "\x00" + field(g, "request")
   let plain = match open_sealed_bytes(private_key, aad, field(g, "secret")) {
     Ok(b) => b
     Err(_) => return Err(bad)
   }
-  let payload = match base_codec::json_parse(plain.to_string()) {
+  let parsed = base_codec::json_parse_strict(plain.to_string())
+  wipe_bytes(plain)
+  let payload = match parsed {
     Ok(j) => j
     _ => return Err(bad)
   }
   let fields : Map[String, String] = Map::new()
+  if let Some(j) = base_codec::json_get(payload,"lease") {
+    if !(j is Obj(_)) { return Err(bad) }
+    if let Obj(entries) = payload {
+      for entry in entries {
+        if entry.0 != "kind" && entry.0 != "name" && entry.0 != "lease" { return Err(bad) }
+      }
+    }
+    return Ok((station_vault::VaultSecret::{kind:field(payload,"kind"),name:field(payload,"name"),fields},Some(base_codec::json_stringify(j))))
+  }
   match base_codec::json_get(payload, "fields") {
     Some(Obj(entries)) => { for entry in entries {
       let (name, value) = entry
@@ -236,7 +247,7 @@ fn open_secret(private_key : Bytes, g : base_codec::Json) -> Result[station_vaul
     } }
     _ => return Err(bad)
   }
-  Ok(station_vault::VaultSecret::{ kind: field(payload, "kind"), name: field(payload, "name"), fields: fields })
+  Ok((station_vault::VaultSecret::{ kind: field(payload, "kind"), name: field(payload, "name"), fields: fields },None))
 }
 
 fn signer_allowed(

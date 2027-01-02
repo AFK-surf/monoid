@@ -22,7 +22,7 @@ test "encrypted browser grant resumes while active in held without mutating uses
   let door = VaultDoor::{ data: "", actor, stop: host_runtime::CancelToken::new(), station: "" }
   let caller = Caller::{ token: "tok1", workspace: "w1" }
   let hosts = ["signin.example.test"].to_imm()
-  let lease = Lease::{
+  let lease = Lease::{ droppass: None,
     vault: "v1", item: "i1", cross_ws: "", cross_owner: "", scope_name: "once", session: "s1", mode: "browser",
     hosts, signer: "sub_alice", device: "dev1", sign_key: "ed25519:k1", filename: "",
     secret: "[{\"name\":\"sid\",\"value\":\"v1\",\"domain\":\"signin.example.test\",\"path\":\"/\"}]",
@@ -93,7 +93,7 @@ test "encrypted browser renewal extends via idle timeout, deduplicates members, 
   let reads = match opened { Ok(box) => box; Err(e) => panic(e) }
   let actor = VaultActor::{ reads, path, stop: host_runtime::CancelToken::new(), held: Mutex::new(HeldLeases::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let hosts = ["signin.example.test"].to_imm()
-  let leased = Lease::{
+  let leased = Lease::{ droppass: None,
     vault: "v1", item: "i1", cross_ws: "", cross_owner: "", scope_name: "hour", session: "s1", mode: "browser",
     hosts, signer: "sub_alice", device, sign_key: signer, filename: "",
     secret: "initial-cookies", username: "", once: false, idle_sec: 300L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,

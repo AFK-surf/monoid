@@ -124,9 +124,6 @@ fn Proxy::forward(self : Proxy, w : World, c : ShellConn, up : ShellConn, host :
   c.accept_tls(leaf.cert_pem(), leaf.key_pem())?
   let req = c.head()?
   if !active() { return http_error(c, "403 Forbidden") }
-  let run = station_vault::ProxyRun::{
-    token: self.password, grant_id: self.grant.id, hosts: self.grant.hosts.to_array(), mode: station_vault::DeliveryMode::Proxy, placeholder: self.placeholder, value: self.grant.secret, expires_sec: self.grant.until, revoked: false, uses: 0
-  }
   // Forward only this request. Extra bytes after the declared body never
   // become a second request on the authenticated upstream socket.
   let chunked = req.header_first("transfer-encoding").is_some()
@@ -146,18 +143,22 @@ fn Proxy::forward(self : Proxy, w : World, c : ShellConn, up : ShellConn, host :
   let head = station_vault::ParsedHttpRequest::{
     method_name: req.method_name, target: req.target, version: if plain_test_up { "HTTP/1.0" } else { req.version }, headers: headers, head_bytes_len: req.head_bytes_len, tail: Bytes::new(0)
   }
-  let (bytes, replaced) = match station_vault::rewrite_mitm_request(head, host, port, run) {
-    Ok(x) => x
-    Err(_) => return http_error(c, "400 Bad Request")
+  let (bytes,replaced) = match self.rewrite(w,c.stop,head,host,port) {
+    Ok(pair) => pair
+    Err(code) => if code == "lease_expired" || code == "lease_unavailable" {
+      return http_error(c,"403 Forbidden",code)
+    } else { return http_error(c,"400 Bad Request") }
   }
-  if !active() { return http_error(c, "403 Forbidden") }
+  if !active() { wipe_bytes(bytes); return http_error(c, "403 Forbidden") }
   if replaced { match on_use { Some(f) => f(host); None => () } }
   let head_wire = if plain_test_up {
     let raw = bytes.to_string()
     let nl = raw.index_of("\r\n")
     if nl > 0 { raw.slice(0, nl).replace(" HTTP/1.1", " HTTP/1.0") + raw.slice(nl, raw.length()) } else { raw }
   } else { bytes.to_string() }
-  up.write(head_wire)?
+  let sent = up.write(head_wire)
+  wipe_bytes(bytes)
+  sent?
   if expects { c.write("HTTP/1.1 100 Continue\r\n\r\n")? }
   if chunked { copy_chunks(c, up, req.tail)? } else {
     up.write(req.tail.to_string())?
@@ -223,4 +224,16 @@ pub fn Proxy::connection(self : Proxy, w : World, conn : Int64, stop : host_runt
   let result = self.serve(w, c, trust, active, on_use=on_use, on_ca_error=on_ca_error)
   c.close(w)
   result
+}
+
+fn Proxy::rewrite(self : Proxy,w : World,stop : host_runtime::CancelToken,head : station_vault::ParsedHttpRequest,host : String,port : Int,post : (String,Bytes,Int) -> Result[(Int,Bytes),String] = lease_post) -> Result[(Bytes,Bool),String] {
+  let run = station_vault::ProxyRun::{
+    token: self.password, grant_id: self.grant.id, hosts: self.grant.hosts.to_array(), mode: station_vault::DeliveryMode::Proxy, placeholder: self.placeholder, value: self.grant.secret, expires_sec: self.grant.until, revoked: false, uses: 0
+  }
+  // Use the same parser for validation and placeholder detection, including Basic credentials.
+  let (wire,used) = station_vault::rewrite_mitm_request(head,host,port,run)?
+  if !used || self.grant.droppass.is_none() { return Ok((wire,used)) }
+  wipe_bytes(wire)
+  let delivery = self.grant.for_delivery(w,stop,post=post)?
+  station_vault::rewrite_mitm_request(head,host,port,station_vault::ProxyRun::{ ..run, value:delivery.secret })
 }
