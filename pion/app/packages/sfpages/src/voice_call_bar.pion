@@ -1,6 +1,7 @@
 import "comma_tokens"
 import "comma_ui"
 import "invar_icons"
+import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -9,29 +10,35 @@ import "view"
 
 // Phone-call UI for full-duplex voice calls:
 // - `voice_call_bar_button_node`: standalone top-bar phone button (Desktop `chat_bar_wide_node` & Mobile `chat_bar_node`),
-//   decoupled from the composer dictation microphone.
+//   decoupled from the composer dictation microphone. Keeps quiet neutral liquid-glass chrome in both idle and active
+//   states (subtle success wash + semantic `phone_call` glyph when active — no loud solid green block).
 // - `voice_call_card_node`: single unified floating Comma-style call card mounted once on the root (`sfapp/src/app.pion`),
 //   supporting manual minimize/expand between:
-//   - Expanded card: desktop top-right 348pt draggable card; mobile full-width card right below the top bar.
-//   - Minimized mini pill: 34pt tall ultra-compact pill (`phone_call` + tabular timer + `expand`) anchored top-right
-//     right below the top bar on both desktop (draggable) and mobile (leaving >70% left area unobstructed).
+//   - Expanded card: desktop top-right 320pt draggable card; mobile full-width card right below the top bar.
+//   - Minimized mini pill: 32pt tall ultra-compact pill (semantic glyph + tabular timer + `expand`) anchored top-right
+//     on desktop (draggable) and mobile chat page, and bottom-right safe area on mobile non-chat pages (draggable,
+//     completely clear of top search bar and account cards).
 //
-// Strict Comma visual discipline:
+// Strict Comma + zanwei-ui visual discipline:
 // - All icons are `invar_icons::*` via `sf::invar_glyph_node` (`IconStyle::Invar`).
-// - Constant button sizes across states (zero width jumping).
-// - Zero `·` separators, zero double borders, concentric radii, tabular timer digits, no forbidden cursor.
+// - Constant button sizes across states (zero width jumping); mobile hit targets >= 44pt height.
+// - All spacing/radius from `comma_tokens` with concentric math (`radius_3xl 20 - space_lg 12 = radius_md 8`).
+// - Waveform bars shown ONLY during active live speech (`listening`/`speaking`/`delegating`); hidden on mute/pause/error.
+// - Zero `·` separators, zero double borders, tabular timer digits, elevated dark surface, no forbidden cursor.
 
 struct VoiceCardUi {
   reset_gen : signals::Signal[Int]
   minimized : signals::Signal[Bool]
   dragged : signals::Signal[(Double, Double)]
+  mobile_pill_off : signals::Signal[(Double, Double)]
 }
 
-// monoid-process-global: shared floating call card UI state (reset counter, minimize toggle, desktop drag offset)
+// monoid-process-global: shared floating call card UI state (reset counter, minimize toggle, drag offsets)
 let voice_card_ui : VoiceCardUi = VoiceCardUi::{
   reset_gen: signals::signal(0),
   minimized: signals::signal(false),
   dragged: signals::signal((0.0, 0.0)),
+  mobile_pill_off: signals::signal((0.0, 0.0)),
 }
 
 pub fn voice_call_card_reset_offset() -> Unit {
@@ -111,6 +118,62 @@ fn vc_status_accent(s : sfbase::VoiceCallState) -> Int64 {
   }
 }
 
+fn vc_card_surface() -> Int64 {
+  let k = comma_ui::colors()
+  if comma_ui::is_dark() { k.main_panel_item_bg } else { k.bg_popup_primary }
+}
+
+fn vc_card_border() -> Int64 {
+  let k = comma_ui::colors()
+  if comma_ui::is_dark() { comma_ui::alpha(k.text_white, 0.12) } else { k.border_primary }
+}
+
+fn vc_divider_color() -> Int64 {
+  let k = comma_ui::colors()
+  if comma_ui::is_dark() { comma_ui::alpha(k.text_white, 0.08) } else { k.border_secondary }
+}
+
+fn vc_mute_idle_bg() -> Int64 {
+  let k = comma_ui::colors()
+  if comma_ui::is_dark() { comma_ui::alpha(k.text_white, 0.06) } else { k.bg_popup_secondary }
+}
+
+fn vc_status_wash(s : sfbase::VoiceCallState) -> Int64 {
+  comma_ui::alpha(vc_status_accent(s), if comma_ui::is_dark() { 0.14 } else { 0.10 })
+}
+
+fn vc_wave_live(s : sfbase::VoiceCallState) -> Bool {
+  !s.paused_by_skydive && !s.user_muted && (s.phase == "listening" || s.phase == "speaking" || s.phase == "delegating")
+}
+
+fn vc_status_glyph_kind(s : sfbase::VoiceCallState) -> Int {
+  if s.phase == "error" {
+    3
+  } else if s.paused_by_skydive {
+    2
+  } else if s.user_muted {
+    1
+  } else {
+    0
+  }
+}
+
+fn vc_status_glyph_node(parent : view::View, size : Double, s : () -> sfbase::VoiceCallState, ink : () -> Int64) -> Unit {
+  let kind = fn() { vc_status_glyph_kind(s()) }
+  parent.show(fn() { kind() == 0 }, fn(slot) {
+    sf::invar_glyph_node(slot, invar_icons::phone_call(), size, ink, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+  }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+  parent.show(fn() { kind() == 1 }, fn(slot) {
+    sf::invar_glyph_node(slot, invar_icons::mic_off(), size, ink, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+  }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+  parent.show(fn() { kind() == 2 }, fn(slot) {
+    sf::invar_glyph_node(slot, invar_icons::phone_pause(), size, ink, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+  }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+  parent.show(fn() { kind() == 3 }, fn(slot) {
+    sf::invar_glyph_node(slot, invar_icons::phone_missed(), size, ink, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+  }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+}
+
 fn vc_card_title(s : sfbase::VoiceCallState) -> String {
   if s.chat_title != "" { s.chat_title } else { sf::t("web-pages.voiceCall.title") }
 }
@@ -156,17 +219,14 @@ fn vc_start_timer(host : view::View, src : sfbase::Source, tick : signals::Signa
   ui::after(host, 1000.0, fn() { (step.v)() }, later=true) |> ignore
 }
 
-fn vc_wave_bar_height(level : Double, idx : Int, active : Bool) -> Double {
-  if !active {
-    return 3.0
-  }
+fn vc_wave_bar_height(level : Double, idx : Int) -> Double {
   let base = match idx {
     0 => 0.48
     1 => 0.82
     2 => 1.0
     _ => 0.65
   }
-  let amp = if level < 0.08 { 0.14 } else if level > 1.0 { 1.0 } else { level }
+  let amp = if level < 0.10 { 0.18 } else if level > 1.0 { 1.0 } else { level }
   let h = 3.0 + (9.0 * amp * base)
   if h < 3.0 { 3.0 } else if h > 12.0 { 12.0 } else { h }
 }
@@ -190,9 +250,8 @@ fn vc_wave_bars_node(parent : view::View, state : () -> sfbase::VoiceCallState) 
         .width(.Is(Some(bar_w)), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .height(.By(fn() {
           let s = state()
-          let live = !s.paused_by_skydive && !s.user_muted && s.phase != "error" && s.phase != "ended"
           let lv = if s.phase == "speaking" { sfbase::voice_out_level.get() } else { sfbase::voice_mic_level.get() }
-          Some(vc_wave_bar_height(lv, i, live))
+          Some(vc_wave_bar_height(lv, i))
         }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .radius(.Is(bar_w / 2.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .ground(.By(fn() { vc_status_accent(state()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -202,57 +261,52 @@ fn vc_wave_bars_node(parent : view::View, state : () -> sfbase::VoiceCallState) 
   }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
 }
 
-fn vc_minimize_button(parent : view::View, side : Double, tips? : sf::TipLayer) -> Unit {
-  parent.box(fn(btn) {
-    btn
-    .width(.Is(Some(side)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .height(.Is(Some(side)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+fn vc_minimize_button(parent : view::View, visual : Double, hit_w : () -> Double, hit_h : () -> Double, tips? : sf::TipLayer) -> Unit {
+  // Ghost chrome button: recedes visually while keeping >= 44pt touch target on mobile.
+  parent.box(fn(hit) {
+    hit
+    .width(.By(fn() { Some(hit_w()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .height(.By(fn() { Some(hit_h()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .radius(.Is(side / 2.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .ground(.By(fn() {
-      if sf::lit_node(btn) { sf::theme().p.hover } else { comma_ui::colors().bg_popup_secondary }
-    }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .edge(.By(fn() { (comma_tokens::border_width_0_5, comma_ui::colors().border_primary) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .focusable(.Is(true))
     .says(.By(fn() { Some(view::said(view::Role::Button, label=sf::t("web-pages.voiceCall.minimize"))) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .on_press(fn() { voice_card_ui.minimized.set(true) })
     |> ignore
-    let icon_sz = if side >= 30.0 { 14.0 } else { 13.0 }
-    sf::invar_glyph_node(btn, invar_icons::shrink(), icon_sz, fn() { comma_ui::colors().text_secondary }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+    hit.box(fn(btn) {
+      btn
+      .width(.Is(Some(visual)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .height(.Is(Some(visual)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .radius(.Is(visual / 2.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .ground(.By(fn() {
+        if sf::lit_node(hit) { sf::theme().p.hover } else { 0x0L }
+      }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      |> ignore
+      sf::invar_glyph_node(btn, invar_icons::shrink(), 14.0, fn() {
+        let k = comma_ui::colors()
+        if sf::lit_node(hit) { k.text_primary } else { k.text_tertiary }
+      }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+    }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
     match tips {
-      Some(tl) => sf::tip_node(tl, btn, fn() { sf::t("web-pages.voiceCall.minimize") }) |> ignore
+      Some(tl) => sf::tip_node(tl, hit, fn() { sf::t("web-pages.voiceCall.minimize") }) |> ignore
       Option::None => ()
     }
   }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
 }
 
-fn vc_mute_button(parent : view::View, side : Double, src : sfbase::Source, s : () -> sfbase::VoiceCallState, tips? : sf::TipLayer) -> Unit {
-  // Reflect only explicit user mute; Skydive preemption is communicated by the status label.
+fn vc_mute_button(parent : view::View, visual : Double, hit_w : () -> Double, hit_h : () -> Double, src : sfbase::Source, s : () -> sfbase::VoiceCallState, tips? : sf::TipLayer) -> Unit {
+  // Reflect only explicit user mute; Skydive preemption is communicated by the status label & phone_pause glyph.
   let muted = fn() { s().user_muted }
-  parent.box(fn(btn) {
-    btn
-    .width(.Is(Some(side)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .height(.Is(Some(side)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+  parent.box(fn(hit) {
+    hit
+    .width(.By(fn() { Some(hit_w()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .height(.By(fn() { Some(hit_h()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .radius(.Is(side / 2.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .ground(.By(fn() {
-      let k = comma_ui::colors()
-      if muted() {
-        comma_ui::alpha(k.text_warning_primary, 0.16)
-      } else if sf::lit_node(btn) {
-        sf::theme().p.hover
-      } else {
-        k.bg_popup_secondary
-      }
-    }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .edge(.By(fn() {
-      let k = comma_ui::colors()
-      (comma_tokens::border_width_0_5, if muted() { k.text_warning_primary } else { k.border_primary })
-    }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .focusable(.Is(true))
     .says(.By(fn() {
       let label = if muted() { sf::t("web-pages.voiceCall.unmute") } else { sf::t("web-pages.voiceCall.mute") }
@@ -260,42 +314,71 @@ fn vc_mute_button(parent : view::View, side : Double, src : sfbase::Source, s : 
     }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .on_press(fn() { sfbase::voice_call_toggle_mute(src) })
     |> ignore
-    let ink = fn() {
-      let k = comma_ui::colors()
-      if muted() { k.text_warning_primary } else { k.text_secondary }
-    }
-    let icon_sz = if side >= 30.0 { 16.0 } else { 14.0 }
-    btn.show(muted, fn(m) {
-      sf::invar_glyph_node(m, invar_icons::mic_off(), icon_sz, ink, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
-    }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
-    btn.show(fn() { !muted() }, fn(u) {
-      sf::invar_glyph_node(u, invar_icons::mic(), icon_sz, ink, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
-    }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+    hit.box(fn(btn) {
+      btn
+      .width(.Is(Some(visual)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .height(.Is(Some(visual)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .radius(.Is(visual / 2.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .ground(.By(fn() {
+        let k = comma_ui::colors()
+        if muted() {
+          comma_ui::alpha(k.text_warning_primary, if comma_ui::is_dark() { 0.16 } else { 0.12 })
+        } else if sf::lit_node(hit) {
+          sf::theme().p.hover
+        } else {
+          vc_mute_idle_bg()
+        }
+      }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .edge(.By(fn() {
+        if muted() { (0.0, 0x0L) } else { (comma_tokens::border_width_0_5, vc_card_border()) }
+      }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      |> ignore
+      let ink = fn() {
+        let k = comma_ui::colors()
+        if muted() { k.text_warning_primary } else { k.text_secondary }
+      }
+      btn.show(muted, fn(m) {
+        sf::invar_glyph_node(m, invar_icons::mic_off(), 15.0, ink, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+      }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+      btn.show(fn() { !muted() }, fn(u) {
+        sf::invar_glyph_node(u, invar_icons::mic(), 15.0, ink, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+      }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+    }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
     match tips {
-      Some(tl) => sf::tip_node(tl, btn, fn() { if muted() { sf::t("web-pages.voiceCall.unmute") } else { sf::t("web-pages.voiceCall.mute") } }) |> ignore
+      Some(tl) => sf::tip_node(tl, hit, fn() { if muted() { sf::t("web-pages.voiceCall.unmute") } else { sf::t("web-pages.voiceCall.mute") } }) |> ignore
       Option::None => ()
     }
   }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
 }
 
-fn vc_hangup_button(parent : view::View, side : Double, src : sfbase::Source, tips? : sf::TipLayer) -> Unit {
-  parent.box(fn(btn) {
-    btn
-    .width(.Is(Some(side)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .height(.Is(Some(side)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+fn vc_hangup_button(parent : view::View, visual : Double, hit_w : () -> Double, hit_h : () -> Double, src : sfbase::Source, tips? : sf::TipLayer) -> Unit {
+  // Single strong primary CTA in the call card.
+  parent.box(fn(hit) {
+    hit
+    .width(.By(fn() { Some(hit_w()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .height(.By(fn() { Some(hit_h()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .radius(.Is(side / 2.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .ground(.By(fn() { comma_ui::colors().bg_error_solid }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .focusable(.Is(true))
     .says(.By(fn() { Some(view::said(view::Role::Button, label=sf::t("web-pages.voiceCall.hangup"))) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .on_press(fn() { sfbase::voice_call_stop(src) })
     |> ignore
-    let icon_sz = if side >= 30.0 { 16.0 } else { 14.0 }
-    sf::invar_glyph_node(btn, invar_icons::phone_down(), icon_sz, fn() { comma_ui::colors().text_white }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+    hit.box(fn(btn) {
+      btn
+      .width(.Is(Some(visual)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .height(.Is(Some(visual)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .radius(.Is(visual / 2.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .ground(.By(fn() { comma_ui::colors().bg_error_solid }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      |> ignore
+      sf::invar_glyph_node(btn, invar_icons::phone_down(), 15.0, fn() { comma_ui::colors().text_white }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+    }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
     match tips {
-      Some(tl) => sf::tip_node(tl, btn, fn() { sf::t("web-pages.voiceCall.hangup") }) |> ignore
+      Some(tl) => sf::tip_node(tl, hit, fn() { sf::t("web-pages.voiceCall.hangup") }) |> ignore
       Option::None => ()
     }
   }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
@@ -363,12 +446,15 @@ pub fn voice_call_bar_button_node(
     |> ignore
     sf::concentric_radius_node(b, corner_fn, loc=loc)
     sf::bar_pill_key_press_node(b)
-    // Solid green active fill (bg_success_solid #079455 gives 3.91:1 with white icon in both light & dark modes).
+    // Restrained emphasis: keep the exact same quiet liquid-glass pill surface as adjacent [info, more]
+    // with a subtle success wash + semantic `phone_call` glyph when active (no loud solid green block).
     b.show(here_active, fn(fill) {
       fill
       .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=loc)
       .points(.Is(false))
-      .ground(.By(fn() { comma_ui::colors().bg_success_solid }), loc=loc)
+      .ground(.By(fn() {
+        comma_ui::alpha(comma_ui::colors().fg_success_primary, if comma_ui::is_dark() { 0.14 } else { 0.10 })
+      }), loc=loc)
       |> ignore
       sf::concentric_radius_node(fill, corner_fn, loc=loc)
     }, at_once=true, loc=loc)
@@ -378,7 +464,7 @@ pub fn voice_call_bar_button_node(
       .lines_up(.Is(Some(.Middle)), loc=loc)
       .lies_along(.Is(.Middle), loc=loc)
       |> ignore
-      sf::invar_glyph_node(active_slot, invar_icons::phone_call(), icon_size, fn() { comma_ui::colors().text_white }, loc=loc) |> ignore
+      sf::invar_glyph_node(active_slot, invar_icons::phone_call(), icon_size, fn() { comma_ui::colors().fg_success_primary }, loc=loc) |> ignore
     }, at_once=true, loc=loc)
     b.show(fn() { !here_active() }, fn(idle_slot) {
       idle_slot
@@ -422,6 +508,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
   let shown = fn() -> Bool { vc_card_visible(sfbase::voice_call_state.get()) }
   let minimized = fn() -> Bool { voice_card_ui.minimized.get() }
   let dragged = voice_card_ui.dragged
+  let mobile_pill_off = voice_card_ui.mobile_pill_off
   let drag_from : signals::Ref[Option[(Double, Double, Double, Double, (Double, Double, Double, Double))]] = signals::ref_new(Option::None)
   let last_sid : signals::Ref[String] = signals::ref_new(sfbase::voice_call_state.untracked().session_id)
   let last_phase : signals::Ref[String] = signals::ref_new(sfbase::voice_call_state.untracked().phase)
@@ -429,6 +516,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
   root.reacts(shown, fn(on) {
     if !on {
       dragged.set((0.0, 0.0))
+      mobile_pill_off.set((0.0, 0.0))
       drag_from.v = Option::None
       voice_card_ui.minimized.set(false)
     }
@@ -442,6 +530,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
       last_sid.v = sid
       voice_card_ui.minimized.set(false)
       dragged.set((0.0, 0.0))
+      mobile_pill_off.set((0.0, 0.0))
     } else if sid == "" {
       last_sid.v = ""
     }
@@ -452,6 +541,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
   })
   root.reacts(fn() { voice_card_ui.reset_gen.get() }, at_start=false, fn(_) {
     dragged.set((0.0, 0.0))
+    mobile_pill_off.set((0.0, 0.0))
     drag_from.v = Option::None
   })
 
@@ -459,6 +549,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
     let s = fn() { sfbase::voice_call_state.get() }
     let narrow = fn() { root.window_w() < 640.0 }
     let on_call_chat = fn() { vc_is_on_call_chat(s()) }
+    let off_chat_mobile_min = fn() { narrow() && minimized() && !on_call_chat() }
     let tick = signals::signal(signals::untracked(src.now))
     vc_start_timer(layer, src, tick)
 
@@ -466,56 +557,60 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
     .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .points(.Is(false))
     .lines_up(.By(fn() { Some(if narrow() && !minimized() { view::Along::Middle } else { view::Along::End }) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .lies_along(.Is(view::Lies::Start), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .lies_along(.By(fn() { if off_chat_mobile_min() { view::Lies::End } else { view::Lies::Start } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .padding(.By(fn() {
-      let (top_safe, right_safe, _, left_safe) = root.clear()
+      let (top_safe, right_safe, foot_safe, left_safe) = root.clear()
       if narrow() {
-        let top_bar_h = if sf::touch_input() { 50.0 } else { sf::wide_bar_h() }
-        (12.0 + left_safe, top_bar_h + 8.0 + top_safe, 12.0 + right_safe, 0.0)
+        if minimized() && !on_call_chat() {
+          // Non-chat mobile pages (e.g. Settings): dock bottom-right clear of top search bar and account card.
+          (comma_tokens::space_xl + left_safe, 0.0, comma_tokens::space_xl + right_safe, comma_tokens::space_2xl + foot_safe)
+        } else {
+          let top_bar_h = if sf::touch_input() { 50.0 } else { sf::wide_bar_h() }
+          (comma_tokens::space_lg + left_safe, top_bar_h + comma_tokens::space_md + top_safe, comma_tokens::space_lg + right_safe, 0.0)
+        }
       } else {
         let top_bar_h = sf::wide_bar_h() + sf::window_keys_bar_over_now()
-        (16.0 + left_safe, top_bar_h + 10.0 + top_safe, 12.0 + right_safe, 0.0)
+        (comma_tokens::space_xl + left_safe, top_bar_h + comma_tokens::space_md + top_safe, comma_tokens::space_lg + right_safe, 0.0)
       }
     }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     |> ignore
 
-    let drag_by = fn(target : view::View, expand_on_tap : Bool) -> (view::Drag) -> Unit {
+    let drag_with = fn(target : view::View, off : signals::Signal[(Double, Double)], allow_narrow : Bool, on_tap : () -> Unit, has_tap : Bool) -> (view::Drag) -> Unit {
       fn(d : view::Drag) -> Unit {
-        if signals::untracked(narrow) {
+        if !allow_narrow && signals::untracked(narrow) {
           return
         }
         match d.kind {
           view::DragIs::Down => {
-            let (dx, dy) = signals::untracked(fn() { dragged.get() })
+            let (dx, dy) = signals::untracked(fn() { off.get() })
             drag_from.v = Some((d.wx, d.wy, dx, dy, target.rect()))
           }
           view::DragIs::Moved =>
           match drag_from.v {
             Some((sx, sy, ox, oy, (rx, ry, rw, rh))) => {
               let (wx, wy, ww, wh) = root.rect()
+              let (top_safe, right_safe, foot_safe, left_safe) = root.clear()
               let edge = comma_tokens::space_md
               let bx = rx - ox
               let by = ry - oy
               let clamp = fn(v : Double, lo : Double, hi : Double) -> Double {
                 if hi < lo { lo } else if v < lo { lo } else if v > hi { hi } else { v }
               }
-              let nx = clamp(ox + d.wx - sx, wx + edge - bx, wx + ww - rw - edge - bx)
-              let ny = clamp(oy + d.wy - sy, wy + edge - by, wy + wh - rh - edge - by)
-              dragged.set((nx, ny))
+              let nx = clamp(ox + d.wx - sx, wx + edge + left_safe - bx, wx + ww - rw - edge - right_safe - bx)
+              let ny = clamp(oy + d.wy - sy, wy + edge + top_safe - by, wy + wh - rh - edge - foot_safe - by)
+              off.set((nx, ny))
             }
             Option::None => ()
           }
           view::DragIs::Up => {
-            if expand_on_tap {
+            if has_tap {
               match drag_from.v {
                 Some((sx, sy, _, _, _)) => {
-                  let dist_x = (d.wx - sx).abs()
-                  let dist_y = (d.wy - sy).abs()
-                  if dist_x < 5.0 && dist_y < 5.0 {
-                    voice_card_ui.minimized.set(false)
+                  if (d.wx - sx).abs() < 5.0 && (d.wy - sy).abs() < 5.0 {
+                    on_tap()
                   }
                 }
-                Option::None => ()
+                Option::None => on_tap()
               }
             }
             drag_from.v = Option::None
@@ -525,57 +620,53 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
       }
     }
 
-    // Ultra-compact minimized pill (34pt tall, ~108-124pt wide, top-right on both desktop & mobile).
+    // Ultra-compact minimized pill (32pt tall, ~96-104pt wide):
+    // - Desktop (all pages) & mobile call chat: top-right below top bar.
+    // - Mobile non-chat pages: bottom-right safe area.
+    // - Mobile hit target >= 44pt height; draggable on both desktop and mobile.
     layer.show(minimized, fn(min_slot) {
       let pill_dragged = signals::ref_new(false)
-      min_slot.box(fn(pill) {
-        pill
-        .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      let active_off = fn() { if narrow() { mobile_pill_off } else { dragged } }
+      let pill_alpha = motion::presence_in(min_slot, motion::tween(150.0, ease=.Out), exit=motion::tween(100.0, ease=.Leave))
+      min_slot.box(fn(hit) {
+        hit
+        .min_height(.By(fn() { Some(if narrow() { 44.0 } else { 32.0 }) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .gap(.Is(6.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .height(.Is(Some(34.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .points(.Is(true))
         .focusable(.Is(true))
+        .alpha(.By(pill_alpha), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .cursor(.By(fn() { if narrow() { Option::None } else { Some(view::Cursor::Grab) } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .offset(.By(fn() { if narrow() { (0.0, 0.0) } else { dragged.get() } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+        .offset(.By(fn() { active_off().get() }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .on_drag(fn(d : view::Drag) {
-          let is_narrow = signals::untracked(narrow)
+          let off = signals::untracked(active_off)
           match d.kind {
             view::DragIs::Down => {
               pill_dragged.v = false
-              if !is_narrow {
-                drag_by(pill, false)(d)
-              }
+              drag_with(hit, off, true, fn() { }, false)(d)
             }
             view::DragIs::Moved => {
-              if !is_narrow {
-                match drag_from.v {
-                  Some((sx, sy, _, _, _)) => {
-                    if (d.wx - sx).abs() >= 5.0 || (d.wy - sy).abs() >= 5.0 {
-                      pill_dragged.v = true
-                    }
+              match drag_from.v {
+                Some((sx, sy, _, _, _)) => {
+                  if (d.wx - sx).abs() >= 5.0 || (d.wy - sy).abs() >= 5.0 {
+                    pill_dragged.v = true
                   }
-                  Option::None => ()
                 }
-                drag_by(pill, false)(d)
+                Option::None => ()
               }
+              drag_with(hit, off, true, fn() { }, false)(d)
             }
             view::DragIs::Up => {
               if !pill_dragged.v {
                 voice_card_ui.minimized.set(false)
               }
               pill_dragged.v = false
-              if !is_narrow {
-                drag_by(pill, false)(d)
-              }
+              drag_with(hit, off, true, fn() { }, false)(d)
             }
             view::DragIs::Off => {
               pill_dragged.v = false
-              if !is_narrow {
-                drag_by(pill, false)(d)
-              }
+              drag_with(hit, off, true, fn() { }, false)(d)
             }
           }
         })
@@ -587,42 +678,69 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
         })
         .says(.By(fn() { Some(view::said(view::Role::Button, label=sf::t("web-pages.voiceCall.expand"))) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         |> ignore
-        comma_ui::face(
-          pill,
-          fn() { 17.0 },
-          fn() { comma_ui::colors().bg_popup_primary },
-          edge=fn() { (comma_tokens::border_width_0_5, comma_ui::colors().border_primary) },
-          shadow=fn() { comma_ui::elevation(comma_tokens::shadow_md, comma_tokens::shadow_dark_md) },
-        )
-        sf::invar_glyph_node(pill, invar_icons::phone_call(), 14.0, fn() { vc_status_accent(s()) }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
-        pill.box(fn(label) {
-          label
+        hit.box(fn(pill) {
+          pill
+          .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+          .gap(.Is(comma_tokens::space_sm), loc="src/sfpages/voice_call_bar.pion@stillfail")
+          .height(.Is(Some(32.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+          .padding(.Is((comma_tokens::space_md, 0.0, comma_tokens::space_md, 0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-          .words(.By(fn() {
-            let cur = s()
-            if cur.phase == "error" {
-              sf::t("web-pages.voiceCall.status.error")
-            } else {
-              let _ = tick.get()
-              vc_duration_text(cur.started_ms, (src.now)())
-            }
-          }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-          .words_look(.Is(view::WordsLook::{ ..comma_ui::words_in(comma_tokens::type_mini, weight=comma_tokens::weight_medium, wrap=false, max_lines=1), tabular: Some(true) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-          .ink(.By(fn() {
-            if s().phase == "error" {
-              comma_ui::colors().text_error_primary
-            } else {
-              comma_ui::colors().text_primary
-            }
-          }), loc="src/sfpages/voice_call_bar.pion@stillfail")
           |> ignore
+          comma_ui::face(
+            pill,
+            fn() { 16.0 },
+            vc_card_surface,
+            edge=fn() { (comma_tokens::border_width_0_5, vc_card_border()) },
+            shadow=fn() { comma_ui::elevation(comma_tokens::shadow_md, comma_tokens::shadow_dark_md) },
+          )
+          vc_status_glyph_node(pill, 14.0, s, fn() { vc_status_accent(s()) })
+          pill.box(fn(label) {
+            label
+            .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .words(.By(fn() {
+              let cur = s()
+              if cur.phase == "error" {
+                sf::t("web-pages.voiceCall.status.error")
+              } else {
+                let _ = tick.get()
+                vc_duration_text(cur.started_ms, (src.now)())
+              }
+            }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .words_look(.Is(view::WordsLook::{ ..comma_ui::words_in(comma_tokens::type_mini, weight=comma_tokens::weight_medium, wrap=false, max_lines=1), tabular: Some(true) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .ink(.By(fn() {
+              if s().phase == "error" {
+                comma_ui::colors().text_error_primary
+              } else {
+                comma_ui::colors().text_primary
+              }
+            }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+          sf::invar_glyph_node(pill, invar_icons::expand(), 12.0, fn() { comma_ui::colors().text_tertiary }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
         }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
-        sf::invar_glyph_node(pill, invar_icons::expand(), 12.0, fn() { comma_ui::colors().text_tertiary }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
       }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
-    }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+    }, loc="src/sfpages/voice_call_bar.pion@stillfail")
 
-    // Expanded floating call card.
+    // Expanded floating call card (320pt desktop, full-width mobile, editorial 2-line hierarchy).
     layer.show(fn() { !minimized() }, fn(exp_slot) {
+      let card_alpha = motion::presence_in(exp_slot, motion::tween(150.0, ease=.Out), exit=motion::tween(100.0, ease=.Leave))
+      let hit_w = fn() {
+        if narrow() {
+          if root.window_w() < 360.0 { 36.0 } else { 44.0 }
+        } else {
+          32.0
+        }
+      }
+      let min_hit_w = fn() {
+        if narrow() {
+          if root.window_w() < 360.0 { 36.0 } else { 44.0 }
+        } else {
+          28.0
+        }
+      }
+      let hit_h = fn() { if narrow() { 44.0 } else { 32.0 } }
+      let min_hit_h = fn() { if narrow() { 44.0 } else { 28.0 } }
       exp_slot.box(fn(card) {
         card
         .width(.By(fn() {
@@ -630,26 +748,27 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
           if narrow() {
             Some(sf::dmax(0.0, root.window_w() - 24.0 - left_safe - right_safe))
           } else {
-            Some(sf::dmin(348.0, sf::dmax(240.0, root.window_w() - 32.0 - left_safe - right_safe)))
+            Some(sf::dmin(320.0, sf::dmax(240.0, root.window_w() - 32.0 - left_safe - right_safe)))
           }
         }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .padding(.Is((comma_tokens::space_xl, comma_tokens::space_lg, comma_tokens::space_lg, comma_tokens::space_lg)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+        .padding(.Is((comma_tokens::space_lg, comma_tokens::space_lg, comma_tokens::space_lg, comma_tokens::space_lg)), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .gap(.Is(comma_tokens::space_md), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .points(.Is(true))
+        .alpha(.By(card_alpha), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .cursor(.By(fn() { if narrow() { Option::None } else { Some(view::Cursor::Grab) } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .offset(.By(fn() { if narrow() { (0.0, 0.0) } else { dragged.get() } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .on_drag(drag_by(card, false))
+        .on_drag(drag_with(card, dragged, false, fn() { }, false))
         .says(.By(fn() { Some(view::said(view::Role::Region, label=sf::t("web-pages.voiceCall.title"))) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         |> ignore
         comma_ui::face(
           card,
-          fn() { comma_tokens::radius_2xl },
-          fn() { comma_ui::colors().bg_popup_primary },
-          edge=fn() { (comma_tokens::border_width_0_5, comma_ui::colors().border_primary) },
+          fn() { comma_tokens::radius_3xl },
+          vc_card_surface,
+          edge=fn() { (comma_tokens::border_width_0_5, vc_card_border()) },
           shadow=fn() { comma_ui::elevation(comma_tokens::shadow_lg, comma_tokens::shadow_dark_lg) },
         )
 
-        // Top row: Phone badge | Info column (title + waveform/status/timer) | Actions (minimize/settings/mute/hangup)
+        // Top row: Semantic 32x32 badge | Editorial 2-line info (title+timer / live wave+status) | Weighted actions
         card.box(fn(top) {
           top
           .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -658,21 +777,21 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
           .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
           |> ignore
 
-          // Left 36x36 circular phone badge (immediately communicates "voice call" even in a static frame)
+          // Left 32x32 circular semantic wash badge (`phone_call` / `mic_off` / `phone_pause` / `phone_missed`)
           top.box(fn(badge) {
             badge
-            .width(.Is(Some(36.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-            .height(.Is(Some(36.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .width(.Is(Some(32.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .height(.Is(Some(32.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
             .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-            .radius(.Is(18.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .radius(.Is(16.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
             .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
-            .ground(.By(fn() { comma_ui::alpha(vc_status_accent(s()), 0.14) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .ground(.By(fn() { vc_status_wash(s()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
             |> ignore
-            sf::invar_glyph_node(badge, invar_icons::phone_call(), 18.0, fn() { vc_status_accent(s()) }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+            vc_status_glyph_node(badge, 16.0, s, fn() { vc_status_accent(s()) })
           }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
 
-          // Middle info column; clicking jumps back to the call's chat when viewing another page/chat
+          // Middle editorial 2-line column; tapping returns to the call chat when on another page
           top.box(fn(copy) {
             copy
             .grow(.Is(1.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -694,22 +813,47 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
               }
             })
             |> ignore
-            copy.box(fn(title) {
-              title
+            // Line 1: title (left, flex 1, ellipsis) + tabular timer (right, fixed)
+            copy.box(fn(title_row) {
+              title_row
+              .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
+              .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+              .gap(.Is(comma_tokens::space_md), loc="src/sfpages/voice_call_bar.pion@stillfail")
               .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-              .words(.By(fn() { vc_card_title(s()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-              .words_look(.Is(comma_ui::words_in(comma_tokens::type_small, weight=comma_tokens::weight_medium, wrap=false, max_lines=1)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-              .ink(.By(fn() { comma_ui::colors().text_primary }), loc="src/sfpages/voice_call_bar.pion@stillfail")
               |> ignore
+              title_row.box(fn(title) {
+                title
+                .grow(.Is(1.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                .shrink(.Is(1.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                .words(.By(fn() { vc_card_title(s()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                .words_look(.Is(comma_ui::words_in(comma_tokens::type_small, weight=comma_tokens::weight_medium, wrap=false, max_lines=1)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                .ink(.By(fn() { comma_ui::colors().text_primary }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+              title_row.show(fn() { s().phase != "error" }, fn(tm) {
+                tm.box(fn(d) {
+                  d
+                  .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                  .words(.By(fn() {
+                    let _ = tick.get()
+                    vc_duration_text(s().started_ms, (src.now)())
+                  }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                  .words_look(.Is(view::WordsLook::{ ..comma_ui::words_in(comma_tokens::type_mini, weight=comma_tokens::weight_regular, wrap=false, max_lines=1), tabular: Some(true) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                  .ink(.By(fn() { comma_ui::colors().text_tertiary }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+              }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
             }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
+            // Line 2: waveform ONLY during live speech stream + roomy status label (zero collision)
             copy.box(fn(sub) {
               sub
               .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
               .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-              .gap(.Is(comma_tokens::space_xs), loc="src/sfpages/voice_call_bar.pion@stillfail")
+              .gap(.Is(comma_tokens::space_sm), loc="src/sfpages/voice_call_bar.pion@stillfail")
               .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
               |> ignore
-              sub.show(fn() { s().phase != "error" }, fn(ws) {
+              sub.show(fn() { vc_wave_live(s()) }, fn(ws) {
                 vc_wave_bars_node(ws, s)
               }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
               sub.box(fn(label) {
@@ -731,42 +875,29 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
                 }), loc="src/sfpages/voice_call_bar.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
-              sub.show(fn() { s().phase != "error" }, fn(tm) {
-                tm.box(fn(d) {
-                  d
-                  .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-                  .words(.By(fn() {
-                    let _ = tick.get()
-                    vc_duration_text(s().started_ms, (src.now)())
-                  }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-                  .words_look(.Is(view::WordsLook::{ ..comma_ui::words_in(comma_tokens::type_mini, weight=comma_tokens::weight_regular, wrap=false, max_lines=1), tabular: Some(true) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-                  .ink(.By(fn() { comma_ui::colors().text_tertiary }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-                  |> ignore
-                }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
-              }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
             }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
           }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
 
-          // Right controls: minimize + (error: Settings | active: mute) + red hangup
+          // Right controls: ghost minimize (28pt) + soft mute (32pt) / Settings + solid red hangup (32pt)
           top.box(fn(acts) {
             acts
             .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-            .gap(.Is(comma_tokens::space_xs), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .gap(.By(fn() { if narrow() { 0.0 } else { comma_tokens::space_xs } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
             .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
             |> ignore
-            vc_minimize_button(acts, 32.0, tips=sf::window_tips())
+            vc_minimize_button(acts, 28.0, min_hit_w, min_hit_h, tips=sf::window_tips())
             acts.show(fn() { s().phase == "error" }, fn(err_act) {
               err_act.box(fn(btn) {
                 btn
                 .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
                 .height(.Is(Some(32.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-                .padding(.Is((comma_tokens::space_md, 0.0, comma_tokens::space_md, 0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                .padding(.Is((comma_tokens::space_lg, 0.0, comma_tokens::space_lg, 0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
                 .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
                 .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
                 .radius(.Is(comma_tokens::radius_md), loc="src/sfpages/voice_call_bar.pion@stillfail")
-                .ground(.By(fn() { comma_ui::colors().bg_popup_secondary }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-                .edge(.By(fn() { (comma_tokens::border_width_0_5, comma_ui::colors().border_primary) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                .ground(.By(vc_mute_idle_bg), loc="src/sfpages/voice_call_bar.pion@stillfail")
+                .edge(.By(fn() { (comma_tokens::border_width_0_5, vc_card_border()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
                 .focusable(.Is(true))
                 .says(.By(fn() { Some(view::said(view::Role::Button, label=sf::t("web-pages.voiceCall.error.openSettings"))) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
                 .on_press(fn() { sfbase::open_page(.Setting(.VoiceCall)) })
@@ -781,9 +912,9 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
               }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
             }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
             acts.show(fn() { s().phase != "error" }, fn(m) {
-              vc_mute_button(m, 32.0, src, s, tips=sf::window_tips())
+              vc_mute_button(m, 32.0, hit_w, hit_h, src, s, tips=sf::window_tips())
             }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
-            vc_hangup_button(acts, 32.0, src, tips=sf::window_tips())
+            vc_hangup_button(acts, 32.0, hit_w, hit_h, src, tips=sf::window_tips())
           }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
         }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
 
@@ -796,7 +927,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
           tr.box(fn(sep) {
             sep
             .height(.Is(Some(comma_tokens::border_width_0_5)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-            .ground(.By(fn() { comma_ui::colors().border_secondary }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+            .ground(.By(vc_divider_color), loc="src/sfpages/voice_call_bar.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
           tr.box(fn(line) {
@@ -809,6 +940,6 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
           }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
         }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
       }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
-    }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
+    }, loc="src/sfpages/voice_call_bar.pion@stillfail")
   }, at_once=true, loc="src/sfpages/voice_call_bar.pion@stillfail")
 }

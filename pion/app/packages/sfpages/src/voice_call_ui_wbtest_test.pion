@@ -309,6 +309,7 @@ test "voice call floating card placement, states, off-chat return and corner aud
       })
       sfbase::app.nav.push(.Chat(r))
       t.draw()
+      t.run_for(160.0)
       // Card stays visible on call chat AND on other pages.
       match t.find(sf::t("web-pages.voiceCall.status.listening")) {
         Some(b) => {
@@ -383,31 +384,53 @@ test "voice call floating card placement, states, off-chat return and corner aud
       if !t.corner_faults().is_empty() {
         panic("floating call card error corner faults")
       }
-      // Manual minimize/expand: pill sits top-right below top bar on both desktop & mobile.
+      // Manual minimize/expand:
+      // - desktop (all pages) & mobile call chat: top-right below top bar
+      // - mobile off-chat (Settings): bottom-right safe area (never covers top search bar)
       sfbase::voice_call_state.set(sfbase::VoiceCallState::{
         ..sfbase::voice_call_state.untracked(),
         phase: "listening",
         error_code: "",
       })
       t.draw()
+      // Verify expanded card title row contains timer on right, separate from status row.
+      match (t.find("Release check"), t.find("00:00"), t.find(sf::t("web-pages.voiceCall.status.listening"))) {
+        (Some(tb), Some(dmb), Some(sb)) => {
+          if (dmb.1 - tb.1).abs() > 8.0 {
+            panic("expanded card timer should align with title row, got title.y=" + tb.1.to_string() + " timer.y=" + dmb.1.to_string())
+          }
+          if dmb.0 <= tb.0 {
+            panic("expanded card timer should sit right of title")
+          }
+          if sb.1 <= tb.1 + 4.0 {
+            panic("expanded card status should sit on the second row below title")
+          }
+        }
+        _ => panic("expected title, timer and listening status in expanded card")
+      }
+      // Mobile off-chat minimized pill sits at bottom-right safe area.
+      sfbase::app.nav.push(.Settings)
+      t.draw()
       voice_call_card_set_minimized(true)
       t.draw()
+      t.run_for(160.0)
       if t.find(sf::t("web-pages.voiceCall.status.listening")) is Some(_) {
         panic("minimized pill should hide expanded status text")
       }
       match t.find("00:00") {
         Some(pb) => {
-          if sz.0 >= 640.0 && pb.0 < sz.0 * 0.6 {
-            panic("desktop minimized pill should sit top-right, got x=" + pb.0.to_string())
-          }
-          if sz.0 < 640.0 && pb.0 < sz.0 * 0.55 {
-            panic("mobile minimized pill should sit top-right, got x=" + pb.0.to_string())
-          }
-          if pb.1 < 40.0 || pb.1 > sz.1 * 0.25 {
-            panic("minimized pill should sit right below top bar, got y=" + pb.1.to_string())
+          if sz.0 >= 640.0 {
+            if pb.0 < sz.0 * 0.6 || pb.1 < 40.0 || pb.1 > sz.1 * 0.25 {
+              panic("desktop minimized pill should sit top-right, got x=" + pb.0.to_string() + " y=" + pb.1.to_string())
+            }
+          } else {
+            if pb.0 < sz.0 * 0.5 || pb.1 < sz.1 * 0.75 {
+              panic("mobile off-chat minimized pill should sit bottom-right, got x=" + pb.0.to_string() + " y=" + pb.1.to_string())
+            }
           }
           t.tap(pb.0 + 4.0, pb.1 + 4.0)
           t.draw()
+          t.run_for(160.0)
         }
         Option::None => panic("expected timer label in minimized pill")
       }
@@ -417,6 +440,23 @@ test "voice call floating card placement, states, off-chat return and corner aud
       if t.find(sf::t("web-pages.voiceCall.status.listening")) is None {
         panic("expected listening status after expanding pill")
       }
+      // Mobile call-chat minimized pill sits top-right below top bar.
+      sfbase::app.nav.push(.Chat(r))
+      t.draw()
+      voice_call_card_set_minimized(true)
+      t.draw()
+      t.run_for(160.0)
+      match t.find("00:00") {
+        Some(pb) => {
+          if sz.0 < 640.0 && (pb.0 < sz.0 * 0.55 || pb.1 < 40.0 || pb.1 > sz.1 * 0.25) {
+            panic("mobile on-chat minimized pill should sit top-right below bar, got x=" + pb.0.to_string() + " y=" + pb.1.to_string())
+          }
+        }
+        Option::None => panic("expected timer label in on-chat minimized pill")
+      }
+      voice_call_card_set_minimized(false)
+      t.draw()
+      t.run_for(160.0)
       if !t.corner_faults().is_empty() {
         panic("floating call card minimize/expand corner faults")
       }
