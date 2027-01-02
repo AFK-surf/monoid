@@ -1,0 +1,29 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "station_vault"
+
+// The shell verifies TLS. Never follow a redirect with the claim token.
+fn lease_post(url : String, body : Bytes, wake : Int) -> Result[(Int,Bytes),String] {
+  let args = base_codec::json_obj([
+    ("url",text(url)),("method",text("POST")),("redirect",text("manual")),
+    ("headers",base_codec::Json::Arr([strings(["content-type","application/json"])]))
+  ])
+  let (meta,raw) = host_native::shell_run("fetch",base_codec::json_stringify(args),Some(body),wake,10000)?
+  let status = match base_codec::json_parse(meta) { Ok(j) => integer(j,"status").unwrap_or(0L); _ => 0L }
+  Ok((status.to_int(),raw))
+}
+
+fn RunGrant::for_delivery(self : RunGrant,w : World,stop : host_runtime::CancelToken,post : (String,Bytes,Int) -> Result[(Int,Bytes),String] = lease_post) -> Result[RunGrant,String] {
+  let raw = match self.droppass { None => return Ok(self); Some(s) => s }
+  if self.secret != "" || self.run_on != "" || (self.mode != "env" && self.mode != "proxy") { return Err("lease_unavailable") }
+  if self.until <= clock_now_ms(w)/1000L || host_runtime::cancelled(stop) { return Err("lease_expired") }
+  let j = match base_codec::json_parse(raw) { Ok(x) => x; _ => return Err("lease_unavailable") }
+  let wake = host_runtime::subscribe(stop)
+  if wake < 0 { return Err("lease_unavailable") }
+  let result = station_vault::claim_value(j,fn(url,body) { post(url,body,wake) },fn() { clock_now_ms(w)/1000L })
+  host_runtime::unsubscribe(w,stop,wake)
+  let value = result?
+  if self.until <= clock_now_ms(w)/1000L || host_runtime::cancelled(stop) { return Err("lease_expired") }
+  Ok(RunGrant::{ ..self, secret:value })
+}

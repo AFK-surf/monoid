@@ -428,7 +428,7 @@ pub fn VaultActor::carried_json(self : VaultActor) -> Option[base_codec::Json] {
         Some(Granted(g, until, uses)) => {
           seen_held.set(k, true)
           let (ws, id) = split_held_key(k)
-          held_arr.push(held_entry_json(ws, id, g, until, uses))
+          if g.droppass.is_none() { held_arr.push(held_entry_json(ws, id, g, until, uses)) }
         }
         _ => ()
       }
@@ -711,6 +711,7 @@ fn lease_from_carried(h : base_codec::Json, now : Int64) -> Option[(String, Stri
   let req = base_codec::json_get(h, "request").unwrap_or(base_codec::json_null())
   let grant = base_codec::json_get(h, "grant").unwrap_or(base_codec::json_null())
   let secret = base_codec::json_get(h, "secret").unwrap_or(base_codec::json_null())
+  if base_codec::json_get(secret,"lease").is_some() { return None }
   let ws = field(req, "ws")
   let id = field(req, "id")
   let vault_id = field(req, "vault")
@@ -744,7 +745,7 @@ fn lease_from_carried(h : base_codec::Json, now : Int64) -> Option[(String, Stri
   let scope_name = field(grant, "scope")
   let timeout_obj = base_codec::json_get(grant, "timeout").unwrap_or(base_codec::json_null())
   let idle_sec = if field(timeout_obj, "kind") == "idle" { integer(timeout_obj, "seconds").unwrap_or(0L) } else { 0L }
-  let lease = Lease::{
+  let lease = Lease::{ droppass: None,
     vault: vault_id,
     item: item_id,
     cross_ws: cross_ws,

@@ -227,7 +227,7 @@ pub fn start_test_proxy(
   secret : String,
   upstream_port : Int,
 ) -> Result[(String, String), String] {
-  let grant = RunGrant::{
+  let grant = RunGrant::{ droppass: None,
     id: "test-proxy",
     mode: "proxy",
     hosts: hosts.to_imm(),

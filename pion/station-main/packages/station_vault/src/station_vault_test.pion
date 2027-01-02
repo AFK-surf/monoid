@@ -173,7 +173,7 @@ test "parse_authority: strict host:port and [ipv6]:port parsing" {
 
 test "validate_grant takes a single-label wildcard host" {
   let now_sec = 1700000000L
-  let g_wild = GrantRecord::{
+  let g_wild = GrantRecord::{ droppass: None,
     id: "g-wild",
     session: "s-1",
     mode: DeliveryMode::Proxy,

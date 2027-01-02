@@ -68,7 +68,7 @@ fn request_body(db : sql_db::Db, ws : String, id : String) -> base_codec::Json {
 fn plain_lease(req : base_codec::Json, g : base_codec::Json) -> Lease {
   let t = base_codec::json_get(g, "timeout").unwrap_or(base_codec::json_null())
   let seconds = integer(t, "seconds").unwrap_or(0L)
-  Lease::{
+  Lease::{ droppass: None,
     vault: "plain", item: field(req, "item"), cross_ws: "", cross_owner: "", scope_name: field(g, "scope"), session: field(req, "session"),
     mode: field(g, "mode"), hosts: arr(g, "hosts").to_imm(), signer: "", device: "", sign_key: "", filename: "", secret: "", username: "",
     once: field(g, "scope") == "once", idle_sec: if field(t, "kind") == "idle" { seconds } else { 0L }, run_on: "", run_on_name: "",

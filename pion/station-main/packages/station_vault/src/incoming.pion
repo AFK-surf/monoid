@@ -5,6 +5,7 @@
 //
 // Security invariant: secret values NEVER appear in error messages, logs, or unauthorized hosts.
 
+import "base_codec"
 import "form"
 import "station_common"
 
@@ -611,6 +612,7 @@ pub fn VaultSecret::account(self : VaultSecret) -> Option[String] {
 }
 
 pub struct GrantRecord {
+  pub droppass : Option[String]
   pub id : String
   pub session : String
   pub mode : DeliveryMode
@@ -654,9 +656,12 @@ pub fn validate_grant(grant : GrantRecord, now_sec : Int64) -> Result[Unit, Stri
   if grant.expires_sec <= now_sec {
     return Err("grant already expired")
   }
-  match grant.secret.value() {
-    Some(_) => ()
-    None => return Err("the secret holds no value")
+  if let Some(raw) = grant.droppass {
+    if grant.secret.value().is_some() || !(grant.mode is Env || grant.mode is Proxy) { return Err("lease_unavailable") }
+    let j = match base_codec::json_parse(raw) { Ok(x) => x; _ => return Err("lease_unavailable") }
+    let _ = lease_url(j)?
+  } else if grant.secret.value().is_none() {
+    return Err("the secret holds no value")
   }
   match grant.env_var {
     Some(e) => {

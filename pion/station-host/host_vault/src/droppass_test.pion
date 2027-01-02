@@ -1,0 +1,65 @@
+import "base_codec"
+import "crypto"
+import "station_sys"
+import "station_vault"
+import "host_runtime"
+
+test "env and proxy consume a lease once and refuse reuse after revocation" (w : World) {
+  station_sys::set_world(w)
+  let raw = lease_fixture()
+  let key = test_seed32(42)
+  let public_key = match crypto::x25519_public_key(key) { Ok(b) => b; _ => panic("fixture") }
+  let seal = fn(value : String,extra : String) -> base_codec::Json {
+    let payload = "{\"kind\":\"token\",\"name\":\"demo\",\"lease\":" + value + extra + "}"
+    let box = match seal_to_box("x25519:"+base_codec::hex_encode(public_key),station_vault::TAG_GRANT+"\x00w\x00r",payload.to_bytes()) {
+      Ok(s) => s
+      _ => panic("seal")
+    }
+    base_codec::json_obj([("ws",text("w")),("request",text("r")),("secret",text(box))])
+  }
+  let envelope = match open_secret(key,seal(raw,"")) {
+    Ok((secret,Some(s))) if secret.value().is_none() => s
+    _ => panic("sealed lease")
+  }
+  for invalid in ["null","123","[]"] {
+    if open_secret(key,seal(invalid,"")).is_ok() { panic("non-object lease") }
+  }
+  if open_secret(key,seal(raw,",\"fields\":{\"value\":\"fallback\"}")).is_ok() { panic("mixed grant") }
+  let stop = host_runtime::CancelToken::new()
+  for mode in ["env","proxy"] {
+    let g = RunGrant::{ ..vf_run("g","",clock_now_ms(w)/1000L+300L), mode, secret:"", droppass:Some(envelope) }
+    let mut calls = 0
+    let post = fn(_url : String,_body : Bytes,_wake : Int) -> Result[(Int,Bytes),String] {
+      calls = calls + 1
+      if calls == 1 { Ok((200,"{\"share\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"expires\":null}".to_bytes())) } else { Ok((410,"{}".to_bytes())) }
+    }
+    let cancelled = host_runtime::CancelToken::new()
+    host_runtime::cancel(cancelled)
+    let expired = RunGrant::{ ..g, until:0L }
+    if expired.for_delivery(w,stop,post=post).is_ok() || g.for_delivery(w,cancelled,post=post).is_ok() || calls != 0 { panic("inactive claim") }
+    if mode == "env" {
+      let run = fn() -> Result[Ran,String] {
+        execute_env(w,g,"test \"$STILLFAIL_SECRET\" = test-value && echo ok",".","",5L,[],stop,fn() { true },post=post)
+      }
+      if !(run() is Ok(r) && r.code is Some(0) && r.output.trim() == "ok") { panic("env delivery failed") }
+      if !(run() is Err("lease_unavailable")) { panic("revoked env") }
+    } else {
+      let proxy = match Proxy::open(g,clock_now_ms(w)) { Ok(x) => x; _ => panic("proxy") }
+      let raw = "GET / HTTP/1.1\r\nHost: example.test\r\nAuthorization: Bearer " + proxy.placeholder + "\r\n\r\n"
+      let head = match station_vault::parse_http_head(raw.to_bytes()) { Ok(Some(x)) => x; _ => panic("request") }
+      let plain = station_vault::ParsedHttpRequest::{ ..head, headers:[("Authorization","Bearer ordinary")] }
+      if !(proxy.rewrite(w,stop,plain,"example.test",443,post=post) is Ok((_,false))) { panic("ordinary request") }
+      if proxy.rewrite(w,stop,head,"invalid.test",443,post=post).is_ok() || calls != 0 { panic("unnecessary claim") }
+      let send = fn() -> Result[(Bytes,Bool),String] { proxy.rewrite(w,stop,head,"example.test",443,post=post) }
+      let (wire,used) = match send() { Ok(x) => x; _ => panic("proxy delivery") }
+      if !used || !wire.to_string().contains("Bearer test-value") { panic("header") }
+      wipe_bytes(wire)
+      if !(send() is Err("lease_unavailable")) { panic("revoked proxy") }
+    }
+    if calls != 2 || g.secret != "" { panic("cached lease") }
+  }
+}
+
+fn lease_fixture() -> String {
+  "{\"origin\":\"https://example.test\",\"vault\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"local_half\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"token\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"nonce\":\"BAQEBAQEBAQEBAQE\",\"ciphertext\":\"m2V4iR5W9LNHjmkCBWOmZBw25TkEW12g02E\"}"
+}
