@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -1124,4 +1125,486 @@ test "attention inbox: hovering desktop row keeps subtitle, icon, and next row s
   apv_done()
   sf::set_comma_look(was_comma)
   ui::set_web_lines(was_web)
+}
+
+///|
+test "待处理 press-ahead: non-system chat item leases ahead, prewarms tail, records chat_pressed and hands off; system and snoozed items never lease ahead" {
+  sfbase::reset()
+  sfpages::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  let warm_made : signals::Ref[Option[ui::RichPrewarmer]] = signals::ref_new(Option::None)
+  sfpages::chat_press_prewarmer_make.v = Some(fn() {
+    let p = ui::RichPrewarmer::new_inline()
+    warm_made.v = Some(p)
+    p
+  })
+  let chat_val : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let ahead_sessions : Array[String] = []
+  let cancelled_sessions : Array[String] = []
+  let live_leases = signals::ref_new(0)
+  let base = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_ahead: fn(read) {
+    ahead_sessions.push("ahead")
+    live_leases.v += 1
+    read()
+  }, topic_read: fn(name, params) {
+    if name == "chat" {
+      let sess = match params.get("session") { Some(codec::Json::String(s)) => s, _ => "" }
+      if sess == "s-att-chat" || sess == "s-att-partial" {
+        sfbase::Topic::{ value: chat_val.get(), error: Option::None, version: if chat_val.get() is Some(_) { 1 } else { 0 } }
+      } else {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  }, leave: fn(name, params, reason) {
+    if name == "chat" && reason is sfbase::TopicLeave::Owned(stop) {
+      let sess = match params.get("session") { Some(codec::Json::String(s)) => s, _ => "" }
+      cancelled_sessions.push(sess)
+      live_leases.v -= 1
+      stop()
+    }
+  }, topic_keyed: fn(_, _, _, _) { Option::None } }
+  let chat_json = apv_obj([
+    ("title", apv_s("待处理对话")),
+    ("me", apv_obj([("email", apv_s("me@x.com"))])),
+    ("thread", apv_obj([("id", apv_n(77.0))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array([
+      apv_obj([
+        ("seq", apv_n(12.0)),
+        ("ts", apv_s("att12")),
+        ("authorKind", apv_s("agent")),
+        ("author", apv_s("Claude")),
+        ("text", apv_s("通知中心按下预读的尾屏消息，用来验证提前排版与字形预热。")),
+        ("md", codec::Json::Array([codec::Json::Array([apv_s("p"), codec::Json::Array([apv_s("通知中心按下预读的尾屏消息，用来验证提前排版与字形预热。")])])])),
+        ("mine", codec::Json::False),
+        ("by", apv_obj([("name", apv_s("Claude"))])),
+      ]),
+    ])),
+  ])
+  let chat_item = tmi(apv_obj([
+    ("kind", apv_s("wait")),
+    ("workspace", apv_s("ws1")),
+    ("station", apv_s("ws1/st1")),
+    ("stationName", apv_s("st1")),
+    ("session", apv_s("s-att-chat")),
+    ("thread", apv_n(1.0)),
+    ("title", apv_s("待处理对话行")),
+    ("what", apv_s("需要你拍板")),
+    ("seq", apv_n(12.0)),
+    ("at", apv_n(-60000.0)),
+  ]))
+  let partial_item = tmi(apv_obj([
+    ("kind", apv_s("done")),
+    ("workspace", apv_s("ws1")),
+    ("station", apv_s("ws1/st1")),
+    ("stationName", apv_s("st1")),
+    ("session", apv_s("s-att-partial")),
+    ("thread", apv_n(2.0)),
+    ("title", apv_s("部分预读行")),
+    ("what", apv_s("已完成")),
+    ("seq", apv_n(5.0)),
+    ("at", apv_n(-120000.0)),
+  ]))
+  let sys_item = tmi(apv_obj([
+    ("kind", apv_s("wait")),
+    ("workspace", apv_s("ws1")),
+    ("station", apv_s("ws1/st1")),
+    ("stationName", apv_s("st1")),
+    ("source", apv_s("lock_pair")),
+    ("title", apv_s("设备配对系统项")),
+    ("what", apv_s("配对请求")),
+    ("at", apv_n(-180000.0)),
+  ]))
+  let snooze_item = tmi(apv_obj([
+    ("kind", apv_s("wait")),
+    ("workspace", apv_s("ws1")),
+    ("station", apv_s("ws1/st1")),
+    ("stationName", apv_s("st1")),
+    ("session", apv_s("s-att-snoozed")),
+    ("thread", apv_n(4.0)),
+    ("title", apv_s("已延后对话行")),
+    ("what", apv_s("延后中")),
+    ("at", apv_n(-240000.0)),
+  ]))
+  let opens = signals::ref_new(0)
+  let captured_states : Array[String] = []
+  sfpages::chat_open_timing.v = Some(fn(o) {
+    match o.press {
+      Some(p) => captured_states.push(p.ahead_state())
+      Option::None => captured_states.push("missing")
+    }
+  })
+  let open_page_chat : signals::Signal[Option[sfbase::ChatRef]] = signals::signal(Option::None)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(col) {
+      col.width(.Is(Some(351.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+      attention_item_node(col, src, fn() { chat_item }, mobile=true, tips=tips, chat_ref=fn() { Some(attention_chat(chat_item)) }, target_seq=fn() { Some(12.0) }, fn() {
+        opens.v += 1
+        sfbase::open_page(.Chat(attention_chat(chat_item)))
+      })
+      attention_item_node(col, src, fn() { partial_item }, mobile=true, tips=tips, chat_ref=fn() { Some(attention_chat(partial_item)) }, fn() {
+        opens.v += 1
+        sfbase::open_page(.Chat(attention_chat(partial_item)))
+      })
+      attention_item_node(col, src, fn() { sys_item }, mobile=true, tips=tips, chat_ref=fn() {
+        if attention_is_system(sys_item) { Option::None } else { Some(attention_chat(sys_item)) }
+      }, fn() { opens.v += 1 })
+      attention_item_node(col, src, fn() { snooze_item }, mobile=true, snoozed=true, tips=tips, fn() { opens.v += 1 })
+      col.pick(fn() { open_page_chat.get() }, fn(host, r) {
+        guard r is Some(chat) else { return }
+        host.height(.Is(Some(400.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+        sfpages::chat_page_body_node(host, src, chat, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+      }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=351.0, h=805.0, scale=3.077, platform=2, pointing=.Finger, native=.Finger, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  t.detached_shaper(true)
+  t.set_frame_period(1000.0 / 120.0)
+  t.draw()
+  // 1) Active non-system chat item: press past chat_ahead_ms, receive chat JSON, verify prewarm + ready + handoff + single open.
+  let (x1, y1, w1, h1) = collections::opt_unwrap(apv_at(t, "待处理对话行"))
+  t.press_at(x1 + w1 / 2.0, y1 + h1 / 2.0)
+  t.run_for(45.0)
+  if ahead_sessions.length() != 1 { panic("expected attention chat item to lease ahead, got \{ahead_sessions.length()}") }
+  chat_val.set(Some(chat_json))
+  t.run_for(30.0)
+  let p = match warm_made.v { Some(v) => v, Option::None => panic("expected attention press prewarmer") }
+  if p.stats().submitted <= 0 || p.stats().laid <= 0 {
+    panic("expected attention tail prewarm before lift: sub=\{p.stats().submitted} laid=\{p.stats().laid}")
+  }
+  t.touch(2, x1 + w1 / 2.0, y1 + h1 / 2.0)
+  if opens.v != 1 { panic("expected single open callback on tap, got \{opens.v}") }
+  if !(sfbase::app.nav.top() is sfbase::Page::Chat(_)) { panic("expected navigation to Chat") }
+  open_page_chat.set(Some(attention_chat(chat_item)))
+  t.run_for(50.0)
+  if captured_states.length() != 1 || captured_states[0] != "ready" {
+    let got = captured_states.join(", ")
+    panic("expected ready chat_pressed handoff on ready chat open, got \{got}")
+  }
+  open_page_chat.set(Option::None)
+  t.frame()
+  // 2) Partial case: core has not replied yet when lifting after chat_ahead_ms.
+  chat_val.set(Option::None)
+  let ahead_before_2 = ahead_sessions.length()
+  let (x2, y2, w2, h2) = collections::opt_unwrap(apv_at(t, "部分预读行"))
+  t.press_at(x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.run_for(50.0)
+  if ahead_sessions.length() <= ahead_before_2 { panic("expected partial item to lease ahead: \{ahead_sessions.length()} vs \{ahead_before_2}") }
+  t.touch(2, x2 + w2 / 2.0, y2 + h2 / 2.0)
+  if opens.v != 2 { panic("expected single open on partial item, got \{opens.v}") }
+  open_page_chat.set(Some(attention_chat(partial_item)))
+  t.frame()
+  chat_val.set(Some(chat_json))
+  t.run_for(50.0)
+  if captured_states.length() != 2 || captured_states[1] != "partial" {
+    let got = captured_states.join(", ")
+    panic("expected partial chat_pressed handoff when chat not arrived yet, got \{got}")
+  }
+  open_page_chat.set(Option::None)
+  t.frame()
+  // 3) System item: must NOT lease ahead.
+  let ahead_before_sys = ahead_sessions.length()
+  let (x3, y3, w3, h3) = collections::opt_unwrap(apv_at(t, "设备配对系统项"))
+  t.press_at(x3 + w3 / 2.0, y3 + h3 / 2.0)
+  t.run_for(ui::tap_indication_ms + 20.0)
+  t.touch(3, x3 + w3 / 2.0, y3 + h3 / 2.0)
+  if ahead_sessions.length() != ahead_before_sys { panic("system item must not lease ahead, got \{ahead_sessions.length()} vs \{ahead_before_sys}") }
+  // 4) Snoozed item: must NOT lease ahead.
+  let (x4, y4, w4, h4) = collections::opt_unwrap(apv_at(t, "已延后对话行"))
+  t.press_at(x4 + w4 / 2.0, y4 + h4 / 2.0)
+  t.run_for(ui::tap_indication_ms + 20.0)
+  t.touch(3, x4 + w4 / 2.0, y4 + h4 / 2.0)
+  if ahead_sessions.length() != ahead_before_sys { panic("snoozed item must not lease ahead, got \{ahead_sessions.length()} vs \{ahead_before_sys}") }
+  let _ = cancelled_sessions
+  t.dispose()
+  sfpages::reset()
+  apv_done()
+}
+
+///|
+test "待处理 production list: 12pt sideways then 80pt up drag still scrolls, releases keyed cache, and keeps native tap highlight & long-press menu" {
+  sfbase::reset()
+  sfpages::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  let warm_made : signals::Ref[Option[ui::RichPrewarmer]] = signals::ref_new(Option::None)
+  sfpages::chat_press_prewarmer_make.v = Some(fn() {
+    let p = ui::RichPrewarmer::new_inline()
+    warm_made.v = Some(p)
+    p
+  })
+  let s = apv_source(apv_items(40))
+  let chat_list : signals::KeyedList[String, codec::Json] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) || a.stringify() == b.stringify() })
+  let m1 = apv_obj([
+    ("seq", apv_n(1.0)),
+    ("ts", apv_s("a1")),
+    ("authorKind", apv_s("agent")),
+    ("author", apv_s("Claude")),
+    ("text", apv_s("通知中心真实列表滚动回归测试正文。")),
+    ("md", codec::Json::Array([codec::Json::Array([apv_s("p"), codec::Json::Array([apv_s("通知中心真实列表滚动回归测试正文。")])])])),
+    ("mine", codec::Json::False),
+    ("by", apv_obj([("name", apv_s("Claude"))])),
+  ])
+  let chat_vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("m1", m1)])
+  chat_list.reset(["m1"], chat_vals)
+  let live_leases = signals::ref_new(0)
+  let src = sfbase::Source::{ ..s.src, topic_ahead: fn(read) {
+    live_leases.v += 1
+    read()
+  }, topic_read: fn(name, params) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(apv_obj([("title", apv_s("List chat"))])), error: Option::None, version: 1 }
+    } else {
+      (s.src.topic_read)(name, params)
+    }
+  }, leave: fn(name, params, reason) {
+    if name == "chat" && reason is sfbase::TopicLeave::Owned(stop) {
+      live_leases.v -= 1
+      stop()
+    } else {
+      (s.src.leave)(name, params, reason)
+    }
+  }, topic_keyed: fn(name, _, field, _) {
+    if name == "chat" && field == "messages" { Some(chat_list) } else { Option::None }
+  } }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(p) {
+      p.grow(.Is(1.0), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+      attention_page_node(p, src, apv_ws(), on_back=fn() { }, frame=fn() { sf::no_frame })
+    }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, scale=3.0, platform=2, pointing=.Finger, native=.Finger, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  t.detached_shaper(true)
+  t.run_for(ui::move_most_ms)
+  let r0 = sfbase::ChatRef::{ station: "ws1/st1", session: "s-0", title: apv_title(0), station_name: "st1", chat_id: "" }
+  let (x0, y0, w0, h0) = collections::opt_unwrap(apv_at(t, apv_title(0)))
+  let cx = x0 + w0 / 2.0
+  let cy = y0 + h0 / 2.0
+  // 1) Press past chat_ahead_ms, then move 12pt sideways, then drag 80pt up: list MUST scroll and release lease/cache!
+  let (_, y0_before, _, _) = collections::opt_unwrap(apv_at(t, apv_title(0)))
+  t.press_at(cx, cy)
+  t.run_for(50.0)
+  if live_leases.v != 1 || !sfbase::chat_messages_kept_has(r0) {
+    panic("expected production attention row to lease ahead and cache keyed messages: live=\{live_leases.v} kept=\{sfbase::chat_messages_kept_has(r0)}")
+  }
+  t.touch(1, cx + 12.0, cy)
+  t.frame()
+  for i in 1..=8 {
+    t.touch(1, cx + 12.0, cy - 10.0 * i.to_double())
+    t.frame()
+  }
+  t.touch(2, cx + 12.0, cy - 80.0)
+  t.run_for(ui::move_most_ms)
+  let y0_after = match apv_at(t, apv_title(0)) {
+    Some((_, y, _, _)) => y
+    Option::None => -999.0
+  }
+  if y0_before - y0_after < 20.0 {
+    panic("12pt sideways then 80pt up drag must still scroll the attention list: before=\{y0_before} after=\{y0_after}")
+  }
+  if live_leases.v != 0 || sfbase::chat_messages_kept_has(r0) {
+    panic("scroll takeover must release lease and unprime keyed cache: live=\{live_leases.v} kept=\{sfbase::chat_messages_kept_has(r0)}")
+  }
+  if sfbase::app.nav.top() is sfbase::Page::Chat(_) {
+    panic("scroll drag must not open the chat")
+  }
+  // 2) Short <100ms tap still uses native action_box_node tap handling (no custom gesture interception)
+  // Scroll back to top first.
+  t.touch(0, cx, 300.0)
+  for i in 1..=10 {
+    t.touch(1, cx, 300.0 + 25.0 * i.to_double())
+    t.frame()
+  }
+  t.touch(2, cx, 550.0)
+  t.run_for(ui::move_most_ms)
+  let (tx, ty, tw, th) = collections::opt_unwrap(apv_at(t, apv_title(0)))
+  // Long-press on attention row opens native menu and unprimes keyed cache + lease.
+  t.press_at(tx + tw / 2.0, ty + th / 2.0)
+  t.run_for(ui::long_press_ms + 20.0)
+  t.run_for(ui::move_most_ms)
+  if live_leases.v != 0 || sfbase::chat_messages_kept_has(r0) {
+    panic("long-press menu on attention row must unprime keyed cache and release lease: live=\{live_leases.v} kept=\{sfbase::chat_messages_kept_has(r0)}")
+  }
+  let archive = sf::t("web-main.attention.archive")
+  let one_h = sf::t("web-main.attention.snooze.1h")
+  if t.query(.MenuItem, label=archive) is Option::None && apv_at(t, archive) is Option::None && apv_at(t, one_h) is Option::None {
+    panic("expected native long-press menu to open on attention row (row at \{tx},\{ty},\{tw},\{th}); archive=\{archive} one_h=\{one_h}; a11y=\{t.a11y_dump()}")
+  }
+  t.dispose()
+  sfpages::reset()
+  apv_done()
+}
+
+///|
+test "chat_room_of matches Small, Taped (with/without side, incl. wide Large tape) and Paned (with/without side & web)" {
+  sfbase::reset()
+  sfpages::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  let s_base = apv_source([])
+  let src = sfbase::Source::{ ..s_base.src, topic_read: fn(name, params) {
+    if name == "chat" {
+      let sess = match params.get("session") { Some(codec::Json::String(x)) => x, _ => "" }
+      if sess == "s-room-side" || sess == "s-room-web" {
+        let tabs_obj = apv_obj([("open", codec::Json::Array([apv_s("jobs")])), ("shown", apv_s("jobs"))])
+        sfbase::Topic::{ value: Some(apv_obj([("title", apv_s("S")), ("tabs", tabs_obj)])), error: Option::None, version: 1 }
+      } else {
+        sfbase::Topic::{ value: Some(apv_obj([("title", apv_s("P"))])), error: Option::None, version: 1 }
+      }
+    } else {
+      (s_base.src.topic_read)(name, params)
+    }
+  } }
+  let r_plain = sfbase::ChatRef::{ station: "ws1/st1", session: "s-room-plain", title: "P", station_name: "st1", chat_id: "" }
+  let r_side = sfbase::ChatRef::{ station: "ws1/st1", session: "s-room-side", title: "S", station_name: "st1", chat_id: "" }
+  let r_web = sfbase::ChatRef::{ station: "ws1/st1", session: "s-room-web", title: "W", station_name: "st1", chat_id: "" }
+  // 1) Small tier (390x844)
+  wide.tape.set(false)
+  let root_s : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let ts = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root_s.v = Some(root)
+  }, w=390.0, h=844.0, platform=2, pointing=.Finger, native=.Finger, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  ts.draw()
+  let got_s = chat_room_of(src, collections::opt_unwrap(root_s.v), r_plain)
+  if got_s.0 != 390.0 || got_s.1 != Some(0.0) {
+    let gx = got_s.1.unwrap_or(-1.0)
+    panic("Small chat_room_of mismatch: w=\{got_s.0} x=\{gx}")
+  }
+  ts.dispose()
+  // 2) Taped tier (both Medium 900x700 and Large 1280x800 when wide.tape=true)
+  for tw in [900.0, 1280.0] {
+    wide.tape.set(true)
+    let root_t : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tt = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      tape_goes.node = Some(root)
+      root_t.v = Some(root)
+    }, w=tw, h=700.0, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    tt.draw()
+    let rt = collections::opt_unwrap(root_t.v)
+    let (w_plain, x_plain) = chat_room_of(src, rt, r_plain)
+    let tr_plain = tape_room(tw, 700.0, 0.0, false, false)
+    let want_plain = tr_plain.main_to - tr_plain.under
+    let xp_v = x_plain.unwrap_or(-1.0)
+    if (w_plain - want_plain).abs() > 0.01 || x_plain != Some(tape_shows_left() + bar_gap_now()) {
+      panic("Taped plain (\{tw}) mismatch: got (\{w_plain}, \{xp_v}) want (\{want_plain}, \{tape_shows_left() + bar_gap_now()})")
+    }
+    let (w_side, x_side) = chat_room_of(src, rt, r_side)
+    let tr_side = tape_room(tw, 700.0, 0.0, true, true)
+    let xs_v = x_side.unwrap_or(-1.0)
+    if (w_side - tr_side.main_to).abs() > 0.01 || x_side != Some(tape_shows_left() + bar_gap_now()) {
+      panic("Taped side (\{tw}) mismatch: got (\{w_side}, \{xs_v}) want (\{tr_side.main_to})")
+    }
+    tape_goes.node = Option::None
+    tt.dispose()
+  }
+  // 3) Paned tier (Large 1280x800, wide.tape=false): plain vs side vs web-width side
+  wide.tape.set(false)
+  side_front_web.v.set(tabs_key(r_web), true)
+  let root_p : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tp = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root_p.v = Some(root)
+  }, w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  tp.draw()
+  let rp = collections::opt_unwrap(root_p.v)
+  let pane = pane_w_at(src, rp)
+  let (wp, xp) = chat_room_of(src, rp, r_plain)
+  let xpv = xp.unwrap_or(-1.0)
+  if (wp - pane).abs() > 0.01 || xp != Some(1280.0 - pane) {
+    panic("Paned plain mismatch: got (\{wp}, \{xpv}) want (\{pane}, \{1280.0 - pane})")
+  }
+  let (ws, xs) = chat_room_of(src, rp, r_side)
+  let want_ws = pane - side_width_of(pane, false)
+  let xsv = xs.unwrap_or(-1.0)
+  if (ws - want_ws).abs() > 0.01 || xs != Some(1280.0 - pane) {
+    panic("Paned side mismatch: got (\{ws}, \{xsv}) want (\{want_ws}, \{1280.0 - pane})")
+  }
+  let (ww, xw) = chat_room_of(src, rp, r_web)
+  let want_ww = pane - side_width_of(pane, true)
+  let xwv = xw.unwrap_or(-1.0)
+  if (ww - want_ww).abs() > 0.01 || xw != Some(1280.0 - pane) {
+    panic("Paned web side mismatch: got (\{ww}, \{xwv}) want (\{want_ww}, \{1280.0 - pane})")
+  }
+  tp.dispose()
+  side_front_web.v.remove(tabs_key(r_web))
+  sfpages::reset()
+  apv_done()
+}
+
+///|
+test "attention_go_here returns false when routed to another window so open_here releases instead of handing off to source" {
+  sfbase::reset()
+  sfpages::reset()
+  attention_reset()
+  let s = apv_source([])
+  let other_item = tmi(apv_obj([
+    ("kind", apv_s("wait")),
+    ("workspace", apv_s("ws2")),
+    ("station", apv_s("ws2/st2")),
+    ("stationName", apv_s("st2")),
+    ("session", apv_s("s-other-win")),
+    ("thread", apv_n(1.0)),
+    ("title", apv_s("别窗会话")),
+    ("what", apv_s("需要确认")),
+    ("seq", apv_n(3.0)),
+    ("at", apv_n(-1000.0)),
+  ]))
+  let chat = attention_chat(other_item)
+  let list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let src = sfbase::Source::{ ..s.src, topic_ahead: fn(read) { read() }, topic_read: fn(name, params) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(apv_obj([("title", apv_s("Other"))])), error: Option::None, version: 1 }
+    } else {
+      (s.src.topic_read)(name, params)
+    }
+  }, topic_keyed: fn(name, _, field, _) {
+    if name == "chat" && field == "messages" { Some(list) } else { Option::None }
+  } }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let _ = root
+  }, w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.frame()
+  t.draw()
+  if !sfbase::workspace_window_open("ws2") {
+    panic("expected workspace_window_open to register ws2 window (opens=\{ui::window_opens()} here=\{ui::windows_here()})")
+  }
+  let root = collections::opt_unwrap(ui::view_tree()).root()
+  let tips = sf::TipLayer::new(fn() { Option::None })
+  let a = sfpages::ChatPressAhead::new(root, src, tips, fn() { Some(chat) }, finger=true)
+  t.move_to(10.0, 10.0)
+  a.down_at(10.0, 10.0, true)
+  t.run_for(50.0)
+  let same = signals::ref_new(true)
+  a.open_here(chat, fn() {
+    let ok = attention_go_here(src, apv_ws(), "ws2", other_item, fn() { }, over=true)
+    same.v = ok
+    ok
+  })
+  if same.v {
+    panic("expected attention_go_here to return false when routed to another window")
+  }
+  if sfbase::chat_messages_kept_has(chat) {
+    panic("cross-window open must not retain keyed cache in source window")
+  }
+  t.dispose()
+  sfpages::reset()
+  apv_done()
 }

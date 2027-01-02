@@ -393,6 +393,12 @@ pub fn chat_messages(src : Source, r : ChatRef) -> Option[ChatMessages] {
 }
 
 ///|
+/// Whether `chat_messages_kept` still retains keyed message state for chat `r`.
+pub fn chat_messages_kept_has(r : ChatRef) -> Bool {
+  collections::ordered_map_contains_mapkey(chat_messages_kept, chat_inputs_key(r))
+}
+
+///|
 /// What `ms` read of its messages that its list holds now (ChatMessages' `read`, those gone from it left out).
 fn chat_messages_read_of(ms : ChatMessages) -> collections::OrderedMap[String, (codec::Json, Message)] {
   let read : collections::OrderedMap[String, (codec::Json, Message)] = collections::ordered_map_new()
