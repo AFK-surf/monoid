@@ -703,7 +703,7 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   let _ = self.hub_tick_timed(now, secs, default_monotonic_ms)
 }
 
-fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () -> Int64) -> SlowItemStat {
+fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () -> Int64, disk_polled~ : Bool = true) -> SlowItemStat {
   let stat = SlowItemStat::new()
   if self.inbox.presence_retired() || self.inbox.is_dark_wake() { return stat }
   self.flush_hub_sync_dirty()
@@ -724,7 +724,7 @@ fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () 
   t1 = clock_ms(); stat.record("answers_tick", t1 - t0); t0 = t1
   self.hub_expire_members(secs)
   t1 = clock_ms(); stat.record("expire_members", t1 - t0); t0 = t1
-  if self.hub_sync_carried(secs) { self.rosters_changed() }
+  if disk_polled && self.hub_sync_carried(secs) { self.rosters_changed() }
   t1 = clock_ms(); stat.record("sync_carried", t1 - t0); t0 = t1
   let h = self.hub
   if h.reconfigure_by != 0L {

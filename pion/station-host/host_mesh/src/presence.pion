@@ -1355,6 +1355,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let mut last_disk_poll_ms : Int64 = -1L
   let trim_pace = host_runtime::TrimPace::new(host_runtime::trim_clock_ms())
   let mut last_mesh_gen : Int = -1
+  let mut reloaded_in_burst = false // ReloadCloud counts as a poll even if only the pending lock changed.
   let started_ms = clock_ms()
   match (eff_startup, on_trace) {
     (Some(st), Some(send)) => {
@@ -1392,7 +1393,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let now=clock_ms()
     let secs=clock_now_ms(w)/1000L
     let cur_mesh_gen = mesh_gen()
-    if should_poll_mesh_disk(last_disk_poll_ms, now, last_mesh_gen, cur_mesh_gen) {
+    let poll_disk = should_poll_mesh_disk(last_disk_poll_ms, now, last_mesh_gen, cur_mesh_gen)
+    if poll_disk {
       let _ = p.reload_cloud_state(now, secs, true)
       let relocked=store.reload_lock_if_changed(secs.to_double())
       if relocked { p.lock_reloaded(clock_ms(),secs) }
@@ -1416,7 +1418,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let mesh_stat_box : Array[SlowItemStat] = [SlowItemStat::new()]
     let (hub_stat, hub_pre_ms, mesh_tick_ms, mesh_t1) = run_plane_round_ticks(
       sync_t1,
-      fn() -> SlowItemStat { p.hub_tick_timed(sync_t1, secs, clock_ms) },
+      fn() -> SlowItemStat { p.hub_tick_timed(sync_t1, secs, clock_ms, disk_polled=poll_disk || reloaded_in_burst) },
       fn() -> Unit { mesh_stat_box[0] = p.mesh_tick_timed(w, now, clock_ms) },
       clock_ms,
     )
@@ -1494,10 +1496,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       None => ()
     }
-    if looked {
-      last_disk_poll_ms = clock_ms()
-      last_mesh_gen = mesh_gen()
-    }
+    reloaded_in_burst = looked
+    if looked { last_disk_poll_ms = clock_ms(); last_mesh_gen = mesh_gen() }
     match ended {
       BurstEnd::InboxClosed => break
       BurstEnd::BurstStopped(done) => { stopping = Some(done); break }

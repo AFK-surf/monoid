@@ -226,6 +226,61 @@ fn hsbc_same_strings(a : Array[String], b : Array[String]) -> Bool {
   true
 }
 
+test "hub sync burst: 200 steady ticks check the memory route once and requests still check pending locks" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/hsbc-memory-poll"
+  let (p, counts, rosters, memory, _, _) = hsbc_make_plane(dir, 1, 1, None)
+  let store = p.client.store
+  let mut last_poll = -1L
+  let tick = fn(now : Int64) -> Unit {
+    let poll = should_poll_mesh_disk(last_poll, now, 0, 0)
+    if poll {
+      debug_assert(!p.reload_cloud_state(now, 100L, true), "unchanged cloud state")
+      debug_assert(!store.reload_lock_if_changed(100.0), "unchanged lock chain")
+      last_poll = now
+    }
+    let _ = p.hub_tick_timed(now, 100L, fn() { now }, disk_polled=poll)
+  }
+  tick(1000L)
+  p.in_burst = true
+  p.hub_peer_frame(hsbc_sync_ws_frame("w0", 1, []), 1000L, 100L)
+  p.in_burst = false
+  debug_assert(p.hub.sync_carried_dirty && !p.inbox.hub_carries_ws("w0"), "sync waits for the flush")
+  tick(1000L)
+  debug_assert(p.inbox.hub_carries_ws("w0") && !p.hub.sync_carried_dirty, "flush publishes the route between polls")
+  debug_assert(hsbc_drain_count(rosters) == 1 && memory.take_pending() == ["w0"], "flush tells rosters and memory once")
+
+  counts.pending_exists.store(0)
+  counts.lock_reads.store(0)
+  for i in 1..<201 { tick(1000L + i.to_int64()) }
+  let pending = counts.pending_exists.load()
+  let reads = counts.lock_reads.load()
+  // The poll reads the chain once. The route check tests the pending file and reads the chain again.
+  debug_assert(pending == 1 && reads == 2, "200 ticks: pending checks " + pending.to_string() + ", lock reads " + reads.to_string())
+  debug_assert(hsbc_drain_count(rosters) == 0 && p.inbox.hub_carries_ws("w0"), "stable route stays quiet")
+
+  let get = fn() -> PeerReply {
+    let q = ReplyQueue::new(1)
+    let answer = Reply::{ queue: q, token: 1L, wake: 0L }
+    debug_assert(p.hub_ask(Some("w0"), station_mesh::HUB_PEER, decoded("{\"method\":\"memory.get\"}"), None, answer, 1201L, 100L), "Hub handles memory.get")
+    match hp_reply_pop(q) { Some(r) => r; None => panic("missing memory.get reply") }
+  }
+  debug_assert(get().result.is_ok(), "memory.get works before the lock")
+  let path = station_cloud::pending_lock_path(dir)
+  debug_assert((store.fs.write_private_text)(path, "{}").is_ok(), "add pending lock only")
+  tick(1201L)
+  debug_assert(p.inbox.hub_carries_ws("w0") && hsbc_drain_count(rosters) == 0, "route still points to the Hub")
+  let refused = get()
+  debug_assert(refused.unreached && refused.result.is_err(), "memory.get checks the pending lock immediately")
+  tick(1400L)
+  debug_assert(!p.inbox.hub_carries_ws("w0") && hsbc_drain_count(rosters) == 1, "poll withdraws the route once")
+  debug_assert((store.fs.remove_file)(path).is_ok(), "remove pending lock only")
+  tick(1599L)
+  debug_assert(!p.inbox.hub_carries_ws("w0") && hsbc_drain_count(rosters) == 0, "route waits for the next poll")
+  tick(1600L)
+  debug_assert(p.inbox.hub_carries_ws("w0") && hsbc_drain_count(rosters) == 1, "poll restores the route once")
+}
+
 test "hub sync burst: 64 empty state.sync.ok frames perform O(W) lock checks matching uncoalesced carried" (w : World) {
   station_sys::set_world(w)
   let (pc, cc, rqc, mlc, _, ws_ids) = hsbc_make_plane("/hsbc-empty-c", 64, 1, None)
