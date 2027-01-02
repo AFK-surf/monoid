@@ -247,7 +247,17 @@ test("CMFT v2 real-host lifecycle: mid-turn steer HTTP Bearer refresh & instruct
   };
   writeConfig();
 
-  const readTurns = (): Json[] => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const readTurns = (): Json[] => {
+    if (!existsSync(logFile)) return [];
+    try {
+      const raw = readFileSync(logFile, "utf8");
+      const end = raw.lastIndexOf("\n");
+      if (end < 0) return [];
+      return raw.slice(0, end).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  };
   const host = spawn(bin, ["run", "--data", data], {
     env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, STILLFAIL_NO_BROWSER: "1", STILLFAIL_LOCAL_ADMIN: "1" },
     stdio: ["ignore", "ignore", "pipe"],

@@ -209,7 +209,10 @@ async function runTurn(srv, cftSrv, auth, turnNum) {
   const indirectChatState = await rpcRaw(srv, auth, "tools/call", { name: "station_tool", arguments: { name: "chat_state" } });
   appendUsage(turnNum);
   if (turnNum === 1) {
-    fs.writeFileSync(${JSON.stringify(said)}, JSON.stringify({ names, called, indirectChatPost, indirectChatState, owner: prompt.includes("OWNER_CONTRACT"), memory: prompt.includes("HOST_MEMORY_RULE") }));
+    const saidPath = ${JSON.stringify(said)};
+    const saidTmp = saidPath + ".tmp." + process.pid;
+    fs.writeFileSync(saidTmp, JSON.stringify({ names, called, indirectChatPost, indirectChatState, owner: prompt.includes("OWNER_CONTRACT"), memory: prompt.includes("HOST_MEMORY_RULE") }));
+    fs.renameSync(saidTmp, saidPath);
   }
   await rpcRaw(srv, auth, "tools/call", { name: "chat_state", arguments: { kind: "all_done", done: "answered " + turnNum } });
   process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "rs_1" }) + "\\n");
@@ -281,7 +284,10 @@ test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind wit
     const key = "channel:c:cm:cmft:router:t1";
     const first = await comma.request("cmft.dispatch", frame);
     assert.deepEqual(first, { id: "cue-1", type: "response", result: { ok: true, chat_key: key } }, err);
-    const turn = await waitFor("the agent's turn", () => (existsSync(said) ? JSON.parse(readFileSync(said, "utf8")) : null), 30_000);
+    const turn = await waitFor("the agent's turn", () => {
+      if (!existsSync(said)) return null;
+      try { return JSON.parse(readFileSync(said, "utf8")); } catch { return null; }
+    }, 30_000);
     // Told the session's own tool and none of the host's chat tools; indirect station_tool lookup also enforces isolation.
     assert.ok(turn.names.includes("cft__reply_to_user"), JSON.stringify(turn.names));
     assert.ok(!turn.names.includes("chat_post") && turn.names.includes("chat_state"), JSON.stringify(turn.names));
@@ -490,7 +496,17 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
   };
   writeConfig();
 
-  const readTurns = (): Json[] => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const readTurns = (): Json[] => {
+    if (!existsSync(logFile)) return [];
+    try {
+      const raw = readFileSync(logFile, "utf8");
+      const end = raw.lastIndexOf("\n");
+      if (end < 0) return [];
+      return raw.slice(0, end).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  };
   const readRouterTurns = (): Json[] => readTurns().filter((t) => t.cwd === routerCwd);
   let routerCwd = "";
   const readSession = (key: string): Json => {
