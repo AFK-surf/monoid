@@ -1,3 +1,4 @@
+import "base_codec"
 import "json"
 
 /// A view's list: immutable, so a view crosses the bus as it is, written and read as a JSON array.
@@ -47,6 +48,12 @@ pub fn Rows::to_tree[T, B : json::TreeBuild](self : Rows[T], f : (T) -> B) -> B 
   B::tree_array(out)
 }
 
+pub fn Fields::to_tree[T : Field, B : json::TreeBuild](self : Fields[T], f : (T) -> B) -> B {
+  let out : Array[(String, B)] = Array::with_capacity(self.items.length())
+  for x in self.items { out.push((x.name(), f(x))) }
+  B::tree_object(base_codec::json_dedup_fields(out))
+}
+
 /// A non-generic immutable string list for nested arrays (`Rows[StringList]`), serialized as a JSON array of strings.
 pub struct StringList {
   pub items : ImmArray[String]
@@ -60,6 +67,12 @@ pub impl Eq for StringList {
 
 pub fn StringList::of(items : Array[String]) -> StringList {
   StringList::{ items: items.take_imm() }
+}
+
+pub fn StringList::to_tree[B : json::TreeBuild](self : StringList) -> B {
+  let out : Array[B] = Array::with_capacity(self.items.length())
+  for s in self.items { out.push(B::tree_string(s)) }
+  B::tree_array(out)
 }
 
 pub impl json::WriteJson for StringList {

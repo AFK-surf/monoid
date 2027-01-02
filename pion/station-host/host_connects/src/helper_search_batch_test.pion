@@ -1,0 +1,399 @@
+// Regression tests for concurrent Helper search_many, CancelToken preemption, and stale-refusal guards.
+
+import "base_codec"
+import "host_runtime"
+
+fn hsb_stop_helper_server(w : World, lfd : Int, port : Int, closed : AtomicInt) -> Unit {
+  closed.store(1)
+  let wake = tcp_connect(w, "127.0.0.1", port)
+  if wake >= 0 { tcp_close(w, wake) }
+  tcp_close(w, lfd)
+}
+
+fn hsb_req_path(req : String) -> String {
+  let line = match req.index_of("\n") { i if i >= 0 => req.slice(0, i); _ => req }
+  match base_codec::json_parse(line) {
+    Ok(doc) => station_common::json_str_field(doc, "path").unwrap_or("")
+    Err(_) => ""
+  }
+}
+
+fn hsb_req_timeout_ms(req : String) -> Int {
+  let line = match req.index_of("\n") { i if i >= 0 => req.slice(0, i); _ => req }
+  match base_codec::json_parse(line) {
+    Ok(doc) => station_common::json_int64_field(doc, "timeoutMs").unwrap_or(-1L).to_int()
+    Err(_) => -1
+  }
+}
+
+test "helper-search-batch: 3-dir concurrent search_many keeps input order, passes timeoutMs, caps batch at 4" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let helper = search_test_helper("batch-par", now_ms=0L)
+  helper.test_now_ms.set(None)
+  let home = "/Users/lin"
+  let dirs = [home + "/Documents", home + "/Desktop", home + "/Downloads"]
+  debug_assert(ensure_helper_token(helper.data).is_ok(), "token setup")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  helper.test_port.store(port)
+  let closed = AtomicInt::new(0)
+  let arrived = AtomicInt::new(0)
+  let all_three = host_runtime::CancelToken::new()
+  let downloads_done : Channel[Unit] = Channel::new(2)
+  let desktop_done : Channel[Unit] = Channel::new(2)
+  let timeouts_ok = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+  let mut got = host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      scope(w, fn(cs : Scope) -> Unit {
+        while true {
+          let fd = tcp_accept(w, lfd)
+          if fd < 0 { break }
+          if closed.load() != 0 { tcp_close(w, fd); break }
+          spawn(cs, fn() -> Unit {
+            let req = tcp_read(w, fd, 4096)
+            let p = hsb_req_path(req)
+            if hsb_req_timeout_ms(req) > 0 { let _ = timeouts_ok.fetch_add(1) }
+            // Barrier: all 3 dirs must be in flight simultaneously before any replies.
+            if arrived.fetch_add(1) + 1 == 3 { host_runtime::cancel(all_three) }
+            else { let _ = host_runtime::wait_for_done(w, all_three, stop) }
+            // Deterministic reverse reply order (Downloads -> Desktop -> Documents) via channels.
+            if p.ends_with("Desktop") { let _ = downloads_done.recv() }
+            else if p.ends_with("Documents") { let _ = desktop_done.recv() }
+            let hit = base_codec::json_stringify(base_codec::json_str(p + "/hit.txt"))
+            let _ = tcp_write(w, fd, "{\"paths\":[" + hit + "]}\n")
+            tcp_close(w, fd)
+            if p.ends_with("Downloads") { let _ = downloads_done.send(()) }
+            else if p.ends_with("Desktop") { let _ = desktop_done.send(()) }
+          })
+        }
+      })
+    })
+    let fsh = helper_file_search(helper, w, stop)
+    got = (fsh.search_many)(dirs, "hit", 100, [], 1500, host_runtime::CancelToken::new())
+    host_runtime::cancel(all_three)
+    host_runtime::cancel(stop)
+    let _ = downloads_done.send(())
+    let _ = desktop_done.send(())
+    hsb_stop_helper_server(w, lfd, port, closed)
+  })
+  debug_assert(!got.timed_out && !got.failed, "concurrent search_many must succeed")
+  debug_assert(arrived.load() == 3 && timeouts_ok.load() == 3, "all 3 dirs must run concurrently with timeoutMs")
+  debug_assert(
+    got.paths == [home + "/Documents/hit.txt", home + "/Desktop/hit.txt", home + "/Downloads/hit.txt"],
+    "output must follow input dirs order regardless of reply order",
+  )
+
+  // Verify batch concurrency cap <= 4 when given 5 directories.
+  let lfd2 = tcp_listen(w, "127.0.0.1", 0)
+  let port2 = tcp_local_port(w, lfd2)
+  helper.test_port.store(port2)
+  let stop2 = host_runtime::CancelToken::new()
+  let closed2 = AtomicInt::new(0)
+  let flight : Mutex[Array[Int]] = Mutex::new([0, 0])
+  let b_count = AtomicInt::new(0)
+  let b_open = host_runtime::CancelToken::new()
+  let mut got5 = host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+  let dirs5 = [home + "/d0", home + "/d1", home + "/d2", home + "/d3", home + "/d4"]
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      scope(w, fn(cs : Scope) -> Unit {
+        while true {
+          let fd = tcp_accept(w, lfd2)
+          if fd < 0 { break }
+          if closed2.load() != 0 { tcp_close(w, fd); break }
+          spawn(cs, fn() -> Unit {
+            let req = tcp_read(w, fd, 4096)
+            let p = hsb_req_path(req)
+            flight.with_lock(fn(f) { f[0] = f[0] + 1; if f[0] > f[1] { f[1] = f[0] } })
+            if b_count.fetch_add(1) + 1 == 4 { host_runtime::cancel(b_open) }
+            else if !host_runtime::cancelled(b_open) { let _ = host_runtime::wait_for_done(w, b_open, stop2) }
+            let hit = base_codec::json_stringify(base_codec::json_str(p + "/x"))
+            flight.with_lock(fn(f) { f[0] = f[0] - 1 })
+            let _ = tcp_write(w, fd, "{\"paths\":[" + hit + "]}\n")
+            tcp_close(w, fd)
+          })
+        }
+      })
+    })
+    let fsh = helper_file_search(helper, w, stop2)
+    got5 = (fsh.search_many)(dirs5, "x", 100, [], 1500, host_runtime::CancelToken::new())
+    host_runtime::cancel(b_open)
+    host_runtime::cancel(stop2)
+    hsb_stop_helper_server(w, lfd2, port2, closed2)
+  })
+  let max_in_flight = flight.with_lock(fn(f) { f[1] })
+  debug_assert(max_in_flight == 4, "batch cap must be exactly 4, got " + max_in_flight.to_string())
+  debug_assert(got5.paths == [home + "/d0/x", home + "/d1/x", home + "/d2/x", home + "/d3/x", home + "/d4/x"], "5-dir order preserved")
+}
+
+test "helper-search-batch: turn_tok cancel aborts in-flight access and search without backoff or state write" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let helper = search_test_helper("batch-cancel", now_ms=0L)
+  helper.test_now_ms.set(None)
+  let home = "/Users/lin"
+  let docs = home + "/Documents"
+  let hf = HelperFiles::new(helper, home)
+  debug_assert(ensure_helper_token(helper.data).is_ok(), "token setup")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  helper.test_port.store(port)
+  let closed = AtomicInt::new(0)
+  let release = host_runtime::CancelToken::new()
+  let req_seen = AtomicInt::new(0)
+  let turn_tok = host_runtime::CancelToken::new()
+  let turn_tok2 = host_runtime::CancelToken::new()
+  let stop = host_runtime::CancelToken::new()
+  let mut acc_res = host_upkeep::HelperAccessResult::{ dirs: [], timed_out: false, failed: false }
+  let mut srch_res = host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      scope(w, fn(cs : Scope) -> Unit {
+        while true {
+          let fd = tcp_accept(w, lfd)
+          if fd < 0 { break }
+          if closed.load() != 0 { tcp_close(w, fd); break }
+          spawn(cs, fn() -> Unit {
+            let _ = tcp_read(w, fd, 4096)
+            let n = req_seen.fetch_add(1) + 1
+            if n == 1 { host_runtime::cancel(turn_tok) }
+            else if n == 2 { host_runtime::cancel(turn_tok2) }
+            let _ = host_runtime::wait_for_done(w, release, stop)
+            let _ = tcp_write(w, fd, "{\"error\":\"denied\",\"code\":\"grant\",\"grant\":\"documents\",\"state\":\"denied\",\"top\":\"/Users/lin/Documents\"}\n")
+            tcp_close(w, fd)
+          })
+        }
+      })
+    })
+    let fsh = helper_file_search(helper, w, stop, helper_files=Some(hf))
+    let t0 = clock_monotonic_us()
+    acc_res = (fsh.granted)([docs], 3000, turn_tok)
+    let acc_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(acc_ms < 1000L, "cancelled granted must return promptly")
+    let t1 = clock_monotonic_us()
+    srch_res = (fsh.search_many)([docs], "q", 10, [], 3000, turn_tok2)
+    let srch_ms = (clock_monotonic_us() - t1) / 1000L
+    debug_assert(srch_ms < 1000L, "cancelled search_many must return promptly")
+    host_runtime::cancel(release)
+    host_runtime::cancel(stop)
+    hsb_stop_helper_server(w, lfd, port, closed)
+  })
+  debug_assert(acc_res.dirs.length() == 0 && !acc_res.timed_out && !acc_res.failed, "cancelled access is not timeout/failure")
+  debug_assert(srch_res.paths.length() == 0 && !srch_res.timed_out && !srch_res.failed, "cancelled search is not timeout/failure")
+  hf.search_failed_at.with_lock(fn(sfa) {
+    debug_assert(sfa[0] == -1000000000L, "cancelled RPC must not write search_failed_at backoff")
+  })
+  debug_assert(hf.known(docs).is_none(), "cancelled RPC must not mutate HelperFiles grant state")
+}
+
+test "helper-search-batch: late grant/EPERM refusal cannot overwrite newer grant stamp; timeout and EIO report honestly" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let helper = search_test_helper("batch-stamp", now_ms=0L)
+  helper.test_now_ms.set(None)
+  let home = "/Users/lin"
+  let docs = home + "/Documents"
+  let desk = home + "/Desktop"
+  let hf = HelperFiles::new(helper, home)
+  hf.sync_from_status(search_test_json("{\"files\":{\"documents\":\"granted\",\"desktop\":\"granted\"}}"), false)
+  let before_docs = helper_search_grant_snap(hf).get("documents")
+  let before_desk = helper_search_grant_snap(hf).get("desktop")
+  debug_assert(ensure_helper_token(helper.data).is_ok(), "token setup")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  helper.test_port.store(port)
+  let closed = AtomicInt::new(0)
+  let mode = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+  let mut r_grant = host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+  let mut r_eperm = host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+  let mut r_to = host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+  let mut r_eio = host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+  let mut r_zero = host_upkeep::HelperSearchResult::{ paths: [], timed_out: false, failed: false }
+  let release_to = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      scope(w, fn(cs : Scope) -> Unit {
+        while true {
+          let fd = tcp_accept(w, lfd)
+          if fd < 0 { break }
+          if closed.load() != 0 { tcp_close(w, fd); break }
+          spawn(cs, fn() -> Unit {
+            let req = tcp_read(w, fd, 4096)
+            let p = hsb_req_path(req)
+            let m = mode.load()
+            if m == 0 {
+              hf.confirm(docs + "/fresh.txt")
+              let _ = tcp_write(w, fd, "{\"error\":\"denied\",\"code\":\"grant\",\"grant\":\"documents\",\"state\":\"denied\",\"top\":\"/Users/lin/Documents\"}\n")
+            } else if m == 1 {
+              hf.confirm(desk + "/fresh.txt")
+              let _ = tcp_write(w, fd, "{\"error\":\"no perm\",\"code\":\"EPERM\"}\n")
+            } else if m == 2 {
+              if p.ends_with("Desktop") { let _ = host_runtime::wait_for_done(w, release_to, stop) }
+              else { let _ = tcp_write(w, fd, "{\"paths\":[\"/Users/lin/Documents/ok.txt\"]}\n") }
+            } else {
+              let _ = tcp_write(w, fd, "{\"error\":\"disk error\",\"code\":\"EIO\"}\n")
+            }
+            tcp_close(w, fd)
+          })
+        }
+      })
+    })
+    let fsh = helper_file_search(helper, w, stop, helper_files=Some(hf))
+    r_grant = (fsh.search_many)([docs], "q", 10, [], 1000, stop)
+    mode.store(1)
+    r_eperm = (fsh.search_many)([desk], "q", 10, [], 1000, stop)
+    mode.store(2)
+    r_to = (fsh.search_many)([docs, desk], "q", 10, [], 80, stop)
+    mode.store(3)
+    r_eio = (fsh.search_many)([docs], "q", 10, [], 1000, stop)
+    r_zero = (fsh.search_many)([docs], "q", 10, [], 0, stop)
+    host_runtime::cancel(release_to)
+    host_runtime::cancel(stop)
+    hsb_stop_helper_server(w, lfd, port, closed)
+  })
+  debug_assert(!r_grant.timed_out && !r_grant.failed, "grant refusal is not timeout/failure")
+  debug_assert(hf.known(docs) == Some(("documents", "granted")), "stale grant refusal must not overwrite newer confirm")
+  debug_assert(helper_search_grant_snap(hf).get("documents") != before_docs, "documents stamp advanced")
+  debug_assert(!r_eperm.timed_out && !r_eperm.failed, "EPERM refusal is not timeout/failure")
+  debug_assert(helper_search_grant_snap(hf).get("desktop") != before_desk, "desktop stamp advanced")
+  hf.grant_at.with_lock(fn(gat) {
+    match gat.get("desktop") {
+      Some((ts, _)) => debug_assert(ts > 0L, "stale EPERM must not clear newer grant_at stamp")
+      None => panic("desktop stamp disappeared")
+    }
+  })
+  debug_assert(r_to.timed_out && !r_to.failed && r_to.paths == [docs + "/ok.txt"], "partial timeout keeps ok hits and sets timed_out=true")
+  debug_assert(r_eio.failed && !r_eio.timed_out, "EIO sets failed=true and timed_out=false")
+  debug_assert(r_zero.timed_out && !r_zero.failed, "ms<=0 sets timed_out=true immediately")
+}
+
+test "helper-search-batch: files.access timeout, absent Helper, disconnect, backoff reasons, and malformed JSON" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let helper = search_test_helper("batch-access-err", now_ms=1000L)
+  let home = "/Users/lin"
+  let docs = home + "/Documents"
+  let desk = home + "/Desktop"
+  let hf = HelperFiles::new(helper, home)
+  hf.sync_from_status(search_test_json("{\"files\":{\"documents\":\"granted\"}}"), false)
+  let calls = AtomicInt::new(0)
+  let to_res = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { let _ = calls.fetch_add(1); Err(HELPER_SEARCH_TIMEOUT_MSG) },
+  )
+  debug_assert(to_res.dirs == [docs] && to_res.timed_out && !to_res.failed, "access timeout keeps cached dirs and sets timed_out=true")
+  // Real timeout backoff within 30s skips RPC and reports failed=true so searches never fake complete.
+  helper.test_now_ms.set(Some(10000L))
+  let bo_real = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { let _ = calls.fetch_add(1); Ok(search_test_json("{\"access\":[]}")) },
+  )
+  debug_assert(calls.load() == 1 && !bo_real.timed_out && bo_real.failed, "real-error backoff skips RPC and sets failed=true")
+  // After 30s expires, a valid response clears backoff and recovers.
+  helper.test_now_ms.set(Some(32000L))
+  let rec_res = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { let _ = calls.fetch_add(1); Ok(search_test_json("{\"access\":[]}")) },
+  )
+  debug_assert(calls.load() == 2 && !rec_res.timed_out && !rec_res.failed, "backoff clears after 30s")
+  let _ = hf.on_grants_changed()
+  let absent_res = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { let _ = calls.fetch_add(1); Err(HELPER_SEARCH_ABSENT_MSG) },
+  )
+  debug_assert(absent_res.dirs == [docs] && !absent_res.timed_out && !absent_res.failed, "absent Helper keeps cached dirs without timeout/failure")
+  // Absent-Helper backoff within 30s skips RPC and remains exempt (failed=false).
+  helper.test_now_ms.set(Some(40000L))
+  let bo_absent = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { let _ = calls.fetch_add(1); Ok(search_test_json("{\"access\":[]}")) },
+  )
+  debug_assert(calls.load() == 3 && !bo_absent.timed_out && !bo_absent.failed, "absent-Helper backoff stays exempt")
+  let _ = hf.on_grants_changed()
+  let tok_res = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { Err(HELPER_SEARCH_NO_TOKEN_MSG) },
+  )
+  debug_assert(tok_res.dirs == [docs] && !tok_res.timed_out && !tok_res.failed, "missing Helper token keeps cached dirs without timeout/failure")
+  let _ = hf.on_grants_changed()
+  let drop_res = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { Err("still.fail Helper closed the connection") },
+  )
+  debug_assert(drop_res.dirs == [docs] && !drop_res.timed_out && drop_res.failed, "Helper disconnect keeps cached dirs and sets failed=true")
+  // Recovery via on_grants_changed clears real-error backoff.
+  let _ = hf.on_grants_changed()
+  let bad_acc = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { Ok(search_test_json("{\"access\":\"oops\"}")) },
+  )
+  debug_assert(!bad_acc.timed_out && bad_acc.failed, "malformed files.access reply sets failed=true")
+  let before_row = helper_search_grant_snap(hf)
+  let bad_row = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Documents\",\"state\":123}]}")) },
+  )
+  debug_assert(!bad_row.timed_out && bad_row.failed, "invalid access row sets failed=true")
+  debug_assert(helper_search_grant_snap(hf).get("documents") == before_row.get("documents"), "invalid access row must not refresh stamp")
+  debug_assert(parse_helper_search_paths_strict(search_test_json("{\"paths\":123}")).is_none(), "malformed files.search reply rejected")
+  debug_assert(parse_helper_search_paths_strict(search_test_json("{\"paths\":[1]}")).is_none(), "non-string files.search element rejected")
+  debug_assert(parse_helper_search_paths_strict(search_test_json("{\"paths\":[]}")).is_some(), "empty files.search array accepted")
+  debug_assert(parse_helper_access_rows_with_top(search_test_json("{}")).is_none(), "missing access field rejected")
+
+  // Concurrent/out-of-order backoff: absent Helper (0L) arriving after real disconnect (1L) must not downgrade backoff.
+  let _ = hf.on_grants_changed()
+  helper.test_now_ms.set(Some(50000L))
+  let a_in_rpc : Channel[Unit] = Channel::new(1)
+  let a_release : Channel[Unit] = Channel::new(1)
+  let a_res_ch : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = helper_file_search_granted_with(
+        hf, [docs, desk], 1200, fn() -> Bool { false },
+        fn(_f, _t) {
+          let _ = a_in_rpc.send(())
+          let _ = a_release.recv()
+          Err(HELPER_SEARCH_ABSENT_MSG)
+        },
+      )
+      let _ = a_res_ch.send(r.failed)
+    })
+    let _ = a_in_rpc.recv()
+    helper.test_now_ms.set(Some(50010L))
+    let b_res = helper_file_search_granted_with(
+      hf, [docs, desk], 1200, fn() -> Bool { false },
+      fn(_f, _t) { Err("still.fail Helper closed the connection") },
+    )
+    debug_assert(b_res.failed, "real disconnect sets failed=true")
+    let _ = a_release.send(())
+    let _ = a_res_ch.recv()
+  })
+  helper.test_now_ms.set(Some(55000L))
+  let after_race = helper_file_search_granted_with(
+    hf, [docs, desk], 1200, fn() -> Bool { false },
+    fn(_f, _t) { Ok(search_test_json("{\"access\":[]}")) },
+  )
+  debug_assert(!after_race.timed_out && after_race.failed, "stale absent-Helper error must not downgrade real-error backoff")
+
+  // Reverse race: real disconnect (1L) committing after absent Helper (0L) still upgrades backoff to real error.
+  let _ = hf.on_grants_changed()
+  helper.test_now_ms.set(Some(60000L))
+  let r_in : Channel[Unit] = Channel::new(1); let r_go : Channel[Unit] = Channel::new(1); let r_done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = helper_file_search_granted_with(hf, [docs, desk], 1200, fn() -> Bool { false }, fn(_f, _t) { let _ = r_in.send(()); let _ = r_go.recv(); Err("still.fail Helper closed the connection") })
+      let _ = r_done.send(r.failed)
+    })
+    let _ = r_in.recv(); helper.test_now_ms.set(Some(60010L))
+    let b2 = helper_file_search_granted_with(hf, [docs, desk], 1200, fn() -> Bool { false }, fn(_f, _t) { Err(HELPER_SEARCH_ABSENT_MSG) })
+    debug_assert(!b2.failed && !b2.timed_out, "absent Helper commits exempt backoff")
+    helper.test_now_ms.set(Some(60020L)); let _ = r_go.send(()); let _ = r_done.recv()
+  })
+  helper.test_now_ms.set(Some(65000L)); let rev_calls = AtomicInt::new(0)
+  let after_rev = helper_file_search_granted_with(hf, [docs, desk], 1200, fn() -> Bool { false }, fn(_f, _t) { let _ = rev_calls.fetch_add(1); Ok(search_test_json("{\"access\":[]}")) })
+  debug_assert(rev_calls.load() == 0 && !after_rev.timed_out && after_rev.failed, "real disconnect after absent Helper upgrades backoff")
+}

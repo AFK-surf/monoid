@@ -322,7 +322,7 @@ fn post_state_async(
         busy_wait_ms: 5000,
         deadline_ms: 30000L,
         unposted_text: unposted_text,
-        run_as: posts_as(owner, key),
+        run_as: posts_as_for(db, owner, key),
         asked,
       }
       if waits.submit(Job::StateWriteRetry(job, owner.hooks)) {
@@ -364,6 +364,7 @@ fn post_state_core(
   asked~ : Int64 = 0L,
 ) -> Result[base_codec::Json, String] {
   let posted_as = match owner_opt { Some(o) => posts_as(o,key); None => run_as }
+  let actual_model = match owner_opt { Some(o) => actual_turn_model(o,key); None => None }
   let sender = base_codec::json_str(key)
   let to = field(args,"to")
   let text = field(args,"text")
@@ -451,7 +452,8 @@ fn post_state_core(
           }
           // (a card goes with the words that ask it: conversations.ts)
           match post_text_refusal(args) { Some(e) => return Err(reject(e)); None => () }
-          let identity = posted_as.unwrap_or(run_identity(sql_db::row_val(th,"model"),sql_db::row_val(th,"effort"),sql_db::row_val(th,"runtime")))
+          let base_identity = posted_as.unwrap_or(run_identity(sql_db::row_val(th,"model"),sql_db::row_val(th,"effort"),sql_db::row_val(th,"runtime")))
+          let identity = match actual_model { Some(m) => identity_with_model(base_identity, m); None => base_identity }
           let card_arg = effective_card_arg(args)
           let card = match card_arg {
             Null => None

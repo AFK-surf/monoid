@@ -29,7 +29,7 @@ export type AppleVerified = {
 };
 
 /** Whether Sign in with Apple is configured on this cloud. */
-export function appleConfigured(env: EnvBase): boolean {
+export function appleConfigured(env: Pick<EnvBase, "APPLE_CLIENT_ID" | "APPLE_TEAM_ID" | "APPLE_KEY_ID" | "APPLE_PRIVATE_KEY">): boolean {
   return Boolean(env.APPLE_CLIENT_ID && env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY);
 }
 

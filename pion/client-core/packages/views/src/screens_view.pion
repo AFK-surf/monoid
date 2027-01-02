@@ -90,14 +90,6 @@ fn sv_names(v : Option[base_codec::Json]) -> Array[String] {
   out
 }
 
-fn sv_strs(xs : Array[String]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<xs.length() {
-    out.push(base_codec::json_str(xs[i]))
-  }
-  base_codec::json_arr(out)
-}
-
 fn is_hex_lower(c : Int) -> Bool {
   (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66)
 }
@@ -365,13 +357,6 @@ fn screen_item_line(id : String, kind : String, title : String, model : Option[S
   parts.join(" · ")
 }
 
-fn sv_size(j : base_codec::Json, k : String) -> Int64 {
-  match sv_finite(j, k) {
-    Some(n) => if n <= 0.0 { 0L } else { (n + 0.5).floor().to_int64() }
-    None => 0L
-  }
-}
-
 fn sv_size_u32_checked(j : base_codec::Json, k : String) -> Option[Int64] {
   match sv_finite(j, k) {
     Some(n) => {
@@ -386,7 +371,7 @@ fn sv_size_u32_checked(j : base_codec::Json, k : String) -> Option[Int64] {
   }
 }
 
-/// One screen's line as both `project_screens` and `screen_card` render it.
+/// One screen's line as both `project_screens_typed` and `screen_card` render it.
 fn screen_entry_line_parts(id : String, kind : String, title : String, model : Option[String], site : Option[String], width : Int64, height : Int64, chat_title : Option[String], viewers : Array[String], user_tab : Bool, access_raw : Option[base_codec::Json], lang : String) -> String {
   match screen_access_lacking_raw(access_raw, lang) {
     Some(l) => l
@@ -400,197 +385,6 @@ fn screen_entry_line(s : base_codec::Json, id : String, kind : String, title : S
   let viewers = sv_names(base_codec::json_get(s, "viewers"))
   let user_tab = sv_true(s, "userTab")
   screen_entry_line_parts(id, kind, title, model, site, width, height, chat_title, viewers, user_tab, base_codec::json_get(s, "access"), lang)
-}
-
-/// The phones plugged into the station that nothing can open yet, each with what its person does about it: beside the
-/// screens, never one of them. A state this core has no words for is left out.
-fn waiting_phones(phones : Array[base_codec::Json], lang : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for p in phones {
-    let state = sv_str(p, "state").unwrap_or("")
-    let line = match state {
-      "unauthorized" => i18n::tr(lang, "core-views.screen.waiting.unauthorized", [])
-      "offline" => i18n::tr(lang, "core-views.screen.waiting.offline", [])
-      _ => continue
-    }
-    let name = match sv_nonempty(p, "model") { Some(m) => m; None => i18n::tr(lang, "core-views.screen.waiting.name", []) }
-    out.push(base_codec::json_obj([("state", base_codec::json_str(state)), ("name", base_codec::json_str(name)), ("line", base_codec::json_str(line))]))
-  }
-  out
-}
-
-/// The `screens` topic's value (`screensView`): what is held, none while the station is not reached (`online`).
-pub fn project_screens(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, confirmed : Bool, denied : Bool) -> base_codec::Json {
-  let control = env.control
-  if denied {
-    return base_codec::json_obj([
-      ("screens", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(false)),
-      ("control", base_codec::json_bool(control)),
-      ("known", base_codec::json_bool(false)),
-      ("confirmed", base_codec::json_bool(false)),
-      ("denied", base_codec::json_bool(true)),
-    ])
-  }
-  let h = match held {
-    Some(h) => h
-    None =>
-    return base_codec::json_obj([
-      ("screens", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(false)),
-      ("control", base_codec::json_bool(control)),
-      ("known", base_codec::json_bool(false)),
-      ("confirmed", base_codec::json_bool(false)),
-    ])
-  }
-  if h.outdated {
-    return base_codec::json_obj([
-      ("screens", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(true)),
-      ("control", base_codec::json_bool(control)),
-      ("known", base_codec::json_bool(true)),
-      ("confirmed", base_codec::json_bool(confirmed)),
-      ("note", base_codec::json_str(i18n::tr(env.lang, "core-views.screen.outdated"))),
-    ])
-  }
-  if !online {
-    return base_codec::json_obj([
-      ("screens", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(false)),
-      ("control", base_codec::json_bool(control)),
-      ("known", base_codec::json_bool(true)),
-      ("confirmed", base_codec::json_bool(confirmed)),
-    ])
-  }
-  let desktop : Array[base_codec::Json] = []
-  let rest : Array[base_codec::Json] = []
-  for i in 0..<h.screens.length() {
-    let s = h.screens[i]
-    let id = match sv_nonempty(s, "id") { Some(x) => x; None => continue }
-    let kind = screen_kind_of(base_codec::json_get(s, "kind"))
-    let width = sv_size(s, "width")
-    let height = sv_size(s, "height")
-    let title = match sv_nonempty(s, "title") { Some(t) => t; None => screen_kind_words(kind, id, env.lang) }
-    let chat = match sv_nonempty(s, "openedBy") {
-      Some(by) => (env.chat_of)(by)
-      None => None
-    }
-    let controlled_by = sv_names(base_codec::json_get(s, "controlledBy"))
-    let views = screen_views_of(env, base_codec::json_get(s, "views"))
-    let site = sv_nonempty(s, "site")
-    let model = sv_nonempty(s, "model")
-    let viewers = sv_names(base_codec::json_get(s, "viewers"))
-    let user_tab = sv_true(s, "userTab")
-    let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("kind", base_codec::json_str(kind)), ("title", base_codec::json_str(title))]
-    match model {
-      Some(m) => fields.push(("model", base_codec::json_str(m)))
-      None => ()
-    }
-    fields.push(("width", base_codec::json_int64(width)))
-    fields.push(("height", base_codec::json_int64(height)))
-    fields.push(("viewers", sv_strs(viewers)))
-    fields.push(("controlledBy", sv_strs(controlled_by)))
-    if views.length() > 0 {
-      fields.push(("views", base_codec::json_arr(views)))
-    }
-    let flags = ["peek", "userTab", "opening", "farview", "sleeping"]
-    for f in 0..<flags.length() {
-      if sv_true(s, flags[f]) {
-        fields.push((flags[f], base_codec::json_bool(true)))
-      }
-    }
-    match site {
-      Some(x) => fields.push(("site", base_codec::json_str(x)))
-      None => ()
-    }
-    let mut agent_on = false
-    for c in 0..<controlled_by.length() {
-      if controlled_by[c].starts_with(SCREEN_AGENT) {
-        agent_on = true
-      }
-    }
-    if agent_on {
-      fields.push(("agent", base_codec::json_bool(true)))
-    }
-    if sv_true(s, "closable") && control {
-      fields.push(("closable", base_codec::json_bool(true)))
-    }
-    if sv_true(s, "debug") && control {
-      fields.push(("debug", base_codec::json_bool(true)))
-    }
-    if (sv_true(s, "openUrl") || sv_true(s, "debug")) && control {
-      fields.push(("openUrl", base_codec::json_bool(true)))
-    }
-    match sv_str(s, "install") {
-      Some(x) => if control { fields.push(("install", base_codec::json_str(x))) }
-      None => ()
-    }
-    if sv_true(s, "poses") && control {
-      fields.push(("poses", base_codec::json_bool(true)))
-    }
-    match base_codec::json_get(s, "panels") {
-      Some(base_codec::Json::Arr(xs)) => fields.push(("panels", base_codec::json_arr(xs)))
-      _ => ()
-    }
-    match base_codec::json_get(s, "chrome") {
-      Some(base_codec::Json::Arr(xs)) => fields.push(("chrome", base_codec::json_arr(xs)))
-      _ => ()
-    }
-    match chat {
-      Some((cid, ctitle, clink)) =>
-      fields.push(("chat", base_codec::json_obj([("id", base_codec::json_str(cid)), ("title", base_codec::json_str(ctitle)), ("link", base_codec::json_str(clink))])))
-      None => ()
-    }
-    match sv_finite(s, "since") {
-      Some(n) => fields.push(("since", base_codec::json_num(n)))
-      None => ()
-    }
-    let access = screen_access_of(base_codec::json_get(s, "access"))
-    match access {
-      Some(a) => fields.push(("access", a))
-      None => ()
-    }
-    let clipboard = screen_clip_types(base_codec::json_get(s, "clipboard"))
-    if clipboard.length() > 0 {
-      fields.push(("clipboard", sv_strs(clipboard)))
-    }
-    match base_codec::json_get(s, "drop") {
-      Some(d) =>
-      match sv_nonempty(d, "folder") {
-        Some(folder) => fields.push(("drop", base_codec::json_obj([("folder", base_codec::json_str(folder)), ("reveal", base_codec::json_bool(sv_true(d, "reveal")))])))
-        None => ()
-      }
-      None => ()
-    }
-    let chat_title = match chat { Some((_, t, _)) => Some(t); None => None }
-    let line = screen_entry_line_parts(id, kind, title, model, site, width, height, chat_title, viewers, user_tab, base_codec::json_get(s, "access"), env.lang)
-    fields.push(("line", base_codec::json_str(line)))
-    fields.push(("link", base_codec::json_str((env.link_of)(id))))
-    // the machine's own display first: what a chat's screen button opens
-    if id == SCREEN_DESKTOP {
-      desktop.push(base_codec::json_obj(fields))
-    } else {
-      rest.push(base_codec::json_obj(fields))
-    }
-  }
-  for i in 0..<rest.length() {
-    desktop.push(rest[i])
-  }
-  let out : Array[(String, base_codec::Json)] = [
-    ("screens", base_codec::json_arr(desktop)),
-    ("outdated", base_codec::json_bool(false)),
-    ("control", base_codec::json_bool(control)),
-    ("known", base_codec::json_bool(true)),
-    ("confirmed", base_codec::json_bool(confirmed)),
-  ]
-  if h.browser {
-    out.push(("browser", base_codec::json_bool(true)))
-  }
-  let phones = waiting_phones(h.phones, env.lang)
-  if phones.length() > 0 {
-    out.push(("phones", base_codec::json_arr(phones)))
-  }
-  base_codec::json_obj(out)
 }
 
 /// The `terminals` topic (`terminalsView`): the station's terminals as it said them last, and whether the viewer may
@@ -1002,8 +796,8 @@ fn waiting_phones_typed(phones : Array[base_codec::Json], lang : String) -> Opti
   if out.length() > 0 { Some(core_bus::Rows::of(out)) } else { None }
 }
 
-/// The `screens` topic's value constructed directly as `core_bus::TypedScreensView` without building
-/// an intermediate `project_screens` JSON tree. Matches `ScreensView` field filtering (`access` omits `help`)
+/// The `screens` topic's value constructed directly as `core_bus::TypedScreensView`.
+/// Matches `ScreensView` field filtering (`access` omits `help`)
 /// and returns `None` on shape errors (`width`/`height` > `u32`, invalid `panels`/`chrome`).
 pub fn project_screens_typed(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, confirmed : Bool, denied : Bool) -> Option[core_bus::TypedScreensView] {
   let control = env.control

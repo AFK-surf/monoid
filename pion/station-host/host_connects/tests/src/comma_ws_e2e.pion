@@ -213,7 +213,7 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir1, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop1)
+        run_e2e_comma_worker(w, dir1, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop1)
       })
       let mut waited = 0
       while probes1.load() < 2 && waited < 500 {
@@ -353,7 +353,7 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
-        host_connects::run_comma_worker(w, dir2, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop2)
+        run_e2e_comma_worker(w, dir2, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop2)
       })
       let _ = s2_up.recv()
       let _ = sc_entered.recv()

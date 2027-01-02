@@ -1,0 +1,106 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_store"
+import "station_sys"
+
+// Verifies `GET /resources` (one-shot and SSE) and `POST /resources/processes/:pid/end` depend only on
+// whether `ProcessWatchHandle` is wired (no platform-specific win32 short-circuit).
+
+test "GET /resources one-shot and SSE fall back to counted=false only when watch is None" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("resources-route-none")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  store.db.close()
+
+  let stop = host_runtime::CancelToken::new()
+  let inbox1 = host_mesh::PlaneInbox::new()
+  let ask1 = host_mesh::MemberAsk::new(viewer_of("ws-1", true, "member"), "GET", "/resources", "{}", "", 1L, inbox1)
+  run_get_resources(w, stop, dir, Map::new(), None, ask1)
+  match inbox1.input.try_recv() {
+    Ok(Some(Told(_, status, _, body))) => {
+      debug_assert(status == 200, "status 200: " + status.to_string())
+      debug_assert(body.contains("\"counted\":false"), "no watch => counted=false: " + body)
+    }
+    _ => panic("expected Told reply for GET /resources without watch")
+  }
+
+  let inbox2 = host_mesh::PlaneInbox::new()
+  let sse_cancels : Mutex[Map[Int64, Channel[Bool]]] = Mutex::new(Map::new())
+  let ask2 = host_mesh::MemberAsk::new(viewer_of("ws-1", true, "member"), "GET", "/resources", "{\"accept\":\"text/event-stream\"}", "", 2L, inbox2)
+  scope(w, fn(s : Scope) -> Unit {
+    start_resources_sse(w, s, stop, dir, Map::new(), None, sse_cancels, ask2)
+    match inbox2.input.recv_timeout(5000L) {
+      Ok(Some(Streamed(_, status, headers, first, _))) => {
+        debug_assert(status == 200 && headers.contains("text/event-stream"), "sse headers: " + headers)
+        debug_assert(first.contains("event: resources") && first.contains("\"counted\":false"), "sse fallback payload: " + first)
+      }
+      _ => panic("expected Streamed reply for GET /resources SSE without watch")
+    }
+    host_runtime::cancel(stop)
+  })
+}
+
+test "GET /resources one-shot and SSE stream live samples when watch is Some" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("resources-route-live")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  store.db.close()
+
+  let stop = host_runtime::CancelToken::new()
+  let sse_cancels : Mutex[Map[Int64, Channel[Bool]]] = Mutex::new(Map::new())
+  scope(w, fn(s : Scope) -> Unit {
+    let watch = host_upkeep::ProcessWatchHandle::start(w, s, dir, stop)
+    let inbox1 = host_mesh::PlaneInbox::new()
+    let ask1 = host_mesh::MemberAsk::new(viewer_of("ws-1", true, "member"), "GET", "/resources", "{}", "", 10L, inbox1)
+    run_get_resources(w, stop, dir, Map::new(), Some(watch), ask1)
+    match inbox1.input.try_recv() {
+      Ok(Some(Told(_, status, _, body))) => {
+        debug_assert(status == 200, "status 200: " + status.to_string())
+        debug_assert(body.contains("\"counted\":true"), "live watch => counted=true: " + body)
+      }
+      _ => panic("expected Told reply for live GET /resources")
+    }
+
+    let inbox2 = host_mesh::PlaneInbox::new()
+    let ask2 = host_mesh::MemberAsk::new(viewer_of("ws-1", true, "member"), "GET", "/resources", "{\"accept\":\"text/event-stream\"}", "", 11L, inbox2)
+    start_resources_sse(w, s, stop, dir, Map::new(), Some(watch), sse_cancels, ask2)
+    match inbox2.input.recv_timeout(10000L) {
+      Ok(Some(Streamed(_, status, headers, first, _))) => {
+        debug_assert(status == 200 && headers.contains("text/event-stream"), "sse headers: " + headers)
+        debug_assert(first.contains("event: resources") && first.contains("\"counted\":true"), "live sse payload: " + first)
+      }
+      _ => panic("expected Streamed reply for live GET /resources SSE")
+    }
+    watch.unfollow(11L)
+    watch.stop()
+    host_runtime::cancel(stop)
+  })
+}
+
+test "POST /resources/processes/:pid/end returns 404 only when watch is None, otherwise validates request" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("resources-end-route")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let owner = wt_test_owner(dir)
+  let pool = WaitPool::new(1, 4)
+
+  let ask_none = ar_ask("POST", "/resources/processes/1234/end", "{}", "member")
+  match process_end(w, store.db, owner, pool, MemberOps::none(), ask_none, "1234") {
+    Some(Some(rep)) => debug_assert(rep.status == 404, "no watch => 404, got " + rep.status.to_string())
+    _ => panic("expected 404 when resources watch is None")
+  }
+
+  let h = host_upkeep::ProcessWatchHandle::new(4)
+  let ops = MemberOps::{ resources: Some(h), updates: None, workload: None, elevation: None, sse_cancels: Mutex::new(Map::new()) }
+  let ask_bad = ar_ask("POST", "/resources/processes/1234/end", "{}", "member")
+  match process_end(w, store.db, owner, pool, ops, ask_bad, "1234") {
+    Some(Some(rep)) => debug_assert(rep.status == 400 && rep.body.contains("session required"), "with watch => validates session (400), got " + rep.status.to_string() + " " + rep.body)
+    _ => panic("expected 400 when resources watch is Some and session is missing")
+  }
+
+  h.stop()
+  host_runtime::cancel(owner.stop)
+  store.db.close()
+}

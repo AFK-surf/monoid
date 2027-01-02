@@ -44,16 +44,16 @@ test "cold offline existing chat deep link does not fall back to new-chat title"
 
   // `offline_note(..., cached=false)` distinguishes uncached cold deep links from cached threads.
   for cause in ["network", "unreached", "updating", "station"] {
-    let link = cco_j("{\"cause\":\"" + cause + "\"}")
+    let link = core_bus::TypedLink::{ state: "offline", message: None, retrying: None, old: None, cause: Some(cause) }
     let cached_zh = offline_note(link, "Willow", "zh")
     let cold_zh = offline_note(link, "Willow", "zh", cached=false)
     cco_must(cached_zh.contains("之前读取的内容"), "cached offline_note changed for " + cause + ": " + cached_zh)
     cco_must(!cold_zh.contains("之前读取的内容"), "uncached offline_note claimed cached content for " + cause + ": " + cold_zh)
     cco_must(cold_zh.contains("暂无法加载此对话历史"), "uncached offline_note missing unloaded-history copy for " + cause + ": " + cold_zh)
   }
+  let lock = core_bus::TypedLink::{ state: "offline", message: Some("未批准"), retrying: None, old: None, cause: Some("lock") }
   cco_must(
-    offline_note(cco_j("{\"cause\":\"lock\",\"message\":\"未批准\"}"), "Willow", "zh", cached=false) ==
-    offline_note(cco_j("{\"cause\":\"lock\",\"message\":\"未批准\"}"), "Willow", "zh"),
+    offline_note(lock, "Willow", "zh", cached=false) == offline_note(lock, "Willow", "zh"),
     "lock refusal copy unchanged when uncached",
   )
 

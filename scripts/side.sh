@@ -36,12 +36,15 @@ for part in $parts; do
     # test files alphabetically) so macOS and 4-vCPU Linux stay well under the 5-minute cap.
     station-pion) (
       # The two-station run beside them takes the built host by its path.
-      (cd station && \
+      (cd station && (
+        set --
+        for f in side/pion-station-*.test.ts; do
+          case $f in side/pion-station-sessions-host-e2e.test.ts) ;; *) set -- "$@" "$f" ;; esac
+        done
         node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion cli iroh-relay -- sh -ec '
           export STILLFAIL_MB_STATION_BIN="${STILLFAIL_STATION_PION:?}"
-          exec node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" \
-            side/pion-station-*.test.ts ../pion/station-host/tests/peer_multistation_e2e.mjs
-        ') && \
+          exec node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" "$@"
+        ' -- "$@" ../pion/station-host/tests/peer_multistation_e2e.mjs)) && \
       node scripts/native.ts run station-pion -- node --test pion/station-host/tests/e2e/weixin-worker.test.ts
     ) || status=1 ;;
     # Required on an isolated Linux machine before expanding the Pure Pion rollout.

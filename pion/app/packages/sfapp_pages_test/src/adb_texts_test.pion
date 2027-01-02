@@ -1,0 +1,137 @@
+import "codec"
+import "collections"
+import "signals"
+import "sfapp"
+import "sfbase"
+import "ui"
+
+// Android's 共享调试 notifications take their words from the app (AdbShare.java's `adb.texts`), told once for each
+// language after the app's words are installed, on Android alone (never during package init).
+
+///|
+/// The `adb.texts` payloads told to the host so far, oldest first.
+fn adb_texts_told(t : ui::Tester) -> Array[codec::Json] {
+  let asked = collections::arr_filter(t.native_asked(), fn(a) { a.0 == "adb.texts" })
+  collections::arr_map(asked, fn(a) { a.1 })
+}
+
+///|
+/// The app over a fixture on `platform`, the core's prefs saying the language `lang` holds as it is read each frame.
+fn adb_texts_tester(platform : Int, android : Bool, lang : signals::Signal[String]) -> ui::Tester {
+  let base = sfapp::fixture_app("home")
+  // (this build's host is not Android's: the test says whether it is)
+  sfbase::adb_texts_force(android)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match (name, got.value) {
+      ("prefs", Some(.Object(m))) => {
+        let o = m.copy()
+        o.set("lang", codec::Json::String(lang.get()))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+      }
+      _ => got
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp_pages_test/adb_texts_test.pion:35:11")
+  adb_texts_answered(t)
+  t
+}
+
+///|
+/// The host's answer to `adb.texts`, given to the one the first frame asked and to those after it.
+fn adb_texts_answered(t : ui::Tester) -> Unit {
+  let said = codec::Json::Object(collections::ordered_map_new())
+  for c in t.native_calls() {
+    if c.1 == "adb.texts" {
+      t.answer_native(c.0, said)
+    }
+  }
+  t.native_answers("adb.texts", fn(_) { said })
+}
+
+///|
+fn adb_text_of(payload : codec::Json, key : String) -> String {
+  match payload {
+    .Object(m) =>
+    match m.get(key) {
+      Some(.String(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+///|
+fn adb_assert_no_raw_keys(lang : String, payload : codec::Json) -> Unit {
+  match payload {
+    .Object(m) => {
+      if m.length() < 25 {
+        panic("\{lang}: expected at least 25 adb.texts keys, got \{m.length()}")
+      }
+      let it = collections::ordered_map_iter_lazy(m)
+      while true {
+        match (it.next)() {
+          Some((k, .String(v))) => {
+            if v == "" || v == k || v.starts_with("android-misc.") {
+              panic("\{lang}: raw or empty value for \{k}: \{v}")
+            }
+          }
+          Some((k, _)) => panic("\{lang}: non-string value for \{k}")
+          None => break
+        }
+      }
+    }
+    _ => panic("\{lang}: expected JSON object payload")
+  }
+}
+
+///|
+test "adb notification words are told to Android once per language with real translations" {
+  let lang = signals::signal("zh")
+  let t = adb_texts_tester(2, true, lang)
+  let first = adb_texts_told(t)
+  if first.length() != 1 { panic("adb.texts told \{first.length()} times at the start") }
+  adb_assert_no_raw_keys("zh", first[0])
+  if adb_text_of(first[0], "android-misc.adb.notify.on") != "共享调试已开启" {
+    panic("zh notify.on: " + adb_text_of(first[0], "android-misc.adb.notify.on"))
+  }
+  let mut n = first.length()
+  for step in [
+    ("en", "Debug sharing is on", "No chats are using it", "Turn off debug sharing"),
+    ("ja", "デバッグ共有がオンです", "使用中のチャットはありません", "デバッグ共有をオフにする"),
+    ("zh-TW", "共享偵錯已開啟", "暫無對話在使用", "關閉共享偵錯"),
+    ("ko", "디버그 공유 켜짐", "사용 중인 대화 없음", "디버그 공유 끄기"),
+    ("zh", "共享调试已开启", "暂无对话在使用", "关闭共享调试"),
+  ] {
+    lang.set(step.0)
+    t.draw()
+    t.draw()
+    n += 1
+    let told = adb_texts_told(t)
+    if told.length() != n { panic("\{step.0}: expected \{n} calls, got \{told.length()}") }
+    let latest = told[n - 1]
+    adb_assert_no_raw_keys(step.0, latest)
+    if adb_text_of(latest, "android-misc.adb.notify.on") != step.1 {
+      panic("\{step.0} notify.on: " + adb_text_of(latest, "android-misc.adb.notify.on"))
+    }
+    if adb_text_of(latest, "android-misc.adb.notify.idle") != step.2 {
+      panic("\{step.0} notify.idle: " + adb_text_of(latest, "android-misc.adb.notify.idle"))
+    }
+    if adb_text_of(latest, "android-misc.adb.turnOff") != step.3 {
+      panic("\{step.0} turnOff: " + adb_text_of(latest, "android-misc.adb.turnOff"))
+    }
+    // (the same language again tells nothing new)
+    t.draw()
+    if adb_texts_told(t).length() != n { panic("\{step.0} told again") }
+  }
+}
+
+///|
+test "adb notification words are told by Android's host alone" {
+  for p in [0, 1, 2, 3] {
+    let t = adb_texts_tester(p, false, signals::signal("en"))
+    t.draw()
+    t.draw()
+    if adb_texts_told(t).length() != 0 { panic("adb.texts told on platform \{p} by a host that is not Android's") }
+  }
+}

@@ -27,7 +27,7 @@ test "临时免打扰 is said, kept and pushed with the registration, nothing po
   ch_must(!core.notify_resting() && ch_s(nr_notify(core), "dndUntil") == "0", "立即恢复 clears it")
 }
 
-test "a chat read, archived or put aside is said to be taken off, the latest 16 with a count (attend.ts withdrew)" {
+test "a chat read, archived or put aside has both its notifications said to be taken off, the latest 32 with a count (attend.ts withdrew)" {
   let rt = effect::Runtime::new()
   let core = ch_core(rt, ChStation::new())
   core.notify_withdrew("ws/st/k")
@@ -36,21 +36,23 @@ test "a chat read, archived or put aside is said to be taken off, the latest 16 
   }
   core.notify_withdrew("ws/st/s19")
   let w = present::cj_at(nr_notify(core), "withdraw")
-  ch_must(ch_s(w, "seq") == "22", "counted: " + base_codec::json_stringify(w))
+  ch_must(ch_s(w, "seq") == "44", "counted: " + base_codec::json_stringify(w))
   let tags = present::cj_arr(w, "tags")
-  ch_must(tags.length() == 16 && base_codec::json_stringify(tags[15]) == "\"ws/st/s19\"", "the latest 16: " + base_codec::json_stringify(w))
+  // (said twice, there twice: the app takes off as many of the last as the count moved)
+  let last = base_codec::json_stringify(base_codec::json_arr([tags[28], tags[29], tags[30], tags[31]]))
+  ch_must(tags.length() == 32 && last == "[\"ws/st/s19\",\"ws/st/s19#urgent\",\"ws/st/s19\",\"ws/st/s19#urgent\"]", "the latest 32: " + base_codec::json_stringify(w))
 }
 
-test "a wait or a failure keeps a slot of its own (notices.ts chatTag) and a read or an archive takes a chat off (withdrawn)" {
+test "a wait or a failure keeps a slot of its own (notices.ts chatTag) and a read or an archive takes them off (withdrawn)" {
   ch_must(notify_chat_tag("w/s/k", "block") == "w/s/k#urgent" && notify_chat_tag("w/s/k", "failed") == "w/s/k#urgent", "urgent")
   ch_must(notify_chat_tag("w/s/k", "done") == "w/s/k" && notify_chat_tag("w/s/k", "message") == "w/s/k", "the chat's own")
   let j = fn(t : String) -> Option[base_codec::Json] {
     match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
   }
   ch_must(notice_row_withdrawn(j("{\"unread\":true}"), j("{\"unread\":false}")), "read")
-  ch_must(notice_row_withdrawn(j("{}"), j("{\"archived\":true}")), "archived")
+  ch_must(notice_row_withdrawn(j("{}"), None), "archived")
   ch_must(!notice_row_withdrawn(j("{\"unread\":false}"), j("{\"unread\":false}")), "nothing moved")
-  ch_must(!notice_row_withdrawn(None, j("{\"archived\":true}")), "a first row")
+  ch_must(!notice_row_withdrawn(None, j("{\"unread\":false}")), "a first row")
 }
 
 test "a chat newly dismissed or snoozed is put aside once (inbox-state.ts newlyAsideKeys)" {

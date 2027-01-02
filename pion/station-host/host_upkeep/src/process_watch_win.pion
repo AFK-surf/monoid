@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "station_common"
 import "station_sys"
 
 // The process watch on Windows, which has no ps and no SIGSTOP or SIGCONT (station/src/platform/windows.ts
@@ -53,8 +54,9 @@ fn check_windows_parents(
   live : Array[LiveRunner],
   jobs : Array[(String, Int)],
   start_ms : (Int) -> Option[Int64],
+  extra_roots : Array[Int] = [],
 ) -> Unit {
-  if live.length() == 0 && jobs.length() == 0 { return }
+  if live.length() == 0 && jobs.length() == 0 && extra_roots.length() == 0 { return }
   let children : Map[Int, Array[Int]] = Map::new()
   for i in 0..<table.length() {
     let parent = table[i].ppid
@@ -74,6 +76,7 @@ fn check_windows_parents(
     stack.push(lr.runner)
   }
   for j in jobs { stack.push(j.1) }
+  for r in extra_roots { stack.push(r) }
   let seen : Map[Int, Bool] = Map::new()
   while stack.length() > 0 {
     let pid = match stack.pop() { Some(p) => p; None => break }
@@ -94,6 +97,29 @@ fn check_windows_parents(
       }
     }
   }
+}
+
+/// Whether `command` is a Windows desktop app executable (variants in `pion/app/variants.json` and
+/// `pion/app/scripts/win.sh`): its basename matches a desktop app binary and `stillfail_shell.dll` sits beside it.
+pub fn is_win_desktop_app_with(command : String, exists : (String) -> Bool) -> Bool {
+  let name = station_common::ascii_lower(program_of(command))
+  let known =
+  name == "still.fail.exe" ||
+  name == "youdid.wtf.exe" ||
+  name == "monoid.exe" ||
+  name == "monoid.zone.exe" ||
+  name == "stillfail.exe" ||
+  name == "stillfail-mbui.exe"
+  if !known { return false }
+  let mut slash = -1
+  for i in 0..<command.length() {
+    let c = command.code_unit_at(i)
+    if c == 47 || c == 92 { slash = i }
+  }
+  if slash <= 0 { return false }
+  let dir = command.slice(0, slash)
+  let sep = if command.code_unit_at(slash) == 92 { "\\" } else { "/" }
+  exists(dir + sep + "stillfail_shell.dll")
 }
 
 /// Where the runner may be, in order: `STILLFAIL_RUNNER`, then beside this executable (a release's `station/`), then

@@ -145,8 +145,8 @@ fn file_sidecar_darwin_root_pairs(dctx : DarwinSidecarCtx) -> Array[FileSidecarR
   let ps : Array[FileSidecarRootPair] = []; for vr in dctx.vroots { ps.push(FileSidecarRootPair::{ orig: vr.orig, real: vr.canon, dev: vr.dir_id.0, ino: vr.dir_id.1 }) }; ps
 }
 
-fn file_sidecar_drain_paths_all(ws : FileSidecarWatchSet) -> (Array[(String, String)], Array[String], Bool, Bool, Bool) {
-  let dirty : Array[(String, String)] = []; let rc : Array[String] = []; let mut cfg_d = false; let mut q_ov = false
+fn file_sidecar_drain_paths_all(ws : FileSidecarWatchSet) -> (Array[(String, String, Bool)], Array[String], Bool, Bool, Bool) {
+  let dirty : Array[(String, String, Bool)] = []; let rc : Array[String] = []; let mut cfg_d = false; let mut q_ov = false
   for r in 0..<32 {
     let (dn, rn, cn, on, fn_err) = ws.drain_paths()
     if fn_err { return (dirty, rc, cfg_d, q_ov, true) }
@@ -156,42 +156,54 @@ fn file_sidecar_drain_paths_all(ws : FileSidecarWatchSet) -> (Array[(String, Str
   (dirty, rc, cfg_d, q_ov, false)
 }
 
-fn file_sidecar_darwin_skip_event(full : String, rel : String, priv_home : String, resolved_home : String, protect : Array[String], is_home_root : Bool) -> Bool {
+fn file_sidecar_darwin_skip_event(full : String, rel : String, priv_home : String, resolved_home : String, protect : Array[String], is_home_root : Bool, is_subtree~ : Bool = false) -> Bool {
   if file_sidecar_is_protected(full, full, protect) || file_search_is_tcc_protected_path(full, priv_home, resolved_home) || file_search_is_go_cache_path(full) { return true }
   let parts = spotlight_path_segments(rel)
   for i in 0..<parts.length() {
     let seg = parts[i]
     let is_dir_seg = i < parts.length() - 1
-    if file_sidecar_skip_entry(seg, is_dir_seg) || is_darwin_tcc_bundle_name(seg) || (is_home_root && i == 0 && is_darwin_tcc_top_name(seg)) { return true }
+    if file_sidecar_skip_entry(seg, is_dir_seg) || (is_subtree && !is_dir_seg && (FILE_SEARCH_NOISE.contains(seg) || SEARCH_SKIPPED_DIRS.contains(seg))) || is_darwin_tcc_bundle_name(seg) || (is_home_root && i == 0 && is_darwin_tcc_top_name(seg)) { return true }
   }
   false
 }
 
 fn file_sidecar_darwin_expand_dirty(
-  db_path : String, rel_pairs : Array[(String, String)], protect~ : Array[String] = [], priv_home~ : String = "", resolved_home~ : String = "", open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
-) -> (Array[String], Array[String], Bool) {
-  let out : Array[String] = []; let out_seen : Map[String, Bool] = Map::new(); let cands : Array[String] = []; let cand_seen : Map[String, Bool] = Map::new(); let targets : Array[String] = []; let tgt_seen : Map[String, Bool] = Map::new(); let mut need_full = false
+  db_path : String, rel_pairs : Array[(String, String, Bool)], protect~ : Array[String] = [], priv_home~ : String = "", resolved_home~ : String = "", open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
+) -> (Array[String], Array[String], Array[String], Bool) {
+  let out : Array[String] = []; let out_seen : Map[String, Bool] = Map::new(); let cands : Array[String] = []; let cand_seen : Map[String, Bool] = Map::new(); let targets : Array[String] = []; let tgt_seen : Map[String, Bool] = Map::new()
+  let sub_set : Map[String, Bool] = Map::new(); let mut need_full = false
   let walk_up = fn(root : String, rel : String, on_step : (String) -> Bool) -> Bool {
     if rel == "" { return on_step(root) }
     let mut cur = if root == "/" { "/" + rel } else { root + "/" + rel }
     while cur.length() >= root.length() { if on_step(cur) { return true }; let next = file_search_dirname(cur); if cur == root || next == cur { break }; cur = next }
     false
   }
-  let kept : Array[(String, String)] = []
+  let kept : Array[(String, String, Bool)] = []
   for pair in rel_pairs {
-    let full = if pair.1 == "" { pair.0 } else if pair.0 == "/" { "/" + pair.1 } else { pair.0 + "/" + pair.1 }
-    if file_sidecar_darwin_skip_event(full, pair.1, priv_home, resolved_home, protect, priv_home != "" && (pair.0 == priv_home || pair.0 == resolved_home)) { continue }
-    kept.push(pair); if !tgt_seen.contains(full) { tgt_seen.set(full, true); targets.push(full) }
-    let _ = walk_up(pair.0, pair.1, fn(c) { if !cand_seen.contains(c) { cand_seen.set(c, true); cands.push(c) }; false })
+    let (root, raw_rel, is_sub) = pair
+    let mut rel = raw_rel
+    while rel.length() > 0 && rel.ends_with("/") { rel = rel.slice(0, rel.length() - 1) }
+    let full = if rel == "" { root } else if root == "/" { "/" + rel } else { root + "/" + rel }
+    if file_sidecar_darwin_skip_event(full, rel, priv_home, resolved_home, protect, priv_home != "" && (root == priv_home || root == resolved_home), is_subtree=is_sub) { continue }
+    kept.push((root, rel, is_sub))
+    if is_sub { if rel == "" || full == "/" { need_full = true } else if !full.ends_with(".app") { sub_set.set(full, true) } } else if !tgt_seen.contains(full) { tgt_seen.set(full, true); targets.push(full) }
+    let _ = walk_up(root, rel, fn(c) { if !cand_seen.contains(c) { cand_seen.set(c, true); cands.push(c) }; false })
   }
-  if cands.length() == 0 { return (out, targets, need_full) }
-  let db = match builders_search::open_file_sidecar_reader(db_path, open_db~) { Ok(d) => d; Err(_) => return (out, targets, true) }
+  let subtrees : Array[String] = []; for p in sub_set.keys() { if !file_sidecar_has_ancestor(sub_set, p) { subtrees.push(p) } }
+  if cands.length() == 0 { return (out, targets, subtrees, need_full) }
+  let db = match builders_search::open_file_sidecar_reader(db_path, open_db~) { Ok(d) => d; Err(_) => return (out, targets, subtrees, true) }
   let found : Map[String, Bool] = Map::new(); let ok = match builders_search::file_sidecar_load_dirs_by_paths(db, cands) { Ok(rows) => { for d in rows { found.set(d.path, true) }; true }; Err(_) => false }
-  db.close(); if !ok { return (out, targets, true) }
+  db.close(); if !ok { return (out, targets, subtrees, true) }
   for pair in kept {
-    if !walk_up(pair.0, pair.1, fn(c) { if !found.contains(c) { return false }; if !out_seen.contains(c) { out_seen.set(c, true); out.push(c) }; let par = file_search_dirname(c); if par != c && found.contains(par) && !out_seen.contains(par) { out_seen.set(par, true); out.push(par) }; true }) { need_full = true }
+    let (root, rel, _) = pair
+    if !walk_up(root, rel, fn(c) {
+      if !found.contains(c) { return false }
+      if !out_seen.contains(c) { out_seen.set(c, true); out.push(c) }
+      if c != root { let par = file_search_dirname(c); if par != c && found.contains(par) && !out_seen.contains(par) { out_seen.set(par, true); out.push(par) } }
+      true
+    }) { need_full = true }
   }
-  (out, targets, need_full)
+  (out, targets, subtrees, need_full)
 }
 
 /// Drain queued inotify events across up to 32 `ws.drain()` chunks (4,096 slots each).
@@ -352,7 +364,7 @@ fn RefreshBatch::is_empty(self : RefreshBatch) -> Bool {
 }
 
 fn RefreshBatch::should_flush(self : RefreshBatch) -> Bool {
-  self.upserts.length() >= FILE_SIDECAR_SLICE_FILES || self.bytes >= FILE_SIDECAR_SLICE_BYTES || self.dirs >= FILE_SIDECAR_SLICE_DIRS
+  self.upserts.length() >= FILE_SIDECAR_SLICE_FILES || self.bytes >= FILE_SIDECAR_SLICE_BYTES || self.dirs >= FILE_SIDECAR_SLICE_DIRS || self.add_pending.length() >= FILE_SIDECAR_SLICE_FILES
 }
 
 fn RefreshBatch::flush(
@@ -368,18 +380,25 @@ fn RefreshBatch::flush(
     self.dirs = 0
     return Ok(false)
   }
+  if self.mark_pending.length() > 0 {
+    builders_search::file_sidecar_mark_dirs_pending_by_paths(db, self.mark_pending)?
+  }
+  if self.del_prefixes.length() > 0 {
+    let mut i = 0; while i < self.add_pending.length() { if file_sidecar_root_covered(self.add_pending[i].0, self.del_prefixes) { let _ = self.add_pending.remove(i) } else { i = i + 1 } }
+    let mut j = 0; while j < self.upserts.length() { if self.upserts[j].is_dir && file_sidecar_root_covered(self.upserts[j].path, self.del_prefixes) { let _ = self.upserts.remove(j) } else { j = j + 1 } }
+  }
   if self.del_prefixes.length() > 0 && self.update_dirs.length() > 0 { let _ = builders_search::file_sidecar_commit_slice(db, [], [], [], max_files~, max_db_bytes~, db_path=db_path, update_dirs=self.update_dirs)?; self.update_dirs.clear() }
+  let fc_out : Array[Bool] = []
   let (fc, cc) = builders_search::file_sidecar_commit_slice(
     db, self.upserts, self.del_fids, self.del_dids,
     max_files~, max_db_bytes~, db_path=db_path,
     update_dirs=self.update_dirs,
     add_pending_dirs=self.add_pending,
     delete_path_prefixes=self.del_prefixes,
+    file_changed_out=Some(fc_out),
   )?
   if self.del_prefixes.length() > 0 { match darwin_ctx { Some(dctx) => darwin_dir_inode_drop_prefixes(dctx, self.del_prefixes); None => () } }
-  if self.mark_pending.length() > 0 {
-    builders_search::file_sidecar_mark_dirs_pending_by_paths(db, self.mark_pending)?
-  }
+  if fc_out.length() > 0 && darwin_ctx.is_some() { GLOBAL_FILE_SIDECAR_LIVE.bump_switch_if_active(db_path) }
   self.upserts.clear()
   self.del_fids.clear()
   self.del_dids.clear()
@@ -424,6 +443,7 @@ fn file_sidecar_rescan_one_dir(
   darwin_ctx~ : Option[DarwinSidecarCtx] = None,
   force_reread~ : Bool = false,
   force_paths~ : Option[Map[String, Bool]] = None,
+  ensure_subdirs~ : Bool = false,
 ) -> Result[(Int, Int, Int64, Bool, Bool, Bool), String] {
   let drop_d = fn() -> Result[(Int, Int, Int64, Bool, Bool, Bool), String] {
     batch.del_prefixes.push(d.path); removed_dirs_out.push(d.path)
@@ -542,6 +562,8 @@ fn file_sidecar_rescan_one_dir(
             batch.mark_pending.push(full_path)
           }
           new_dirs_out.push(full_path)
+        } else if ensure_subdirs {
+          batch.add_pending.push((full_path, d.depth + 1))
         }
       }
     } else if m.kind is fs::FileKind::File {
@@ -556,11 +578,12 @@ fn file_sidecar_rescan_one_dir(
         _ => ()
       }
       let mns = file_sidecar_mtime_ns(m)
-      let force_this = force_reread && match force_paths { Some(fp) => fp.contains(full_path); None => true }
-      let unchanged = !force_this && match old_by_path.get(full_path) {
+      let meta_same = match old_by_path.get(full_path) {
         Some(prev) => !prev.is_dir && prev.size == m.size && prev.mtime_ns == mns
         None => false
       }
+      let force_this = !eff_cap && force_reread && match force_paths { Some(fp) => fp.contains(full_path); None => false }
+      let unchanged = !force_this && meta_same
       if unchanged { continue }
       let (inp, rlen, terr) = match darwin_dh {
         Some((odh, _, _)) => file_sidecar_darwin_read_file(w, odh, d.dir_id, full_path, entry, m, eff_cap, fn() { host_runtime::cancelled(stop) })
@@ -605,7 +628,7 @@ fn file_sidecar_rescan_one_dir(
     }
   }
   batch.dirs = batch.dirs + 1
-  if !dir_incomplete && d.mtime_ns != cur_mtime {
+  if !dir_incomplete && (d.mtime_ns != cur_mtime || batch.mark_pending.contains(d.path)) {
     batch.update_dirs.push((d.dir_id, cur_mtime))
   }
   Ok((updated, deleted, bytes_read, !dir_incomplete, false, eff_cap))
@@ -634,6 +657,7 @@ pub fn file_sidecar_refresh_dirs(
   darwin_ctx~ : Option[DarwinSidecarCtx] = None,
   force_reread~ : Bool = false,
   force_paths~ : Option[Map[String, Bool]] = None,
+  subtree_prefixes~ : Array[String] = [],
 ) -> Result[(FileSidecarRefreshStats, Array[String], Array[String], Bool), String] {
   let db = builders_search::open_file_sidecar_writer(db_path, open_db~)?
   let meta = match builders_search::file_sidecar_read_meta(db) {
@@ -711,7 +735,7 @@ pub fn file_sidecar_refresh_dirs(
     let (upd, del, rlen, cleared_pending, ab, cc) = file_sidecar_rescan_one_dir(
       w, db, db_path, d, rp, exp_real, protect, stop, active_search, batch, ws,
       new_dirs, removed_dirs, content_capped, max_files, max_db_bytes,
-      darwin_ctx~, force_reread=force_reread && force, force_paths~,
+      darwin_ctx~, force_reread=force_reread && force, force_paths~, ensure_subdirs=darwin_ctx.is_some() && force,
     )?
     match (only_paths, ws, unwatched_out) {
       (None, Some(wset), Some(uw)) if !ab && !wset.is_watching(d.path) && (removed_dirs.length() == uw_del_n || removed_dirs[uw_del_n] != d.path) => uw.push(d.path)
@@ -744,6 +768,7 @@ pub fn file_sidecar_refresh_dirs(
 
   match only_paths {
     Some(paths) => {
+      if subtree_prefixes.length() > 0 { match builders_search::file_sidecar_mark_subtrees_pending(db, subtree_prefixes) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } } }
       match process_paths(file_sidecar_dedup_paths(paths)) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
     }
     None => {

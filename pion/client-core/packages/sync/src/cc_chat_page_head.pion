@@ -13,6 +13,37 @@ fn ClientCore::page_needs_delivery(self : ClientCore, st : String, th : Int) -> 
   }
 }
 
+fn cph_s(s : String) -> base_codec::Json { base_codec::json_str(base_codec::compact_utf8(s)) }
+
+fn page_chat_head_json(v : core_bus::TypedChatView) -> base_codec::Json {
+  let obj = base_codec::json_obj
+  let agents = []
+  for a in v.agents.items {
+    let s = a.session
+    let sf = [("key", cph_s(s.key)), ("runtime", cph_s(s.runtime)), ("agentText", cph_s(s.agent_text))]
+    if s.workspace is Some(w) { sf.push(("workspace", cph_s(w))) }
+    if s.maker is Some(m) { sf.push(("maker", present::tmj_j(m.to_tree()))) }
+    if s.connect is Some(c) { sf.push(("connect", cph_s(c))) }
+    agents.push(obj([("session", obj(sf))]))
+  }
+  let msgs = []
+  for m in v.messages.items {
+    if m.outgoing is Some(o) { msgs.push(obj([("seq", base_codec::json_int64(m.seq)), ("outgoing", cph_s(o))])) }
+  }
+  let outbox = []
+  for o in v.outbox.items {
+    let atts = present::tmj_j(o.attachments.to_tree(fn(a) { a.to_tree() }))
+    let quotes = present::tmj_j(o.quotes.to_tree(fn(q) { q.to_tree() }))
+    outbox.push(obj([("id", cph_s(o.id)), ("attachments", atts), ("quotes", quotes)]))
+  }
+  let arr = base_codec::json_arr
+  obj([("title", cph_s(v.title)), ("agents", arr(agents)), ("messages", arr(msgs)), ("outbox", arr(outbox))])
+}
+
+fn ClientCore::page_chat_head_fallback(self : ClientCore, id : Int64, st : String, th : Int) -> Option[base_codec::Json] {
+  if self.page_chat_view(id, st, th) is Some(v) { Some(page_chat_head_json(v)) } else { None }
+}
+
 fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, th : Int, images : Bool, delivered_out~ : Option[Map[Int, String]] = None) -> Option[base_codec::Json] {
   let st = if station == "" { self.station } else { station }
   if retired_station_error(self.lang, st).is_some() { return None }
@@ -32,13 +63,13 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
   let n = match effective {
     Some(n) => n
     // A move to a session with no thread has its own unchatted projection.
-    None => return match self.page_chat_view(id, st, th) { Some(v) => Some(present::typed_to_json(v)); None => None }
+    None => return self.page_chat_head_fallback(id, st, th)
   }
   if images && delivered_out is Some(out) && self.chat_pages.get(chat_page_key(target, n)) is Some(page) {
     page.messages.copy_delivered(out)
   }
   if images && self.page_needs_delivery(target, n) {
-    return match self.page_chat_view(id, st, th) { Some(v) => Some(present::typed_to_json(v)); None => None }
+    return self.page_chat_head_fallback(id, st, th)
   }
   let tracking = self.chat_page_reads.deps.reading.is_some()
   if tracking {
@@ -60,7 +91,7 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
     held.thread.push(read)
     let listed = if st == target && th == n && session.is_none() { active } else { None }
     if self.first_sends_for_chat(target, effective, session, listed~, held=Some(held)).length() > 0 {
-      return match self.page_chat_view(id, st, th) { Some(v) => Some(present::typed_to_json(v)); None => None }
+      return self.page_chat_head_fallback(id, st, th)
     }
   }
   if tracking && row is base_codec::Json::Obj(_) {

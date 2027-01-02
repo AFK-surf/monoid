@@ -5,6 +5,7 @@
 // no longer shown. A station that refused it (4xx: one from before search) is not asked again while shown.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "outbox"
@@ -304,6 +305,9 @@ fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
   if topic.param_bool("archived") == Some(true) {
     params.push("archived=1")
   }
+  if topic.param_bool("subchats") == Some(false) {
+    params.push("subchats=0")
+  }
   if again {
     params.push("again=1")
   }
@@ -544,6 +548,53 @@ fn ClientCore::search_hidden(self : ClientCore, topic : protocol::Topic) -> Unit
   }
 }
 
+/// Build `core_bus::TypedStationSearchView` directly from the station's JSON search answer.
+fn station_search_typed_view(raw : base_codec::Json) -> Option[core_bus::TypedStationSearchView] {
+  let fs = match raw {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  let mut groups : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let null_keys : Array[String] = []
+  let extra : Array[core_bus::TypedBusField] = []
+  for f in fs {
+    let (k, v) = f
+    match k {
+      "groups" => match v {
+        base_codec::Json::Null => {
+          groups = None
+          core_bus::cb_mark_null_sorted(null_keys, "groups")
+        }
+        base_codec::Json::Arr(xs) => {
+          let out : Array[core_bus::BusJson] = Array::with_capacity(xs.length())
+          for x in xs {
+            let bx = core_bus::cb_norm_bus_json(core_bus::from_base(x))
+            if !core_bus::cb_bus_json_finite(bx) {
+              return None
+            }
+            out.push(bx)
+          }
+          groups = Some(core_bus::Rows::of(out))
+          core_bus::cb_clear_null(null_keys, "groups")
+        }
+        _ => return None
+      }
+      _ => {
+        let bv = core_bus::cb_norm_bus_json(core_bus::from_base(v))
+        if !core_bus::cb_bus_json_finite(bv) {
+          return None
+        }
+        core_bus::cb_upsert_field_sorted(extra, k, bv)
+      }
+    }
+  }
+  Some(core_bus::TypedStationSearchView::{
+    groups,
+    null_keys: core_bus::Rows::of(null_keys),
+    extra: core_bus::Rows::of(extra),
+  })
+}
+
 /// The `stationSearch` topic: the station's answer as it came; why it was not answered; else nothing yet (`Waiting`).
 /// Nothing is shown of a station that may not be read; `Waiting` while its workspace's permissions are confirmed again.
 fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -563,7 +614,10 @@ fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topi
     Some(h) =>
     match (h.found, h.refused) {
       (_, Some((_, e))) => Some(protocol::CoreEvent::Err(id, e))
-      (Some(v), None) => Some(protocol::CoreEvent::Value(id, v, None))
+      (Some(v), None) => Some(match station_search_typed_view(v) {
+        Some(tv) => protocol::CoreEvent::View(id, core_bus::TypedView::StationSearch(tv))
+        None => protocol::CoreEvent::Value(id, v, None)
+      })
       (None, None) => Some(protocol::CoreEvent::Waiting(id))
     }
     None => Some(protocol::CoreEvent::Waiting(id))

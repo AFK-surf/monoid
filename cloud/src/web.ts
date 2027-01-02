@@ -320,11 +320,10 @@ function hardened(answer: Response, formTo: string | null, packed: boolean): Res
 }
 
 /**
- * The operator's console's answer (stillfail-admin: src/admin-web.ts, wrangler.admin.jsonc), from its files (`assets`,
- * the console's routes falling back to its page): a hashed file kept for good (`built`), the page never (`unkept`),
- * both as hardened as the app's. A file of /assets/ that is not there (one of a build since replaced, asked by a page
- * still open) is a 404 kept nowhere, never the page: kept for good under that name, it would stand in for the file
- * again once a rollback brings the build back.
+ * A single-page app's answer from its files (`assets`, its routes falling back to its page): a hashed file kept for
+ * good (`built`), the page never (`unkept`), both as hardened as the app's. A file of /assets/ that is not there (one of
+ * a build since replaced, asked by a page still open) is a 404 kept nowhere, never the page: kept for good under that
+ * name, it would stand in for the file again once a rollback brings the build back.
  */
 export async function serveAdmin(request: Request, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
   return strictTransport(request, await adminAnswer(request, assets));

@@ -4,7 +4,7 @@
 
 import "json"
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedSaidAt {
   pub ago : String
   pub full : String
@@ -23,6 +23,8 @@ pub impl Field for TypedSaidAtEntry {
     Ok(TypedSaidAtEntry::{ key: name, at: TypedSaidAt::read_json(r)? })
   }
 }
+
+pub fn TypedSaidAtEntry::to_tree[B : json::TreeBuild](self : TypedSaidAtEntry) -> B { self.at.to_tree() }
 
 #derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
@@ -45,7 +47,7 @@ pub struct TypedChatAttachment {
   pub pv : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedQuote {
   pub author : String
   pub text : String
@@ -55,7 +57,7 @@ pub struct TypedQuote {
   pub file : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedMessageBy {
   pub name : String
   pub agent : Option[String]
@@ -65,7 +67,7 @@ pub struct TypedMessageBy {
   pub from : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedMessageProposal {
   pub id : String
@@ -79,7 +81,7 @@ pub struct TypedMessageProposal {
   pub resolved_at : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedRuntimeInstall {
   pub runtime : String
   pub state : String
@@ -90,13 +92,13 @@ pub struct TypedRuntimeInstall {
   pub percent : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedLinkedAgent {
   pub runtime : String
   pub maker : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedLinkedChat {
   pub href : String
   pub title : String
@@ -108,7 +110,7 @@ pub struct TypedLinkedChat {
   pub status : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedNoticeSoftware {
   pub runtime : String
   pub kind : String
@@ -117,7 +119,7 @@ pub struct TypedNoticeSoftware {
   pub percent : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedNoticeStanding {
   pub session : String
   pub state : String
@@ -127,7 +129,7 @@ pub struct TypedNoticeStanding {
   pub dismissed : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedRunSides {
   pub was : String
@@ -169,7 +171,7 @@ pub struct TypedNoticeShown {
   pub opened_chat : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedMessageDecision {
   pub resolved : Bool
@@ -196,7 +198,7 @@ pub struct TypedVaultCross {
   pub vault_name : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedVaultTarget {
   pub id : String
   pub name : String
@@ -223,7 +225,7 @@ pub struct TypedVaultSave {
   pub shared : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultAsk {
   pub name : String
@@ -255,7 +257,7 @@ pub struct TypedVaultAsk {
   pub save_plain : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedPhoneAsk {
   pub request : String
   pub reason : String
@@ -267,7 +269,7 @@ pub struct TypedPhoneAsk {
   pub lasts : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedPluginAsk {
   pub request : String
@@ -280,7 +282,7 @@ pub struct TypedPluginAsk {
   pub status : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedRigAsk {
   pub request : String
@@ -305,7 +307,7 @@ pub struct TypedRigAsk {
   pub station : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedEnrollAsk {
   pub request : String
   pub ws : String
@@ -317,7 +319,7 @@ pub struct TypedEnrollAsk {
   pub by : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedFolderOrganizeAsk {
   pub request : String
@@ -346,7 +348,7 @@ pub struct TypedFolderOrganizeAsk {
   pub failed : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedPasswordMatch {
   pub id : String
@@ -356,7 +358,7 @@ pub struct TypedPasswordMatch {
   pub env_fields : Option[Rows[String]]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedPasswordAsk {
   pub request : String
@@ -382,7 +384,7 @@ pub struct TypedPasswordAsk {
   pub matched_item : Option[TypedPasswordMatch]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedSignInAsk {
   pub id : String
   pub site : String
@@ -441,7 +443,7 @@ pub struct TypedMessageCard {
   pub quote : Option[TypedQuote]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedChatSentElsewhere {
   pub key : String

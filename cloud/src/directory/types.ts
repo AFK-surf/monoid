@@ -5,7 +5,7 @@ import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
 import { parseRelays } from "../relays";
-import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
+import { CLIENT_FEATURE_KEYS, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -73,9 +73,10 @@ export const sockets = { where: (env: Pick<EnvBase, "DIRECTORY_SOCKETS">): "obje
  * (`live`).
  */
 export type ScopedFrame = { frame: string; sids: string[] };
-export type Delivery = { frames?: string[]; scopedFrames?: ScopedFrame[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueThrough?: number; frame?: string | null; audit?: OrgAuditEvent[]; liveOnly?: boolean };
-/** Who an outbox delivers to: an account's object, a station's, or an org's audit log (org-audit.ts, `audit` alone). */
-export type OutboxKind = "account" | "station" | "org_audit";
+export type Delivery = { frames?: string[]; scopedFrames?: ScopedFrame[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueThrough?: number; frame?: string | null; liveOnly?: boolean };
+/** Who an outbox delivers to: an account's object or a station's (a cloud that keeps kinds of its own widens them:
+ * `DirectoryOutbox<K>`). */
+export type OutboxKind = "account" | "station";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */
 export const OUTBOX_MAX_DELAY = 600;
 
@@ -108,7 +109,7 @@ export type PushAppTarget = { id: string; app?: string };
  * A device registered, with the language its notifications are said in (Chinese for one registered before languages) and
  * the product whose origin it registered on (`Product.id`; none for one registered before that was kept).
  */
-export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[]; sso_required?: true };
+export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[] };
 
 export type PersonLockAsk = { sub: string; root?: string; genesis?: string; after: number; named: string | null };
 
@@ -237,8 +238,8 @@ const KEYED = { members: "sub", stations: "id", rigs: "id", invitations: "id", a
 export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui?: { prev: WorkspaceUiConfig | null; next: WorkspaceUiConfig | null }): ViewTold {
   const told: Required<ViewTold> = { set: {}, unset: [], put: {}, gone: {} };
   // (`ui_config` as the one told reads it: their role's, else what the caller worked out for them; the policy never)
-  const prev = ui ? ui.prev : uiConfigForRole(policyOfView(before), manager, Boolean(before.org));
-  const next = ui ? ui.next : uiConfigForRole(policyOfView(now), manager, Boolean(now.org));
+  const prev = ui ? ui.prev : uiConfigForRole(policyOfView(before), manager);
+  const next = ui ? ui.next : uiConfigForRole(policyOfView(now), manager);
   if (prev && !next) told.unset.push("ui_config");
   else if (next && JSON.stringify(prev) !== JSON.stringify(next)) told.set.ui_config = next;
   const was = before as unknown as Record<string, unknown>;
@@ -264,19 +265,12 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui
 
 /** The switches the operator's console turns in a workspace's `ui_config`. */
 export const UI_CONFIG_KEYS = ["chats_mine_only"] as const;
-/** The most departments and accounts one feature's audience names. */
+/** The most groups and accounts one feature's audience names. */
 export const AUDIENCE_TEAMS_MAX = 200;
 export const AUDIENCE_USERS_MAX = 500;
 
 export type FeatureRule = ClientFeatureRule;
 
-const ORG_MANAGED: ReadonlySet<ClientFeatureKey> = new Set(ORG_MANAGED_FEATURES);
-
-/** What a feature is with nothing kept for it: an org's workspace shows what runs and manages it to its
- * owners and admins (`ORG_MANAGED_FEATURES`), who could not set it up otherwise; anything else is shown to everyone. */
-export function defaultFeatureRule(key: ClientFeatureKey, org: boolean): "all" | "managers" {
-  return org && ORG_MANAGED.has(key) ? "managers" : "all";
-}
 /** A plain object: not null, not an array. */
 export const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sortedSet = (xs: string[]) => [...new Set(xs)].sort();
@@ -338,36 +332,40 @@ function cleanPolicy(kept: Record<string, unknown>, strict: boolean): WorkspaceU
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** Who reads a workspace's policy: whether they are its owner or admin, their account, the paths of the org's
- * departments they are in, each department's path by id (`org_teams.path`), and whether the workspace is an org's
- * (whose defaults differ: `defaultFeatureRule`, `chats_mine_only`). */
-export interface UiReader { manager: boolean; sub: string; teamPaths: readonly string[]; teamPathById: ReadonlyMap<string, string>; org?: boolean }
-
-/** A reader of their role alone: no account, in no department. */
-export const roleReader = (manager: boolean, org = false): UiReader => ({ manager, sub: "", teamPaths: [], teamPathById: new Map(), org });
-
-/** Whether a policy names departments, whose people a reader's own must be read to tell. */
-export function namesTeams(policy: WorkspaceUiPolicy | null | undefined): boolean {
-  return Object.values(policy?.features ?? {}).some((r) => typeof r === "object" && (r.teams?.length ?? 0) > 0);
+/** Who reads a workspace's policy: whether they are its owner or admin, and their account. `inGroup`, when given, says
+ * whether they are in a group a rule names by id (`teams`); left out, they are in none. `defaults`, when given, is what
+ * the workspace has where its policy keeps nothing: `chatsMineOnly` for `chats_mine_only`, `featureRule` for a
+ * feature's rule; left out, every chat and feature is shown. */
+export interface UiReader {
+  manager: boolean;
+  sub: string;
+  inGroup?: (id: string) => boolean;
+  defaults?: UiDefaults;
 }
 
-/** Whether a policy names departments or accounts: what it comes to differs by more than a role. */
+/** What a workspace has where its policy keeps nothing (`UiReader.defaults`). */
+export interface UiDefaults { chatsMineOnly?: boolean; featureRule?(key: ClientFeatureKey): "all" | "managers" }
+
+/** A reader of their role alone: no account, in no group. */
+export const roleReader = (manager: boolean): UiReader => ({ manager, sub: "" });
+
+/** Whether a policy names groups or accounts: what it comes to differs by more than a role. */
 export function namesAudience(policy: WorkspaceUiPolicy | null | undefined): boolean {
   return Object.values(policy?.features ?? {}).some((r) => typeof r === "object");
 }
 
 /** What a policy turns off for one reader (`WorkspaceUiConfig`), null with nothing: `chats_mine_only` holds members
- * alone; a feature's audience lets in its owners and admins (`managers`), the accounts it names, and the people of each
- * department it names and of every department under it (org-iam.ts `UNDER`: a path under another begins with it).
- * What the policy keeps nothing for is the workspace's default: an org's hides some from its members with no policy at all. */
+ * alone; a feature's audience lets in its owners and admins (`managers`), the accounts it names, and whoever the
+ * reader's `inGroup` says is in a group it names. What the policy keeps nothing for is the workspace's default
+ * (`ctx.defaults`), which may hide some with no policy at all. */
 export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ctx: UiReader): WorkspaceUiConfig | null {
-  const org = ctx.org === true;
-  if (!policy && !org) return null;
+  const defaults = ctx.defaults;
+  if (!policy && !defaults) return null;
   const out: WorkspaceUiConfig = {};
-  if (!ctx.manager && (policy?.chats_mine_only ?? org)) out.chats_mine_only = true;
+  if (!ctx.manager && (policy?.chats_mine_only ?? defaults?.chatsMineOnly ?? false)) out.chats_mine_only = true;
   const hidden: ClientFeatureKey[] = [];
   for (const key of CLIENT_FEATURE_KEYS) {
-    const rule = policy?.features?.[key] ?? defaultFeatureRule(key, org);
+    const rule = policy?.features?.[key] ?? defaults?.featureRule?.(key) ?? "all";
     let shown: boolean;
     if (rule === "all") shown = true;
     else if (rule === "off") shown = false;
@@ -375,10 +373,7 @@ export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ct
     else {
       shown = (rule.managers === true && ctx.manager)
         || (rule.users?.includes(ctx.sub) ?? false)
-        || (rule.teams ?? []).some((tid) => {
-          const rp = ctx.teamPathById.get(tid);
-          return rp !== undefined && rp !== "" && ctx.teamPaths.some((p) => p === rp || p.startsWith(rp));
-        });
+        || (rule.teams ?? []).some((tid) => ctx.inGroup?.(tid) === true);
     }
     if (!shown) hidden.push(key);
   }
@@ -386,15 +381,15 @@ export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ct
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** A workspace's policy as it holds someone of a role alone (no department, no account named). */
-export function uiConfigForRole(config: WorkspaceUiPolicy | null | undefined, manager: boolean, org = false): WorkspaceUiConfig | null {
-  return resolveUiConfig(config, roleReader(manager, org));
+/** A workspace's policy as it holds someone of a role alone (no group, no account named). */
+export function uiConfigForRole(config: WorkspaceUiPolicy | null | undefined, manager: boolean): WorkspaceUiConfig | null {
+  return resolveUiConfig(config, roleReader(manager));
 }
 
 /** A workspace's `ui_config` as its views and lists carry it to one of a role: only with something turned off (clients
  * from before it know none). */
-export function uiConfigOf(raw: unknown, manager = false, org = false): { ui_config?: WorkspaceUiConfig } {
-  const on = uiConfigForRole(parseUiPolicy(raw), manager, org);
+export function uiConfigOf(raw: unknown, manager = false): { ui_config?: WorkspaceUiConfig } {
+  const on = uiConfigForRole(parseUiPolicy(raw), manager);
   return on ? { ui_config: on } : {};
 }
 
@@ -410,26 +405,6 @@ export function mineOnlyInto(next: WorkspaceUiPolicy, value: unknown, fallback: 
   if (value !== true && value !== false && value !== null) fail(400, "invalid_request");
   if (value === null || value === fallback) delete next.chats_mine_only;
   else next.chats_mine_only = value as boolean;
-}
-
-/** A policy (an org's workspace's) with departments or accounts taken out of every audience naming them (they are
- * gone): an audience left naming no one becomes `off` or `managers`, kept as nothing where it is the feature's
- * default. Undefined for a policy that named none of them; null for one left with nothing apart from the defaults. */
-export function policyWithout(policy: WorkspaceUiPolicy | null, list: "teams" | "users", ids: ReadonlySet<string>): WorkspaceUiPolicy | null | undefined {
-  if (!policy?.features) return undefined;
-  let touched = false;
-  const features: NonNullable<WorkspaceUiPolicy["features"]> = {};
-  for (const [key, rule] of Object.entries(policy.features) as [ClientFeatureKey, FeatureRule][]) {
-    if (typeof rule === "object" && rule[list]?.some((x) => ids.has(x))) {
-      touched = true;
-      const left = ruleOf({ ...rule, [list]: rule[list]!.filter((x) => !ids.has(x)) }, false) ?? "off";
-      if (left !== defaultFeatureRule(key, true)) features[key] = left;
-    } else features[key] = rule;
-  }
-  if (!touched) return undefined;
-  const { features: _, ...rest } = policy;
-  const next: WorkspaceUiPolicy = { ...rest, ...(Object.keys(features).length > 0 ? { features } : {}) };
-  return Object.keys(next).length > 0 ? next : null;
 }
 
 /** A workspace's emoji and icon as its views carry them: each only when set (clients from before them know neither). */

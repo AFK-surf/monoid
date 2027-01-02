@@ -1,9 +1,12 @@
 // Regression tests for macOS FSEvents storm suppression and root empty-rel expansion.
 
 import "builders_search"
+import "fs"
 import "host_runtime"
 import "sql_db"
 import "station_sys"
+
+extern "C" fn hu_test_mac_cb_suite() -> Int
 
 test "file_sidecar_darwin expand_dirty handles root empty relative path" (w : World) {
   if station_sys::os_name() != "darwin" { return }
@@ -29,18 +32,18 @@ test "file_sidecar_darwin expand_dirty handles root empty relative path" (w : Wo
   let bs = file_sidecar_build_once(w, db_path, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, darwin_ctx=Some(dctx))
   debug_assert(match bs { Ok(s) => !s.aborted; Err(_) => false }, "sidecar build completes")
 
-  let (out_hit, tgt_hit, nf_hit) = file_sidecar_darwin_expand_dirty(
-    db_path, [(home, "")], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  let (out_hit, tgt_hit, sub_hit, nf_hit) = file_sidecar_darwin_expand_dirty(
+    db_path, [(home, "", false)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
   )
-  debug_assert(!nf_hit && out_hit == [home] && tgt_hit == [home], "indexed root empty rel refreshes root only")
+  debug_assert(!nf_hit && out_hit == [home] && tgt_hit == [home] && sub_hit.length() == 0, "indexed root empty rel refreshes root only")
 
-  let (out_miss, _, nf_miss) = file_sidecar_darwin_expand_dirty(
-    db_path, [(other, "")], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  let (out_miss, _, _, nf_miss) = file_sidecar_darwin_expand_dirty(
+    db_path, [(other, "", false)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
   )
   debug_assert(nf_miss && out_miss.length() == 0, "unindexed root empty rel requests full reconcile")
 
-  let (out_prot, tgt_prot, nf_prot) = file_sidecar_darwin_expand_dirty(
-    db_path, [(data, "")], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  let (out_prot, tgt_prot, _, nf_prot) = file_sidecar_darwin_expand_dirty(
+    db_path, [(data, "", false)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
   )
   debug_assert(!nf_prot && out_prot.length() == 0 && tgt_prot.length() == 0, "protected root empty rel skipped")
 
@@ -212,5 +215,510 @@ test "file_sidecar_darwin fsevents bursts in data_dir and noise dirs avoid overf
 
   r.close(w)
   ws.close()
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar_darwin subtree pending boundary, deep tree, a/b/c missing dirs row, cap preservation, exact+subtree co-batch, merge, .app, delete/replace, switch_gen" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  debug_assert(unsafe { hu_test_mac_cb_suite() } == 1, "C hu_mac_cb suite passed")
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macsub")
+  let home = root + "/home"
+  let data = home + "/.stillfail"
+  let apps = root + "/apps"
+  let proj = home + "/proj"
+  let proj_sub = proj + "/deep/sub"
+  let proj_sib = home + "/proj_2"
+  let proj_dash = home + "/proj-bar"
+  let fixed_sec = 1700000000.0
+  let must_ok = fn(ok : Bool, msg : String) -> Unit { debug_assert(ok, msg) }
+  let must_ut = fn(p : String, sec : Double) -> Unit { debug_assert(builders_replica::c_utimes(p, sec) == 0, "c_utimes ok: " + p) }
+  must_ok(station_sys::mkdir_p(data), "mkdir data")
+  must_ok(station_sys::mkdir_p(apps), "mkdir apps")
+  must_ok(station_sys::mkdir_p(proj_sub), "mkdir proj_sub")
+  must_ok(station_sys::mkdir_p(proj_sib), "mkdir proj_sib")
+  must_ok(station_sys::mkdir_p(proj_dash), "mkdir proj_dash")
+  must_ok(station_sys::write_file_atomic(proj_sub + "/keep.txt", "subkeepbodyneedle\n".to_bytes()), "write keep")
+  must_ok(station_sys::write_file_atomic(proj_sub + "/mod.txt", "submodoldneedle\n".to_bytes()), "write mod")
+  must_ok(station_sys::write_file_atomic(proj_sub + "/del.txt", "subdeloldneedle\n".to_bytes()), "write del")
+  must_ok(station_sys::write_file_atomic(proj + "/exact.txt", "exactoldneedle\n".to_bytes()), "write exact")
+  must_ok(station_sys::write_file_atomic(proj_sib + "/sib.txt", "proj2sibneedle\n".to_bytes()), "write sib")
+  must_ok(station_sys::write_file_atomic(proj_dash + "/dash.txt", "projdashneedle\n".to_bytes()), "write dash")
+  must_ok(station_sys::write_file_atomic(home + "/build", "plainbuildneedle\n".to_bytes()), "write build")
+  must_ok(station_sys::mkdir_p(home + "/a/b"), "mkdir a/b")
+  must_ok(station_sys::mkdir_p(home + "/a/sib"), "mkdir a/sib")
+  must_ok(station_sys::write_file_atomic(home + "/a/b/existing.txt", "abkeepneedle\n".to_bytes()), "write ab existing")
+  must_ok(station_sys::write_file_atomic(home + "/a/sib/keep.txt", "asibkeepneedle\n".to_bytes()), "write a/sib keep")
+  must_ut(home + "/a/b", fixed_sec)
+  must_ok(station_sys::mkdir_p(proj + "/gone/inner"), "mkdir gone")
+  must_ok(station_sys::write_file_atomic(proj + "/gone/inner/old.txt", "gonetreeneedle\n".to_bytes()), "write gone")
+  must_ok(station_sys::mkdir_p(proj + "/tofile/inner"), "mkdir tofile")
+  must_ok(station_sys::write_file_atomic(proj + "/tofile/inner/old.txt", "tofileneedle\n".to_bytes()), "write tofile")
+  let db_path = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop = host_runtime::CancelToken::new()
+  let dctx = match file_sidecar_darwin_ctx_build(w, home, [home], [apps], [data], file_sidecar_path_is_remote, fn() { false }) {
+    Some(c) => c
+    None => panic("darwin ctx build failed")
+  }
+  debug_assert(match file_sidecar_build_once(w, db_path, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, darwin_ctx=Some(dctx)) { Ok(s) => !s.aborted; Err(e) => panic("build failed: " + e) }, "initial build succeeds")
+  let q_hits = fn(word : String) -> Array[String] {
+    match builders_search::query_file_sidecar(db_path, [word], [home, apps], true, fn() { false }, fn(_p, _l) { true }, limit=20) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps
+      builders_search::FileSidecarLookup::Fallback(r) => panic("query_file_sidecar fallback for " + word + ": " + r)
+    }
+  }
+  let read_deleted_total = fn() -> Int64 {
+    let r = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+    let mut v = -1L
+    match r.each_row_args("SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'deleted_files'", [], fn(cur : sql_db::RowCursor) { v = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+    r.close(); v
+  }
+  let read_file_state = fn(p : String) -> (Int64, Int64, Int64, Int64, Int64) {
+    let r = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+    let mut fid = -1L; let mut sz = -1L; let mut mt = -1L; let mut hc = -1L; let mut isd = -1L
+    match r.each_row_args("SELECT file_id, size, mtime_ns, has_content, is_dir FROM files WHERE path = ?", [sql_db::SqlArg::Str(p)], fn(cur : sql_db::RowCursor) {
+      fid = cur.raw_i64(0); sz = cur.raw_i64(1); mt = cur.raw_i64(2); hc = cur.raw_i64(3); isd = cur.raw_i64(4)
+    }) { Ok(_) => (); Err(e) => panic(e.message) }
+    r.close(); (fid, sz, mt, hc, isd)
+  }
+  let read_dir_mtime = fn(p : String) -> Int64 {
+    let r = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+    let mut mt = -1L
+    match r.each_row_args("SELECT mtime_ns FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(p)], fn(cur : sql_db::RowCursor) { mt = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+    r.close(); mt
+  }
+
+  // 1) file_sidecar_mark_subtrees_pending strict [p+"/", p+"0") boundary.
+  let wdb = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(builders_search::file_sidecar_mark_subtrees_pending(wdb, [proj + "/", "", "/"]).is_ok(), "mark_subtrees_pending ok")
+  let mtime_of = fn(p : String) -> Int64 {
+    let mut mt = -1L
+    match wdb.each_row_args("SELECT mtime_ns FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(p)], fn(cur : sql_db::RowCursor) { mt = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+    mt
+  }
+  debug_assert(mtime_of(proj) != 0L, "prefix root itself untouched")
+  debug_assert(mtime_of(proj + "/deep") == 0L && mtime_of(proj_sub) == 0L, "strict descendants marked pending")
+  debug_assert(mtime_of(proj_sib) != 0L && mtime_of(proj_dash) != 0L, "proj_2 and proj-bar siblings untouched")
+  match wdb.exec("UPDATE dirs SET mtime_ns = 1 WHERE mtime_ns = 0") { Ok(_) => (); Err(e) => panic(e.message) }
+  wdb.close()
+
+  // 2) Skip rules: .app allowed on subtree, noise filtered on subtree, plain files kept on non-subtree.
+  debug_assert(!file_sidecar_darwin_skip_event(apps + "/New.app", "New.app", home, dctx.resolved_home, [data], false, is_subtree=true), "New.app allowed on subtree")
+  debug_assert(file_sidecar_darwin_skip_event(proj + "/node_modules", "proj/node_modules", home, dctx.resolved_home, [data], true, is_subtree=true), "node_modules skipped on subtree")
+  debug_assert(!file_sidecar_darwin_skip_event(home + "/build", "build", home, dctx.resolved_home, [data], true, is_subtree=false), "plain build file kept")
+  debug_assert(!file_sidecar_darwin_skip_event(proj + "/library", "proj/library", home, dctx.resolved_home, [data], true, is_subtree=false), "plain proj/library kept")
+
+  // 3) Deep subtree MustScan(proj) ONLY (no proj/deep event) + non-max file_id exact target keep.txt under cap (pre-capped & commit_slice boundary).
+  let (keep_fid0, keep_sz0, keep_mt0, keep_hc0, _) = read_file_state(proj_sub + "/keep.txt")
+  let (exact_fid0, _, _, _, _) = read_file_state(proj + "/exact.txt")
+  let max_fid = match builders_search::open_file_sidecar_reader(db_path) {
+    Ok(r) => {
+      let mut mx = -1L
+      match r.each_row_args("SELECT MAX(file_id) FROM files", [], fn(cur : sql_db::RowCursor) { mx = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+      r.close(); mx
+    }
+    Err(e) => panic(e)
+  }
+  debug_assert(keep_fid0 > 0L && keep_fid0 < max_fid && keep_hc0 == 1L && exact_fid0 > 0L, "keep.txt is non-max file_id with has_content=1")
+  must_ok(station_sys::write_file_atomic(proj_sub + "/add.txt", "subaddnewneedle\n".to_bytes()), "write add")
+  must_ok(station_sys::write_file_atomic(proj_sub + "/mod.txt", "submodnewneedle\n".to_bytes()), "write mod2")
+  must_ok(station_sys::unlink(proj_sub + "/del.txt"), "unlink del")
+  let (out_co, tgt_co, sub_co, nf_co) = file_sidecar_darwin_expand_dirty(
+    db_path,
+    [(home, "proj", true), (home, "proj/deep/sub/keep.txt", false)],
+    protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_co && sub_co == [proj] && tgt_co == [proj_sub + "/keep.txt"] && !tgt_co.contains(proj), "exact_targets holds only keep.txt")
+  let tmap_co : Map[String, Bool] = Map::new(); for tp in tgt_co { tmap_co.set(tp, true) }
+  let del_before_cap = read_deleted_total()
+  let rf_co = file_sidecar_refresh_dirs(
+    w, db_path, [home], [data], stop, fn() { false },
+    only_paths=Some(out_co), darwin_ctx=Some(dctx), force_reread=true, force_paths=Some(tmap_co), subtree_prefixes=sub_co, max_db_bytes=1L,
+  )
+  match rf_co {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.needs_rebuild && !st.has_pending && st.pending_count == 0, "only MustScan(proj) completes without pending")
+    Err(e) => panic("co-batch refresh failed: " + e)
+  }
+  let (keep_fid1, _, _, keep_hc1, _) = read_file_state(proj_sub + "/keep.txt")
+  debug_assert(keep_fid1 == keep_fid0 && keep_hc1 == 1L, "pre-capped co-batch preserves keep.txt file_id and has_content=1")
+  let del_delta_cap = read_deleted_total() - del_before_cap
+  debug_assert(del_delta_cap == 3L, "only del.txt, replaced mod.txt, and changed proj_sub dir row increment deleted_files under cap (got " + del_delta_cap.to_string() + ")")
+  debug_assert(q_hits("subkeepbodyneedle").contains(proj_sub + "/keep.txt"), "unchanged file keeps searchable body under cap")
+  debug_assert(q_hits("subdeloldneedle").length() == 0, "deleted deep file removed")
+  debug_assert(q_hits("proj2sibneedle").contains(proj_sib + "/sib.txt"), "sibling proj_2 intact")
+
+  // Commit-time boundary: file_sidecar_commit_slice crossing max_db_bytes must keep identical (size, mtime_ns) row intact.
+  let del_before_slice = read_deleted_total()
+  let wdb_cs = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut keep_did = 0L
+  match wdb_cs.each_row_args("SELECT dir_id FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(proj_sub)], fn(cur : sql_db::RowCursor) { keep_did = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  let (kng, _, _) = builders_search::file_sidecar_extract_split_grams("keep.txt", None)
+  let cs_res = builders_search::file_sidecar_commit_slice(
+    wdb_cs,
+    [builders_search::FileSidecarFileInput::{ dir_id: keep_did, path: proj_sub + "/keep.txt", name_lower: "keep.txt", size: keep_sz0, mtime_ns: keep_mt0, has_content: 0, is_dir: false, name_grams: kng, content_grams: [] }],
+    [], [], max_db_bytes=1L, db_path=db_path,
+  )
+  wdb_cs.close()
+  debug_assert(match cs_res { Ok((_, cc)) => cc; Err(e) => panic("commit_slice failed: " + e) }, "commit_slice detects content_capped")
+  let (keep_fid2, _, _, keep_hc2, _) = read_file_state(proj_sub + "/keep.txt")
+  debug_assert(keep_fid2 == keep_fid0 && keep_hc2 == 1L && read_deleted_total() == del_before_slice, "commit_slice boundary preserves keep.txt file_id, has_content=1, deleted_files")
+  debug_assert(q_hits("subkeepbodyneedle").contains(proj_sub + "/keep.txt"), "commit_slice boundary preserves searchable body")
+
+  // Uncapped pass picks up newly added/modified bodies and exact reread (non-capped exact target).
+  must_ok(station_sys::write_file_atomic(proj_sub + "/add2.txt", "subaddnewneedle\n".to_bytes()), "write add2")
+  must_ok(station_sys::write_file_atomic(proj_sub + "/mod.txt", "submodnewneedle2\n".to_bytes()), "write mod3")
+  must_ut(proj_sub + "/mod.txt", fixed_sec + 10.0)
+  must_ok(station_sys::write_file_atomic(proj + "/exact.txt", "exactrereadval1\n".to_bytes()), "write exact2")
+  must_ut(proj + "/exact.txt", fixed_sec)
+  let (out_un, tgt_un, sub_un, nf_un) = file_sidecar_darwin_expand_dirty(
+    db_path, [(home, "proj", true), (home, "proj/deep", true), (home, "proj/exact.txt", false)],
+    protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_un && sub_un == [proj] && tgt_un == [proj + "/exact.txt"], "nested subtrees deduped to proj")
+  let tmap_un : Map[String, Bool] = Map::new(); for tp in tgt_un { tmap_un.set(tp, true) }
+  match file_sidecar_refresh_dirs(
+    w, db_path, [home], [data], stop, fn() { false },
+    only_paths=Some(out_un), darwin_ctx=Some(dctx), force_reread=true, force_paths=Some(tmap_un), subtree_prefixes=sub_un,
+  ) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.needs_rebuild && !st.has_pending && st.pending_count == 0, "uncapped nested refresh completes with zero pending")
+    Err(e) => panic("uncapped refresh failed: " + e)
+  }
+  debug_assert(q_hits("subaddnewneedle").contains(proj_sub + "/add2.txt"), "deep add indexed")
+  debug_assert(q_hits("submodnewneedle2").contains(proj_sub + "/mod.txt") && q_hits("submodoldneedle").length() == 0, "deep modify updated")
+  debug_assert(q_hits("exactrereadval1").contains(proj + "/exact.txt"), "exact file force_reread succeeds alongside subtree")
+  debug_assert(q_hits("subkeepbodyneedle").contains(proj_sub + "/keep.txt"), "same-dir unchanged file keeps body")
+  // Same-pass parent+child refresh (P1-1): mark proj + proj/deep and refresh together leaves zero pending.
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([proj, proj + "/deep"]), darwin_ctx=Some(dctx)) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.has_pending && st.pending_count == 0, "same-batch parent+child leaves zero pending")
+    Err(e) => panic("parent+child refresh failed: " + e)
+  }
+  let rdb_m = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let meta_m = match builders_search::file_sidecar_read_meta(rdb_m) { Ok(m) => m; Err(e) => panic(e) }
+  rdb_m.close()
+  debug_assert(!builders_search::file_sidecar_should_compact(meta_m), "deleted_files did not trigger rebuild")
+
+  // 3b) P2-3 standalone: pure MustScan(proj) with explicit differing c_utimes completes in one pass with zero pending.
+  must_ut(proj_sub, fixed_sec + 20.0)
+  must_ok(station_sys::write_file_atomic(proj_sub + "/pure_sub.txt", "puresubonlyneedle\n".to_bytes()), "write pure_sub")
+  must_ut(proj_sub, fixed_sec + 30.0)
+  let (out_ps, tgt_ps, sub_ps, nf_ps) = file_sidecar_darwin_expand_dirty(
+    db_path, [(home, "proj", true)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_ps && sub_ps == [proj] && tgt_ps.length() == 0, "pure MustScan(proj) produces only subtree proj")
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some(out_ps), darwin_ctx=Some(dctx), subtree_prefixes=sub_ps) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.needs_rebuild && !st.has_pending && st.pending_count == 0, "pure MustScan(proj) finishes with zero pending in one pass")
+    Err(e) => panic("pure MustScan(proj) refresh failed: " + e)
+  }
+  debug_assert(q_hits("puresubonlyneedle").contains(proj_sub + "/pure_sub.txt"), "pure MustScan(proj) indexes deep new file")
+
+  // 4) Missing dirs row for a/b with fixed identical mtime (both MustScan(a) only and pending_only resume).
+  let (ab_fid0, _, ab_mt_db, _, _) = read_file_state(home + "/a/b")
+  let asib_mt0 = read_dir_mtime(home + "/a/sib")
+  let del_before_ab = read_deleted_total()
+  let wdb2 = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  match wdb2.run_args("DELETE FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(home + "/a/b")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  wdb2.close()
+  must_ok(station_sys::mkdir_p(home + "/a/b/c"), "mkdir a/b/c")
+  must_ok(station_sys::write_file_atomic(home + "/a/b/c/leaf.txt", "abcmissingdirneedle\n".to_bytes()), "write leaf")
+  must_ut(home + "/a/b", fixed_sec)
+  let ab_lstat_mt = match fs::lstat(w, home + "/a/b") { Ok(m) => file_sidecar_mtime_ns(m); Err(_) => panic("lstat a/b failed") }
+  debug_assert(ab_mt_db == ab_lstat_mt, "a/b files.mtime_ns matches lstat(a/b).mtime_ns")
+  // 4a) Only MustScan(a) passes real expand_dirty outputs (out_a, sub_a) to refresh_dirs.
+  let (out_a, tgt_a, sub_a, nf_a) = file_sidecar_darwin_expand_dirty(
+    db_path, [(home, "a", true)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_a && out_a.contains(home + "/a") && sub_a == [home + "/a"] && tgt_a.length() == 0, "MustScan(a) expands to a with subtree a")
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some(out_a), darwin_ctx=Some(dctx), subtree_prefixes=sub_a) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.has_pending && st.pending_count == 0, "MustScan(a) heals cleanly with zero pending")
+    Err(e) => panic("MustScan(a) refresh failed: " + e)
+  }
+  let (ab_fid1, _, _, _, _) = read_file_state(home + "/a/b")
+  let del_delta_ab1 = read_deleted_total() - del_before_ab
+  debug_assert(ab_fid1 == ab_fid0, "MustScan(a) keeps a/b file_id unchanged (got " + ab_fid1.to_string() + " vs " + ab_fid0.to_string() + ")")
+  debug_assert(del_delta_ab1 == 1L, "MustScan(a) replaces only orphaned a/b/existing.txt under new dir_id (got " + del_delta_ab1.to_string() + ")")
+  debug_assert(q_hits("abcmissingdirneedle").contains(home + "/a/b/c/leaf.txt"), "MustScan(a) heals missing a/b dirs row")
+  // 4b) pending_only resume (only_paths=Some([])) heals missing a/b dirs row too.
+  let del_before_ab2 = read_deleted_total()
+  let wdb2b = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  match wdb2b.run_args("DELETE FROM dirs WHERE path = ? OR path = ?", [sql_db::SqlArg::Str(home + "/a/b"), sql_db::SqlArg::Str(home + "/a/b/c")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match wdb2b.run_args("DELETE FROM files WHERE path = ?", [sql_db::SqlArg::Str(home + "/a/b/c")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match wdb2b.run_args("UPDATE dirs SET mtime_ns = 0 WHERE path = ?", [sql_db::SqlArg::Str(home + "/a")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  wdb2b.close()
+  must_ok(station_sys::write_file_atomic(home + "/a/b/c/leaf2.txt", "abcpendhealneedle\n".to_bytes()), "write leaf2")
+  must_ut(home + "/a/b", fixed_sec)
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([]), darwin_ctx=Some(dctx)) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.has_pending && st.dirs_rescanned == 3, "pending_only heals a/b without rescanning a/sib (got " + st.dirs_rescanned.to_string() + ")")
+    Err(e) => panic("pending_only heal failed: " + e)
+  }
+  let (ab_fid2, _, _, _, _) = read_file_state(home + "/a/b")
+  let del_delta_ab2 = read_deleted_total() - del_before_ab2
+  debug_assert(ab_fid2 == ab_fid0, "pending_only keeps a/b file_id unchanged")
+  debug_assert(read_dir_mtime(home + "/a/sib") == asib_mt0, "pending_only keeps a/sib mtime untouched")
+  debug_assert(del_delta_ab2 == 0L, "pending_only keeps deleted_files unchanged when dir_id reused (got " + del_delta_ab2.to_string() + ")")
+  debug_assert(q_hits("abkeepneedle").contains(home + "/a/b/existing.txt"), "pending_only preserves a/b/existing.txt")
+  debug_assert(q_hits("abcpendhealneedle").contains(home + "/a/b/c/leaf2.txt"), "pending_only heals missing a/b dirs row")
+  // 4c) P1-2: missing non-max dir_id a/b healed under content_capped migrates a/b/existing.txt dir_id to new dir_id without deleting/losing content.
+  let del_before_mig = read_deleted_total()
+  let (lf_fid0, _, _, lf_hc0, _) = read_file_state(home + "/a/b/c/leaf.txt")
+  let rdb_ab0 = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut ab_did_old = -1L; let mut ex_fid0 = -1L; let mut ex_did0 = -1L; let mut ex_hc0 = -1L
+  match rdb_ab0.each_row_args("SELECT f.file_id, f.dir_id, d.dir_id, f.has_content FROM files f JOIN dirs d ON d.path = ? WHERE f.path = ?", [sql_db::SqlArg::Str(home + "/a/b"), sql_db::SqlArg::Str(home + "/a/b/existing.txt")], fn(cur : sql_db::RowCursor) {
+    ex_fid0 = cur.raw_i64(0); ex_did0 = cur.raw_i64(1); ab_did_old = cur.raw_i64(2); ex_hc0 = cur.raw_i64(3)
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  rdb_ab0.close()
+  debug_assert(ex_fid0 > 0L && ex_did0 == ab_did_old && ex_hc0 == 1L && lf_hc0 == 1L, "pre-migration existing.txt joined to a/b dir_id with has_content=1")
+  let wdb_mig = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  // Insert gap marker BEFORE deleting a/b and a/b/c so neither is max(dir_id) and SQLite allocates non-colliding new dir_ids.
+  match wdb_mig.run_args("INSERT INTO dirs(path, mtime_ns, depth) VALUES(?1, 1, 1)", [sql_db::SqlArg::Str(home + "/__gap_marker")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match wdb_mig.run_args("DELETE FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(home + "/a/b")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match wdb_mig.run_args("DELETE FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(home + "/a/b/c")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match wdb_mig.run_args("UPDATE dirs SET mtime_ns = 0 WHERE path = ?", [sql_db::SqlArg::Str(home + "/a")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  wdb_mig.close()
+  must_ut(home + "/a/b", fixed_sec)
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([]), darwin_ctx=Some(dctx), max_db_bytes=1L) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.has_pending, "capped dir_id migration refresh ok")
+    Err(e) => panic("capped dir_id migration refresh failed: " + e)
+  }
+  let rdb_ab1 = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut ab_did_new = -1L; let mut ex_fid1 = -1L; let mut ex_did1 = -1L; let mut ex_hc1 = -1L
+  match rdb_ab1.each_row_args("SELECT f.file_id, f.dir_id, d.dir_id, f.has_content FROM files f JOIN dirs d ON d.path = ? WHERE f.path = ?", [sql_db::SqlArg::Str(home + "/a/b"), sql_db::SqlArg::Str(home + "/a/b/existing.txt")], fn(cur : sql_db::RowCursor) {
+    ex_fid1 = cur.raw_i64(0); ex_did1 = cur.raw_i64(1); ab_did_new = cur.raw_i64(2); ex_hc1 = cur.raw_i64(3)
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  rdb_ab1.close()
+  debug_assert(ab_did_new != ab_did_old && ex_did1 == ab_did_new, "capped heal migrated existing.txt dir_id to new a/b dir_id")
+  let del_delta_mig = read_deleted_total() - del_before_mig
+  let (lf_fid1, _, _, lf_hc1, _) = read_file_state(home + "/a/b/c/leaf.txt")
+  debug_assert(ex_fid1 == ex_fid0 && ex_hc1 == 1L && lf_fid1 == lf_fid0 && lf_hc1 == 1L, "capped dir_id migration preserves file_id and has_content=1")
+  debug_assert(del_delta_mig == 1L, "capped dir_id migration replaces only a/b/c dir row (got " + del_delta_mig.to_string() + ")")
+  debug_assert(q_hits("abkeepneedle").contains(home + "/a/b/existing.txt"), "capped dir_id migration preserves searchable body")
+  // Unlinking existing.txt now removes the migrated row cleanly.
+  must_ok(station_sys::unlink(home + "/a/b/existing.txt"), "unlink existing.txt")
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([home + "/a/b"]), darwin_ctx=Some(dctx)) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.has_pending, "post-migration unlink refresh ok")
+    Err(e) => panic("post-migration unlink refresh failed: " + e)
+  }
+  let (ex_fid_rm, _, _, _, _) = read_file_state(home + "/a/b/existing.txt")
+  debug_assert(ex_fid_rm == -1L && q_hits("abkeepneedle").length() == 0, "migrated existing.txt removed cleanly on unlink")
+  let wdb_cl = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  match wdb_cl.run_args("DELETE FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(home + "/__gap_marker")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  wdb_cl.close()
+
+  // 5) Root empty rel with is_subtree=true requests full reconcile (need_full=true).
+  let (_, _, _, nf_root_sub) = file_sidecar_darwin_expand_dirty(db_path, [(home, "", true)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home)
+  debug_assert(nf_root_sub, "subtree root empty rel sets need_full=true")
+
+  // 6) Applications/New.app subtree refreshes /Applications bundle name without indexing interior.
+  must_ok(station_sys::mkdir_p(apps + "/New.app/Contents"), "mkdir New.app")
+  must_ok(station_sys::write_file_atomic(apps + "/New.app/Contents/Info.plist", "newappinnerneedle\n".to_bytes()), "write New.app plist")
+  let (out_app, tgt_app, sub_app, nf_app) = file_sidecar_darwin_expand_dirty(
+    db_path, [(apps, "New.app", true)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_app && out_app == [apps] && tgt_app.length() == 0 && sub_app.length() == 0, "New.app subtree maps to apps root only")
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some(out_app), darwin_ctx=Some(dctx)) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.has_pending, "New.app refresh ok")
+    Err(e) => panic("New.app refresh failed: " + e)
+  }
+  debug_assert(q_hits("New.app").contains(apps + "/New.app") && q_hits("newappinnerneedle").length() == 0, "New.app bundle indexed and interior skipped")
+
+  // 7) Subtree deleted or replaced by regular file cleans descendants shallow-to-deep.
+  let del_before_rm = read_deleted_total()
+  fst_rm_tree(w, proj + "/gone")
+  fst_rm_tree(w, proj + "/tofile")
+  must_ok(station_sys::write_file_atomic(proj + "/tofile", "replacedfilecontent\n".to_bytes()), "write replaced tofile")
+  let (out_del, _, sub_del, nf_del) = file_sidecar_darwin_expand_dirty(
+    db_path, [(home, "proj/gone", true), (home, "proj/tofile", true)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_del && out_del.contains(proj), "deleted/replaced subtrees climb to parent proj")
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some(out_del), darwin_ctx=Some(dctx), subtree_prefixes=sub_del) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.has_pending, "delete/replace refresh ok")
+    Err(e) => panic("delete/replace refresh failed: " + e)
+  }
+  debug_assert(q_hits("gonetreeneedle").length() == 0 && q_hits("tofileneedle").length() == 0, "deleted and replaced subtree descendants cleaned")
+  debug_assert(read_deleted_total() > del_before_rm, "deleted_files incremented after delete/replace")
+  let (tf_fid, _, _, _, tf_isd) = read_file_state(proj + "/tofile")
+  debug_assert(tf_fid > 0L && tf_isd == 0L, "replaced proj/tofile stored as regular file is_dir=0")
+  let rdb_c = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut left_d = 0L
+  match rdb_c.each_row_args("SELECT COUNT(*) FROM dirs WHERE path LIKE ? OR path LIKE ?", [sql_db::SqlArg::Str(proj + "/gone%"), sql_db::SqlArg::Str(proj + "/tofile%")], fn(cur : sql_db::RowCursor) { left_d = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  rdb_c.close()
+  debug_assert(left_d == 0L, "deleted and replaced subtree dirs rows removed")
+
+  // 8) Two-round drain merge: empty round 2 keeps round 1 cleanly, nested subtrees deduped, targets merged.
+  let t1 : Map[String, Bool] = Map::new(); t1.set(proj + "/a.txt", true)
+  let (md1, mt1, ms1) = file_sidecar_merge_drain([proj], Some(t1), [proj, proj + "/deep"], [], None, [])
+  debug_assert(md1 == [proj] && ms1 == [proj] && match mt1 { Some(a) => a.contains(proj + "/a.txt"); None => false }, "empty round 2 preserves round 1")
+  let (md2, mt2, ms2) = file_sidecar_merge_drain([], None, [], [proj], Some(t1), [proj + "/sub"])
+  debug_assert(md2 == [proj] && ms2 == [proj + "/sub"] && mt2.is_some(), "empty round 1 does not retain stale targets")
+  let t2 : Map[String, Bool] = Map::new(); t2.set(proj + "/b.txt", true)
+  let (_, mt3, ms3) = file_sidecar_merge_drain([proj], Some(t1), [proj + "/sub"], [proj_sib], Some(t2), [proj, proj_sib])
+  debug_assert(ms3.length() == 2 && ms3.contains(proj) && ms3.contains(proj_sib), "two-round merge dedupes nested subtrees")
+  debug_assert(match mt3 { Some(a) => a.contains(proj + "/a.txt") && a.contains(proj + "/b.txt"); None => false }, "two-round merge unions targets")
+
+  // 9) RefreshBatch::flush bumps switch_gen only when active db matches and file changes commit.
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db(db_path, true)
+  let sg0 = GLOBAL_FILE_SIDECAR_LIVE.switch_gen()
+  GLOBAL_FILE_SIDECAR_LIVE.bump_switch_if_active(db_path + ".other")
+  debug_assert(GLOBAL_FILE_SIDECAR_LIVE.switch_gen() == sg0, "inactive db path does not bump switch_gen")
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([proj_sib]), darwin_ctx=Some(dctx)) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted, "noop refresh ok")
+    Err(e) => panic(e)
+  }
+  debug_assert(GLOBAL_FILE_SIDECAR_LIVE.switch_gen() == sg0, "no-file-change refresh does not bump switch_gen")
+  must_ok(station_sys::write_file_atomic(proj_sib + "/sw.txt", "switchgenbumpneedle\n".to_bytes()), "write sw")
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([proj_sib]), darwin_ctx=Some(dctx)) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted, "file-change refresh ok")
+    Err(e) => panic(e)
+  }
+  debug_assert(GLOBAL_FILE_SIDECAR_LIVE.switch_gen() > sg0, "RefreshBatch::flush bumps switch_gen on committed file change")
+
+  // 10) P0 regression: pending_only resume (only_paths=Some([]), force_reread=true, force_paths=None) under cap preserves unchanged content and does not trigger rebuild.
+  let wdb3 = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(builders_search::file_sidecar_mark_subtrees_pending(wdb3, [proj]).is_ok(), "mark proj subtree pending")
+  wdb3.close()
+  let del_before_p = read_deleted_total()
+  let (kp_fid0, _, _, kp_hc0, _) = read_file_state(proj_sub + "/keep.txt")
+  let rf_pend = file_sidecar_refresh_dirs(
+    w, db_path, [home], [data], stop, fn() { false },
+    only_paths=Some([]), darwin_ctx=Some(dctx), force_reread=true, force_paths=None, max_db_bytes=1L,
+  )
+  match rf_pend {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.needs_rebuild && !st.has_pending && st.dirs_rescanned > 0, "pending_only capped resume completes cleanly")
+    Err(e) => panic("pending_only capped resume failed: " + e)
+  }
+  let (kp_fid1, _, _, kp_hc1, _) = read_file_state(proj_sub + "/keep.txt")
+  debug_assert(kp_fid1 == kp_fid0 && kp_hc1 == kp_hc0 && q_hits("subkeepbodyneedle").contains(proj_sub + "/keep.txt"), "pending_only capped resume preserves unchanged body")
+  let rdb_p = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let meta_p = match builders_search::file_sidecar_read_meta(rdb_p) { Ok(m) => m; Err(e) => panic(e) }
+  rdb_p.close()
+  debug_assert(read_deleted_total() == del_before_p && !builders_search::file_sidecar_should_compact(meta_p), "pending_only capped resume does not spike deleted_files")
+
+  // 11) P1-1 direct RefreshBatch::flush conflict: add_pending/old-dir upserts vs del_prefixes (keeping regular file replacement).
+  let csub = proj + "/conflict_sub"
+  let (cng, _, _) = builders_search::file_sidecar_extract_split_grams("conflict_sub", None)
+  let (tfng, _, _) = builders_search::file_sidecar_extract_split_grams("tofile", None)
+  let cbatch = RefreshBatch::new()
+  cbatch.add_pending.push((csub, 3))
+  cbatch.add_pending.push((csub + "/nested", 4))
+  let wdb_cb = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut p_did = 0L
+  match wdb_cb.each_row_args("SELECT dir_id FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(proj)], fn(cur : sql_db::RowCursor) { p_did = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  cbatch.upserts.push(builders_search::FileSidecarFileInput::{ dir_id: p_did, path: csub, name_lower: "conflict_sub", size: 0L, mtime_ns: 1L, has_content: 0, is_dir: true, name_grams: cng, content_grams: [] })
+  cbatch.upserts.push(builders_search::FileSidecarFileInput::{ dir_id: p_did, path: proj + "/tofile", name_lower: "tofile", size: 10L, mtime_ns: 2L, has_content: 0, is_dir: false, name_grams: tfng, content_grams: [] })
+  cbatch.del_prefixes.push(csub)
+  cbatch.del_prefixes.push(proj + "/tofile")
+  match cbatch.flush(wdb_cb, db_path, builders_search::FILE_SIDECAR_MAX_FILES, builders_search::FILE_SIDECAR_MAX_DB_BYTES, darwin_ctx=Some(dctx)) { Ok(_) => (); Err(e) => panic("conflict batch flush failed: " + e) }
+  let mut c_dirs = 0L; let mut c_pend = 0L; let mut c_sub_dir = 0L; let mut c_tf_file = 0L
+  match wdb_cb.each_row_args("SELECT COUNT(*) FROM dirs WHERE path = ? OR path = ?", [sql_db::SqlArg::Str(csub), sql_db::SqlArg::Str(csub + "/nested")], fn(cur : sql_db::RowCursor) { c_dirs = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  match wdb_cb.each_row_args("SELECT COUNT(*) FROM dirs WHERE mtime_ns = 0", [], fn(cur : sql_db::RowCursor) { c_pend = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  match wdb_cb.each_row_args("SELECT COUNT(*) FROM files WHERE path = ? AND is_dir = 1", [sql_db::SqlArg::Str(csub)], fn(cur : sql_db::RowCursor) { c_sub_dir = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  match wdb_cb.each_row_args("SELECT COUNT(*) FROM files WHERE path = ? AND is_dir = 0", [sql_db::SqlArg::Str(proj + "/tofile")], fn(cur : sql_db::RowCursor) { c_tf_file = cur.raw_i64(0) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  wdb_cb.close()
+  debug_assert(c_dirs == 0L && c_pend == 0L && c_sub_dir == 0L && c_tf_file == 1L, "conflict batch drops deleted dirs/pending and keeps replacement file")
+
+  // 12) P2-1: max_files full-cap flips switch_gen on first capped='1' and not on subsequent empty capped commits.
+  let wdb_mf = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  match wdb_mf.exec("INSERT OR REPLACE INTO meta(key, value) VALUES('capped', '0')") { Ok(_) => (); Err(e) => panic(e.message) }
+  wdb_mf.close()
+  must_ok(station_sys::write_file_atomic(proj_sib + "/overcap.txt", "overcapneedle\n".to_bytes()), "write overcap")
+  let sg_cap0 = GLOBAL_FILE_SIDECAR_LIVE.switch_gen()
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([proj_sib]), max_files=1, darwin_ctx=Some(dctx)) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted, "first max_files capped refresh ok")
+    Err(e) => panic(e)
+  }
+  debug_assert(GLOBAL_FILE_SIDECAR_LIVE.switch_gen() == sg_cap0 + 1, "first max_files capped flip bumps switch_gen once")
+  must_ok(station_sys::write_file_atomic(proj_sib + "/overcap2.txt", "overcapneedle2\n".to_bytes()), "write overcap2")
+  let sg_cap1 = GLOBAL_FILE_SIDECAR_LIVE.switch_gen()
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([proj_sib]), max_files=1, darwin_ctx=Some(dctx)) {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted, "repeat max_files capped refresh ok")
+    Err(e) => panic(e)
+  }
+  debug_assert(GLOBAL_FILE_SIDECAR_LIVE.switch_gen() == sg_cap1, "repeat max_files capped empty commit does not bump switch_gen")
+
+  // 13) P2: expand_dirty strips trailing slash on rel directly.
+  let (out_sl, _, sub_sl, nf_sl) = file_sidecar_darwin_expand_dirty(
+    db_path, [(home, "proj/", true)], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_sl && out_sl.contains(proj) && sub_sl == [proj], "trailing slash rel stripped and matched")
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false)
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar_darwin sidecarFallback zero-PII codes across serial and parallel" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macfb")
+  let home = root + "/home"
+  let data = home + "/.stillfail"
+  let apps = root + "/apps"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home + "/work")
+  let _ = station_sys::mkdir_p(apps)
+  let _ = station_sys::write_file_atomic(home + "/work/note.txt", "fbkeepneedle\n".to_bytes())
+  let _ = station_sys::mkdir_p(apps + "/Keep.app/Contents")
+  let _ = station_sys::write_file_atomic(apps + "/Keep.app/Contents/Info.plist", "fbappinnerneedle\n".to_bytes())
+  fst_write_cfg(data, [home])
+  let stop = host_runtime::CancelToken::new()
+  let dctx = match file_sidecar_darwin_ctx_build(w, home, [home], [apps], [data], file_sidecar_path_is_remote, fn() { false }) { Some(c) => c; None => panic("ctx failed") }
+  let db_path = builders_search::file_sidecar_gen_path(data, 1L)
+  debug_assert(match file_sidecar_build_once(w, db_path, [home, apps], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, darwin_ctx=Some(dctx)) { Ok(s) => !s.aborted; Err(_) => false }, "build ok")
+  let viewer = UpkeepViewer::{ workspace: "ws", home: true, scopes: ImmArray::from_array(["write"]), email: "dev@example.com", lang: "en", manage: true }
+  let asker = FileSearchAsker::{ workspace: "ws", home: true, scopes: ["write"], typist: None, again: true }
+  let sdeps_off = SpotProbeDeps::{ run_probe: Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing disabled.\n") }), os_name: Some("darwin"), apps_dirs: Some([apps]), privacy_home: Some(home), no_privacy_home: false }
+  let dl_now = clock_monotonic_us() / 1000L + 5000L
+  let run_par = fn(q : Array[String]) -> FileSearchPreflight {
+    let pst = FileSearchState::new()
+    let gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    file_search_preflight_with(w, data, viewer, ImmArray::from_array(q), 10, stop, dl_now, None, true, gate, state=pst, home_override=Some(home), spot_deps=Some(sdeps_off))
+  }
+  let run_ser = fn(q : Array[String]) -> FileSearchStats {
+    let st = FileSearchState::new()
+    let (_, ss) = file_search_query(st, home, [data], [], true, q, asker, 10, stop, fn() { 1000L }, world=Some(w), auto_spotlight=true, spot_deps=Some(sdeps_off))
+    ss
+  }
+  // Not ready -> darwin_not_ready (both serial and parallel).
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false)
+  let s_nr = run_ser(["fbkeepneedle"])
+  let p_nr = run_par(["fbkeepneedle"])
+  debug_assert(!s_nr.sidecar_used && s_nr.sidecar_fallback == "darwin_not_ready", "serial not_ready")
+  debug_assert(!p_nr.sidecar_used && p_nr.sidecar_fallback == "darwin_not_ready", "parallel not_ready")
+  // Ready + watch_overflow -> darwin_watch_overflow (both serial and parallel).
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db(db_path, true)
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=false)
+  let s_ov = run_ser(["zzznomatch999"])
+  let p_ov = run_par(["zzznomatch999"])
+  debug_assert(!s_ov.sidecar_used && s_ov.sidecar_fallback == "darwin_watch_overflow", "serial overflow")
+  debug_assert(!p_ov.sidecar_used && p_ov.sidecar_fallback == "darwin_watch_overflow", "parallel overflow")
+  // Force non-meta-cap empty incomplete (watch_overflow=false, watch_capped=false, cut=true via expired walk_left -> darwin_cancelled or empty verify -> darwin_empty_incomplete).
+  let wdb = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = wdb.exec("INSERT OR REPLACE INTO meta(key, value) VALUES('capped', '1')")
+  wdb.close()
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
+  // Pure meta_capped empty Hit stays Hit with empty sidecar_fallback on both serial and parallel.
+  let s_mc = run_ser(["zzznomatch999"])
+  let p_mc = run_par(["zzznomatch999"])
+  debug_assert(s_mc.sidecar_used && s_mc.sidecar_fallback == "", "serial pure meta_cap Hit keeps empty fallback")
+  debug_assert(p_mc.sidecar_used && p_mc.sidecar_fallback == "", "parallel pure meta_cap Hit keeps empty fallback")
+  // watch_capped -> darwin_watch_capped on empty meta_capped.
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+  let s_wc = run_ser(["zzznomatch999"])
+  let p_wc = run_par(["zzznomatch999"])
+  debug_assert(!s_wc.sidecar_used && s_wc.sidecar_fallback == "darwin_watch_capped", "serial watch_capped")
+  debug_assert(!p_wc.sidecar_used && p_wc.sidecar_fallback == "darwin_watch_capped", "parallel watch_capped")
+  // format_version=2 sets other_incomplete=true (not pure meta_cap) -> darwin_empty_incomplete on empty result.
+  let wdb2 = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = wdb2.exec("INSERT OR REPLACE INTO meta(key, value) VALUES('capped', '0'); INSERT OR REPLACE INTO meta(key, value) VALUES('format_version', '2')")
+  wdb2.close()
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
+  let s_ei = run_ser(["zzznomatch999"])
+  let p_ei = run_par(["zzznomatch999"])
+  debug_assert(!s_ei.sidecar_used && s_ei.sidecar_fallback == "darwin_empty_incomplete", "serial empty incomplete (got " + s_ei.sidecar_fallback + ")")
+  debug_assert(!p_ei.sidecar_used && p_ei.sidecar_fallback == "darwin_empty_incomplete", "parallel empty incomplete (got " + p_ei.sidecar_fallback + ")")
+  // Note: Apps .app bundle name retained during hit.
+  let wdb3 = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = wdb3.exec("INSERT OR REPLACE INTO meta(key, value) VALUES('format_version', '" + builders_search::FILE_SIDECAR_FORMAT_VERSION + "')")
+  wdb3.close()
+  let s_app = run_ser(["Keep.app"])
+  debug_assert(s_app.sidecar_used && s_app.sidecar_fallback == "", "serial Keep.app Hit keeps empty fallback")
+  GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false)
   fst_rm_tree(w, root)
 }

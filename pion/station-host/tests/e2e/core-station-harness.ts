@@ -202,6 +202,8 @@ class Cloud {
   relay: string;
   sign: ReturnType<typeof makeGrantKeysAndSigner>["signMemberJwt"];
   hub: Hub | null;
+  reqs: string[] = [];
+  #t0 = Date.now();
   constructor(station: string, ips: string[], relay: string, sign: ReturnType<typeof makeGrantKeysAndSigner>["signMemberJwt"], hub: Hub | null = null) {
     this.station = station;
     this.ips = ips;
@@ -215,10 +217,16 @@ class Cloud {
         this.hub.take(socket as import("node:net").Socket);
         return;
       }
+      const account = this.users.find((u) => req.headers.authorization === "Bearer " + u.access);
+      this.#note(`WS ${req.url} user=${account?.sub ?? "none"} -> 101`);
       socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: stillfail-events\r\n\r\n`);
       socket.on("error", () => {});
       socket.on("data", () => {});
     });
+  }
+  #note(line: string) {
+    this.reqs.push(`+${((Date.now() - this.#t0) / 1000).toFixed(3)}s ${line}`);
+    if (this.reqs.length > 60) this.reqs.shift();
   }
   listen() {
     return new Promise<this>((resolve) => this.server.listen(0, "127.0.0.1", () => {
@@ -237,25 +245,34 @@ class Cloud {
       const now = Math.floor(Date.now() / 1000);
       const hub = this.hub ? { hub_url: this.hubUrl() } : {};
       const account = this.users.find((u) => req.headers.authorization === "Bearer " + u.access);
-      if (!account && this.users.length > 1) return this.#json(res, 401, { error: "unauthorized" });
+      const who = account?.sub ?? (this.users.length > 1 ? "unauth" : this.users[0]?.sub ?? "none");
+      if (!account && this.users.length > 1) {
+        this.#note(`${req.method} ${p} user=${who} -> 401`);
+        return this.#json(res, 401, { error: "unauthorized" });
+      }
       const { sub, email, name } = account ?? this.users[0];
       if (p === "/v1/me") {
+        this.#note(`${req.method} ${p} user=${who} -> 200`);
         return this.#json(res, 200, { user: { sub, email, name }, workspaces: [{ id: WS, name: "Probe", role: "owner", created_at: 1700000000, stations: 1, members: this.users.length, ...hub }], relay_urls: [this.relay], invitations: [] });
       }
       if (p === `/v1/workspaces/${WS}`) {
+        this.#note(`${req.method} ${p} user=${who} -> 200`);
         return this.#json(res, 200, { id: WS, name: "Probe", rev: 1, role: "owner", ...hub, members: this.users.map(({ sub, email }) => ({ sub, email, role: "owner" })), stations: [{ id: this.station, name: "probe-station", online: true, ips: this.ips, endpoint_id: this.station, relay: this.relay }] });
       }
       if (this.hub && req.method === "POST" && p === "/v1/hub/token") {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
         this.hub.grants += 1;
+        this.#note(`${req.method} ${p} user=${who} -> 200`);
         return this.#json(res, 200, { hub_url: this.hubUrl(), client_id: `cli-${String(body.pk_sha256 ?? "").slice(0, 16)}`, token: `hub.jwt.${this.hub.grants}`, expires_at: now + 3600, workspaces: [WS], read_only: false });
       }
       if (req.method === "POST" && p === `/v1/workspaces/${WS}/credential`) {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        this.#note(`${req.method} ${p} user=${who} dev=${String(body.device ?? "").slice(0, 8)} -> 200`);
         return this.#json(res, 200, { credential: this.sign(WS, String(body.device), "owner", { sub, email, sid: this.users.length > 1 ? sub : undefined }), issued_at: now, expires_at: now + 3000, relay_url: this.relay });
       }
       if (p === "/v1/changelog") return this.#json(res, 200, { entries: [] });
       if (p === "/v1/auth/sessions") return this.#json(res, 200, { sessions: [] });
+      this.#note(`${req.method} ${p} user=${who} -> 404`);
       return this.#json(res, 404, { error: "not_found" });
     });
   }

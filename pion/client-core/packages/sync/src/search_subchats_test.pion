@@ -1,0 +1,257 @@
+// Tests for `search` topic's `subchats` param (`subchats: false` excludes led sub-chats end to end):
+// empty-query recent chats, keyword local chats (`chat_find` filled + cache isolation), local `said`
+// messages, remote `stationSearch` query path & limit expansion, and `merge_search` dropping hits with
+// `refs.led = true` or local SQLite `chat.led = 1`.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn ssc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("search_subchats_test: " + msg)
+  }
+}
+
+fn ssc_put_chat(
+  core : ClientCore, station : String, id : String, thread : Int, title : String,
+  last_active : Int, led : Bool, archived : Int = 0,
+) -> Unit {
+  let opener = if led { ",\"opener\":{\"led\":true,\"station\":\"" + station + "\",\"session\":\"parent\"}" } else { "" }
+  let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() +
+  ",\"title\":\"" + title + "\"" + opener +
+  ",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + last_active.to_string() + "}"
+  match core.db.run(
+    "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, led, json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, NULL, 0, 1, 0, NULL, 0, 0, ?8, ?9)",
+    params=[
+      base_codec::json_str(station),
+      base_codec::json_str(id),
+      base_codec::json_int(archived),
+      base_codec::json_int(thread),
+      base_codec::json_int(thread),
+      base_codec::json_str(id),
+      base_codec::json_int(last_active),
+      base_codec::json_int(if led { 1 } else { 0 }),
+      base_codec::json_str(doc),
+    ],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ssc_put_chat: " + e.message)
+  }
+}
+
+fn ssc_put_said(core : ClientCore, station : String, thread : Int, seq : Int, at : Int, text : String) -> Unit {
+  match core.db.run(
+    "INSERT INTO said (station, thread, seq, n, at, text) VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+    params=[
+      base_codec::json_str(station),
+      base_codec::json_int(thread),
+      base_codec::json_int(seq),
+      base_codec::json_int(at),
+      base_codec::json_str(text),
+    ],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ssc_put_said: " + e.message)
+  }
+}
+
+fn ssc_fill_chat_find(core : ClientCore) -> Unit {
+  let _ = core.chat_find_step(64)
+  for _i in 0..<20 {
+    if !core.chat_find_left() { break }
+    let _ = core.chat_find_step(64)
+  }
+}
+
+fn ssc_ids(items : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for item in items {
+    match present::cj_text(item, "id") {
+      Some(id) => out.push(id)
+      None => ()
+    }
+  }
+  out
+}
+
+fn ssc_msg_chats(items : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for m in items {
+    match present::cj_text(present::cj_at(m, "chat"), "id") {
+      Some(id) => out.push(id)
+      None => ()
+    }
+  }
+  out
+}
+
+fn ssc_setup(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, station : HeldStation) -> ClientCore {
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let ws_addr = OPS_WS + "/st1"
+  let core = ClientCore::new(OPS_WS, ws_addr, rt, h.db, station.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = store::upsert_workspace(
+    h.db,
+    OPS_WS,
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}",
+    confirmed=Some(1000L),
+  )
+  core.attach_station_transport(ws_addr, station.transport(), workspace=OPS_WS)
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  core.membership.set_unauthenticated(false)
+  let _ = core.commit_cloud_me(smo_me_for(OPS_WS, "owner", false), req_seq=1L)
+  let _ = core.take_ui_config_changed_ws()
+  core
+}
+
+test "search_subchats: local empty, keyword, cache isolation, and said messages" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = HeldStation::new()
+  let core = ssc_setup(rt, s, "ssc-local", station)
+  let st = OPS_WS + "/st1"
+
+  // Put 10 newer led sub-chats and 2 older normal chats matching "signal".
+  for i in 0..<10 {
+    ssc_put_chat(core, st, "led-" + i.to_string(), 100 + i, "signal sub " + i.to_string(), 9000 - i * 10, true)
+    ssc_put_said(core, st, 100 + i, 1, 9000 - i * 10, "signal body sub " + i.to_string())
+  }
+  ssc_put_chat(core, st, "main-1", 201, "signal main one", 1000, false)
+  ssc_put_chat(core, st, "main-2", 202, "signal main two", 900, false)
+  ssc_put_said(core, st, 201, 1, 1000, "signal body main one")
+  ssc_fill_chat_find(core)
+
+  // Default (omitted subchats): sub-chats appear.
+  let s_all = dp_value(dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"signal\",\"limit\":5,\"elsewhere\":false"))
+  ssc_must(ssc_ids(present::cj_arr(s_all, "items")).contains("led-0"), "default search includes led-0")
+
+  // Empty query with subchats=false returns only main-1, main-2 (never crowded out by led-*).
+  let s_empty = dp_value(dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"\",\"limit\":5,\"subchats\":false,\"elsewhere\":false"))
+  let empty_ids = ssc_ids(present::cj_arr(s_empty, "items"))
+  ssc_must(empty_ids == ["main-1", "main-2"], "empty subchats=false: " + empty_ids.join(","))
+
+  // Keyword query with subchats=false returns main-1, main-2 (distinct cache key from subchats omitted).
+  let s_kw = dp_value(dp_sub(core, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"signal\",\"limit\":5,\"subchats\":false,\"elsewhere\":false"))
+  let kw_ids = ssc_ids(present::cj_arr(s_kw, "items"))
+  ssc_must(kw_ids == ["main-1", "main-2"], "kw subchats=false: " + kw_ids.join(","))
+
+  // Re-running default query still returns led-0 (no cache poisoning from subchats=false).
+  let s_all_again = dp_value(dp_sub(core, 4, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"signal\",\"limit\":5,\"elsewhere\":false"))
+  ssc_must(ssc_ids(present::cj_arr(s_all_again, "items")).contains("led-0"), "default search after false still includes led-0")
+
+  // Local said walk respects subchats=false.
+  while core.search_said_turn() {}
+  let s_all_msgs = dp_value(dp_sub(core, 5, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"signal\",\"limit\":5,\"elsewhere\":false"))
+  ssc_must(ssc_msg_chats(present::cj_arr(s_all_msgs, "messages")).contains("led-0"), "default messages include led-0")
+  let s_no_led_msgs = dp_value(dp_sub(core, 6, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"signal\",\"limit\":5,\"subchats\":false,\"elsewhere\":false"))
+  let msg_ids = ssc_msg_chats(present::cj_arr(s_no_led_msgs, "messages"))
+  ssc_must(msg_ids == ["main-1"], "subchats=false messages: " + msg_ids.join(","))
+}
+
+test "search_subchats: stationSearch path, limit expansion, and remote merge filtering" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = HeldStation::new()
+  let core = ssc_setup(rt, s, "ssc-remote", station)
+  let st = OPS_WS + "/st1"
+
+  // Verify stationSearch path and limit expansion when subchats=false.
+  let topic = protocol::Topic::{
+    name: "search",
+    params: [
+      ("scope", base_codec::json_str(OPS_WS)),
+      ("query", base_codec::json_str("alpha")),
+      ("subchats", base_codec::json_bool(false)),
+    ],
+  }
+  let sub_topics = search_station_topics(st, topic)
+  ssc_must(sub_topics.length() == 2, "expected fast + file lanes")
+  ssc_must(sub_topics[0].param_num("limit") == Some(50.0), "limit expanded to 50 when subchats=false")
+  ssc_must(sub_topics[0].param_bool("subchats") == Some(false), "subchats=false forwarded to stationSearch")
+  let path = station_search_path(sub_topics[0], false)
+  ssc_must(path.contains("subchats=0"), "station_search_path includes subchats=0: " + path)
+
+  // Local SQLite row knows `legacy-led` is led=1 even if older station omits `refs.led`.
+  ssc_put_chat(core, st, "legacy-led", 301, "legacy sub", 5000, true)
+  ssc_put_chat(core, st, "normal-chat", 302, "normal chat", 4000, false)
+
+  // Remote station returns:
+  // - chat/message with refs.led=true (`remote-led`)
+  // - chat/message without refs.led but local led=1 (`legacy-led`)
+  // - normal chat/message (`normal-chat`)
+  let _ = dp_sub(core, 10, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"alpha\",\"subchats\":false,\"elsewhere\":false")
+  rt.advance(200)
+  rdc_answer(
+    station,
+    "GET /search?q=alpha&kinds=chat%2Cmessage%2Cjob&limit=50&subchats=0",
+    0,
+    200,
+    "{\"groups\":[{\"kind\":\"chat\",\"hits\":[" +
+    "{\"chat\":\"remote-led\",\"thread\":401,\"title\":\"alpha remote led\",\"led\":true,\"at\":9000}," +
+    "{\"chat\":\"legacy-led\",\"thread\":301,\"title\":\"alpha legacy led\",\"at\":8000}," +
+    "{\"chat\":\"normal-chat\",\"thread\":302,\"title\":\"alpha normal\",\"at\":7000}" +
+    "]},{\"kind\":\"message\",\"hits\":[" +
+    "{\"chat\":\"remote-led\",\"thread\":401,\"seq\":1,\"text\":\"alpha msg remote\",\"led\":true,\"at\":9000}," +
+    "{\"chat\":\"legacy-led\",\"thread\":301,\"seq\":1,\"text\":\"alpha msg legacy\",\"at\":8000}," +
+    "{\"chat\":\"normal-chat\",\"thread\":302,\"seq\":1,\"text\":\"alpha msg normal\",\"at\":7000}" +
+    "]}]}",
+  )
+  rdc_answer(
+    station,
+    "GET /search?q=alpha&kinds=file&limit=50&subchats=0",
+    0,
+    200,
+    "{\"groups\":[]}",
+  )
+  let _ = rt.run_ready()
+
+  let filtered = dp_value(dp_sub(core, 11, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"alpha\",\"subchats\":false,\"elsewhere\":false"))
+  let got_chats = ssc_ids(present::cj_arr(filtered, "items"))
+  ssc_must(got_chats == ["normal-chat"], "remote chat merge drops led: " + got_chats.join(","))
+  let got_msgs = ssc_msg_chats(present::cj_arr(filtered, "messages"))
+  ssc_must(got_msgs == ["normal-chat"], "remote msg merge drops led: " + got_msgs.join(","))
+
+  // Legacy station ignoring subchats=0: when all hits on the first page are locally-known led
+  // sub-chats (filtered down to 0) but the station reports `more: true`, keep `chatsMore` and
+  // `messagesMore` true so later non-subchat hits remain reachable.
+  let _ = dp_sub(core, 12, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"beta\",\"subchats\":false,\"elsewhere\":false")
+  rt.advance(200)
+  rdc_answer(
+    station,
+    "GET /search?q=beta&kinds=chat%2Cmessage%2Cjob&limit=50&subchats=0",
+    0,
+    200,
+    "{\"groups\":[{\"kind\":\"chat\",\"more\":true,\"hits\":[" +
+    "{\"chat\":\"legacy-led\",\"thread\":301,\"title\":\"beta legacy led\",\"at\":8000}" +
+    "]},{\"kind\":\"message\",\"more\":true,\"hits\":[" +
+    "{\"chat\":\"legacy-led\",\"thread\":301,\"seq\":1,\"text\":\"beta msg legacy\",\"at\":8000}" +
+    "]}]}",
+  )
+  rdc_answer(
+    station,
+    "GET /search?q=beta&kinds=file&limit=50&subchats=0",
+    0,
+    200,
+    "{\"groups\":[]}",
+  )
+  let _ = rt.run_ready()
+
+  let empty_with_more = dp_value(dp_sub(core, 13, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"beta\",\"subchats\":false,\"elsewhere\":false"))
+  ssc_must(present::cj_arr(empty_with_more, "items").is_empty(), "all-led chat page filtered to 0 items")
+  ssc_must(present::cj_arr(empty_with_more, "messages").is_empty(), "all-led message page filtered to 0 messages")
+  ssc_must(present::cj_true(empty_with_more, "chatsMore"), "chatsMore stays true when remote more=true and all hits were filtered as led")
+  ssc_must(present::cj_true(empty_with_more, "messagesMore"), "messagesMore stays true when remote more=true and all hits were filtered as led")
+
+  core.stop()
+  s.dispose()
+}

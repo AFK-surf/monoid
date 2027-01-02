@@ -4,6 +4,7 @@ import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -762,9 +763,9 @@ fn attention_note(v : core_bus::TypedMarkItem) -> String {
 }
 
 ///|
-/// A row of 待处理 (`i`, the core's item, of workspace `ws`) pressed: its chat beside the board in view, or over Home
-/// in its workspace (switched to where it is not `w`); one waiting on them opened at what waits (its `seq`: go_to).
-fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : core_bus::TypedMarkItem, close : () -> Unit, stops? : Array[sfbase::ReviewStop], over? : Bool) -> Unit {
+/// Same as `attention_go`, returning `true` when the chat opened in this window's stack and `false` when routed to
+/// another workspace window (so press-ahead handoff never binds a lease to the wrong window).
+fn attention_go_here(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : core_bus::TypedMarkItem, close : () -> Unit, stops? : Array[sfbase::ReviewStop], over? : Bool) -> Bool {
   let stops = match stops { Some(x) => x, None => [] }
   let over = match over { Some(x) => x, None => false }
   close()
@@ -775,7 +776,7 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
     sfbase::go_to(chat, seq.to_double(), ask=true)
   }
   if ws == w.id && sfbase::notice_on_board(chat) {
-    return
+    return true
   }
   // (of a workspace another window shows live: opened there, that window to the front: sfbase's window_workspace.pion)
   if ws != w.id && sfbase::in_workspace_window(ws, fn() {
@@ -783,7 +784,7 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
     sfbase::nav_over_home([.Chat(chat)])
     sfbase::show_chosen()
   }) {
-    return
+    return false
   }
   // (opened and gone through in one change: its page made knowing it is gone through, sfapp's review_bar_node)
   signals::start_batch()
@@ -833,6 +834,14 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
     sfbase::review_reset()
   }
   signals::end_batch()
+  true
+}
+
+///|
+/// A row of 待处理 (`i`, the core's item, of workspace `ws`) pressed: its chat beside the board in view, or over Home
+/// in its workspace (switched to where it is not `w`); one waiting on them opened at what waits (its `seq`: go_to).
+fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : core_bus::TypedMarkItem, close : () -> Unit, stops? : Array[sfbase::ReviewStop], over? : Bool) -> Unit {
+  attention_go_here(src, w, ws, i, close, stops?=stops, over?=over) |> ignore
 }
 
 ///|
@@ -905,7 +914,7 @@ fn attention_acts(src : sfbase::Source, i : core_bus::TypedMarkItem) -> Array[(S
 /// (always to a finger, which hovers over nothing) what it offers (attention_acts: shown only while it can be pressed,
 /// never a clear one under the hand), `done` only when a row leaves; `lit`: the one open beside the list. A plain card's answers
 /// under its line where `quick`: each's detail its tip (a finger's: under them). Pressed, `go`.
-fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> core_bus::TypedMarkItem, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : () -> core_bus::TypedNotice, done? : (core_bus::TypedMarkItem) -> Unit, tips? : sf::TipLayer, at? : sf::ListAt, more? : () -> Bool, go : () -> Unit) -> Unit {
+fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> core_bus::TypedMarkItem, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : () -> core_bus::TypedNotice, done? : (core_bus::TypedMarkItem) -> Unit, tips? : sf::TipLayer, at? : sf::ListAt, more? : () -> Bool, chat_ref? : () -> Option[sfbase::ChatRef], target_seq? : () -> Option[Double], chat_room? : (view::View, sfbase::ChatRef) -> (Double, Option[Double]), go_here? : () -> Bool, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
   let _ = quick
   let ws_name = match ws_name { Some(v2) => v2, None => fn() { "" } }
@@ -958,6 +967,34 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> core_bu
     Some(t) => Some(t)
     Option::None => sf::panel_tips_of(row)
   }
+  let ahead = if is_snoozed || src.read_only {
+    Option::None
+  } else {
+    match chat_ref {
+      Some(get_ref) => {
+        let ahead_tips = match tips {
+          Some(t) => t
+          Option::None => sf::TipLayer::new(fn() { Option::None })
+        }
+        Some(sfpages::ChatPressAhead::new(row, src, ahead_tips, get_ref, target_seq?=target_seq, room?=chat_room))
+      }
+      Option::None => Option::None
+    }
+  }
+  let run_go = match go_here {
+    Some(f) => f
+    Option::None => fn() { go(); true }
+  }
+  let open_go = fn() {
+    match ahead {
+      Some(a) =>
+      match signals::untracked(fn() { (a.target)() }) {
+        Some(chat) => a.open_here(chat, run_go)
+        Option::None => run_go() |> ignore
+      }
+      Option::None => run_go() |> ignore
+    }
+  }
   let snooze = fn(it : core_bus::TypedMarkItem, span : String) {
     attention_snooze_for(src, it, span)
     done(it)
@@ -972,15 +1009,21 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> core_bu
     guard !is_history && card_at.v is Some(card) && card.alive() else { return }
     if !menu_made.v {
       menu_made.v = true
-      attention_row_menu_node(row, card, src, i, menu_in, menu_open, is_snoozed, done, snooze, go)
+      attention_row_menu_node(row, card, src, i, menu_in, menu_open, is_snoozed, done, snooze, open_go)
     }
     menu_in.set(true)
   }
+  let was_down = signals::ref_new(false)
   // (a row's block given another row (a list's reused block): a menu open on the one before let go at once, nothing
   // of it left going out over the row the block shows now nor taking a press there; made again as it is next opened)
   row.on_reused(fn() {
     menu_open.set(false)
     menu_in.set(false)
+    was_down.v = false
+    match ahead {
+      Some(a) => a.reset()
+      Option::None => ()
+    }
   })
   // Hover quick actions on desktop (at most 3 icons): Snooze (`wait`) + `done`/`alert` primary + `archive`.
   let hover_acts = fn(it : core_bus::TypedMarkItem) -> Array[(String, String, String, () -> Unit)] {
@@ -1016,7 +1059,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> core_bu
     }
     out
   }
-  let card = sf::action_box_node(row, title, fn(_) { go() }, fn(r) {
+  let card = sf::action_box_node(row, title, fn(_) { open_go() }, fn(r) {
     sf::style_node(r, fn() {
       let on = sf::lit_in_node(r) || lit()
       let base = if mobile {
@@ -1033,6 +1076,10 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> core_bu
     }, loc="src/sfdesk/attention.pion@stillfail")
     // (held or right clicked, a notice of 记录 offers nothing, but the press is still taken as that, never a tap)
     r.on_menu(fn(_) {
+      match ahead {
+        Some(a) => a.cancel()
+        Option::None => ()
+      }
       if !is_history {
         menu_mount()
         menu_open.set(true)
@@ -1196,6 +1243,24 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> core_bu
     }, loc="src/sfdesk/attention.pion@stillfail")
   }, loc="src/sfdesk/attention.pion@stillfail")
   card_at.v = Some(card)
+  // Passively observe the action_box_node's own `pressed()` cell without installing a gesture or drag handler:
+  // scroll arbitration, 64 ms tap highlight, long-press highlight clearing, haptics, and `on_menu` stay 100% native.
+  match ahead {
+    Some(a) =>
+    row.reacts(fn() { card.pressed() }, fn(is_down) {
+      if is_down && !was_down.v {
+        was_down.v = true
+        if signals::untracked(fn() { (a.target)() }) is Some(_) {
+          let (wx, wy) = card.tree.pointer_said()
+          a.down_at(wx, wy, card.window_down_is_finger())
+        }
+      } else if !is_down && was_down.v {
+        was_down.v = false
+        a.up()
+      }
+    })
+    Option::None => ()
+  }
 }
 
 ///|
@@ -1758,7 +1823,19 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
     match kind {
       2 => {
         let notice = fn() { collections::opt_unwrap_or_else(row_c.get().notice, sfbase::notice_item_empty) }
-        attention_item_node(wrap, src, fn() { empty_item }, mobile=true, now_at=minute, history=notice, fn() {
+        attention_item_node(wrap, src, fn() { empty_item }, mobile=true, now_at=minute, history=notice, chat_ref=fn() {
+          let n = notice()
+          if attention_history_opens_here(n) && !sfbase::workspace_device_out(n.workspace) {
+            Some(attention_history_chat_ref(n))
+          } else {
+            Option::None
+          }
+        }, target_seq=fn() {
+          match notice().seq {
+            Some(n) if n > 0L => Some(n.to_double())
+            _ => Option::None
+          }
+        }, chat_room=fn(v, r) { chat_room_of(src, v, r) }, fn() {
           attention_open_history(src, w, signals::untracked(notice))
         })
       }
@@ -1767,21 +1844,30 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
         let (ws_id, _, it) = signals::untracked(fn() { item_c.get() })
         attention_snooze_item(src, ws_id, it, 0.0)
       })
-      _ =>
-      attention_item_node(wrap, src, item, ws_name=ws_name, mobile=true, now_at=minute, fn() {
-        let (ws_id, _, it) = signals::untracked(fn() { item_c.get() })
-        if attention_is_system(it) {
-          attention_open_system(src, w, ws_id, it)
-          return
+      _ => {
+        let open_row = fn() {
+          let (ws_id, _, it) = signals::untracked(fn() { item_c.get() })
+          if attention_is_system(it) {
+            attention_open_system(src, w, ws_id, it)
+            return true
+          }
+          // (gone through as the page lists them: its filter's, newest first, every visible workspace's chats)
+          let tab_items = collections::arr_map(collections::arr_filter(signals::untracked(fn() { attention_flat_items(src, w, marks=marks).0 }), fn(x) {
+            !attention_is_system(x.2)
+          }), fn(x) { x.2 })
+          let keep = attention_keep_on_open(src, it)
+          let same = attention_go_here(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
+          if keep { sfbase::after_page_opens(fn() { attention_keep(src, it, false) }) }
+          same
         }
-        // (gone through as the page lists them: its filter's, newest first, every visible workspace's chats)
-        let tab_items = collections::arr_map(collections::arr_filter(signals::untracked(fn() { attention_flat_items(src, w, marks=marks).0 }), fn(x) {
-          !attention_is_system(x.2)
-        }), fn(x) { x.2 })
-        let keep = attention_keep_on_open(src, it)
-        attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
-        if keep { sfbase::after_page_opens(fn() { attention_keep(src, it, false) }) }
-      })
+        attention_item_node(wrap, src, item, ws_name=ws_name, mobile=true, now_at=minute, chat_ref=fn() {
+          let it = item()
+          if attention_is_system(it) { Option::None } else { Some(attention_chat(it)) }
+        }, target_seq=fn() {
+          let it = item()
+          if it.kind == "wait" { collections::opt_map(it.seq, fn(n) { n.to_double() }) } else { Option::None }
+        }, chat_room=fn(v, r) { chat_room_of(src, v, r) }, go_here=open_row, fn() { open_row() |> ignore })
+      }
     }
     wrap.show(at_once=true, fn() { has_next_c.get() }, fn(sep) {
       sep

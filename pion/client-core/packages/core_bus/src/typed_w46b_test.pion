@@ -1,0 +1,139 @@
+// Wave 46 Lane B (`R22 17->12`) unit tests for `loginSessions`, `machineLogin`, `machineLoginScreen`,
+// `stationSearch`, and `letters`: exact string roundtrip, omitted vs explicit `null`, reordered nulls `same_view`,
+// duplicate key overwriting `null`, `-0`/scientific/big int preservation, invalid i54/u32 rejection, `extra`,
+// and `view_is_sensitive`.
+
+fn w46b_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w46b test failed: " + msg)
+  }
+}
+
+fn w46b_read_ok(topic : String, s : String) -> TypedView {
+  match view_read(topic, s) {
+    Some(v) => v
+    None => panic(topic + " rejected valid JSON: " + s)
+  }
+}
+
+fn w46b_read_err(topic : String, s : String) -> Unit {
+  if view_read(topic, s).is_some() {
+    panic(topic + " accepted invalid JSON: " + s)
+  }
+}
+
+test "w46b loginSessions: roundtrip, null vs omitted, reordered nulls, dup key, exact nums, i54 bounds, sensitive" {
+  let full = "[{\"id\":\"s1\",\"name\":\"Mac\",\"created_at\":1797740800,\"expires_at\":1800332800,\"refresh_expires_at\":1800339999,\"current\":true,\"time\":{\"created_at\":{\"at\":1797740800000,\"ago\":\"3d\",\"neg\":-0}},\"big\":9007199254740993,\"sci\":1.5e-7,\"zero\":-0}]"
+  let v_full = w46b_read_ok("loginSessions", full)
+  w46b_must(view_is_sensitive(v_full), "loginSessions must be sensitive")
+  let (_, out) = view_text(v_full)
+  w46b_must(out == full, "loginSessions roundtrip mismatch:\n got: " + out + "\nwant: " + full)
+
+  // Omitted vs explicit null must differ.
+  let omit_s = "[{\"id\":\"s1\"}]"
+  let null_s = "[{\"id\":\"s1\",\"name\":null,\"created_at\":null,\"current\":null,\"time\":null}]"
+  let v_omit = w46b_read_ok("loginSessions", omit_s)
+  let v_null = w46b_read_ok("loginSessions", null_s)
+  w46b_must(!same_view(Some(v_omit), Some(v_null)), "omitted vs explicit null must differ")
+  w46b_must(view_text(v_omit).1 == omit_s, "omit roundtrip: " + view_text(v_omit).1)
+  w46b_must(view_text(v_null).1 == null_s, "null roundtrip: " + view_text(v_null).1)
+
+  // Reordered null keys must compare equal under same_view.
+  let n_ab = w46b_read_ok("loginSessions", "[{\"name\":null,\"created_at\":null,\"z\":null,\"a\":null}]")
+  let n_ba = w46b_read_ok("loginSessions", "[{\"a\":null,\"created_at\":null,\"z\":null,\"name\":null}]")
+  w46b_must(same_view(Some(n_ab), Some(n_ba)), "reordered nulls must have same_view=true")
+
+  // Duplicate key overwriting null clears the null mark; overwriting non-null sets null mark.
+  let dup_on = w46b_read_ok("loginSessions", "[{\"name\":null,\"name\":\"Mac\",\"created_at\":null,\"created_at\":100}]")
+  let clean_on = w46b_read_ok("loginSessions", "[{\"name\":\"Mac\",\"created_at\":100}]")
+  w46b_must(same_view(Some(dup_on), Some(clean_on)), "dup non-null must clear null mark")
+  w46b_must(view_text(dup_on).1 == "[{\"name\":\"Mac\",\"created_at\":100}]", "dup non-null wire: " + view_text(dup_on).1)
+
+  let dup_off = w46b_read_ok("loginSessions", "[{\"name\":\"Mac\",\"name\":null}]")
+  let clean_off = w46b_read_ok("loginSessions", "[{\"name\":null}]")
+  w46b_must(same_view(Some(dup_off), Some(clean_off)), "dup null must set null mark")
+
+  // Reject illegal i54 values and non-array roots.
+  for bad in [
+    "[{\"created_at\":1.5}]",
+    "[{\"created_at\":1.0000000000000001}]",
+    "[{\"created_at\":9007199254740992}]",
+    "[{\"expires_at\":-9007199254740992}]",
+    "[{\"refresh_expires_at\":\"100\"}]",
+    "{}",
+  ] {
+    w46b_read_err("loginSessions", bad)
+  }
+}
+
+test "w46b machineLogin: roundtrip, sensitive, rejects invalid i54 and u32 port" {
+  let sample = "{\"id\":\"l1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"name\":\"gh\",\"title\":\"Sign in gh\",\"command\":\"gh auth login\",\"state\":\"browser\",\"step\":\"open\",\"active\":true,\"url\":\"https://github.com/login\",\"domain\":\"github.com\",\"port\":8080,\"waiting\":false,\"listening\":false,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1700000000000,\"expiresAt\":1700000900000}"
+  let v = w46b_read_ok("machineLogin", sample)
+  w46b_must(view_is_sensitive(v), "machineLogin must be sensitive")
+  w46b_must(view_text(v).1 == sample, "machineLogin roundtrip: " + view_text(v).1)
+  for bad in [
+    "{\"id\":\"l1\",\"station\":\"ws1/st1\",\"stationName\":\"W\",\"name\":\"gh\",\"title\":\"t\",\"command\":\"c\",\"state\":\"s\",\"active\":true,\"waiting\":false,\"listening\":false,\"statusText\":\"\",\"whenText\":\"\",\"startedAt\":1.5,\"expiresAt\":1}",
+    "{\"id\":\"l1\",\"station\":\"ws1/st1\",\"stationName\":\"W\",\"name\":\"gh\",\"title\":\"t\",\"command\":\"c\",\"state\":\"s\",\"active\":true,\"waiting\":false,\"listening\":false,\"statusText\":\"\",\"whenText\":\"\",\"startedAt\":9007199254740992,\"expiresAt\":1}",
+    "{\"id\":\"l1\",\"station\":\"ws1/st1\",\"stationName\":\"W\",\"name\":\"gh\",\"title\":\"t\",\"command\":\"c\",\"state\":\"s\",\"active\":true,\"port\":4294967296,\"waiting\":false,\"listening\":false,\"statusText\":\"\",\"whenText\":\"\",\"startedAt\":1,\"expiresAt\":1}",
+    "{\"id\":\"l1\",\"station\":\"ws1/st1\",\"stationName\":\"W\",\"name\":\"gh\",\"title\":\"t\",\"command\":\"c\",\"state\":\"s\",\"active\":true,\"port\":-1,\"waiting\":false,\"listening\":false,\"statusText\":\"\",\"whenText\":\"\",\"startedAt\":1,\"expiresAt\":1}",
+  ] {
+    w46b_read_err("machineLogin", bad)
+  }
+}
+
+test "w46b machineLoginScreen: roundtrip, sensitive, rejects invalid u32 cursors and missing fields" {
+  let sample = "{\"rows\":[\"line 1\",\"line 2\"],\"cursorX\":4,\"cursorY\":1,\"echo\":false,\"live\":true}"
+  let v = w46b_read_ok("machineLoginScreen", sample)
+  w46b_must(view_is_sensitive(v), "machineLoginScreen must be sensitive")
+  w46b_must(view_text(v).1 == sample, "machineLoginScreen roundtrip: " + view_text(v).1)
+  for bad in [
+    "{\"rows\":[],\"cursorX\":-1,\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[],\"cursorX\":4294967296,\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[],\"cursorX\":1.5,\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[],\"cursorX\":1.0000000000000001,\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[],\"cursorX\":\"0\",\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[],\"cursorX\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[1],\"cursorX\":0,\"cursorY\":0,\"echo\":true,\"live\":true}",
+  ] {
+    w46b_read_err("machineLoginScreen", bad)
+  }
+}
+
+test "w46b stationSearch: omitted vs null vs empty groups, reordered nulls, dup key, exact nums, extra" {
+  let s_omit = "{}"
+  let s_null = "{\"groups\":null}"
+  let s_empty = "{\"groups\":[]}"
+  let v_omit = w46b_read_ok("stationSearch", s_omit)
+  let v_null = w46b_read_ok("stationSearch", s_null)
+  let v_empty = w46b_read_ok("stationSearch", s_empty)
+  w46b_must(!view_is_sensitive(v_omit), "stationSearch is not sensitive")
+  w46b_must(!same_view(Some(v_omit), Some(v_null)), "omit vs null groups must differ")
+  w46b_must(!same_view(Some(v_omit), Some(v_empty)), "omit vs empty groups must differ")
+  w46b_must(!same_view(Some(v_null), Some(v_empty)), "null vs empty groups must differ")
+  w46b_must(view_text(v_omit).1 == s_omit, "omit wire")
+  w46b_must(view_text(v_null).1 == s_null, "null wire")
+  w46b_must(view_text(v_empty).1 == s_empty, "empty wire")
+
+  let rich = "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"thread\":9007199254740993,\"score\":-0,\"eps\":1.25e-9}]}],\"meta\":\"ok\"}"
+  let v_rich = w46b_read_ok("stationSearch", rich)
+  w46b_must(view_text(v_rich).1 == rich, "stationSearch rich roundtrip: " + view_text(v_rich).1)
+
+  let dup = w46b_read_ok("stationSearch", "{\"groups\":null,\"groups\":[],\"b\":null,\"a\":null}")
+  let norm = w46b_read_ok("stationSearch", "{\"groups\":[],\"a\":null,\"b\":null}")
+  w46b_must(same_view(Some(dup), Some(norm)), "dup key and reordered nulls must match")
+  w46b_read_err("stationSearch", "{\"groups\":123}")
+}
+
+test "w46b letters: open object roundtrip, reordered nulls, dup key, exact numbers, not sensitive" {
+  let l1 = w46b_read_ok("letters", "{\"b\":null,\"a\":null,\"big\":9007199254740993,\"neg\":-0,\"sci\":2e10}")
+  let l2 = w46b_read_ok("letters", "{\"a\":null,\"b\":null,\"sci\":2e10,\"neg\":-0,\"big\":9007199254740993}")
+  w46b_must(!view_is_sensitive(l1), "letters is not sensitive")
+  w46b_must(same_view(Some(l1), Some(l2)), "reordered letters nulls must have same_view=true")
+  w46b_must(view_text(l1).1 == "{\"a\":null,\"b\":null,\"big\":9007199254740993,\"neg\":-0,\"sci\":2e10}", "letters wire: " + view_text(l1).1)
+
+  let l_dup = w46b_read_ok("letters", "{\"a\":null,\"a\":\"x\"}")
+  let l_clean = w46b_read_ok("letters", "{\"a\":\"x\"}")
+  w46b_must(same_view(Some(l_dup), Some(l_clean)), "letters dup key must overwrite null")
+  w46b_must(!same_view(Some(w46b_read_ok("letters", "{}")), Some(w46b_read_ok("letters", "{\"a\":null}"))), "letters omit vs null")
+  w46b_read_err("letters", "[]")
+}

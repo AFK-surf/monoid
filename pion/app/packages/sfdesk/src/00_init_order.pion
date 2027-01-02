@@ -531,6 +531,31 @@ let init_desk : Unit = {
   // what the pages ask of the frame: what a row dragged carries. Said once, as the app starts (reset runs only as a
   // Tester starts: a wire set there is never set in the app)
   sfbase::drag_carried.v = dragged
+  sfpages::chat_press_room_of.v = Some(chat_room_of)
+}
+
+///|
+/// Expected `(chat_width, list_x)` for target chat `r`'s press-ahead prewarming in the active shell mode (`Taped`,
+/// `Small`, or `Paned`), matching the width and origin `chat_body_node` mounts at rest.
+fn chat_room_of(src : sfbase::Source, n : view::View, r : sfbase::ChatRef) -> (Double, Option[Double]) {
+  let ww = n.window_w()
+  let wh = n.window_h()
+  if wide.tape.get() && tape_goes.node is Some(_) {
+    let has_side = side_drawn_open(src, r)
+    let tr = tape_room(ww, wh, n.keyboard_inset(), has_side, has_side)
+    let w = tr.main_to - (if has_side { 0.0 } else { tr.under })
+    (w, Some(tape_shows_left() + bar_gap_now()))
+  } else if sf::layout(ww) is sf::Layout::Small {
+    (ww, Some(0.0))
+  } else {
+    let pane = pane_w_at(src, n)
+    let side_w = if pane >= side_both_least && side_drawn_open(src, r) {
+      side_width_of(pane, side_front_web.v.get(tabs_key(r)).unwrap_or(false))
+    } else {
+      0.0
+    }
+    (sf::dmax(0.0, pane - side_w), Some(ww - pane))
+  }
 }
 
 // origin: drive_tab.mbt:32:1:23:23

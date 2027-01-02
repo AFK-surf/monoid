@@ -1,0 +1,353 @@
+import "collections"
+import "headless"
+import "motion"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Global hover tooltip for truncated text nodes within a window (`presented_nodes`):
+// reveals the full untruncated text on pointer rest only when a visible text node is
+// actively clipped (`View::words_cut_now`), not occluded by a later surface, and not
+// already covered by an explicit `tip_node`, `TextField`, or `Tooltip`. Adds zero
+// per-text-node views or bindings and mounts its single bubble holder lazily on first
+// truncated hover.
+
+///|
+/// Whether `id` or any ancestor already owns an explicit `tip_node`, sits inside a
+/// `TextField` / `Tooltip`, or belongs to the window's tip layer itself.
+fn tip_anchor_blocked(tree : view::Tree, id : view::NodeId) -> Bool {
+  let mut cur : Option[view::NodeId] = Some(id)
+  while cur is Some(cid) {
+    if collections::ordered_map_get_mapkey(tip_anchors, cid.at) == Some(cid.gen) {
+      return true
+    }
+    match tree.said_of(cid) {
+      Some(s) if s.role == view::Role::TextField || s.role == view::Role::Tooltip => return true
+      _ => ()
+    }
+    match window_tips_at.v {
+      Some(l) if l.id() == cid => return true
+      _ => ()
+    }
+    cur = match tree.view_of(cid) {
+      Some(v) =>
+      match v.parent() {
+        Some(p) => Some(p.id())
+        Option::None => Option::None
+      }
+      Option::None => Option::None
+    }
+  }
+  false
+}
+
+///|
+/// Whether pointer `(px, py)` lies within `anchor`'s drawn, clipped bounds.
+fn truncated_anchor_contains(tree : view::Tree, anchor : view::View, px : Double, py : Double) -> Bool {
+  let (ax, ay, aw, ah) = anchor.placed_window_now()
+  if aw <= 0.0 || ah <= 0.0 {
+    return false
+  }
+  let (sx0, sy0, sx1, sy1) = tree.seen_bounds(anchor.id())
+  let x0 = dmax(ax, sx0)
+  let y0 = dmax(ay, sy0)
+  let x1 = dmin(ax + aw, sx1)
+  let y1 = dmin(ay + ah, sy1)
+  px >= x0 && px <= x1 && py >= y0 && py <= y1
+}
+
+///|
+/// Finds the topmost visible, unoccluded, truncated text node under `(px, py)` that
+/// takes input and is not handled by an explicit `tip_node`, `TextField`, or `Tooltip`.
+fn find_truncated_words_at(tree : view::Tree, px : Double, py : Double, own_tip_id : Int) -> Option[(view::View, String)] {
+  match transient_tip_active.v {
+    Some(t) if t.id != own_tip_id => return Option::None
+    _ => ()
+  }
+  let cand : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  tree.each_drawn_paint_nodes_ord(fn(_, _, p, x, y, a, s, _, _) {
+    if a <= 0.01 || p.w <= 0.0 || p.h <= 0.0 || s <= 0.0 {
+      return false
+    }
+    if px < x || px > x + p.w * s || py < y || py > y + p.h * s {
+      return false
+    }
+    let (sx0, sy0, sx1, sy1) = tree.seen_bounds(p.id)
+    if px < sx0 || px > sx1 || py < sy0 || py > sy1 {
+      return false
+    }
+    if p.has_words_or_runs {
+      if !p.hosted {
+        cand.v = Some(p.id)
+      } else {
+        cand.v = Option::None
+      }
+    } else if cand.v is Some(cid) {
+      let covers = a > 0.05 && (((p.ground & 0xFFL) > 20L) || p.has_glass || p.hosted || p.has_image)
+      if covers && !tree.holds(cid, p.id) {
+        cand.v = Option::None
+      }
+    }
+    false
+  })
+  guard cand.v is Some(cid) else { return Option::None }
+  guard tree.view_of(cid) is Some(v) && v.alive() else { return Option::None }
+  guard signals::untracked(fn() { v.takes_input() }) else { return Option::None }
+  guard !tip_anchor_blocked(tree, cid) else { return Option::None }
+  guard v.words_cut_now() else { return Option::None }
+  let text = tree.words_within(cid, fn(_) { "" }).trim()
+  guard !utf16::str_is_empty(text) else { return Option::None }
+  Some((v, text))
+}
+
+///|
+/// Attaches the window-level truncated-text hover tooltip observer to `root`.
+/// Idle cost is one window pointer listener; the bubble holder is created lazily
+/// on the first truncated hover.
+fn truncated_words_tip_attach(root : view::View) -> Unit {
+  let pending_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let cur_anchor : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let cur_text : signals::Ref[String] = signals::ref_new("")
+  let went_at : signals::Ref[Double] = signals::ref_new(-1.0e18)
+  let tip_id : signals::Ref[Int] = signals::ref_new(0)
+  let mounted : signals::Ref[Bool] = signals::ref_new(false)
+  let show_fn : signals::Ref[(view::View, String) -> Unit] = signals::ref_new(fn(_, _) { })
+  let hide_fn : signals::Ref[(Bool) -> Unit] = signals::ref_new(fn(_) { })
+
+  let cancel_pending = fn() {
+    let stop = pending_cancel.v
+    pending_cancel.v = fn() { }
+    stop()
+  }
+
+  let close = fn(warm : Bool) {
+    cancel_pending()
+    if cur_anchor.v is Some(_) {
+      (hide_fn.v)(warm)
+    }
+  }
+
+  let ensure_mounted = fn() -> Bool {
+    if mounted.v {
+      return true
+    }
+    guard window_tips_at.v is Some(layer) && layer.alive() else { return false }
+    mounted.v = true
+    let active_seq : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+    let seq = signals::ref_new(0)
+    let fade = TipFade::new()
+    let owner = headless::tip_node_owner()
+    let hands = motion::Handoff::new(within=headless::tooltip_skip_ms)
+    let glide = hands.part(fn(t) {
+      if signals::untracked(fn() { headless::tip_owns(owner) }) {
+        fade.at(t)
+      } else {
+        0.0
+      }
+    }, tag=tip_hand_tag(.Top, false, false))
+
+    let holder = layer.box(fn(h) {
+      h.transitions_only().over(.Is(true), loc="src/controls/truncated_tip_node.pion@ui") |> ignore
+    }, loc="src/controls/truncated_tip_node.pion@ui").lives_with(root)
+
+    holder.on_key(fn(k) {
+      if k.code == ui::key_escape && cur_anchor.v is Some(_) && signals::untracked(fn() { headless::tip_owns(owner) }) {
+        close(false)
+        true
+      } else {
+        false
+      }
+    }) |> ignore
+
+    hide_fn.v = fn(warm : Bool) {
+      let at = root.cause_at()
+      cur_anchor.v = Option::None
+      cur_text.v = ""
+      transient_tip_release(tip_id.v)
+      fade.go(root, 0.0, at, motion::pop_out_ms, .Leave)
+      if warm {
+        went_at.v = at
+        glide.left(at)
+      } else {
+        went_at.v = -1.0e18
+      }
+      if holder.alive() {
+        view::transition(within=holder, fn() { active_seq.set(0) })
+      } else {
+        active_seq.set(0)
+      }
+    }
+
+    show_fn.v = fn(anchor : view::View, text : String) {
+      let at = root.cause_at()
+      let warm = cur_anchor.v is Some(_) || at - went_at.v <= headless::tooltip_skip_ms
+      let taken = glide.came(at, motion::hand_spring, takes=warm)
+      cur_anchor.v = Some(anchor)
+      cur_text.v = text
+      headless::tip_claim(owner)
+      if tip_id.v == 0 {
+        tip_id.v = transient_next_id()
+      }
+      transient_tip_register(tip_id.v, anchor, fn() { close(false) })
+      match taken {
+        Some(_) => fade.put(1.0)
+        Option::None => fade.go(anchor, 1.0, at, tip_in_ms, ui::Ease::Out)
+      }
+      seq.v += 1
+      let next = seq.v
+      if holder.alive() {
+        view::transition(within=holder, fn() { active_seq.set(next) })
+      } else {
+        active_seq.set(next)
+      }
+    }
+
+    holder.pick(fn() { active_seq.get() }, leave=motion::pop_out_ms, fn(t, k) {
+      if k == 0 {
+        return
+      }
+      guard cur_anchor.v is Some(anchor) && anchor.alive() else { return }
+      let text = cur_text.v
+      t.over(.Is(true), loc="src/controls/truncated_tip_node.pion@ui") |> ignore
+      t.reacts(fn() { anchor.alive() && anchor.takes_input() }, at_start=false, fn(ok) {
+        if !ok {
+          close(false)
+        }
+      })
+      tip_mount_bubble(t, anchor, .Top, fn() { text }, fade, glide, tip_gap, owner)
+    }, loc="src/controls/truncated_tip_node.pion@ui")
+
+    holder.owns(fn() {
+      fade.stop()
+      glide.gone()
+      transient_tip_release(tip_id.v)
+      show_fn.v = fn(_, _) { }
+      hide_fn.v = fn(_) { }
+    }) |> ignore
+    true
+  }
+
+  let open_for = fn(v : view::View, text : String) {
+    if ensure_mounted() {
+      (show_fn.v)(v, text)
+    }
+  }
+
+  let suppressed_pos : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+  let suppressed_anchor : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let last_downs : signals::Ref[Int] = signals::ref_new(signals::untracked(fn() { root.window_downs() }))
+
+  let arm_hover = fn(at : Double, hit_id : view::NodeId) {
+    let downs_at_arm = signals::untracked(fn() { root.window_downs() })
+    let w_at_arm = signals::untracked(fn() { root.window_w() })
+    let h_at_arm = signals::untracked(fn() { root.window_h() })
+    let stop_watch : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let stop_timer : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let stop_all = fn() {
+      let w = stop_watch.v
+      stop_watch.v = fn() { }
+      w()
+      let tm = stop_timer.v
+      stop_timer.v = fn() { }
+      tm()
+    }
+    pending_cancel.v = stop_all
+    stop_watch.v = signals::effect(fn() {
+      let d = root.window_downs()
+      let w = root.window_w()
+      let h = root.window_h()
+      if d != downs_at_arm {
+        last_downs.v = d
+        let (cx, cy) = root.tree.pointer_said()
+        suppressed_pos.v = Some((cx, cy))
+        suppressed_anchor.v = Some(hit_id)
+        pending_cancel.v = fn() { }
+        stop_all()
+        close(false)
+      } else if w != w_at_arm || h != h_at_arm {
+        pending_cancel.v = fn() { }
+        stop_all()
+        close(false)
+      }
+    })
+    stop_timer.v = root.at_moment(at + tip_delay_ms, fn() {
+      pending_cancel.v = fn() { }
+      let w = stop_watch.v
+      stop_watch.v = fn() { }
+      w()
+      stop_timer.v = fn() { }
+      guard root.alive() && ui::pointing() is .Mouse else { return }
+      let (cx, cy) = root.tree.pointer_said()
+      match find_truncated_words_at(root.tree, cx, cy, tip_id.v) {
+        Some((v, text)) => {
+          if suppressed_anchor.v != Some(v.id()) {
+            open_for(v, text)
+          }
+        }
+        Option::None => ()
+      }
+    }, loc="src/controls/truncated_tip_node.pion@ui")
+  }
+
+  let stop_ptr = root.on_window_pointer(fn(pos) {
+    cancel_pending()
+    let downs_now = signals::untracked(fn() { root.window_downs() })
+    guard pos is Some((px, py)) && ui::pointing() is .Mouse else {
+      last_downs.v = downs_now
+      suppressed_pos.v = Option::None
+      suppressed_anchor.v = Option::None
+      close(false)
+      return
+    }
+    if downs_now != last_downs.v {
+      last_downs.v = downs_now
+      suppressed_pos.v = Some((px, py))
+      suppressed_anchor.v = match find_truncated_words_at(root.tree, px, py, tip_id.v) {
+        Some((v, _)) => Some(v.id())
+        Option::None => Option::None
+      }
+      close(false)
+      return
+    }
+    if suppressed_pos.v is Some((sx, sy)) {
+      if (px - sx).abs() < 1.0 && (py - sy).abs() < 1.0 {
+        return
+      }
+      suppressed_pos.v = Option::None
+    }
+    if cur_anchor.v is Some(a) {
+      let still_ours = match transient_tip_active.v {
+        Some(t) => t.id == tip_id.v
+        Option::None => false
+      }
+      if still_ours && a.alive() && truncated_anchor_contains(root.tree, a, px, py) && signals::untracked(fn() { a.takes_input() }) {
+        return
+      }
+      close(true)
+    }
+    // Only arm a hover wake when the pointer is currently over truncated text.
+    // Leaving non-truncated moves timer-free keeps idle assertions and frame cadence undisturbed.
+    guard find_truncated_words_at(root.tree, px, py, tip_id.v) is Some((hit_v, hit_text)) else {
+      suppressed_anchor.v = Option::None
+      return
+    }
+    if suppressed_anchor.v == Some(hit_v.id()) {
+      return
+    }
+    suppressed_anchor.v = Option::None
+    let at = root.cause_at()
+    let warm = at - went_at.v <= headless::tooltip_skip_ms
+    if warm {
+      open_for(hit_v, hit_text)
+      return
+    }
+    arm_hover(at, hit_v.id())
+  })
+
+  root.owns(fn() {
+    cancel_pending()
+    stop_ptr()
+    close(false)
+  }) |> ignore
+}

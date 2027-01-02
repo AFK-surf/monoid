@@ -155,7 +155,7 @@ pub struct TypedOutgoing {
   pub progress : Option[Double]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedChatPersonShown {
   pub name : String
   pub display : String
@@ -169,7 +169,7 @@ pub struct TypedChatMe {
   pub email : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedChatCreator {
   pub id : String
   pub name : String

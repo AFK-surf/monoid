@@ -36,20 +36,15 @@ export const CLIENT_FEATURE_KEYS = [
   "presets", "memory", "mcp", "jobs", "plugins", "tags", "archiving", "backup",
 ] as const;
 export type ClientFeatureKey = (typeof CLIENT_FEATURE_KEYS)[number];
-/** What an org's workspace shows its owners and admins alone until its console says otherwise (`directory/types.ts`
- * `defaultFeatureRule`): its running and managing, which they set up in the app. The rest is shown to everyone until
- * it is narrowed. */
-export const ORG_MANAGED_FEATURES = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"] as const satisfies readonly ClientFeatureKey[];
-/** Who a feature is shown to beside none: the people of these departments (`org_teams.id`, each with every department
- * under it), these accounts, and with `managers` the workspace's owners and admins. */
+/** Who a feature is shown to beside none: the people of these groups (as a reader's `inGroup` tells them,
+ * `directory/types.ts` `UiReader`), these accounts, and with `managers` the workspace's owners and admins. */
 export interface ClientFeatureAudience { teams?: string[]; users?: string[]; managers?: boolean }
 /** `all` (everyone), `off` (no one), `managers` (its owners and admins alone), or an audience. Only what differs from
- * the workspace's default (`directory/types.ts` `defaultFeatureRule`) is kept. */
+ * the workspace's default (`directory/types.ts` `UiDefaults`) is kept. */
 export type ClientFeatureRule = "all" | "off" | "managers" | ClientFeatureAudience;
-/** A workspace's `ui_config` as it is kept: what the operator and the org's console (`chats_mine_only`) and the org's
- * console (`features`) set apart from the workspace's defaults. A workspace of no org shows every chat and feature; an
- * org's shows its members their own chats alone (`chats_mine_only: false` shows them all) and
- * `ORG_MANAGED_FEATURES` to its owners and admins. Read by the org's console alone; a member is told what it comes to for them
+/** A workspace's `ui_config` as it is kept: what the operator's console (`chats_mine_only`) and the org's console
+ * (`features`) set apart from the workspace's defaults (`directory/types.ts` `UiDefaults`; with none given, every chat
+ * and feature is shown). Read by those consoles alone; a member is told what it comes to for them
  * (`WorkspaceUiConfig`), never whom it names. */
 export interface WorkspaceUiPolicy { chats_mine_only?: boolean; features?: Partial<Record<ClientFeatureKey, ClientFeatureRule>> }
 
@@ -68,6 +63,8 @@ export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "dire
  * first (its home, whose owners and admins manage the machine); absent where this is its home.
  */
 export interface StationView { id: string; name: string; emoji: string | null; icon?: string | null; enrolled_at: number; enrolled_by: string; last_seen: number | null; version: string | null; joined?: true; /** An org's own station (`org_stations`); absent for anyone else's. */ managed?: "org" }
+/** How a compute pool's machines keep the workspaces they serve apart: only a sandboxed pool takes a vault's secrets. */
+export type OrgIsolation = "sandboxed" | "shared_os";
 /** A rig (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's (`owner`, who added it). */
 export interface RigView { managed?: "org"; pool_id?: string; pool_name?: string; isolation_mode?: OrgIsolation; vault_allow?: boolean; id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
 /** `source`: in an org's workspace alone, whether its rules let them in (`iam`) or they are a guest. */
@@ -133,14 +130,7 @@ export type AccountEvent =
   /** The account's sign-ins changed, one signed in or ended (GET /v1/auth/sessions): its list read again. */
   | { type: "login_sessions" }
   | { type: "release" }
-  | { type: "relays" }
-  /** An enterprise org's control plane changed (directory/orgs.ts): its owners, admins and auditors read `lists` again. */
-  | { type: "org"; id: string; lists: OrgList[] }
-  /** An org owner or admin let themselves into one of the account's workspaces (for a while, saying why, or by a team of theirs: directory/orgs.ts `addAccess`). */
-  | { type: "org_intervention"; org: string; workspace: string; by: string; reason: string; expires_at: number | null };
-
-/** What an org's console lists (AccountEvent `org`). */
-export type OrgList = "overview" | "teams" | "members" | "grants" | "roles" | "bindings" | "workspaces" | "access" | "pools" | "stations" | "audit";
+  | { type: "relays" };
 
 /**
  * A workspace's provisioning key (GET /v1/workspaces/{ws}/provision-keys): what a console holds to enroll the stations
@@ -190,22 +180,4 @@ export interface InviteCodeView {
   used_by: UserView | null;
   /** The workspace it created (null once that was deleted). */
   workspace: { id: string; name: string } | null;
-}
-
-// ── enterprise orgs (directory/orgs.ts, directory/org-iam.ts) ───────────────
-
-/** How a compute pool's machines keep the workspaces they serve apart: only a sandboxed pool takes a vault's secrets. */
-export type OrgIsolation = "sandboxed" | "shared_os";
-
-/** One row of an org's audit log (org-audit.ts). `detail` is a JSON object as text. */
-export interface OrgAuditEvent {
-  id: string;
-  created_at: number;
-  actor_sub: string;
-  actor_email: string;
-  action: string;
-  target_kind: string;
-  target_id: string;
-  target_label: string;
-  detail: string;
 }

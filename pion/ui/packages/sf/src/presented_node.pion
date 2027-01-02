@@ -307,6 +307,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
   }, loc="src/controls/presented_node.pion@ui")
   tips_at.v = Some(root.box(made_for=loc, fn(l) { l.over(.Is(true), loc="src/controls/presented_node.pion@ui").over_all(.Is(true)) |> ignore }, loc="src/controls/presented_node.pion@ui"))
   window_tips_at.v = tips_at.v
+  truncated_words_tip_attach(root)
 }
 
 ///|

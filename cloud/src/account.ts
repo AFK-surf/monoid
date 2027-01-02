@@ -153,7 +153,7 @@ export class Account extends DurableObject<AccountEnv> {
     }
   }
 
-  private data(): AccountData | undefined {
+  protected data(): AccountData | undefined {
     return this.ctx.storage.kv.get<AccountData>("account");
   }
   private save(data: AccountData) {
@@ -1219,22 +1219,6 @@ export class Account extends DurableObject<AccountEnv> {
       else out.push({ sid: a.sid, app: a.app, workspace: a.workspace, chat: a.chat });
     }
     return out;
-  }
-
-  /** Active sign-in sessions for operator console reads (read-only, never exposes tokens). */
-  adminSessions(): { id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[] {
-    const data = this.data();
-    if (!data) return [];
-    const now = nowSeconds();
-    return data.sessions
-      .filter((s) => s.expires > now && s.idle > now)
-      .map((s) => ({
-        id: s.id,
-        name: s.name,
-        created_at: s.created,
-        expires_at: s.expires,
-        refresh_expires_at: s.idle,
-      }));
   }
 
   async fetch(request: Request): Promise<Response> {

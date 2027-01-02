@@ -27,9 +27,11 @@ pub fn CommaBridge::is_auth_failed(self : CommaBridge, connect_id : String, sig 
   matched
 }
 
-pub fn CommaBridge::register_worker(self : CommaBridge, connect_id : String, ch : host_runtime::BoundedChan[CommaOutboundCmd]) -> Unit {
+pub fn CommaBridge::register_worker(self : CommaBridge, connect_id : String, ch : host_runtime::BoundedChan[CommaOutboundCmd]) -> Bool {
   self.workers.with_lock(fn(m) {
+    if m.contains(connect_id) { return false }
     m.set(connect_id, ch)
+    true
   })
 }
 
@@ -48,7 +50,7 @@ pub fn CommaBridge::has_worker(self : CommaBridge, connect_id : String) -> Bool 
 }
 
 pub fn CommaBridge::reconcile_connects(self : CommaBridge) -> Unit {
-  let _ = self.reconcile_ver.fetch_add(1)
+  let _ = self.reconcile.try_send(())
 }
 
 pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd : CommaOutboundCmd) -> Result[Unit, String] {

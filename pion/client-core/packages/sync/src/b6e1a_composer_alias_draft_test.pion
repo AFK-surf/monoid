@@ -444,3 +444,60 @@ test "draft typed R2: invalid attachment shape yields Value(null), read error wa
   let ws_ans = b6e1a_cad_wire(core, "{\"id\":23,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + station + "\",\"chat\":\"ws-path\"}}")
   b6e1a_cad_must(ws_ans.contains("\"text\":\"   \"") && ws_ans.contains("\"files\":[]") && ws_ans.contains("\"links\":[]"), "whitespace draft with done path attachment kept: " + ws_ans)
 }
+
+fn b6e1a_raw_bytes(xs : Array[Int]) -> String {
+  let sb = StringBuilder::new()
+  for b in xs { sb.write_byte(b as Byte) }
+  sb.to_string()
+}
+
+fn b6e1a_bytes_eq(a : String, b : String) -> Bool {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  if x.length() != y.length() { return false }
+  for i in 0..<x.length() {
+    if x[i] != y[i] { return false }
+  }
+  true
+}
+
+test "composer draft roundtrip preserves distinct invalid UTF-8 attachment paths" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let (core, _station) = b6e1a_cad_open_core(rt, sim, st, "acct-draft-utf8")
+  let p1 = b6e1a_raw_bytes([0x61, 0x2F, 0xFF])
+  let p2 = b6e1a_raw_bytes([0x61, 0x2F, 0xFE])
+  let f1 = base_codec::json_obj([
+    ("name", base_codec::json_str("one")),
+    ("path", base_codec::json_str(p1)),
+    ("size", base_codec::json_int(1)),
+  ])
+  let f2 = base_codec::json_obj([
+    ("name", base_codec::json_str("two")),
+    ("path", base_codec::json_str(p2)),
+    ("size", base_codec::json_int(2)),
+  ])
+  let kept = base_codec::json_obj([
+    ("text", base_codec::json_str("hi")),
+    ("quotes", base_codec::json_arr([])),
+    ("files", base_codec::json_arr([f1, f2])),
+  ])
+  let s1 = core.composers.state_from_draft(kept)
+  let wire = base_codec::json_stringify(core.composers.draft_json(s1, storage=true))
+  let parsed = match base_codec::json_parse(wire) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse failed")
+  }
+  let s2 = core.composers.state_from_draft(parsed)
+  let j2 = core.composers.draft_json(s2, storage=true)
+  let files = present::cj_arr(j2, "files")
+  b6e1a_cad_must(files.length() == 2, "both distinct raw-byte attachments kept")
+  match (base_codec::json_get(files[0], "path"), base_codec::json_get(files[1], "path")) {
+    (Some(base_codec::Json::Str(a)), Some(base_codec::Json::Str(b))) => {
+      b6e1a_cad_must(b6e1a_bytes_eq(a, p1), "first path raw bytes preserved")
+      b6e1a_cad_must(b6e1a_bytes_eq(b, p2), "second path raw bytes preserved")
+    }
+    _ => b6e1a_cad_must(false, "missing attachment paths")
+  }
+}

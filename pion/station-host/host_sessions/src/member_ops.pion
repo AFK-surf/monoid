@@ -30,7 +30,7 @@ pub struct MemberOps {
   workload : Option[WorkloadSampler]
   // Windows elevation controller (`host_upkeep/src/elevation.pion`): Some on Windows, None elsewhere.
   elevation : Option[host_upkeep::ElevationDoor]
-  // Cancellation channels for no-watcher / Windows `GET /resources` SSE streams, closed on `MemberNote::Gone`.
+  // Cancellation channels for no-watcher `GET /resources` SSE streams, closed on `MemberNote::Gone`.
   sse_cancels : Mutex[Map[Int64, Channel[Bool]]]
 }
 
@@ -300,7 +300,7 @@ fn workload_tag(viewer : base_codec::Json, extra : String, body : String) -> Str
 // ---- a chat's process ended (api/routes/usage.ts `resourceRoutes`) ----
 
 fn process_end(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ops : MemberOps, ask : host_mesh::MemberAsk, raw_pid : String) -> Option[Option[host_http::Reply]] {
-  let watch = match ops.resources { Some(h) if station_sys::os_name() != "win32" => h; _ => return Some(Some(said(404, "processes are not read here"))) }
+  let watch = match ops.resources { Some(h) => h; None => return Some(Some(said(404, "processes are not read here"))) }
   let session = if ask.body.length() == 0 { base_codec::json_null() } else {
     match base_codec::json_parse(ask.body) { Ok(j) => match base_codec::json_get(j, "session") { Some(v) => v; None => base_codec::json_null() }; Err(_) => return Some(Some(said(400, "invalid JSON"))) }
   }

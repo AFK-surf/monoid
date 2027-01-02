@@ -599,3 +599,499 @@ test "prewarm layout key follows the native sidebar" {
   sf::native_bars.on.set(on)
   if upright == beside { panic("same prewarm key with the native bar beside the chat") }
 }
+
+///|
+fn crp_press_open_run(hold_ms : Double, seed_offset : Int) -> (Int, Int, Int, Int, Int, String, Double) {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let warm_made : signals::Ref[Option[ui::RichPrewarmer]] = signals::ref_new(Option::None)
+  chat_press_prewarmer_make.v = Some(fn() {
+    let p = ui::RichPrewarmer::new_inline()
+    warm_made.v = Some(p)
+    p
+  })
+  let unique_msgs = collections::arr_makei(8, fn(k) {
+    let seq = k + 1
+    let idx = seed_offset + seq
+    let (text, md) = crp_agent_text(idx)
+    hs_obj([
+      ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+      ("ts", hs_s("pt" + idx.to_string())),
+      ("authorKind", hs_s("agent")),
+      ("author", hs_s("Claude")),
+      ("text", hs_s(text)),
+      ("md", md),
+      ("mine", codec::Json::False),
+      ("by", hs_obj([("name", hs_s("Claude"))])),
+    ])
+  })
+  let chat_json = hs_obj([
+    ("title", hs_s("预热测试对话")),
+    ("me", hs_obj([("email", hs_s("me@x.com"))])),
+    ("thread", hs_obj([("id", codec::Json::Number((100 + seed_offset).to_double(), Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(unique_msgs)),
+  ])
+  let chat_val : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let ahead_calls = signals::ref_new(0)
+  let lease_calls = signals::ref_new(0)
+  let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Press row \{seed_offset}", station: "ws1/st1", session: "s-prewarm-\{seed_offset}" }
+  let r = row_ref(item)
+  let base = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_ahead: fn(read) {
+    ahead_calls.v += 1
+    read()
+  }, topic_read: fn(name, _) {
+    if name == "chat" {
+      lease_calls.v += 1
+      sfbase::Topic::{ value: chat_val.get(), error: Option::None, version: if chat_val.get() is Some(_) { 1 } else { 0 } }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  }, topic_keyed: fn(_, _, _, _) { Option::None } }
+  let opened_state = signals::ref_new("missing")
+  let opened_ahead_ms = signals::ref_new(-1.0)
+  chat_open_timing.v = Some(fn(o) {
+    match o.press {
+      Some(p) => { opened_state.v = p.ahead_state(); opened_ahead_ms.v = p.ahead_ms }
+      Option::None => ()
+    }
+  })
+  let page_open = signals::signal(false)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(box) {
+      box.grow(.Is(1.0), loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail") |> ignore
+      box.show(fn() { !page_open.get() }, fn(list_box) {
+        chat_row_node(list_box, src, tips, fn() { item }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+      }, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+      box.show(fn() { page_open.get() }, fn(page_box) {
+        page_box.grow(.Is(1.0), loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail") |> ignore
+        chat_page_body_node(page_box, src, r, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+      }, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+    }, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+  }, w=351.0, h=805.0, scale=3.077, platform=2, pointing=.Finger, native=.Finger, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+  t.detached_shaper(true)
+  t.set_frame_period(1000.0 / 120.0)
+  t.draw()
+  let (x, y) = collections::opt_unwrap(t.find(item.title))
+  let taken0 = ui::prewarm_shapes_taken()
+  let shapes0 = hostapi::test_shape_detached_calls()
+  t.press_at(x, y)
+  if hold_ms > chat_ahead_ms {
+    t.run_for(chat_ahead_ms + 5.0)
+    chat_val.set(Some(chat_json))
+    t.run_for(hold_ms - chat_ahead_ms - 5.0)
+  } else {
+    t.run_for(hold_ms)
+  }
+  let (sub_before, laid_before, asked_before) = match warm_made.v {
+    Some(p) => (p.stats().submitted, p.stats().laid, p.stats().shapes_asked)
+    Option::None => (0, 0, 0)
+  }
+  let shapes_open0 = hostapi::test_shape_detached_calls()
+  let asked_open0 = asked_before
+  chat_val.set(Some(chat_json))
+  t.touch(2, x, y)
+  let pressed = chat_pressed.v
+  let state = match pressed {
+    Some(p) => p.ahead_state()
+    Option::None => "none"
+  }
+  let ahead_ms = match pressed {
+    Some(p) => p.ahead_ms
+    Option::None => -1.0
+  }
+  page_open.set(true)
+  t.frame()
+  let asked_open1 = match warm_made.v {
+    Some(p) => p.stats().shapes_asked
+    Option::None => 0
+  }
+  let open_sync_shapes = (hostapi::test_shape_detached_calls() - shapes_open0) - (asked_open1 - asked_open0)
+  let taken_delta = ui::prewarm_shapes_taken() - taken0
+  let _ = shapes0
+  let _ = ahead_calls
+  let _ = lease_calls
+  let _ = opened_state
+  let _ = opened_ahead_ms
+  t.dispose()
+  chat_open_timing.v = Option::None
+  chat_pressed.v = Option::None
+  chat_press_warm_reset()
+  (sub_before, laid_before, asked_before, taken_delta, open_sync_shapes, state, ahead_ms)
+}
+
+///|
+test "a chat row pressed past chat_ahead_ms prewarms the tail screen before lift and hits rich_kept on open" (world : World) {
+  let cold = crp_press_open_run(20.0, 1000)
+  let warm = crp_press_open_run(90.0, 2000)
+  let warm_fast = crp_press_open_run(48.0, 3000)
+  io_println(world, "PRESS_PREWARM cold sub=\{cold.0} laid=\{cold.1} asked=\{cold.2} taken=\{cold.3} open_sync_shapes=\{cold.4} ahead_state=\{cold.5} ahead_ms=\{cold.6}")
+  io_println(world, "PRESS_PREWARM warm90 sub=\{warm.0} laid=\{warm.1} asked=\{warm.2} taken=\{warm.3} open_sync_shapes=\{warm.4} ahead_state=\{warm.5} ahead_ms=\{warm.6}")
+  io_println(world, "PRESS_PREWARM warm48 sub=\{warm_fast.0} laid=\{warm_fast.1} asked=\{warm_fast.2} taken=\{warm_fast.3} open_sync_shapes=\{warm_fast.4} ahead_state=\{warm_fast.5} ahead_ms=\{warm_fast.6}")
+  if cold.0 != 0 || cold.1 != 0 || cold.5 != "none" || cold.4 <= 0 {
+    panic("cold tap should not prewarm ahead: sub=\{cold.0} laid=\{cold.1} state=\{cold.5} sync=\{cold.4}")
+  }
+  if warm.0 <= 0 || warm.1 <= 0 || warm.5 != "ready" {
+    panic("held press should submit and lay out tail before lift: sub=\{warm.0} laid=\{warm.1} state=\{warm.5}")
+  }
+  if warm.4 >= cold.4 {
+    panic("warm open first frame should shape far less synchronously: warm=\{warm.4} vs cold=\{cold.4}")
+  }
+  if warm_fast.0 <= 0 || warm_fast.5 != "ready" || (warm_fast.3 <= 0 && warm_fast.1 <= 0) {
+    panic("fast held press should hand off submitted prewarm shapes: sub=\{warm_fast.0} laid=\{warm_fast.1} taken=\{warm_fast.3} state=\{warm_fast.5}")
+  }
+}
+
+///|
+test "a chat row cancelled or dragged after press-ahead prewarm releases lease and cancels pending work without cross-talk" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let warm_made : signals::Ref[Option[ui::RichPrewarmer]] = signals::ref_new(Option::None)
+  chat_press_prewarmer_make.v = Some(fn() {
+    let p = ui::RichPrewarmer::new_inline()
+    warm_made.v = Some(p)
+    p
+  })
+  let make_chat = fn(id : Int) {
+    let (text, md) = crp_agent_text(id)
+    hs_obj([
+      ("title", hs_s("Cancel \{id}")),
+      ("me", hs_obj([("email", hs_s("me@x.com"))])),
+      ("thread", hs_obj([("id", codec::Json::Number(id.to_double(), Option::None))])),
+      ("agents", codec::Json::Array([])),
+      ("people", codec::Json::Array([])),
+      ("messages", codec::Json::Array([
+        hs_obj([
+          ("seq", codec::Json::Number(1.0, Option::None)),
+          ("ts", hs_s("ct\{id}")),
+          ("authorKind", hs_s("agent")),
+          ("author", hs_s("Claude")),
+          ("text", hs_s(text)),
+          ("md", md),
+          ("mine", codec::Json::False),
+          ("by", hs_obj([("name", hs_s("Claude"))])),
+        ]),
+      ])),
+    ])
+  }
+  let val0 : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let val1 : signals::Signal[Option[codec::Json]] = signals::signal(Some(make_chat(4002)))
+  let cancel_calls = signals::ref_new(0)
+  let ahead_calls = signals::ref_new(0)
+  let item0 = sfbase::ChatItem::{ ..sample_chat(0), title: "Cancel row 0", station: "ws1/st1", session: "s-cancel-0" }
+  let item1 = sfbase::ChatItem::{ ..sample_chat(1), title: "Cancel row 1", station: "ws1/st1", session: "s-cancel-1" }
+  let base = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_ahead: fn(read) {
+    ahead_calls.v += 1
+    read()
+  }, topic_read: fn(name, params) {
+    if name == "chat" {
+      let s = match params.get("session") { Some(codec::Json::String(x)) => x, _ => "" }
+      let v = if s == "s-cancel-0" { val0.get() } else { val1.get() }
+      sfbase::Topic::{ value: v, error: Option::None, version: if v is Some(_) { 1 } else { 0 } }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  }, leave: fn(name, _, reason) {
+    if name == "chat" && reason is sfbase::TopicLeave::Owned(stop) {
+      cancel_calls.v += 1
+      stop()
+    }
+  }, topic_keyed: fn(_, _, _, _) { Option::None } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, src, tips, fn() { item0 }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+    chat_row_node(root, src, tips, fn() { item1 }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+  }, w=351.0, h=805.0, scale=3.077, platform=2, pointing=.Finger, native=.Finger, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+  t.detached_shaper(true)
+  t.set_frame_period(1000.0 / 120.0)
+  t.draw()
+  let (x0, y0) = collections::opt_unwrap(t.find(item0.title))
+  t.press_at(x0, y0)
+  t.run_for(chat_ahead_ms + 5.0)
+  val0.set(Some(make_chat(4001)))
+  t.touch(3, x0, y0)
+  let p = match warm_made.v { Some(v) => v, Option::None => panic("expected prewarmer to be created") }
+  if cancel_calls.v != 1 || ahead_calls.v < 1 { panic("lease must be cancelled once on row 0 cancel, got cancels=\{cancel_calls.v} ahead=\{ahead_calls.v}") }
+  if p.pending() != 0 { panic("pending prewarm must be cancelled, got \{p.pending()}") }
+  let sub_after_cancel = p.stats().submitted
+  let drop_after_cancel = p.stats().dropped
+  if sub_after_cancel <= 0 || drop_after_cancel <= 0 {
+    panic("expected row 0 batch submitted then dropped: sub=\{sub_after_cancel} dropped=\{drop_after_cancel}")
+  }
+  // Now press row 1 and verify it submits fresh work cleanly with no cross-talk.
+  let (x1, y1) = collections::opt_unwrap(t.find(item1.title))
+  t.press_at(x1, y1)
+  t.run_for(chat_ahead_ms + 10.0)
+  if p.stats().submitted <= sub_after_cancel {
+    panic("row 1 should submit its own prewarm batch after row 0 cancel")
+  }
+  t.touch(3, x1, y1)
+  if cancel_calls.v != 2 || p.pending() != 0 {
+    panic("row 1 cancel should leave zero lease/pending: cancels=\{cancel_calls.v} pending=\{p.pending()}")
+  }
+  t.dispose()
+  chat_press_warm_reset()
+}
+
+///|
+fn crp_keyed_msg(seq : Int, text : String, system? : Bool) -> codec::Json {
+  let is_sys = system.unwrap_or(false)
+  let base = [
+    ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+    ("ts", hs_s("kt\{seq}")),
+    ("authorKind", hs_s(if is_sys { "system" } else { "agent" })),
+    ("author", hs_s(if is_sys { "" } else { "Claude" })),
+    ("text", hs_s(text)),
+    ("mine", codec::Json::False),
+    ("system", if is_sys { codec::Json::True } else { codec::Json::False }),
+    ("by", hs_obj([("name", hs_s(if is_sys { "system" } else { "Claude" }))])),
+  ]
+  if !is_sys {
+    base.push(("md", codec::Json::Array([codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s(text)])])])))
+  }
+  hs_obj(base)
+}
+
+///|
+test "real keyed ChatMessages press-ahead unprimes chat_messages_kept on cancel, long-press, reuse, preemption and dispose" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let warm_made : signals::Ref[Option[ui::RichPrewarmer]] = signals::ref_new(Option::None)
+  chat_press_prewarmer_make.v = Some(fn() {
+    let p = ui::RichPrewarmer::new_inline()
+    warm_made.v = Some(p)
+    p
+  })
+  let list0 : signals::KeyedList[String, codec::Json] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) || a.stringify() == b.stringify() })
+  let list1 : signals::KeyedList[String, codec::Json] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) || a.stringify() == b.stringify() })
+  let crp_kv = fn(pairs : Array[(String, codec::Json)]) -> (Array[String], collections::OrderedMap[String, codec::Json]) {
+    let ks : Array[String] = []
+    let vs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    for p in pairs {
+      ks.push(p.0)
+      vs.set(p.0, p.1)
+    }
+    (ks, vs)
+  }
+  let (k0, v0) = crp_kv([("m1", crp_keyed_msg(1, "第一条 keyed 会话正文，用于验证取消与复用释放缓存。"))])
+  let (k1, v1) = crp_kv([("m1", crp_keyed_msg(1, "第二条 keyed 会话正文，用于验证抢占释放缓存。"))])
+  list0.reset(k0, v0)
+  list1.reset(k1, v1)
+  let live_leases = signals::ref_new(0)
+  let item0 = signals::signal(sfbase::ChatItem::{ ..sample_chat(0), title: "Keyed row 0", station: "ws1/st1", session: "s-keyed-0" })
+  let item1 = sfbase::ChatItem::{ ..sample_chat(1), title: "Keyed row 1", station: "ws1/st1", session: "s-keyed-1" }
+  let r0 = row_ref(item0.untracked())
+  let r1 = row_ref(item1)
+  let base = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_ahead: fn(read) {
+    live_leases.v += 1
+    read()
+  }, topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(hs_obj([("title", hs_s("Keyed"))])), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  }, leave: fn(name, _, reason) {
+    if name == "chat" && reason is sfbase::TopicLeave::Owned(stop) {
+      live_leases.v -= 1
+      stop()
+    }
+  }, topic_keyed: fn(name, params, field, _) {
+    if name == "chat" && field == "messages" {
+      let s = match params.get("session") { Some(codec::Json::String(x)) => x, _ => "" }
+      if s == "s-keyed-0" { Some(list0) } else if s == "s-keyed-1" { Some(list1) } else { Option::None }
+    } else {
+      Option::None
+    }
+  } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, src, tips, fn() { item0.get() }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+    chat_row_node(root, src, tips, fn() { item1 }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+  }, w=351.0, h=805.0, scale=3.077, platform=2, pointing=.Finger, native=.Finger, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+  t.detached_shaper(true)
+  t.set_frame_period(1000.0 / 120.0)
+  t.draw()
+  let (x0, y0) = collections::opt_unwrap(t.find("Keyed row 0"))
+  let (x1, y1) = collections::opt_unwrap(t.find("Keyed row 1"))
+  // 1) Cancel path
+  t.press_at(x0, y0)
+  t.run_for(chat_ahead_ms + 10.0)
+  if !sfbase::chat_messages_kept_has(r0) || live_leases.v != 1 {
+    panic("expected keyed cache and live lease while pressed: kept=\{sfbase::chat_messages_kept_has(r0)} live=\{live_leases.v}")
+  }
+  t.touch(3, x0, y0)
+  if sfbase::chat_messages_kept_has(r0) || live_leases.v != 0 {
+    panic("cancel must unprime keyed cache and release lease: kept=\{sfbase::chat_messages_kept_has(r0)} live=\{live_leases.v}")
+  }
+  // 2) Long-press menu path
+  t.press_at(x0, y0)
+  t.run_for(ui::long_press_ms + 20.0)
+  if sfbase::chat_messages_kept_has(r0) || live_leases.v != 0 {
+    panic("long-press menu must unprime keyed cache and release lease: kept=\{sfbase::chat_messages_kept_has(r0)} live=\{live_leases.v}")
+  }
+  t.touch(3, x0, y0)
+  // 3) Preemption path (press row 1 while row 0 is primed)
+  t.press_at(x0, y0)
+  t.run_for(chat_ahead_ms + 10.0)
+  if !sfbase::chat_messages_kept_has(r0) { panic("row 0 should be primed before preemption") }
+  t.press_at(x1, y1)
+  if sfbase::chat_messages_kept_has(r0) {
+    panic("preemption must unprime row 0 keyed cache")
+  }
+  t.run_for(chat_ahead_ms + 10.0)
+  if !sfbase::chat_messages_kept_has(r1) || live_leases.v != 1 {
+    panic("row 1 should now hold the single lease: kept=\{sfbase::chat_messages_kept_has(r1)} live=\{live_leases.v}")
+  }
+  // 4) Dispose path (while row 1 is still primed)
+  t.dispose()
+  if sfbase::chat_messages_kept_has(r1) || live_leases.v != 0 {
+    panic("dispose must unprime active keyed cache and release lease: kept=\{sfbase::chat_messages_kept_has(r1)} live=\{live_leases.v}")
+  }
+  chat_press_warm_reset()
+}
+
+///|
+test "press-ahead keeps watching past system-only snapshot, guards chat_ahead_now token, and shares state_about seq" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let warm_made : signals::Ref[Option[ui::RichPrewarmer]] = signals::ref_new(Option::None)
+  chat_press_prewarmer_make.v = Some(fn() {
+    let p = ui::RichPrewarmer::new_inline()
+    warm_made.v = Some(p)
+    p
+  })
+  let list : signals::KeyedList[String, codec::Json] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) || a.stringify() == b.stringify() })
+  let kv_sys : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("sys1", crp_keyed_msg(1, "系统提示", system=true))])
+  list.reset(["sys1"], kv_sys)
+  let base = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_ahead: fn(read) { read() }, topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(hs_obj([("title", hs_s("SysThenProse"))])), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  }, topic_keyed: fn(name, _, field, _) {
+    if name == "chat" && field == "messages" { Some(list) } else { Option::None }
+  } }
+  let r_a = sfbase::ChatRef::{ station: "ws1/st1", session: "s-sys-prose", title: "A", station_name: "st1", chat_id: "" }
+  let r_b = sfbase::ChatRef::{ station: "ws1/st1", session: "s-token-b", title: "B", station_name: "st1", chat_id: "" }
+  let show_a = signals::signal(true)
+  let ctrl_a : signals::Ref[Option[ChatPressAhead]] = signals::ref_new(Option::None)
+  let ctrl_b : signals::Ref[Option[ChatPressAhead]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.show(at_once=true, fn() { show_a.get() }, fn(v) {
+      ctrl_a.v = Some(ChatPressAhead::new(v, src, tips, fn() { Some(r_a) }, finger=true))
+    }, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+    ctrl_b.v = Some(ChatPressAhead::new(root, src, tips, fn() { Some(r_b) }, finger=true))
+  }, w=351.0, h=805.0, scale=3.077, platform=2, pointing=.Finger, native=.Finger, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+  t.detached_shaper(true)
+  t.draw()
+  let a = collections::opt_unwrap(ctrl_a.v)
+  let b = collections::opt_unwrap(ctrl_b.v)
+  // System-only arrives first: must NOT submit or stop watching.
+  t.move_to(10.0, 10.0)
+  a.down_at(10.0, 10.0, true)
+  t.run_for(chat_ahead_ms + 5.0)
+  if warm_made.v is Some(_) { panic("system-only snapshot must not submit prewarm batch") }
+  // Prose arrives later: watcher must still be active and submit now.
+  let mk_multi = fn(seq : Int, label : String) {
+    let ps : Array[codec::Json] = []
+    let md : Array[codec::Json] = []
+    for k in 1..=5 {
+      let line = "\{label} 第 \{k} 段正文，用来确保交接后仍有足够待排水段落。"
+      ps.push(hs_s(line))
+      md.push(codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s(line)])]))
+    }
+    hs_obj([
+      ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+      ("ts", hs_s("kmulti\{seq}")),
+      ("authorKind", hs_s("agent")),
+      ("author", hs_s("Claude")),
+      ("text", hs_s("\{label} 正文")),
+      ("md", codec::Json::Array(md)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("by", hs_obj([("name", hs_s("Claude"))])),
+    ])
+  }
+  let kv_both : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("sys1", crp_keyed_msg(1, "系统提示", system=true)),
+    ("m2", mk_multi(2, "二")),
+    ("m3", mk_multi(3, "三")),
+    ("m4", mk_multi(4, "四")),
+    ("m5", mk_multi(5, "五")),
+    ("m6", mk_multi(6, "六")),
+    ("m7", mk_multi(7, "七")),
+  ])
+  list.reset(["sys1", "m2", "m3", "m4", "m5", "m6", "m7"], kv_both)
+  t.frame()
+  let p = match warm_made.v { Some(v) => v, Option::None => panic("expected prewarmer after prose arrives") }
+  if p.stats().submitted <= 0 { panic("expected prose snapshot after system-only to prewarm") }
+  // Hand off A while pending, then press and cancel B: A's pending batch must survive while B's keyed cache clears.
+  let pending_a = p.pending()
+  if pending_a <= 0 { panic("expected A batch pending before handoff") }
+  a.open(r_a, fn() { })
+  let tok_a = a.ahead_token.v
+  if tok_a != 0 { panic("open must release A's chat_ahead_now token") }
+  t.move_to(10.0, 10.0)
+  b.down_at(10.0, 10.0, true)
+  // Dispose old A while B holds chat_ahead_now (and before draining A's pending batch): must NOT wipe B's hook!
+  show_a.set(false)
+  t.frame()
+  if b.ahead_token.v == 0 || b.ahead_token.v != chat_ahead_gen.v {
+    panic("disposing A must not clear B's chat_ahead_now registration")
+  }
+  b.read_ahead()
+  let pending_before_cancel = p.pending()
+  let dropped_before_cancel = p.stats().dropped
+  if pending_before_cancel <= 0 {
+    panic("expected A batch still draining when B cancels")
+  }
+  b.cancel()
+  if sfbase::chat_messages_kept_has(r_b) {
+    panic("B cancel must still unprime B's keyed cache")
+  }
+  if p.pending() < pending_before_cancel || p.stats().dropped != dropped_before_cancel {
+    panic("cancelling B must not wipe A's in-flight handed-off batch: pending=\{p.pending()} < \{pending_before_cancel}, dropped=\{p.stats().dropped} vs \{dropped_before_cancel}")
+  }
+  // Verify shared state_about jump seq helper.
+  let base_item = sample_chat(0)
+  let jump_item = sfbase::ChatItem::{ ..base_item, state_text: Some("等待回复"), state_about: Some(42.0), unread: false, thread: Some(9.0) }
+  let unread_item = sfbase::ChatItem::{ ..jump_item, unread: true }
+  if row_state_about_seq(jump_item, true) != Some(42.0) { panic("on-line non-unread state item must jump to state_about seq") }
+  if row_state_about_seq(jump_item, false) != Option::None { panic("off-line press must not jump to state_about seq") }
+  if row_state_about_seq(unread_item, true) != Option::None { panic("unread item must not jump to state_about seq") }
+  t.dispose()
+  chat_press_warm_reset()
+}

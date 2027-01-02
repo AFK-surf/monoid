@@ -1625,11 +1625,10 @@ test "pending_chat_waiting_refresh: replay_reset_from_sqlite releases detail_rea
   pwr_must(store::session_detail_exists(core.db, st, key), "GET2 persisted session detail")
   pwr_must(core.transcripts.detail_reading.get(tk(st, key)).is_none(), "GET2 cleared detail_reading slot")
   match core.evaluate_session_topic(77L, topic) {
-    Some(protocol::CoreEvent::Value(77L, payload, _)) => {
-      let sj = match base_codec::json_get(payload, "session") { Some(s) => s; None => base_codec::json_null() }
-      pwr_must(j_opt_u64(sj, "pending") == Some(0L), "session topic Value reports pending=0")
+    Some(protocol::CoreEvent::View(77L, core_bus::TypedView::Session(sv))) => {
+      pwr_must(sv.session.pending == 0L, "session topic View reports pending=0")
     }
-    _ => panic("session topic must exit Waiting and return Value after GET2")
+    _ => panic("session topic must exit Waiting and return TypedView::Session after GET2")
   }
   core.stop()
 }
@@ -1683,11 +1682,10 @@ test "pending_chat_waiting_refresh: on_sql_replay matches exact station key and 
   let _ = rt.run_ready()
   pwr_must(store::session_detail_exists(core.db, "a", key_short), "short alias GET1 persisted detail")
   match core.evaluate_session_topic(88L, topic_short) {
-    Some(protocol::CoreEvent::Value(88L, payload, _)) => {
-      let sj = match base_codec::json_get(payload, "session") { Some(s) => s; None => base_codec::json_null() }
-      pwr_must(j_opt_u64(sj, "pending") == Some(0L), "short alias Value reports pending=0")
+    Some(protocol::CoreEvent::View(88L, core_bus::TypedView::Session(sv))) => {
+      pwr_must(sv.session.pending == 0L, "short alias View reports pending=0")
     }
-    _ => panic("short alias session topic must exit Waiting and return Value")
+    _ => panic("short alias session topic must exit Waiting and return TypedView::Session")
   }
   core.stop()
 }

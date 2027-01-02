@@ -415,7 +415,13 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 if !attention_is_system(it) {
                   attention_advance(src, w, attention_chat(it))
                 }
-              }, tips=tips, fn() {
+              }, tips=tips, chat_ref=fn() {
+                let it = item()
+                if attention_is_system(it) { Option::None } else { Some(attention_chat(it)) }
+              }, target_seq=fn() {
+                let it = item()
+                if it.kind == "wait" { collections::opt_map(it.seq, fn(n) { n.to_double() }) } else { Option::None }
+              }, chat_room=fn(v, r) { chat_room_of(src, v, r) }, fn() {
                 let (ws_id, _, it) = signals::untracked(triple)
                 if attention_is_system(it) {
                   attention_open_system(src, w, ws_id, it)
@@ -463,7 +469,19 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 if history.get(key()) is Some(pair) { last_n.v = pair.1 }
                 last_n.v
               }
-              attention_item_node(b, src, fn() { sfbase::mark_item_empty() }, now_at=minute, history=notice_now, tips=tips, at=list_at, more=more, fn() {
+              attention_item_node(b, src, fn() { sfbase::mark_item_empty() }, now_at=minute, history=notice_now, tips=tips, at=list_at, more=more, chat_ref=fn() {
+                let n = notice_now()
+                if attention_history_opens_here(n) && !sfbase::workspace_device_out(n.workspace) {
+                  Some(attention_history_chat_ref(n))
+                } else {
+                  Option::None
+                }
+              }, target_seq=fn() {
+                match notice_now().seq {
+                  Some(n) if n > 0L => Some(n.to_double())
+                  _ => Option::None
+                }
+              }, chat_room=fn(v, r) { chat_room_of(src, v, r) }, fn() {
                 attention_open_history(src, w, signals::untracked(notice_now))
               })
             }

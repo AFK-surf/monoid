@@ -1186,6 +1186,10 @@ let chat_ahead_still : Double = 3.0
 // monoid-process-global: one read ahead at a time in the whole app, whichever list or window the finger is on
 let chat_ahead_now : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
+/// Monotonic generation guarding `chat_ahead_now` so a finishing controller only clears its own registration.
+// monoid-process-global: paired with chat_ahead_now to prevent stale controllers clearing newer hooks or retaining trees
+let chat_ahead_gen : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: chat_row.mbt:163:1:34:34
 let sample_titles : Array[Int] = [10, 12, 11, 9, 13, 10, 8, 11]
 

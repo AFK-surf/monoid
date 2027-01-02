@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "core"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "settings"
@@ -26,7 +27,7 @@ fn login_core(calls : Array[Made], login : codec::Json, read? : sfbase::Topic, a
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => read.unwrap_or(sfbase::Topic::{ value: Some(login), error: Option::None, version: 1 })
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", (if can_login { codec::Json::True } else { codec::Json::False })), ("canRelay", (if relay { codec::Json::True } else { codec::Json::False }))]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", (if can_login { codec::Json::True } else { codec::Json::False })), ("canRelay", (if relay { codec::Json::True } else { codec::Json::False })), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
   }, call: fn(name, params, done) {
@@ -41,7 +42,7 @@ fn login_core(calls : Array[Made], login : codec::Json, read? : sfbase::Topic, a
 
 ///|
 fn login_of(more : Array[(String, codec::Json)]) -> codec::Json {
-  with_fields(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("state", codec::Json::String("browser")), ("active", codec::Json::True), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com"))])), more)
+  with_fields(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("name", codec::Json::String("gh")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("command", codec::Json::String("gh auth login")), ("state", codec::Json::String("browser")), ("active", codec::Json::True), ("waiting", codec::Json::False), ("listening", codec::Json::False), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com")), ("whenText", codec::Json::String("刚刚")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))])), more)
 }
 
 ///|
@@ -337,7 +338,7 @@ test "a code-pasting login's card in its chat and in its login sheet at once: a 
       "machineLogin" => sfbase::Topic::{ value: Some(pasting), error: Option::None, version: 1 }
       "machineLogins" =>
       sfbase::Topic::{
-        value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("supported", codec::Json::True), ("loaded", codec::Json::True), ("logins", codec::Json::Array([pasting]))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("supported", codec::Json::True), ("loaded", codec::Json::True), ("logins", codec::Json::Array([pasting])), ("tools", codec::Json::Array([]))]))),
         error: Option::None,
         version: 1,
       }
@@ -508,6 +509,8 @@ fn login_live_core(
             ("canRelay", codec::Json::True),
             ("supported", codec::Json::True),
             ("loaded", codec::Json::True),
+            ("logins", codec::Json::Array([])),
+            ("tools", codec::Json::Array([])),
           ]))),
           error: Option::None,
           version: 1,
@@ -936,6 +939,8 @@ fn login_posted_setup(
             ("canRelay", codec::Json::True),
             ("supported", codec::Json::True),
             ("loaded", codec::Json::True),
+            ("logins", codec::Json::Array([])),
+            ("tools", codec::Json::Array([])),
           ]))),
           error: Option::None,
           version: 1,
@@ -1044,4 +1049,146 @@ test "auto-close tab: awake-to-paused transition drains buffered system + machin
   if !over_after { panic("expected buffered system message drained via real sfbase::system_said on pause") }
   if !(closed == 1) { panic("expected 1 tab closed immediately on awake->paused transition, got \{closed}") }
   if !(order == ["core_said:over=true"]) { panic("expected FIFO drain on pause, got " + order.join(",")) }
+}
+
+///|
+fn login_typed_frame(bus_gen : Int, sub_id : Int, raw : codec::Json) -> String {
+  guard core_bus::view_read("machineLogin", raw.stringify()) is Some(tv) else {
+    panic("bad machineLogin typed json: " + raw.stringify())
+  }
+  core_bus::send(bus_gen, core_bus::CoreBusFrame::{
+    kind: core_bus::CoreFrameKind::Typed(sub_id.to_int64(), tv),
+    conn: None,
+    auth_gen: None,
+    vault_gen: None,
+    page_seq: 0L,
+  })
+}
+
+///|
+test "auto-close tab: native TypedView::MachineLogin active then done closes once; root null clears without closing" {
+  new_run()
+  let was_lookup = sfbase::chats_typed_lookup.v
+  let sent : Array[String] = []
+  let sub_ref : signals::Ref[Option[core::Sub]] = signals::ref_new(Option::None)
+  let sub_ver : signals::Signal[Int] = signals::signal(0)
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      match name {
+        "machineLogin" => {
+          let _ = sub_ver.get()
+          match sub_ref.v {
+            Some(sub) => {
+              let _ = sub.changes.get()
+              sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
+            }
+            Option::None => sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+          }
+        }
+        "machineLogins" =>
+        sfbase::Topic::{
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("canLogin", codec::Json::True),
+            ("canRelay", codec::Json::True),
+            ("supported", codec::Json::True),
+            ("loaded", codec::Json::True),
+            ("logins", codec::Json::Array([])),
+            ("tools", codec::Json::Array([])),
+          ]))),
+          error: Option::None,
+          version: 1,
+        }
+        _ => base.topic(name, params).get().snapshot()
+      }
+    },
+  }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_card_wbtest_test.pion:auto_close_typed@stillfail")
+  core::typed_views(true)
+  core::serve(fn(s) { sent.push(s) }, bus=true) |> ignore
+  sfbase::chats_typed_lookup.v = core::typed_of
+  let bus_gen = core_bus::active_gen()
+  if bus_gen <= 0 {
+    core::serve_end()
+    core::typed_views(false)
+    sfbase::chats_typed_lookup.v = was_lookup
+    panic("expected active core_bus gen, got \{bus_gen}")
+  }
+  let sub = core::subscribe("machineLogin", params=sfbase::machine_login_ask("ws1/st1", "login-1").1)
+  sub_ref.v = Some(sub)
+  sub_ver.set(1)
+  let active_raw = login_of([
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login/typed")),
+  ])
+  core::receive(login_typed_frame(bus_gen, sub.id, active_raw), None)
+  t.run_for(ui::move_most_ms)
+  let t = with_logins(t)
+  t.tap_text("在浏览器里登录")
+  t.frame()
+  if !(t.opened().contains("https://github.com/login/typed")) {
+    core::serve_end()
+    core::typed_views(false)
+    sfbase::chats_typed_lookup.v = was_lookup
+    panic("expected typed login url to open")
+  }
+  if !(sfpages::login_opened_tab() == Some(("ws1/st1", "login-1"))) {
+    core::serve_end()
+    core::typed_views(false)
+    sfbase::chats_typed_lookup.v = was_lookup
+    panic("expected tracking kept on active native TypedView::MachineLogin sentinel")
+  }
+  if !(t.tabs_closed() == 0) {
+    core::serve_end()
+    core::typed_views(false)
+    sfbase::chats_typed_lookup.v = was_lookup
+    panic("expected 0 tabs closed before done, got \{t.tabs_closed()}")
+  }
+  // Subsequent active frame still keeps tracking open and does not close tab.
+  core::receive(login_typed_frame(bus_gen, sub.id, active_raw), None)
+  t.frame()
+  if !(t.tabs_closed() == 0) {
+    core::serve_end()
+    core::typed_views(false)
+    sfbase::chats_typed_lookup.v = was_lookup
+    panic("expected 0 tabs closed on repeated active typed frame")
+  }
+  // Done frame closes tab strictly once.
+  core::receive(login_typed_frame(bus_gen, sub.id, login_done_json("login-1")), None)
+  t.frame()
+  let closed = t.tabs_closed()
+  if !(closed == 1) {
+    core::serve_end()
+    core::typed_views(false)
+    sfbase::chats_typed_lookup.v = was_lookup
+    panic("expected 1 tab closed on native TypedView::MachineLogin done frame, got \{closed}")
+  }
+  if !(sfpages::login_opened_tab().is_none()) {
+    core::serve_end()
+    core::typed_views(false)
+    sfbase::chats_typed_lookup.v = was_lookup
+    panic("expected tracking cleared after done frame")
+  }
+  // Root null clears tracking without closing another tab.
+  core::receive(login_typed_frame(bus_gen, sub.id, active_raw), None)
+  t.frame()
+  t.tap_text("在浏览器里登录")
+  t.frame()
+  if !(sfpages::login_opened_tab() == Some(("ws1/st1", "login-1"))) {
+    core::serve_end()
+    core::typed_views(false)
+    sfbase::chats_typed_lookup.v = was_lookup
+    panic("expected tracking re-armed before root null check")
+  }
+  core::receive("{\"id\":\{sub.id},\"value\":null}", None)
+  t.frame()
+  let closed_after_null = t.tabs_closed()
+  let tracked_after_null = sfpages::login_opened_tab()
+  core::serve_end()
+  core::typed_views(false)
+  sfbase::chats_typed_lookup.v = was_lookup
+  if !(tracked_after_null.is_none()) { panic("expected tracking cleared on root null") }
+  if !(closed_after_null == 1) { panic("expected root null not to close tab, got \{closed_after_null}") }
 }

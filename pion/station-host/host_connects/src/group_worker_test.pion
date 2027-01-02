@@ -246,7 +246,13 @@ test "group bridge close_and_unregister_worker clears stop and ended before resp
   let ch1 : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(4)
   let stop1 = host_runtime::CancelToken::new()
   let ended1 : Channel[Bool] = Channel::new(1)
-  bridge.register_worker("g1", ch1, stop1, ended1)
+  debug_assert(bridge.register_worker("g1", ch1, stop1, ended1), "worker 1 registered")
+  let ch2 : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(4)
+  let stop2 = host_runtime::CancelToken::new()
+  let ended2 : Channel[Bool] = Channel::new(1)
+  debug_assert(!bridge.clone().register_worker("g1", ch2, stop2, ended2), "duplicate refused")
+  debug_assert(bridge.try_send_outbound("g1", GroupOutboundCmd::Disconnect("first")), "original queue still here")
+  debug_assert(ch1.try_recv() is Ok(Some(Disconnect("first"))) && ch2.try_recv() is Err(_), "only the owner receives")
   debug_assert(bridge.has_worker("g1"), "worker 1 registered")
   let got1 = bridge.begin_disconnect("g1")
   debug_assert(got1.is_some(), "begin_disconnect returns ended1")
@@ -255,10 +261,8 @@ test "group bridge close_and_unregister_worker clears stop and ended before resp
   debug_assert(!bridge.has_worker("g1"), "worker 1 unregistered")
   debug_assert(bridge.begin_disconnect("g1").is_none(), "stop/ended cleared atomically with worker")
   // Respawned worker 2 registers its own stop2/ended2; worker 1 signalling its own ended1 must not touch ended2.
-  let ch2 : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(4)
-  let stop2 = host_runtime::CancelToken::new()
-  let ended2 : Channel[Bool] = Channel::new(1)
-  bridge.register_worker("g1", ch2, stop2, ended2)
+  debug_assert(!ch1.try_send(GroupOutboundCmd::Disconnect("late")), "old queue closed before respawn")
+  debug_assert(bridge.register_worker("g1", ch2, stop2, ended2), "worker 2 registered")
   let _ = ended1.send(true)
   match got1 {
     Some(ch) => match ch.try_recv() {
@@ -272,9 +276,12 @@ test "group bridge close_and_unregister_worker clears stop and ended before resp
     _ => debug_assert(false, "worker 2 ended2 untouched")
   }
   debug_assert(!host_runtime::cancelled(stop2), "worker 2 stop2 untouched")
-  let v0 = bridge.reconcile_ver.load()
+  let other = bridge.clone()
   bridge.reconcile_connects()
-  debug_assert(bridge.reconcile_ver.load() == v0 + 1, "reconcile_connects increments version")
+  other.reconcile_connects()
+  debug_assert(other.reconcile.try_recv() is Ok(Some(_)) && bridge.reconcile.try_recv() is Err(_), "one shared wake")
+  other.reconcile_connects()
+  debug_assert(bridge.reconcile.try_recv() is Ok(Some(_)), "the next pass can be requested at once")
 }
 
 test "group link connect aborts immediately when cancelled before or during bind" {

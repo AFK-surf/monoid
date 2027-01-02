@@ -18,7 +18,7 @@ fn desk_login(calls : Array[Made], login : codec::Json) -> ui::Tester {
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
   }, call: fn(name, params, done) {

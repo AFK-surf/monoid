@@ -194,6 +194,16 @@ fn attention_history_opens_here(notice : core_bus::TypedNotice) -> Bool {
   notice.session != "" && notice.target is None
 }
 
+/// The chat ref a history notice opens.
+fn attention_history_chat_ref(notice : core_bus::TypedNotice) -> sfbase::ChatRef {
+  sfbase::ChatRef::{
+    station: notice.station,
+    session: notice.session,
+    title: notice.title,
+    station_name: notice.station_name.unwrap_or(""), chat_id: "",
+  }
+}
+
 enum AttentionPromptSheet {
   Pair(core_bus::TypedLockPairing)
   Pending(core_bus::TypedLockPendingApproval)
@@ -263,12 +273,7 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
   if !attention_history_opens_here(notice) {
     return
   }
-  let chat = sfbase::ChatRef::{
-    station: notice.station,
-    session: notice.session,
-    title: notice.title,
-    station_name: notice.station_name.unwrap_or(""), chat_id: "",
-  }
+  let chat = attention_history_chat_ref(notice)
   if notice.seq is Some(n) && n > 0L { sfbase::go_to(chat, n.to_double(), ask=true) }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()

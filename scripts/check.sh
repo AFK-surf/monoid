@@ -600,8 +600,18 @@ sleeps_base=""
 case "$mode" in
   commit) sleeps_base="--base $against" ;;
   push|full) sleeps_base="--base ${range%%..*}" ;;
+  all)
+    if [ -n "${STILLFAIL_SLEEPS_BASE:-}" ]; then
+      if ! printf '%s\n' "$STILLFAIL_SLEEPS_BASE" | grep -qE '^[0-9a-fA-F]{7,40}$' ||
+         ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${STILLFAIL_SLEEPS_BASE}^{commit}" 2>/dev/null; then
+        echo "scripts/check.sh: STILLFAIL_SLEEPS_BASE '$STILLFAIL_SLEEPS_BASE' is not an available commit" >&2
+        exit 1
+      fi
+      sleeps_base="--base $STILLFAIL_SLEEPS_BASE"
+    fi
+    ;;
 esac
-sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
+sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^pion/station-host/host_mesh/integration/.+\.pion$|^pion/station-test-harness/packages/.+\.(pion|c)$|^pion/app/scripts/(test-|cold-start-|trace_).+\.mjs$|^pion/station/scripts/smoke-.+\.mjs$|^pion/station-main/scripts/verify-native-diff\.test\.ts$|^station/side/(claude-token-e2e\.ts|login-peer-e2e\.ts|pion-station-sessions-host-e2e\.test\.ts)$|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(native-download-test\.mjs|[^/]+\.test\.[cm]?[jt]s)$|^web/test/prefs\.test\.mjs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts|orphan-tests\.ts|pion-station-e2e-gate\.mjs|windows-checks\.ts|check\.sh)$|^pion/station-host/tests/ci-tap-suites\.json$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
@@ -686,7 +696,7 @@ if part ts; then
   # Pion unit tests (*_test.pion, *_test.c) need only scripts/lex.ts (no TypeScript parser or root deps), so run them inline
   # whenever the full test-sleeps.ts gate above did not already cover them (plan, or check-base's sparse checkout).
   if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" != 1 ] &&
-    touches '^pion/.+_test\.(pion|c)$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$' &&
+    touches '^pion/.+_test\.(pion|c)$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts|orphan-tests\.ts|pion-station-e2e-gate\.mjs|windows-checks\.ts|check\.sh)$|^pion/station-host/tests/ci-tap-suites\.json$' &&
     { [ "$delegate" = true ] || ! touches "$sleeps_main"; }; then
     step --inline "the tests' real waits only fall (pion unit tests)" index node scripts/test-sleeps.ts --only-pion-unit $sleeps_base
   fi
@@ -739,7 +749,7 @@ if part ts; then
   if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
     step --inline "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$|^scripts/check\.sh$'; then
+  if [ $tests_ran = 0 ] && touches '^scripts/(test-sleeps\.ts|check\.sh|side\.sh|orphan-tests\.ts|pion-station-e2e-gate\.mjs|windows-checks\.ts)$|^test/test-sleeps\.test\.ts$|^pion/station-host/tests/ci-tap-suites\.json$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
@@ -782,6 +792,13 @@ if part ts; then
   if touches '^(cloud/(monoid-link/|wrangler.*\.jsonc$|deploy\.py$)|\.github/workflows/(deploy-link|deploy-link-web|pitr-drill-link|release-link-cli)\.yml$)'; then
     prep cloud deps cloud
     step "monoid.link Worker deploy & PITR drill guards" after cloud sh -c 'python3 -m unittest cloud/monoid-link/deploy_test.py && python3 -m unittest cloud/monoid-link/web_deploy_test.py && python3 -m unittest cloud/monoid-link/pitr_drill_test.py && python3 -m unittest cloud/monoid-link/bundle_crypto_test.py && python3 -m unittest cloud/monoid-link/cli_release_test.py'
+  fi
+  # Cloud deploy script and config tests (stdlib Python + Node; no node_modules needed).
+  if touches '^cloud/(deploy(_test)?\.py$|wrangler.*\.jsonc$)|^test/deploy-cloud\.test\.ts$'; then
+    step "cloud deploy script tests" python3 -m unittest cloud/deploy_test.py
+    if [ $tests_ran = 0 ]; then
+      step "cloud deploy config test" node --test test/deploy-cloud.test.ts
+    fi
   fi
   if touches '^scripts/(deployed-marker|test_deployed_marker)\.py$|^\.github/workflows/(pipeline|beta-station|stable)\.yml$'; then
     step "CI: release deployment markers" python3 scripts/test_deployed_marker.py

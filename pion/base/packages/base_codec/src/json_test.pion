@@ -690,3 +690,59 @@ test "CompactJson TreeBuild omits object nulls, keeps array nulls, and matches f
   ]).j
   jn_assert(json_stringify(obj) == "{\"c\":true,\"d\":7,\"e\":\"hi\",\"f\":[null,-0.0]}", "CompactJson")
 }
+
+test "compact_utf8 zero-allocs valid UTF-8, matches std/json on invalid bytes, and json_dedup_fields" {
+  let fffd = "\u{FFFD}"
+  let valid_cases = [
+    "hello world",
+    "0123456789abcdef\n\t\r\"\\xyz",
+    "你好世界，这是一段用于测试零分配校验的中文文本",
+    "mix 中文 😀 \u{00} end",
+  ]
+  for s in valid_cases {
+    jn_assert(physical_equal(compact_utf8(s), s), "zero-alloc valid utf8")
+  }
+  let bad_cases = [
+    js_of_bytes([0x61, 0xFF]),
+    js_of_bytes([0xF0, 0x9F]),
+    js_of_bytes([0xED, 0xA0, 0x80]),
+    js_of_bytes([0xC0, 0xAF]),
+    js_of_bytes([0xF4, 0x90, 0x80, 0x80]),
+    js_of_bytes([0x80]),
+    js_of_bytes([0x41, 0x0A, 0xE4, 0xB8, 0xAD, 0xFF, 0xF0, 0x9F, 0x98, 0x80, 0x80]),
+  ]
+  for s in bad_cases {
+    let sb = StringBuilder::new()
+    json::write_json_string(sb, s)
+    let want = match json_parse(sb.to_string()) { JsonParseResult::Ok(Json::Str(v)) => v; _ => panic("std") }
+    let got = compact_utf8(s)
+    jn_assert(js_bytes_eq(got, want), "compact_utf8 matches std/json")
+    jn_assert(json_eq(SanitizedCompactJson::tree_string(s).j, Json::Str(want)), "sanitized tree_string")
+    jn_assert(json_eq(CompactJson::tree_string(s).j, Json::Str(s)), "CompactJson unchanged")
+  }
+  let d0 = json_dedup_fields([("a", CompactJson::tree_string("1"))])
+  jn_assert(d0.length() == 1 && d0[0].0 == "a", "dedup len 1")
+  let d1 = json_dedup_fields([
+    (js_of_bytes([0xFF]), CompactJson::tree_string("first")),
+    ("x", CompactJson::tree_string("mid")),
+    (fffd, CompactJson::tree_string("last")),
+  ])
+  jn_assert(js_bytes_eq(json_stringify(CompactJson::tree_object(d1).j), "{\"" + fffd + "\":\"last\",\"x\":\"mid\"}"), "collide")
+  let d2 = json_dedup_fields([
+    ("w", CompactJson::tree_string("1")),
+    ("x", CompactJson::tree_string("2")),
+    ("w", CompactJson::tree_string("3")),
+  ])
+  jn_assert(json_stringify(CompactJson::tree_object(d2).j) == "{\"w\":\"3\",\"x\":\"2\"}", "dup first-seen last-wins")
+  // Cross OBJ_SCAN_MOST (16) threshold with duplicate and colliding keys.
+  let wide : Array[(String, CompactJson)] = []
+  for i in 0..<20 { wide.push(("k" + i.to_string(), CompactJson::tree_int(i))) }
+  wide.push(("k0", CompactJson::tree_int(99)))
+  wide.push((js_of_bytes([0xFF]), CompactJson::tree_int(100)))
+  wide.push(("k19", CompactJson::tree_int(199)))
+  wide.push((fffd, CompactJson::tree_int(200)))
+  let dw = json_dedup_fields(wide)
+  jn_assert(dw.length() == 21 && dw[0].0 == "k0" && json_eq(dw[0].1.j, json_int(99)), "wide k0")
+  jn_assert(dw[19].0 == "k19" && json_eq(dw[19].1.j, json_int(199)), "wide k19")
+  jn_assert(js_bytes_eq(dw[20].0, fffd) && json_eq(dw[20].1.j, json_int(200)), "wide collide")
+}

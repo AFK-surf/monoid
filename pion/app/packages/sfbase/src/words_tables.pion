@@ -2780,6 +2780,7 @@ let words_keys : String =
 "web-main.switcher.broadenArchived\u{1e}" +
 "web-main.switcher.broadenClearFilters\u{1e}" +
 "web-main.switcher.broadenEverywhere\u{1e}" +
+"web-main.switcher.broadenSubchats\u{1e}" +
 "web-main.switcher.chats\u{1e}" +
 "web-main.switcher.clearRecent\u{1e}" +
 "web-main.switcher.filterSummary\u{1e}" +
@@ -2788,6 +2789,7 @@ let words_keys : String =
 "web-main.switcher.group.settings\u{1e}" +
 "web-main.switcher.group.workspace\u{1e}" +
 "web-main.switcher.hideArchived\u{1e}" +
+"web-main.switcher.hideSubchats\u{1e}" +
 "web-main.switcher.hintClear\u{1e}" +
 "web-main.switcher.hintMove\u{1e}" +
 "web-main.switcher.hintOpen\u{1e}" +
@@ -8926,6 +8928,7 @@ let zh_packed : String =
 "包含已归档对话\u{1e}" +
 "清除全部筛选条件\u{1e}" +
 "包含其他工作区\u{1e}" +
+"包含子会话\u{1e}" +
 "对话\u{1e}" +
 "清除最近搜索\u{1e}" +
 "筛选：{named}\u{1e}" +
@@ -8934,6 +8937,7 @@ let zh_packed : String =
 "设置\u{1e}" +
 "切换工作区\u{1e}" +
 "不含已归档\u{1e}" +
+"不含子会话\u{1e}" +
 "清空\u{1e}" +
 "移动\u{1e}" +
 "打开\u{1e}" +
@@ -11748,7 +11752,7 @@ let zh_packed : String =
 "申请「{name}」\u{1e}" +
 "权限\u{1e}" +
 "等待允许\u{1e}" +
-"still.fail 的桌面 App、station 和 agent 跑的程序在这台电脑上用了多少 CPU、内存和网络流量，按对话分开看。只在打开这一页时统计，macOS 和 Linux 能统计，Linux 不统计网络流量。\u{1e}" +
+"still.fail 的桌面 App、station 和 agent 跑的程序在这台电脑上用了多少 CPU、内存和网络流量，按对话分开看。只在打开这一页时统计；按进程的网络流量只在 macOS 上统计。\u{1e}" +
 "station 离线，看不到进程\u{1e}" +
 "离线前快照\u{1e}" +
 "离线前快照\u{1e}" +
@@ -15072,6 +15076,7 @@ let zh_tw_packed : String =
 "包含已封存對話\u{1e}" +
 "清除全部篩選條件\u{1e}" +
 "包含其他工作區\u{1e}" +
+"包含子對話\u{1e}" +
 "對話\u{1e}" +
 "清除最近搜尋\u{1e}" +
 "篩選：{named}\u{1e}" +
@@ -15080,6 +15085,7 @@ let zh_tw_packed : String =
 "設定\u{1e}" +
 "切換工作區\u{1e}" +
 "不含已封存\u{1e}" +
+"不含子對話\u{1e}" +
 "清空\u{1e}" +
 "移動\u{1e}" +
 "開啟\u{1e}" +
@@ -17894,7 +17900,7 @@ let zh_tw_packed : String =
 "申請「{name}」\u{1e}" +
 "權限\u{1e}" +
 "等待允許\u{1e}" +
-"still.fail 的桌面 App、station 和 agent 執行的程式在這台電腦上用了多少 CPU、記憶體和網路流量，依對話分開顯示。僅在開啟這一頁時統計，macOS 和 Linux 可統計，Linux 不統計網路流量。\u{1e}" +
+"still.fail 的桌面 App、station 和 agent 執行的程式在這台電腦上用了多少 CPU、記憶體和網路流量，依對話分開顯示。僅在開啟這一頁時統計；依程序的網路流量僅在 macOS 上統計。\u{1e}" +
 "station 離線，看不到處理程序\u{1e}" +
 "離線前快照\u{1e}" +
 "離線前快照\u{1e}" +
@@ -21218,6 +21224,7 @@ let en_packed : String =
 "Include archived chats\u{1e}" +
 "Clear all filters\u{1e}" +
 "Include other workspaces\u{1e}" +
+"Include sub-chats\u{1e}" +
 "Chats\u{1e}" +
 "Clear recent searches\u{1e}" +
 "Filters: {named}\u{1e}" +
@@ -21226,6 +21233,7 @@ let en_packed : String =
 "Settings\u{1e}" +
 "Switch workspace\u{1e}" +
 "Hide archived\u{1e}" +
+"Hide sub-chats\u{1e}" +
 "Clear\u{1e}" +
 "Move\u{1e}" +
 "Open\u{1e}" +
@@ -24040,7 +24048,7 @@ let en_packed : String =
 "request {name}\u{1e}" +
 "Permissions\u{1e}" +
 "Waiting\u{1e}" +
-"How much CPU, memory and network still.fail's desktop app, the station and the programs agents run use on this computer, by chat. Counted only while this page is open, on macOS and Linux (Linux without the network).\u{1e}" +
+"How much CPU, memory and network still.fail's desktop app, the station and the programs agents run use on this computer, by chat. Counted only while this page is open; per-process network is macOS only.\u{1e}" +
 "The station is offline, so its processes can't be read\u{1e}" +
 "Snapshot before offline\u{1e}" +
 "Snapshot before offline\u{1e}" +
@@ -27364,6 +27372,7 @@ let ja_packed : String =
 "アーカイブ済みを含める\u{1e}" +
 "すべてのフィルターを解除\u{1e}" +
 "他のワークスペースを含める\u{1e}" +
+"サブチャットを含める\u{1e}" +
 "チャット\u{1e}" +
 "最近の検索をクリア\u{1e}" +
 "絞り込み：{named}\u{1e}" +
@@ -27372,6 +27381,7 @@ let ja_packed : String =
 "設定\u{1e}" +
 "ワークスペースを切り替え\u{1e}" +
 "アーカイブを除く\u{1e}" +
+"サブチャットを除く\u{1e}" +
 "クリア\u{1e}" +
 "移動\u{1e}" +
 "開く\u{1e}" +
@@ -30186,7 +30196,7 @@ let ja_packed : String =
 "「{name}」のリクエスト\u{1e}" +
 "権限\u{1e}" +
 "許可待ち\u{1e}" +
-"still.fail のデスクトップアプリ、station、および agent が実行するプログラムがこのコンピュータ上で使用している CPU・メモリ・ネットワーク通信量をチャット別に表示します。このページを開いている間のみ集計され、macOS と Linux に対応しています（Linux ではネットワーク通信量は集計されません）。\u{1e}" +
+"still.fail のデスクトップアプリ、station、および agent が実行するプログラムがこのコンピュータ上で使用している CPU・メモリ・ネットワーク通信量をチャット別に表示します。このページを開いている間のみ集計され、プロセスごとのネットワーク通信量は macOS のみ対応しています。\u{1e}" +
 "station がオフラインのため、プロセスを表示できません\u{1e}" +
 "オフライン前のスナップショット\u{1e}" +
 "オフライン前のスナップショット\u{1e}" +
@@ -33510,6 +33520,7 @@ let ko_packed : String =
 "보관된 대화 포함\u{1e}" +
 "모든 필터 지우기\u{1e}" +
 "다른 워크스페이스 포함\u{1e}" +
+"하위 채팅 포함\u{1e}" +
 "대화\u{1e}" +
 "최근 검색 지우기\u{1e}" +
 "필터: {named}\u{1e}" +
@@ -33518,6 +33529,7 @@ let ko_packed : String =
 "설정\u{1e}" +
 "워크스페이스 전환\u{1e}" +
 "보관 제외\u{1e}" +
+"하위 채팅 제외\u{1e}" +
 "지우기\u{1e}" +
 "이동\u{1e}" +
 "열기\u{1e}" +
@@ -36332,7 +36344,7 @@ let ko_packed : String =
 "‘{name}’ 요청\u{1e}" +
 "권한\u{1e}" +
 "허용 대기 중\u{1e}" +
-"이 컴퓨터에서 still.fail 데스크톱 앱, station 및 agent가 실행한 프로그램이 사용하는 CPU, 메모리, 네트워크 사용량을 대화별로 보여줍니다. 이 페이지가 열려 있을 때만 집계되며 macOS와 Linux에서 지원됩니다(Linux는 네트워크 제외).\u{1e}" +
+"이 컴퓨터에서 still.fail 데스크톱 앱, station 및 agent가 실행한 프로그램이 사용하는 CPU, 메모리, 네트워크 사용량을 대화별로 보여줍니다. 이 페이지가 열려 있을 때만 집계되며, 프로세스별 네트워크 사용량은 macOS에서만 지원됩니다.\u{1e}" +
 "station이 오프라인 상태여서 프로세스를 확인할 수 없습니다\u{1e}" +
 "오프라인 전환 전 스냅샷\u{1e}" +
 "오프라인 전환 전 스냅샷\u{1e}" +

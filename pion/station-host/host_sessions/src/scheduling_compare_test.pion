@@ -301,6 +301,34 @@ test "scheduling policy compare: a chat that could go to another station as its 
   for pair in [(SchedPolicy::none(), sct_policy("enforce", any)), (sct_stood(shut), more)] {
     match sct_made(w, pair.0, pair.1) { Ok(card) => sched_must(!card.contains("move to another station"), "nothing lost: " + card); Err(e) => panic(e) }
   }
+  // A requester-scoped session_handoff rule that closes handoff for one requester is caught by compare.
+  let by_req = sct_rule("stay-lin", "session_handoff", "nowhere", more=",\"requester\":\"lin@example.com\"") + "," + any
+  match sct_made(w, SchedPolicy::none(), sct_policy("enforce", by_req)) {
+    Ok(card) => sched_must(card.contains("move to another station") && card.contains("lin@example.com"), "requester handoff loss caught: " + card)
+    Err(e) => panic(e)
+  }
+  // Tightening fairShare must NOT falsely report session_handoff loss because production handoff does not inject fairShareUsage.
+  let base_input = sched_j(sct_job(w, SchedPolicy::none(), sct_policy("enforce", any)).input)
+  let busy_rows : Array[base_codec::Json] = []
+  let fhash = fair_share_key("w1", "lin@example.com")
+  for row in values(prop(base_input, "stations")) {
+    let of = fn(j : base_codec::Json) -> Array[(String, base_codec::Json)] { match j { Obj(f) => f.copy(); _ => [] } }
+    let (says, fields) = (of(prop(row, "scheduling")), of(row))
+    base_codec::json_obj_set(says, "activeInWorkspace", base_codec::json_int(4))
+    base_codec::json_obj_set(says, "activeByRequesterHash", base_codec::json_obj([(fhash, base_codec::json_int(4))]))
+    base_codec::json_obj_set(fields, "scheduling", base_codec::json_obj(says))
+    busy_rows.push(base_codec::json_obj(fields))
+  }
+  let busy_input = with_key(base_input, "stations", base_codec::json_arr(busy_rows))
+  let req_handoff = sct_rule("ho-lin", "session_handoff", "main", more=",\"requester\":\"lin@example.com\"") + "," + any
+  let was_pol = sched_kept(sct_policy("enforce", req_handoff)).policy()
+  let now_pol = sched_kept(base_codec::json_stringify(with_key(was_pol, "fairShare", sched_j("{\"perRequesterMaxShare\":0.2,\"action\":\"limit\"}")))).policy()
+  let (old_s, new_s) = (SchedSide::of(was_pol), SchedSide::of(now_pol))
+  let cmp = SchedCompare::{ words: spt_words(), plugins: None, ws: "w1", now_ms: 1796600000000L, input: busy_input, names: Map::new(), unsaid: true, before: (old_s, old_s), after: (new_s, new_s), worlds: Map::new(), decided: 0 }
+  let rep = cmp.report(was_pol, now_pol)
+  for line in rep.watch {
+    sched_must(!line.contains("move to another station"), "fairShare tightening must not falsely report handoff loss: " + line)
+  }
 }
 
 test "scheduling policy tool: where an organization alone manages the station no card is proposed, by the rule a press is judged by" (w : World) {

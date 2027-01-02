@@ -37,17 +37,11 @@ fn tv_search_json(v : core_bus::TypedSearchView) -> base_codec::Json {
 }
 
 fn tv_moving_json(v : Option[core_bus::TypedChatMoving]) -> Option[base_codec::Json] {
-  match v {
-    Some(m) => Some(tv_parse(core_bus::chat_moving_to_json(m)))
-    None => None
-  }
+  base_codec::json_get(tv_item_json(core_bus::TypedChatItem::{ ..tv_dummy_item(), moving: v }), "moving")
 }
 
 fn tv_move_failed_json(v : Option[core_bus::TypedMoveFailed]) -> Option[base_codec::Json] {
-  match v {
-    Some(f) => Some(tv_parse(core_bus::move_failed_to_json(f)))
-    None => None
-  }
+  base_codec::json_get(tv_item_json(core_bus::TypedChatItem::{ ..tv_dummy_item(), move_failed: v }), "moveFailed")
 }
 
 fn tv_dummy_chats() -> core_bus::TypedChatsView {

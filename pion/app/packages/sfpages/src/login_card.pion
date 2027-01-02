@@ -67,12 +67,9 @@ pub fn login_opened_tab_clear(station : String, id : String) -> Unit {
 
 ///|
 /// Login `id` of `station` as the core says it now (None: one it does not know, ended long ago).
-fn login_of(core : settings::Core, station : String, id : String) -> Option[codec::Json] {
+fn login_of(core : settings::Core, station : String, id : String) -> Option[core_bus::TypedMachineLoginShown] {
   let ask = login_ask(station, id)
-  match (core.topic)(ask.0, ask.1).get().value {
-    v if (match v { Some(.Object(_)) => true, _ => false }) => v
-    _ => Option::None
-  }
+  sfbase::machine_login_view_of((core.topic)(ask.0, ask.1).get().value)
 }
 
 ///|
@@ -96,17 +93,19 @@ fn login_unknown_said(core : settings::Core, station : String, id : String) -> O
 ///|
 /// Login `id` of `station` as its card shows it: the one a person started again from it, where it was (`again`: its
 /// card follows it), else itself as the core says it now (None: one it does not know).
-fn login_followed(core : settings::Core, station : String, id : String) -> Option[codec::Json] {
+fn login_followed(core : settings::Core, station : String, id : String) -> Option[core_bus::TypedMachineLoginShown] {
   let mut l = login_of(core, station, id)
   // (a few times at most: each started again from the one before)
   for _ in 0..<4 {
-    match settings::text(l, "again") {
-      "" => break
-      next =>
-      { let subject = (login_of(core, station, next)); match subject {
-        Option::Some(_) => { let n = subject; l = n }
-        Option::None => break
-      } }
+    match l {
+      Some(cur) => match cur.again {
+        Some(next) if next != "" => match login_of(core, station, next) {
+          Some(n) => l = Some(n)
+          Option::None => break
+        }
+        _ => break
+      }
+      Option::None => break
     }
   }
   l
@@ -114,32 +113,33 @@ fn login_followed(core : settings::Core, station : String, id : String) -> Optio
 
 ///|
 /// Whether login `l`'s card stands: under way, or ended without logging in and offered again (its 重新发起).
-fn login_carded(l : Option[codec::Json]) -> Bool {
-  settings::flag(l, "active") || settings::flag(l, "canAgain")
+fn login_carded(l : Option[core_bus::TypedMachineLoginShown]) -> Bool {
+  match l {
+    Some(v) => v.active || v.can_again.unwrap_or(false)
+    Option::None => false
+  }
 }
 
 ///|
 /// How login `l` is shown, `all` its station's as the core says them (logins_of): 0, one the core does not know; 1, ended,
 /// one quiet line; as a card, 2 under way and finished here, 3 under way and not here, 4 ended and started again here.
-fn login_stands(l : Option[codec::Json], all : Option[core_bus::TypedMachineLoginsView], read_only : Bool) -> Int {
+fn login_stands(l : Option[core_bus::TypedMachineLoginShown], all : Option[core_bus::TypedMachineLoginsView], read_only : Bool) -> Int {
   let here = !read_only && (match all { Some(v) => v.can_login; None => false })
-  if l is Option::None {
-    0
-  } else if settings::flag(l, "active") {
-    if here { 2 } else { 3 }
-  } else if here && settings::flag(l, "canAgain") {
-    4
-  } else {
-    1
+  match l {
+    Option::None => 0
+    Some(v) if v.active => if here { 2 } else { 3 }
+    Some(v) if here && v.can_again.unwrap_or(false) => 4
+    Some(_) => 1
   }
 }
 
 ///|
 /// A login under way runs out of time (`expiresAt`, the station's 15 minutes): how long is left as of `now`, said on
 /// its card while the person has a step to do (red its last 3 minutes); None where it is not known, or none is left.
-fn login_left(l : Option[codec::Json], now : Double) -> Option[sfbase::LoginSaid] {
-  let ends = settings::number(l, "expiresAt")
-  guard ends > 0.0 && settings::flag(l, "active") else { return Option::None }
+fn login_left(l : Option[core_bus::TypedMachineLoginShown], now : Double) -> Option[sfbase::LoginSaid] {
+  guard l is Some(v) else { return Option::None }
+  let ends = v.expires_at.to_double()
+  guard ends > 0.0 && v.active else { return Option::None }
   // (whole minutes, rounded up: 14:59 left is 15)
   let minutes = ((ends - now + 59999.0) / 60000.0).floor().to_int()
   guard minutes > 0 else { return Option::None }
@@ -173,12 +173,17 @@ fn logins_ask(station : String) -> (String, collections::OrderedMap[String, code
 
 ///|
 /// An ended login's line (as an answered decision's: 已在 willow 上登录 gh), and whether it failed (said in red).
-fn login_ended(l : Option[codec::Json]) -> (String, Bool) {
-  let words = match settings::text(l, "endedText") {
-    "" => settings::text(l, "title") + " · " + settings::text(l, "statusText")
-    s => s
+fn login_ended(l : Option[core_bus::TypedMachineLoginShown]) -> (String, Bool) {
+  match l {
+    Some(v) => {
+      let words = match v.ended_text.unwrap_or("") {
+        "" => v.title + " · " + v.status_text
+        s => s
+      }
+      (words, v.state == "failed")
+    }
+    Option::None => (" · ", false)
   }
-  (words, settings::text(l, "state") == "failed")
 }
 
 ///|
@@ -215,7 +220,7 @@ struct LoginShows {
 /// What login `l` of `station` under way shows now (login_active's): what the person does now by its step (or, while
 /// its agent answers the command or it is checked, how it stands), then the step; `relay`: this device may take the
 /// browser's callback.
-fn login_shows(core : settings::Core, station : String, l : Option[codec::Json], relay : Bool, now : Double) -> LoginShows {
+fn login_shows(core : settings::Core, station : String, l : Option[core_bus::TypedMachineLoginShown], relay : Bool, now : Double) -> LoginShows {
   let shows = login_steps(core, station, l, relay)
   // (how long is left of it, first, while the person has a step to do)
   match login_left(l, now) {
@@ -226,17 +231,27 @@ fn login_shows(core : settings::Core, station : String, l : Option[codec::Json],
 
 ///|
 /// What login `l` of `station` under way shows now by its step (login_shows', without the time left).
-fn login_steps(core : settings::Core, station : String, l : Option[codec::Json], relay : Bool) -> LoginShows {
-  let id = settings::text(l, "id")
-  let url = settings::text(l, "url")
+fn login_steps(core : settings::Core, station : String, l : Option[core_bus::TypedMachineLoginShown], relay : Bool) -> LoginShows {
+  let id = match l { Some(v) => v.id; None => "" }
+  let url = match l { Some(v) => v.url.unwrap_or(""); None => "" }
+  let name = match l { Some(v) => v.name; None => "" }
+  let title = match l { Some(v) => v.title; None => "" }
+  let state = match l { Some(v) => v.state; None => "" }
+  let waiting = match l { Some(v) => v.waiting; None => false }
+  let listening = match l { Some(v) => v.listening; None => false }
+  let status_text = match l { Some(v) => v.status_text; None => "" }
+  let relay_text = match l { Some(v) => v.relay_text.unwrap_or(""); None => "" }
+  let raw_domain = match l { Some(v) => v.domain.unwrap_or(""); None => "" }
+  let by_code = match l { Some(v) => v.by_code.unwrap_or(false); None => false }
+  let station_only = match l { Some(v) => v.station_only.unwrap_or(false); None => false }
   // checking what came back (the browser's callback): nothing left for the person but to wait
-  let step = if settings::flag(l, "waiting") || settings::text(l, "state") == "verifying" { "" } else { settings::text(l, "step") }
-  let domain = match settings::text(l, "domain") {
+  let step = if waiting || state == "verifying" { "" } else { match l { Some(v) => v.step.unwrap_or(""); None => "" } }
+  let domain = match raw_domain {
     "" => ""
     d => sf::t("web-main.logins.domain", args=[("domain", d)])
   }
   let pressed = logins_here.pressed.get(id).unwrap_or(false)
-  let code = settings::text(l, "code")
+  let code = match l { Some(v) => v.code.unwrap_or(""); None => "" }
   // the same step in the station's own browser, for the ⋯ beside the step's button
   let elsewhere = match login_station_way(core, station, l) {
     Some(way) => [way]
@@ -244,27 +259,21 @@ fn login_steps(core : settings::Core, station : String, l : Option[codec::Json],
   }
   match step {
     "device" if code != "" => {
-      let page = match settings::text(l, "codeUrl") {
+      let page = match (match l { Some(v) => v.code_url.unwrap_or(""); None => "" }) {
         "" => url
         u => u
       }
       // one press: the code copied first, then its page; the code stays on show for a clipboard that refused it
       let go = step_of("login-main/" + id, sf::t("web-main.logins.copyOpen"), !pressed, more=login_page_ways(page, elsewhere), on_press=fn() {
-        settings::confirm_claude_auth(settings::text(l, "name") == "claude", fn() {
+        settings::confirm_claude_auth(name == "claude", fn() {
           logins_here.pressed.put(id, true)
           sfbase::copy_out(code)
           login_open(core, page, track=Some((station, id)))
         })
       })
-      LoginShows::{ said: [said_line(sf::t("web-main.logins.device", args=[("domain", settings::text(l, "domain"))]))], code: code, step: Some(go) }
+      LoginShows::{ said: [said_line(sf::t("web-main.logins.device", args=[("domain", raw_domain)]))], code: code, step: Some(go) }
     }
-    // this device cannot take the browser's callback (a web page), and its agent gave the same tool's login whose page
-    // gives a code to paste back: switching to it is the step (machineLogin.code; the card follows the new login), the
-    // station's browser, where it has one, in its ⋯
-    // this device cannot take the browser's callback (a web page), and its agent gave the same tool's login whose page
-    // gives a code to paste back: switching to it is the step (machineLogin.code; the card follows the new login), the
-    // station's browser, where it has one, in its ⋯
-    "loopback" if !relay && settings::flag(l, "byCode") => {
+    "loopback" if !relay && by_code => {
       let said : Array[sfbase::LoginSaid] = [said_line(sf::t("web-main.logins.byCodeLead"))]
       if domain != "" {
         said.push(said_line(domain))
@@ -275,16 +284,10 @@ fn login_steps(core : settings::Core, station : String, l : Option[codec::Json],
       })
       LoginShows::{ said: said, code: "", step: Some(go) }
     }
-    // this device cannot take the browser's callback (a web page), or its port was taken just now: the station's
-    // browser, which can, is the step (this device's again in its ⋯), else what is wrong is said; the page's host all
-    // the same
-    // this device cannot take the browser's callback (a web page), or its port was taken just now: the station's
-    // browser, which can, is the step (this device's again in its ⋯), else what is wrong is said; the page's host all
-    // the same
-    "loopback" if elsewhere.length() > 0 && (!relay || settings::text(l, "relayText") != "") => {
+    "loopback" if elsewhere.length() > 0 && (!relay || relay_text != "") => {
       let said : Array[sfbase::LoginSaid] = []
-      if settings::text(l, "relayText") != "" && relay {
-        said.push(said_line(settings::text(l, "relayText"), red=true))
+      if relay_text != "" && relay {
+        said.push(said_line(relay_text, red=true))
       }
       if domain != "" {
         said.push(said_line(domain))
@@ -292,7 +295,7 @@ fn login_steps(core : settings::Core, station : String, l : Option[codec::Json],
       let again = if relay {
         [
           sf::menu_item_of(sf::t("web-main.logins.signIn"), fn() {
-            settings::confirm_claude_auth(settings::text(l, "name") == "claude", fn() { login_relay_now(core, station, id, settings::text(l, "title")) })
+            settings::confirm_claude_auth(name == "claude", fn() { login_relay_now(core, station, id, title) })
           }),
         ]
       } else {
@@ -308,12 +311,12 @@ fn login_steps(core : settings::Core, station : String, l : Option[codec::Json],
       LoginShows::{ said: said, code: "", step: Option::None }
     }
     "loopback" => {
-      let opened = settings::flag(l, "listening")
+      let opened = listening
       let said : Array[sfbase::LoginSaid] = []
       if opened {
         said.push(said_line(sf::t("web-main.logins.waitingBrowser"), busy=true))
-      } else if settings::text(l, "relayText") != "" {
-        said.push(said_line(settings::text(l, "relayText"), red=true))
+      } else if relay_text != "" {
+        said.push(said_line(relay_text, red=true))
         if domain != "" {
           said.push(said_line(domain))
         }
@@ -323,35 +326,29 @@ fn login_steps(core : settings::Core, station : String, l : Option[codec::Json],
       let busy = settings::is_doing(core, ["machineLogin.open"], [("station", station), ("id", id)])
       let label = sf::t(if opened { "web-main.logins.openAgain" } else { "web-main.logins.signIn" })
       // (confirmed first for Claude: done as it is confirmed; else told once the frame's builds are over)
-      let claude = settings::text(l, "name") == "claude"
+      let claude = name == "claude"
       let go = step_of("login-main/" + id, label, !opened, busy=busy, more=elsewhere, told?=if claude { Option::None } else { Some("login-open/" + id) }, on_press=fn() {
         if claude {
-          settings::confirm_claude_auth(true, fn() { login_relay_now(core, station, id, settings::text(l, "title")) })
+          settings::confirm_claude_auth(true, fn() { login_relay_now(core, station, id, title) })
         } else {
-          login_relay_now(core, station, id, settings::text(l, "title"))
+          login_relay_now(core, station, id, title)
         }
       })
       LoginShows::{ said: said, code: "", step: Some(go) }
     }
     "open" if url != "" => {
       let go = step_of("login-main/" + id, sf::t("web-main.logins.signIn"), !pressed, more=login_page_ways(url, elsewhere), on_press=fn() {
-        settings::confirm_claude_auth(settings::text(l, "name") == "claude", fn() {
+        settings::confirm_claude_auth(name == "claude", fn() {
           logins_here.pressed.put(id, true)
           login_open(core, url, track=Some((station, id)))
         })
       })
       LoginShows::{ said: if domain != "" { [said_line(domain)] } else { [] }, code: "", step: Some(go) }
     }
-    // its page is the station's own (`stationOnly`: a login command's on its loopback, rclone's start page, no link
-    // for this device): the station's browser, which opens it, is the step; else what to ask its agent for instead
-    // (the core's words), nothing to wait on
-    // its page is the station's own (`stationOnly`: a login command's on its loopback, rclone's start page, no link
-    // for this device): the station's browser, which opens it, is the step; else what to ask its agent for instead
-    // (the core's words), nothing to wait on
-    "open" if settings::flag(l, "stationOnly") && elsewhere.length() > 0 =>
-    LoginShows::{ said: [said_line(settings::text(l, "statusText"))], code: "", step: Some(login_station_step(core, station, l, [])) }
-    "open" if settings::flag(l, "stationOnly") => LoginShows::{ said: [said_line(settings::text(l, "statusText"), last=true)], code: "", step: Option::None }
-    _ => LoginShows::{ said: [said_line(settings::text(l, "statusText"), busy=true, last=true)], code: "", step: Option::None }
+    "open" if station_only && elsewhere.length() > 0 =>
+    LoginShows::{ said: [said_line(status_text)], code: "", step: Some(login_station_step(core, station, l, [])) }
+    "open" if station_only => LoginShows::{ said: [said_line(status_text, last=true)], code: "", step: Option::None }
+    _ => LoginShows::{ said: [said_line(status_text, busy=true, last=true)], code: "", step: Option::None }
   }
 }
 
@@ -366,17 +363,22 @@ struct LoginPaste {
 }
 
 ///|
-fn login_paste_shows(core : settings::Core, station : String, l : Option[codec::Json], typed : Bool, now : Double) -> LoginPaste {
-  let id = settings::text(l, "id")
+fn login_paste_shows(core : settings::Core, station : String, l : Option[core_bus::TypedMachineLoginShown], typed : Bool, now : Double) -> LoginPaste {
+  let id = match l { Some(v) => v.id; None => "" }
+  let url = match l { Some(v) => v.url.unwrap_or(""); None => "" }
+  let name = match l { Some(v) => v.name; None => "" }
+  let state = match l { Some(v) => v.state; None => "" }
+  let status_text = match l { Some(v) => v.status_text; None => "" }
+  let raw_domain = match l { Some(v) => v.domain.unwrap_or(""); None => "" }
   let sending = settings::is_doing(core, ["machineLogin.answer"], [("station", station), ("id", id)])
-  let checking = settings::text(l, "state") == "verifying"
+  let checking = state == "verifying"
   let busy = sending || checking
   let opened = logins_here.pressed.get(id).unwrap_or(false)
   let lead = if checking {
-    settings::text(l, "statusText")
+    status_text
   } else {
-    match settings::text(l, "domain") {
-      "" => settings::text(l, "statusText")
+    match raw_domain {
+      "" => status_text
       d => sf::t("web-main.logins.pasteLead", args=[("domain", d)])
     }
   }
@@ -390,10 +392,10 @@ fn login_paste_shows(core : settings::Core, station : String, l : Option[codec::
     Some(way) => [way]
     Option::None => []
   }
-  let step = step_of("login-paste-open/" + id, sf::t("web-main.logins.openPage"), !opened && !typed && !busy, external=true, more=login_page_ways(settings::text(l, "url"), elsewhere), last=false, on_press=fn() {
-    settings::confirm_claude_auth(settings::text(l, "name") == "claude", fn() {
+  let step = step_of("login-paste-open/" + id, sf::t("web-main.logins.openPage"), !opened && !typed && !busy, external=true, more=login_page_ways(url, elsewhere), last=false, on_press=fn() {
+    settings::confirm_claude_auth(name == "claude", fn() {
       logins_here.pressed.put(id, true)
-      login_open(core, settings::text(l, "url"), track=Option::None)
+      login_open(core, url, track=Option::None)
     })
   })
   LoginPaste::{ said: said, step: step, busy: busy }
@@ -415,14 +417,15 @@ fn login_again_now(core : settings::Core, station : String, id : String) -> Unit
 ///|
 /// What a login ended without logging in shows on its card, for one who may start it again: how it ended (red: 超时了…),
 /// and 重新发起.
-fn login_again_shows(core : settings::Core, station : String, l : Option[codec::Json]) -> LoginShows {
-  let id = settings::text(l, "id")
+fn login_again_shows(core : settings::Core, station : String, l : Option[core_bus::TypedMachineLoginShown]) -> LoginShows {
+  let id = match l { Some(v) => v.id; None => "" }
+  let status_text = match l { Some(v) => v.status_text; None => "" }
   let busy = settings::is_doing(core, ["machineLogin.again"], [("station", station), ("id", id)])
   let go = step_of("login-again/" + id, sf::t("web-main.logins.again"), true, busy=busy, on_press=fn() {
     login_again_now(core, station, id)
   })
   // (how it ended, short: its title says what it was)
-  LoginShows::{ said: [said_line(settings::text(l, "statusText"), red=true)], code: "", step: Some(go) }
+  LoginShows::{ said: [said_line(status_text, red=true)], code: "", step: Some(go) }
 }
 
 ///|
@@ -442,12 +445,14 @@ fn login_cancel_now(core : settings::Core, station : String, id : String) -> Uni
 /// 浏览器中打开, or 回到 … 的浏览器 while its tab is open) and what does it: its page opened in a tab there (the one open,
 /// if it is), whose view opens here and goes back by itself once the login ends; a loopback's callback comes back to the
 /// command there, nothing relayed or pasted.
-fn login_station_way(core : settings::Core, station : String, l : Option[codec::Json]) -> Option[sf::MenuItem] {
-  if !settings::flag(l, "browser") || settings::text(l, "browserText") == "" {
+fn login_station_way(core : settings::Core, station : String, l : Option[core_bus::TypedMachineLoginShown]) -> Option[sf::MenuItem] {
+  guard l is Some(v) else { return Option::None }
+  let browser_text = v.browser_text.unwrap_or("")
+  if !v.browser.unwrap_or(false) || browser_text == "" {
     return Option::None
   }
   // (a ⋯'s item chosen, outside a build: done as it is chosen, or as it is confirmed)
-  Some(sf::menu_item_of(settings::text(l, "browserText"), fn() {
+  Some(sf::menu_item_of(browser_text, fn() {
     settings::confirm_claude_auth(login_station_asks(l), fn() { login_station_go(core, station, l) })
   }),)
 }
@@ -455,12 +460,13 @@ fn login_station_way(core : settings::Core, station : String, l : Option[codec::
 ///|
 /// The step that opens login `l`'s page in the station's own browser (machineLogin.browser), as the step's own button,
 /// `more` in its ⋯.
-fn login_station_step(core : settings::Core, station : String, l : Option[codec::Json], more : Array[sf::MenuItem]) -> sfbase::LoginStep {
-  let id = settings::text(l, "id")
+fn login_station_step(core : settings::Core, station : String, l : Option[core_bus::TypedMachineLoginShown], more : Array[sf::MenuItem]) -> sfbase::LoginStep {
+  let id = match l { Some(v) => v.id; None => "" }
+  let browser_text = match l { Some(v) => v.browser_text.unwrap_or(""); None => "" }
   let busy = settings::is_doing(core, ["machineLogin.browser"], [("station", station), ("id", id)])
   // (confirmed first where it asks to be, done as it is confirmed; else told once the frame's builds are over)
   let asks = login_station_asks(l)
-  step_of("login-station/" + id, settings::text(l, "browserText"), true, busy=busy, more=more, told?=if asks { Option::None } else { Some("login-station/" + id) }, on_press=fn() {
+  step_of("login-station/" + id, browser_text, true, busy=busy, more=more, told?=if asks { Option::None } else { Some("login-station/" + id) }, on_press=fn() {
     if asks {
       settings::confirm_claude_auth(true, fn() { login_station_go(core, station, l) })
     } else {
@@ -471,16 +477,17 @@ fn login_station_step(core : settings::Core, station : String, l : Option[codec:
 
 ///|
 /// Whether the station's own browser is asked for a login only once confirmed: Claude's, no tab of it open yet.
-fn login_station_asks(l : Option[codec::Json]) -> Bool {
-  settings::text(l, "name") == "claude" && settings::text(l, "screen") == ""
+fn login_station_asks(l : Option[core_bus::TypedMachineLoginShown]) -> Bool {
+  match l { Some(v) => v.name == "claude" && v.screen.unwrap_or("") == ""; None => false }
 }
 
 ///|
 /// The login's page opened in the station's own browser (`machineLogin.browser`), its view opened here.
-fn login_station_go(core : settings::Core, station : String, l : Option[codec::Json]) -> Unit {
+fn login_station_go(core : settings::Core, station : String, l : Option[core_bus::TypedMachineLoginShown]) -> Unit {
   logins_here.open_seq = logins_here.open_seq + 1
-  let label = settings::text(l, "browserText")
-  settings::act(core, label, "machineLogin.browser", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(l, "id")))])), then=fn(v) {
+  let label = match l { Some(v) => v.browser_text.unwrap_or(""); None => "" }
+  let id = match l { Some(v) => v.id; None => "" }
+  settings::act(core, label, "machineLogin.browser", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id))])), then=fn(v) {
     (core.open_screen)(station, settings::text(Some(v), "screen"))
   })
 }
@@ -573,20 +580,20 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
   let all = fn() { logins_of(core, station) }
   // (the one shown: the one started again from it, where it was)
   let shown_id = fn() {
-    match settings::text(l(), "id") {
-      "" => id
-      shown => shown
+    match l() {
+      Some(v) if v.id != "" => v.id
+      _ => id
     }
   }
   // the time, said again as each minute of a login's time left goes
-  let now = sf::countdown_now_node(p, core.now, fn() { settings::number(l(), "expiresAt") })
+  let now = sf::countdown_now_node(p, core.now, fn() { match l() { Some(v) => v.expires_at.to_double(); None => 0.0 } })
   // signed in while its card is in view, felt as something done; failed, as something refused (feel.mbt)
-  sfbase::felt_change_node(p, fn() { settings::text(l(), "state") == "done" }, .Confirm)
-  sfbase::felt_change_node(p, fn() { settings::text(l(), "state") == "failed" }, .Reject)
+  sfbase::felt_change_node(p, fn() { match l() { Some(v) => v.state == "done"; None => false } }, .Confirm)
+  sfbase::felt_change_node(p, fn() { match l() { Some(v) => v.state == "failed"; None => false } }, .Reject)
   p.pick(fn() { login_stands(l(), all(), read_only) }, fn(x, k) {
     let in_sheet = place == "sheet"
     let glass = place == "chat"
-    let title = fn() { settings::text(l(), "title") }
+    let title = fn() { match l() { Some(v) => v.title; None => "" } }
     match k {
       // (one it does not know, shown only while its post asks it (decision_login_node): gone, or not read and why, in one
       // quiet line as an ended login's, at the start of its post's words)
@@ -607,7 +614,7 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
       sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, cancel=(fn() { login_cancelling(core, station, shown_id()) }, fn() {
         // (ended as it was asked, or another begun in its place: nothing is left to call off)
         let at = signals::untracked(shown_id)
-        before_cancel(fn() { if signals::untracked(fn() { shown_id() == at && settings::flag(l(), "active") }) { login_cancel_now(core, station, at) } })
+        before_cancel(fn() { if signals::untracked(fn() { shown_id() == at && (match l() { Some(v) => v.active; None => false }) }) { login_cancel_now(core, station, at) } })
       }), fn(card) { login_active_node(card, core, station, l, fn() { match all() { Some(v) => v.can_relay; None => false } }, place, now, whose) }, loc="src/sfpages/login_card.pion@stillfail")
       4 =>
       sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, fn(card) {
@@ -620,7 +627,7 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
       }, loc="src/sfpages/login_card.pion@stillfail")
       _ =>
       sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, fn(card) {
-        sfbase::login_said_node(card, fn() { said_line(settings::text(l(), "statusText"), last=true) }, loc="src/sfpages/login_card.pion@stillfail")
+        sfbase::login_said_node(card, fn() { said_line(match l() { Some(v) => v.status_text; None => "" }, last=true) }, loc="src/sfpages/login_card.pion@stillfail")
       }, loc="src/sfpages/login_card.pion@stillfail")
     }
   }, loc="src/sfpages/login_card.pion@stillfail")
@@ -635,8 +642,8 @@ fn login_said_whose(said : Array[sfbase::LoginSaid], whose : String) -> Array[sf
 ///|
 /// What a login under way shows (login_active's), as the core says it now: a code to paste back, else
 /// login_shows' lines, its code and its step.
-fn login_active_node(card : view::View, core : settings::Core, station : String, l : () -> Option[codec::Json], relay : () -> Bool, place : String, now : () -> Double, whose : () -> String) -> Unit {
-  sfbase::login_active_node(card, fn() { settings::flag(l(), "paste") && settings::text(l(), "url") != "" }, fn(x, paste) {
+fn login_active_node(card : view::View, core : settings::Core, station : String, l : () -> Option[core_bus::TypedMachineLoginShown], relay : () -> Bool, place : String, now : () -> Double, whose : () -> String) -> Unit {
+  sfbase::login_active_node(card, fn() { match l() { Some(v) => v.paste.unwrap_or(false) && v.url.unwrap_or("") != ""; None => false } }, fn(x, paste) {
     if paste {
       login_paste_node(x, core, station, l, place, now, whose)
       return
@@ -654,8 +661,8 @@ fn login_active_node(card : view::View, core : settings::Core, station : String,
 ///|
 /// A login whose page gives a code to paste back (login_paste's), as the core says it now: its line and its step, then
 /// the field (this place's: login_field), 完成 at its end once a code is in (Enter too), sent as the code pasted back.
-fn login_paste_node(x : view::View, core : settings::Core, station : String, l : () -> Option[codec::Json], place : String, now : () -> Double, whose : () -> String) -> Unit {
-  let id = settings::text(signals::untracked(l), "id")
+fn login_paste_node(x : view::View, core : settings::Core, station : String, l : () -> Option[core_bus::TypedMachineLoginShown], place : String, now : () -> Double, whose : () -> String) -> Unit {
+  let id = match signals::untracked(l) { Some(v) => v.id; None => "" }
   let field = login_field(place + "\u{1}" + station + "\u{1}" + id)
   let words = fn() { utf16::trim(field.composed_said(), chars=" \n") }
   // (by the one it made: its step's press is a function made with it, no value to compare)

@@ -473,9 +473,13 @@ static void test_win_info(void) {
     assert(ms != NULL && contains_substr(ms, (size_t)len, "\"cpus\":["));
     sts_free(ms);
 
+    int32_t ppid = sts_proc_ppid();
+    assert(ppid > 1 && ppid != (int32_t)GetCurrentProcessId());
+
     int32_t pids[1] = { (int32_t)GetCurrentProcessId() };
     char *usage = (char *)sts_process_usage(pids, 1, &len);
     assert(usage != NULL && contains_substr(usage, (size_t)len, "\"footprint\":"));
+    assert(!contains_substr(usage, (size_t)len, "\"footprint\":0,"));
     sts_free(usage);
 
     char dir[256], path[320];

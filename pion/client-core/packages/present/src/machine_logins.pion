@@ -340,230 +340,6 @@ fn js_lines_n(s : String) -> Array[String] {
   out
 }
 
-/// A login as the panel and the card show it (`loginShown`): `listening`, this device takes its callback now;
-/// `refused`, why it could not the last time it was opened here.
-pub fn login_shown(
-  lang : String,
-  l : base_codec::Json,
-  station : String,
-  station_name : String,
-  now : Int64,
-  offset_min : Int,
-  listening : Bool = false,
-  refused : Option[String] = None,
-) -> base_codec::Json {
-  let state = ml_str(ml_get(l, "state")).unwrap_or("starting")
-  let step = ml_str(ml_get(l, "step"))
-  let active = match ml_get(l, "endedAt") {
-    None | Some(base_codec::Json::Null) => true
-    _ => false
-  }
-  let code = ml_str(ml_get(l, "code"))
-  let name = ml_str(ml_get(l, "name")).unwrap_or("")
-  let url = ml_https(ml_get(l, "url"))
-  // Waiting for what its page gives (a code): the person's to enter, from the card, not its agent's to answer.
-  let paste = ml_true(ml_get(l, "paste")) && active && step == Some("open") && url.is_some()
-  let waiting = ml_true(ml_get(l, "waiting")) && active && !paste
-  let browser = ml_true(ml_get(l, "browser")) && active
-  // A page to open that is not one to open here (a login command's own page on the station's loopback, rclone's start
-  // page, or an http one): only the station's browser opens it; with none, the person is told what to ask for instead.
-  let station_only = active && step == Some("open") && ml_str(ml_get(l, "url")).is_some() && url.is_none()
-  let status_text = if !active {
-    if state == "done" {
-      i18n::tr(lang, "core-logic.machineLogin.done")
-    } else if state == "cancelled" {
-      i18n::tr(lang, "core-logic.machineLogin.cancelled")
-    } else if ml_true(ml_get(l, "timedOut")) {
-      i18n::tr(lang, "core-logic.machineLogin.timedOut")
-    } else {
-      i18n::tr(lang, "core-logic.machineLogin.failed")
-    }
-  } else if waiting || state == "input" {
-    i18n::tr(lang, "core-logic.machineLogin.waiting")
-  } else if state == "verifying" {
-    i18n::tr(lang, "core-logic.machineLogin.verifying")
-  } else if step == Some("device") && code.is_some() {
-    i18n::tr(lang, "core-logic.machineLogin.code", [("code", code.unwrap_or(""))])
-  } else if step == Some("loopback") {
-    if listening {
-      i18n::tr(lang, "core-logic.machineLogin.comingBack")
-    } else {
-      i18n::tr(lang, "core-logic.machineLogin.openBrowser")
-    }
-  } else if step == Some("open") {
-    if paste {
-      i18n::tr(lang, "core-logic.machineLogin.paste")
-    } else if station_only {
-      if browser {
-        i18n::tr(lang, "core-logic.machineLogin.stationOnly", [("station", station_name)])
-      } else {
-        i18n::tr(lang, "core-logic.machineLogin.stationOnlyAsk", [("station", station_name)])
-      }
-    } else {
-      i18n::tr(lang, "core-logic.machineLogin.finishInBrowser")
-    }
-  } else {
-    i18n::tr(lang, "core-logic.machineLogin.starting")
-  }
-  let command = match ml_get(l, "command") {
-    Some(base_codec::Json::Arr(ws)) => {
-      let sb = StringBuilder::new()
-      let mut first = true
-      for i in 0..<ws.length() {
-        match ws[i] {
-          base_codec::Json::Str(w) => {
-            if !first {
-              sb.write_string(" ")
-            }
-            sb.write_string(w)
-            first = false
-          }
-          _ => ()
-        }
-      }
-      sb.to_string()
-    }
-    Some(base_codec::Json::Str(s)) => s
-    None | Some(base_codec::Json::Null) => ""
-    Some(base_codec::Json::Num(n, r)) => base_codec::json_num_repr(n, r)
-    Some(base_codec::Json::Bool(b)) => if b { "true" } else { "false" }
-    Some(_) => "[object Object]"
-  }
-  let id = match ml_get(l, "id") {
-    Some(base_codec::Json::Str(s)) => s
-    Some(base_codec::Json::Num(n, r)) => base_codec::json_num_repr(n, r)
-    _ => "undefined"
-  }
-  let f : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(id)),
-    ("station", base_codec::json_str(station)),
-    ("stationName", base_codec::json_str(station_name)),
-    ("name", base_codec::json_str(name)),
-    ("title", base_codec::json_str(i18n::tr(lang, "core-logic.machineLogin.title", [("name", name), ("station", station_name)]))),
-    ("command", base_codec::json_str(command)),
-    ("state", base_codec::json_str(state)),
-  ]
-  match step {
-    Some(s) => if active { f.push(("step", base_codec::json_str(s))) }
-    None => ()
-  }
-  f.push(("active", base_codec::json_bool(active)))
-  match url {
-    Some(u) => f.push(("url", base_codec::json_str(u)))
-    None => ()
-  }
-  match ml_str(ml_get(l, "domain")) {
-    Some(d) => f.push(("domain", base_codec::json_str(d)))
-    None => ()
-  }
-  match code {
-    Some(c) => if active { f.push(("code", base_codec::json_str(c))) }
-    None => ()
-  }
-  match ml_https(ml_get(l, "codeUrl")) {
-    Some(u) => if active { f.push(("codeUrl", base_codec::json_str(u))) }
-    None => ()
-  }
-  match ml_get(l, "callback") {
-    Some(cb) =>
-    match ml_get(cb, "port") {
-      Some(base_codec::Json::Num(n, r)) => f.push(("port", base_codec::Json::Num(n, r)))
-      _ => ()
-    }
-    None => ()
-  }
-  // Its page in the station's own browser: offered while it can be, back to its tab while that is open.
-  if browser {
-    f.push(("browser", base_codec::json_bool(true)))
-    let screen = ml_str(ml_get(l, "screen"))
-    match screen {
-      Some(s) => f.push(("screen", base_codec::json_str(s)))
-      None => ()
-    }
-    let words = match screen {
-      Some(_) => i18n::tr(lang, "common.login.backToStation", [("station", station_name)])
-      None => i18n::tr(lang, "common.login.openInStation", [("station", station_name)])
-    }
-    f.push(("browserText", base_codec::json_str(words)))
-  }
-  f.push(("waiting", base_codec::json_bool(waiting)))
-  if paste {
-    f.push(("paste", base_codec::json_bool(true)))
-  }
-  if station_only {
-    f.push(("stationOnly", base_codec::json_bool(true)))
-  }
-  f.push(("listening", base_codec::json_bool(listening && active)))
-  if ml_true(ml_get(l, "byCode")) && active && step == Some("loopback") {
-    f.push(("byCode", base_codec::json_bool(true)))
-  }
-  match refused {
-    Some(why) => if active && !listening && step == Some("loopback") { f.push(("relayText", base_codec::json_str(why))) }
-    None => ()
-  }
-  f.push(("statusText", base_codec::json_str(status_text)))
-  match ml_str(ml_get(l, "error")) {
-    Some(e) => if !active { f.push(("error", base_codec::json_str(e))) }
-    None => ()
-  }
-  let by = ml_person(ml_get(l, "by"))
-  if by.length() > 0 {
-    f.push(("byText", base_codec::json_str(by)))
-  }
-  match ml_str(ml_get(l, "chat")) {
-    Some(c) => f.push(("chat", base_codec::json_str(c)))
-    None => ()
-  }
-  match ml_str(ml_get(l, "chatTitle")) {
-    Some(c) => f.push(("chatTitle", base_codec::json_str(c)))
-    None => ()
-  }
-  // Who ended it and how, in words (张三 完成, 张三 取消): only where it is known, and only for one done or cancelled.
-  match ml_get(l, "doneBy") {
-    Some(d) => {
-      let who = ml_person(Some(d))
-      if ml_is_obj(d) && who.length() > 0 && (state == "done" || state == "cancelled") {
-        let key = if state == "done" { "core-logic.machineLogin.doneBy" } else { "core-logic.machineLogin.cancelledBy" }
-        f.push(("doneByText", base_codec::json_str(i18n::tr(lang, key, [("name", who)]))))
-      }
-    }
-    None => ()
-  }
-  if !active {
-    f.push(("endedText", base_codec::json_str(ml_ended_text(lang, state, l, name, station_name))))
-  }
-  let started = ml_num(ml_get(l, "startedAt"))
-  f.push(("whenText", base_codec::json_str(match started { Some(ms) => fmt_day_clock(ms, now.to_double(), offset_min); None => "" })))
-  f.push(("startedAt", ml_num_or_zero(ml_get(l, "startedAt").unwrap_or(base_codec::json_int(0)))))
-  f.push(("expiresAt", ml_num_or_zero(ml_get(l, "expiresAt").unwrap_or(base_codec::json_int(0)))))
-  let ended_at = ml_num(ml_get(l, "endedAt"))
-  match ml_get(l, "endedAt") {
-    Some(base_codec::Json::Num(n, r)) => f.push(("endedAt", base_codec::Json::Num(n, r)))
-    _ => ()
-  }
-  // Started again from its card (its card shows that one from then on); else, ended without logging in, it may be.
-  match ml_str(ml_get(l, "again")) {
-    Some(a) => f.push(("again", base_codec::json_str(a)))
-    None =>
-    match ended_at {
-      Some(e) =>
-      if !active && state == "failed" && now.to_double() - e < MACHINE_LOGIN_AGAIN_MS.to_double() {
-        f.push(("canAgain", base_codec::json_bool(true)))
-      }
-      None => ()
-    }
-  }
-  base_codec::json_obj(f)
-}
-
-/// `typeof v === "number" ? v : 0`.
-fn ml_num_or_zero(v : base_codec::Json) -> base_codec::Json {
-  match v {
-    base_codec::Json::Num(_, _) => v
-    _ => base_codec::json_int(0)
-  }
-}
-
 /// Whose mark a program is drawn with, in its maker's colours (`toolMark`): the maker of the program or of the service
 /// it logs in to, by its name; none, a terminal's.
 pub fn tool_mark(name : String) -> Option[String] {
@@ -590,72 +366,6 @@ pub fn tool_mark(name : String) -> Option[String] {
   }
 }
 
-/// The logins that ended, a row per program, in the order of each one's latest (`toolsShown`). `ended`: each as the
-/// station holds it and as shown, newest first.
-pub fn tools_shown(lang : String, ended : Array[(base_codec::Json, base_codec::Json)]) -> Array[base_codec::Json] {
-  let names : Array[String] = []
-  let by : Map[String, Array[(base_codec::Json, base_codec::Json)]] = Map::new()
-  for i in 0..<ended.length() {
-    let n = ml_str(ml_get(ended[i].1, "name")).unwrap_or("")
-    match by.get(n) {
-      Some(tries) => tries.push(ended[i])
-      None => {
-        names.push(n)
-        by.set(n, [ended[i]])
-      }
-    }
-  }
-  let out : Array[base_codec::Json] = []
-  for i in 0..<names.length() {
-    let name = names[i]
-    let tries = by.get(name).unwrap_or([])
-    let mut done : Option[(base_codec::Json, base_codec::Json)] = None
-    for t in 0..<tries.length() {
-      if done.is_none() && ml_str(ml_get(tries[t].1, "state")) == Some("done") {
-        done = Some(tries[t])
-      }
-    }
-    let (raw, s) = match done {
-      Some(p) => p
-      None => tries[0]
-    }
-    let status = ml_str(ml_get(s, "statusText")).unwrap_or("")
-    let who = match (done, ml_get(raw, "doneBy")) {
-      (Some(_), Some(d)) => if ml_is_obj(d) { ml_person(Some(d)) } else { "" }
-      _ => ""
-    }
-    let said = match done {
-      Some(_) => if who.length() > 0 { i18n::tr(lang, "core-logic.machineLogin.loggedInBy", [("name", who)]) } else { status }
-      None => i18n::tr(lang, "core-logic.machineLogin.neverDone", [("status", status)])
-    }
-    let when = ml_str(ml_get(s, "whenText")).unwrap_or("")
-    let summary = if said.length() > 0 && when.length() > 0 { said + " · " + when } else if said.length() > 0 { said } else { when }
-    let f : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
-    match tool_mark(name) {
-      Some(m) => f.push(("mark", base_codec::json_str(m)))
-      None => ()
-    }
-    f.push(("summaryText", base_codec::json_str(summary)))
-    f.push(("failed", base_codec::json_bool(done.is_none() && ml_str(ml_get(s, "state")) == Some("failed"))))
-    match ml_get(s, "chat") {
-      Some(c) => f.push(("chat", c))
-      None => ()
-    }
-    match ml_get(s, "chatTitle") {
-      Some(c) => f.push(("chatTitle", c))
-      None => ()
-    }
-    f.push(("countText", base_codec::json_str(i18n::tr(lang, "core-logic.machineLogin.tries", [("n", tries.length().to_string())]))))
-    let shown : Array[base_codec::Json] = []
-    for t in 0..<tries.length() {
-      shown.push(tries[t].1)
-    }
-    f.push(("tries", base_codec::json_arr(shown)))
-    out.push(base_codec::json_obj(f))
-  }
-  out
-}
-
 /// A login's id as `loginShown` says it (`String(l.id)`).
 fn ml_id_of(l : base_codec::Json) -> String {
   match ml_get(l, "id") {
@@ -663,84 +373,6 @@ fn ml_id_of(l : base_codec::Json) -> String {
     Some(base_codec::Json::Num(n, r)) => base_codec::json_num_repr(n, r)
     _ => "undefined"
   }
-}
-
-/// The `machineLogins` topic's value (`#logins`' list), shaped as `MachineLoginsView`: under way first, then those
-/// ended, newest first, each as shown; `can_login`: the viewer is no read-only member; `can_relay`: this device listens
-/// for a login's callback; `relay`: of a login's id, whether it listens for it now and why it could not before.
-pub fn machine_logins_value(
-  lang : String,
-  held : LoginsHeld,
-  station : String,
-  station_name : String,
-  can_login : Bool,
-  now : Int64,
-  offset_min : Int,
-  can_relay : Bool,
-  relay : (String) -> (Bool, Option[String]),
-) -> base_codec::Json {
-  let sorted : Array[base_codec::Json] = []
-  for i in 0..<held.logins.length() {
-    sorted.push(held.logins[i])
-  }
-  // (a stable sort: ended after those under way, the later started first)
-  let ended_of = fn(l : base_codec::Json) -> Int { match ml_get(l, "endedAt") { Some(base_codec::Json::Num(_, _)) => 1; _ => 0 } }
-  let started_of = fn(l : base_codec::Json) -> Double { ml_num(ml_get(l, "startedAt")).unwrap_or(0.0) }
-  for i in 1..<sorted.length() {
-    let x = sorted[i]
-    let mut j = i - 1
-    while j >= 0 {
-      let y = sorted[j]
-      let before = ended_of(x) < ended_of(y) || (ended_of(x) == ended_of(y) && started_of(x) > started_of(y))
-      if !before {
-        break
-      }
-      sorted[j + 1] = y
-      j -= 1
-    }
-    sorted[j + 1] = x
-  }
-  let all : Array[base_codec::Json] = []
-  let ended : Array[(base_codec::Json, base_codec::Json)] = []
-  for i in 0..<sorted.length() {
-    let (listening, refused) = relay(ml_id_of(sorted[i]))
-    let shown = as_shaped("MachineLoginShown", login_shown(lang, sorted[i], station, station_name, now, offset_min, listening=listening, refused=refused))
-    all.push(shown)
-    if !ml_true(ml_get(shown, "active")) {
-      ended.push((sorted[i], shown))
-    }
-  }
-  as_shaped(
-    "MachineLoginsView",
-    base_codec::json_obj([
-      ("supported", base_codec::json_bool(match held.supported { Some(false) => false; _ => true })),
-      ("loaded", base_codec::json_bool(held.supported.is_some())),
-      ("canLogin", base_codec::json_bool(can_login)),
-      ("canRelay", base_codec::json_bool(can_relay)),
-      ("logins", base_codec::json_arr(all)),
-      ("tools", base_codec::json_arr(tools_shown(lang, ended))),
-    ]),
-  )
-}
-
-/// The `machineLogin` topic's value: the login `id` as shown, shaped as `MachineLoginShown`; none where not held.
-pub fn machine_login_value(
-  lang : String,
-  held : LoginsHeld,
-  id : String,
-  station : String,
-  station_name : String,
-  now : Int64,
-  offset_min : Int,
-  relay : (String) -> (Bool, Option[String]),
-) -> Option[base_codec::Json] {
-  for i in 0..<held.logins.length() {
-    if ml_str(ml_get(held.logins[i], "id")) == Some(id) {
-      let (listening, refused) = relay(id)
-      return Some(as_shaped("MachineLoginShown", login_shown(lang, held.logins[i], station, station_name, now, offset_min, listening=listening, refused=refused)))
-    }
-  }
-  None
 }
 
 fn ml_opt_i54_checked(j : base_codec::Json, k : String) -> Result[Option[Int64], Unit] {
@@ -759,8 +391,8 @@ fn ml_opt_u32_checked(j : base_codec::Json, k : String) -> Result[Option[Int64],
   }
 }
 
-/// Direct typed equivalent of `login_shown` + `as_shaped("MachineLoginShown", ...)`: builds
-/// `core_bus::TypedMachineLoginShown` without constructing an intermediate `base_codec::Json` tree.
+/// Direct typed builder for `MachineLoginShown`: builds `core_bus::TypedMachineLoginShown` without constructing an
+/// intermediate `base_codec::Json` tree.
 /// Returns `None` when a declared integer field (`startedAt`, `expiresAt`, `endedAt`, `port`) is out of range or fractional.
 pub fn login_shown_typed(
   lang : String,
@@ -1008,8 +640,8 @@ fn tools_shown_typed(lang : String, ended : Array[(base_codec::Json, core_bus::T
   out
 }
 
-/// The `machineLogins` topic's value constructed directly as `core_bus::TypedMachineLoginsView`
-/// (no intermediate `machine_logins_value` JSON roundtrip). Returns `None` when shape validation fails.
+/// The `machineLogins` topic's value constructed directly as `core_bus::TypedMachineLoginsView`.
+/// Returns `None` when shape validation fails.
 pub fn machine_logins_typed_value(
   lang : String,
   held : LoginsHeld,
@@ -1059,5 +691,67 @@ pub fn machine_logins_typed_value(
     can_relay,
     logins: core_bus::Rows::of(all),
     tools: core_bus::Rows::of(tools_shown_typed(lang, ended)),
+  })
+}
+
+/// Direct typed builder for `machineLogin`: builds `core_bus::TypedMachineLoginShown` for one login id
+/// without constructing an intermediate `base_codec::Json` tree.
+pub fn machine_login_typed_value(
+  lang : String,
+  held : LoginsHeld,
+  id : String,
+  station : String,
+  station_name : String,
+  now : Int64,
+  offset_min : Int,
+  relay : (String) -> (Bool, Option[String]),
+) -> Option[core_bus::TypedMachineLoginShown] {
+  for i in 0..<held.logins.length() {
+    if ml_str(ml_get(held.logins[i], "id")) == Some(id) {
+      let (listening, refused) = relay(id)
+      return login_shown_typed(lang, held.logins[i], station, station_name, now, offset_min, listening=listening, refused=refused)
+    }
+  }
+  None
+}
+
+/// Build `core_bus::TypedMachineLoginScreenView` directly from the held screen JSON object, rejecting invalid `u32`
+/// cursor coordinates or non-string rows.
+pub fn machine_login_screen_typed(screen : base_codec::Json) -> Option[core_bus::TypedMachineLoginScreenView] {
+  let rows : Array[String] = match ml_get(screen, "rows") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = Array::with_capacity(xs.length())
+      for x in xs {
+        match x {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => return None
+        }
+      }
+      out
+    }
+    _ => return None
+  }
+  let cursor_x = match ml_get(screen, "cursorX") {
+    Some(base_codec::Json::Num(n, raw)) if core_bus::cb_is_u32_json_num(n, raw) => n.to_int64()
+    _ => return None
+  }
+  let cursor_y = match ml_get(screen, "cursorY") {
+    Some(base_codec::Json::Num(n, raw)) if core_bus::cb_is_u32_json_num(n, raw) => n.to_int64()
+    _ => return None
+  }
+  let echo = match ml_get(screen, "echo") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return None
+  }
+  let live = match ml_get(screen, "live") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return None
+  }
+  Some(core_bus::TypedMachineLoginScreenView::{
+    rows: core_bus::Rows::of(rows),
+    cursor_x,
+    cursor_y,
+    echo,
+    live,
   })
 }

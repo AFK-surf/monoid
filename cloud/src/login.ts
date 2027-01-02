@@ -193,6 +193,51 @@ export function endedPage(lang: Lang, title: string, again?: string, cookies?: s
   return devicePage(lang, tr(lang, title), `<p>${tr(lang, "cloud.login.ended.body")}</p>${button}`, cookies);
 }
 
+/** What `resolveLoginSources` asks: skip a discovery that is not needed (`includeAfk`, `includeOidc`) or known to fail. */
+export type LoginSourceOptions = { oidcFailed?: boolean; afkFailed?: boolean; includeAfk?: boolean; includeOidc?: boolean };
+/** The origins a sign-in page's form may go on to (`returnTo`, space-separated), and which providers' discovery failed. */
+export type LoginSources = { returnTo: string | undefined; oidcOrigin?: string; oidcUnavailable: boolean; afkOrigin?: string; afkUnavailable: boolean };
+
+/** Where a page's form may send the browser on to besides Google (page.ts): AFK, another OIDC provider and/or Apple.
+ * Callers can disable unused discovery fetches via `includeAfk` / `includeOidc` or skip a known-failing fetch via
+ * `afkFailed` / `oidcFailed`. */
+export async function resolveLoginSources(env: EnvBase, options: LoginSourceOptions = {}): Promise<LoginSources> {
+  const sources: string[] = [];
+  const includeAfk = options.includeAfk ?? true;
+  const includeOidc = options.includeOidc ?? true;
+  let afkOrigin: string | undefined;
+  let afkUnavailable = false;
+  if (includeAfk && afkConfigured(env)) {
+    if (options.afkFailed) {
+      afkUnavailable = true;
+    } else {
+      try {
+        afkOrigin = (await afkProvider(env)).authorization.origin;
+        sources.push(afkOrigin);
+      } catch {
+        afkUnavailable = true;
+        // Keep the other sign-in methods available during an AFK discovery outage.
+      }
+    }
+  }
+  let oidcOrigin: string | undefined;
+  let oidcUnavailable = false;
+  if (includeOidc && env.OIDC_ISSUER && providerConfigured(env)) {
+    if (options.oidcFailed) {
+      oidcUnavailable = true;
+    } else {
+      try {
+        oidcOrigin = new URL((await provider(env)).authorization).origin;
+        sources.push(oidcOrigin);
+      } catch {
+        oidcUnavailable = true;
+      }
+    }
+  }
+  if (appleConfigured(env)) sources.push("https://appleid.apple.com");
+  return { returnTo: sources.length ? sources.join(" ") : undefined, oidcOrigin, oidcUnavailable, afkOrigin, afkUnavailable };
+}
+
 /** One login attempt, single-use callback and PKCE code, removed on its alarm. */
 export class LoginAttempt extends DurableObject<Env> {
   /** The cloud as it is on the attempt's origin (guests.ts `asOrigin`), for what is being answered (`#as`). */
@@ -816,46 +861,6 @@ export class LoginAttempt extends DurableObject<Env> {
     return `${AFK_MARK}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}`;
   }
 
-  /** Where a page's form may send the browser on to besides Google (page.ts): AFK, another OIDC provider and/or Apple.
-   * Callers can disable unused discovery fetches via `includeAfk` / `includeOidc` or skip a known-failing fetch via
-   * `afkFailed` / `oidcFailed`. */
-  private async resolveSources(options: { oidcFailed?: boolean; afkFailed?: boolean; includeAfk?: boolean; includeOidc?: boolean } = {}): Promise<{ returnTo: string | undefined; oidcOrigin?: string; oidcUnavailable: boolean; afkOrigin?: string; afkUnavailable: boolean }> {
-    const sources: string[] = [];
-    const includeAfk = options.includeAfk ?? true;
-    const includeOidc = options.includeOidc ?? true;
-    let afkOrigin: string | undefined;
-    let afkUnavailable = false;
-    if (includeAfk && afkConfigured(this.#env)) {
-      if (options.afkFailed) {
-        afkUnavailable = true;
-      } else {
-        try {
-          afkOrigin = (await afkProvider(this.#env)).authorization.origin;
-          sources.push(afkOrigin);
-        } catch {
-          afkUnavailable = true;
-          // Keep the other sign-in methods available during an AFK discovery outage.
-        }
-      }
-    }
-    let oidcOrigin: string | undefined;
-    let oidcUnavailable = false;
-    if (includeOidc && this.#env.OIDC_ISSUER && providerConfigured(this.#env)) {
-      if (options.oidcFailed) {
-        oidcUnavailable = true;
-      } else {
-        try {
-          oidcOrigin = new URL((await provider(this.#env)).authorization).origin;
-          sources.push(oidcOrigin);
-        } catch {
-          oidcUnavailable = true;
-        }
-      }
-    }
-    if (appleConfigured(this.#env)) sources.push("https://appleid.apple.com");
-    return { returnTo: sources.length ? sources.join(" ") : undefined, oidcOrigin, oidcUnavailable, afkOrigin, afkUnavailable };
-  }
-
   private trackOidcOrigin(attempt: Attempt, oidcOrigin: string | undefined): void {
     const changed = attempt.oidcOrigin !== oidcOrigin;
     if (oidcOrigin) attempt.oidcOrigin = oidcOrigin;
@@ -875,7 +880,7 @@ export class LoginAttempt extends DurableObject<Env> {
    * `form-action` CSP before advancing state. */
   private async renderDevicePage(lang: Lang, id: string, attempt: Attempt, browser: string, options: { oidcFailed?: boolean; afkFailed?: boolean } = {}, status = 200): Promise<Response> {
     const afkMode = afkPrimary(this.#env);
-    const sources = await this.resolveSources({
+    const sources = await resolveLoginSources(this.#env, {
       ...options,
       includeAfk: afkMode,
       includeOidc: !afkMode,
@@ -921,7 +926,7 @@ export class LoginAttempt extends DurableObject<Env> {
   private async choosePage(lang: Lang, id: string, attempt: Attempt, browser: string, email = "", error?: string, options: { oidcFailed?: boolean; afkFailed?: boolean; status?: number } = {}): Promise<Response> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
-    const sources = await this.resolveSources(options);
+    const sources = await resolveLoginSources(this.#env, options);
     const returnOrigin = attempt.device ? undefined : returnSource(attempt.redirect);
     const returnToParts = [
       ...(sources.returnTo ? sources.returnTo.split(" ") : []),

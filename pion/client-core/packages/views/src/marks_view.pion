@@ -59,6 +59,23 @@ pub fn failure_key_of(station : String, row : base_codec::Json) -> String {
   failure_key_at(station, row, failure_at_of(session_state::raw_sessions_of_row(row)))
 }
 
+/// Whether message `seq` tells how an agent of the chat failed, as it stands now.
+pub fn failure_told_by(row : base_codec::Json, seq : Int) -> Bool {
+  let thread = lr_u64(base_codec::json_get(row, "thread"))
+  for a in session_state::raw_sessions_of_row(row) {
+    if marks_is_failure(session_state::shown_status(a)) && lr_state_about(a, thread) == Some(seq) { return true }
+  }
+  false
+}
+
+/// The key of the failure message `seq` tells, in a chat of one agent. "" where it tells none, and in a chat of more: several
+/// may fail at one time, which is all that a key says of whose failure it names.
+pub fn failure_key_told(station : String, row : base_codec::Json, seq : Int) -> String {
+  let agents = session_state::raw_sessions_of_row(row)
+  let at = failure_at_of(agents)
+  if at > 0L && agents.length() == 1 && failure_told_by(row, seq) { failure_key_at(station, row, at) } else { "" }
+}
+
 /// `failure_key_of` with its agents' failure time (`failure_at_of`) in hand.
 fn failure_key_at(station : String, row : base_codec::Json, at : Int64) -> String {
   let id_part = match j_opt_str(row, "id") {

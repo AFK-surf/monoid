@@ -75,7 +75,7 @@ pub fn PeerReply::timed_out(self : PeerReply) -> Bool {
 // Its connection gone, or closed with no answer (peer.ts `PeerGone`, "answered nothing"). One no connection came for
 // (`NoLink`: its dial failed or timed out, nothing sent) is not that.
 pub fn PeerReply::gone(self : PeerReply) -> Bool {
-  match self.result { Err(e) => self.unreached && !self.timed_out() && (self.stopped || e == PEER_GONE_ERR); Ok(_) => false }
+  match self.result { Err(e) => self.unreached && !self.timed_out() && (self.stopped || self.stopping || e == PEER_GONE_ERR); Ok(_) => false }
 }
 
 // Its dial failed (what failed of it follows); one that timed out is `NOT_CONNECTED_ERR`.

@@ -161,6 +161,16 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Resources(_)) => "resources;" + head.stringify()
     Some(core_bus::TypedView::Net(_)) => "net;" + head.stringify()
     Some(core_bus::TypedView::MachineLogins(_)) => "machineLogins;" + head.stringify()
+    Some(core_bus::TypedView::MachineLogin(_)) => "machineLogin;" + head.stringify()
+    Some(core_bus::TypedView::MachineLoginScreen(_)) => "machineLoginScreen;" + head.stringify()
+    Some(core_bus::TypedView::LoginSessions(_)) => "loginSessions;" + head.stringify()
+    Some(core_bus::TypedView::StationSearch(_)) => "stationSearch;" + head.stringify()
+    Some(core_bus::TypedView::Letters(_)) => "letters;" + head.stringify()
+    Some(core_bus::TypedView::Session(_)) => "session;" + head.stringify()
+    Some(core_bus::TypedView::Sessions(_)) => "sessions;" + head.stringify()
+    Some(core_bus::TypedView::Jobs(_)) => "jobs;" + head.stringify()
+    Some(core_bus::TypedView::Link(_)) => "link;" + head.stringify()
+    Some(core_bus::TypedView::Thread(_)) => "thread;" + head.stringify()
     Some(core_bus::TypedView::Screens(_)) => "screens;" + head.stringify()
     Some(core_bus::TypedView::Memory(_)) => "memory;" + head.stringify()
     Some(core_bus::TypedView::StationResources(_)) => "stationResources;" + head.stringify()
@@ -3096,6 +3106,46 @@ test "screens and machineLogins cross real typed_came registration and preserve 
       }
     }
     _ => panic("machineLogins typed_of missed real typed_came registration")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "w46b topics cross real typed_came registration and preserve exact typed fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let cases : Array[(String, String)] = [
+    ("loginSessions", "[{\"id\":\"s1\",\"name\":\"Mac\",\"created_at\":1797740800,\"expires_at\":1800332800,\"current\":true}]"),
+    ("machineLogin", "{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"browser\",\"step\":\"open\",\"active\":true,\"waiting\":false,\"listening\":false,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}"),
+    ("machineLoginScreen", "{\"rows\":[\"row0\"],\"cursorX\":3,\"cursorY\":0,\"echo\":false,\"live\":true}"),
+    ("stationSearch", "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"thread\":9007199254740993}]}],\"extra\":-0}"),
+    ("letters", "{\"a\":null,\"big\":9007199254740993}"),
+  ]
+  for i in 0..<cases.length() {
+    let (topic, raw) = cases[i]
+    let sub = client.subscribe(topic)
+    guard core_bus::view_read(topic, raw) is Some(snap) else { panic("bad view for " + topic) }
+    let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub.id.to_int64(), snap), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1), page_seq: 0L })
+    if !receive_said(mark, Option::None) { panic(topic + " frame not taken") }
+    guard sub.value is Some(head) && head is codec::Json::String(tag) && tag.starts_with("view ") else {
+      panic("expected view N head for " + topic)
+    }
+    match (topic, typed_of(head)) {
+      ("loginSessions", Some(core_bus::TypedView::LoginSessions(v))) =>
+      if v.items.items.length() != 1 || v.items.items[0].id != Some("s1") { panic("loginSessions lost fields") }
+      ("machineLogin", Some(core_bus::TypedView::MachineLogin(v))) =>
+      if v.id != "ml1" || !v.active { panic("machineLogin lost fields") }
+      ("machineLoginScreen", Some(core_bus::TypedView::MachineLoginScreen(v))) =>
+      if v.cursor_x != 3L || v.echo || !v.live { panic("machineLoginScreen lost fields") }
+      ("stationSearch", Some(core_bus::TypedView::StationSearch(v))) =>
+      if !(v.groups is Some(_)) || v.extra.items.length() != 1 { panic("stationSearch lost fields") }
+      ("letters", Some(core_bus::TypedView::Letters(v))) =>
+      if v.fields.items.length() != 2 { panic("letters lost fields") }
+      _ => panic(topic + " typed_of missed real typed_came registration")
+    }
   }
   tw_off()
   serve_end()

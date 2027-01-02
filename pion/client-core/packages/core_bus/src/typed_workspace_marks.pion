@@ -135,13 +135,7 @@ pub impl json::FromJson for TypedWorkspaceMarksMap {
   }
 }
 
-pub fn TypedWorkspaceMarksMap::to_tree[B : json::TreeBuild](self : TypedWorkspaceMarksMap) -> B {
-  let out : Array[(String, B)] = Array::with_capacity(self.items.length())
-  for i in 0..<self.items.length() { out.push((self.items[i].0, self.items[i].1.to_tree())) }
-  B::tree_object(out)
-}
-
-#derive(Eq, Json, ToTree)
+#derive(Eq, Json)
 #json(rename_all = "camelCase")
 pub struct TypedWorkspaceMarksView {
   pub workspaces : TypedWorkspaceMarksMap

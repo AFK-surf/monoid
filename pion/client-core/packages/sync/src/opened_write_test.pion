@@ -11,7 +11,7 @@ fn slim_item(row : base_codec::Json) -> String {
   let ctx = present::OpenedItemCtx::of("zh")
   let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
   let (item, rank) = present::opened_item_shaped_ctx(base_codec::json_obj([]), "at", "s", Some(f), None, ctx, Some(present::opened_row_view(row, ctx)))
-  base_codec::json_stringify(present::typed_to_json(item)) + rank.to_string()
+  base_codec::json_stringify(st_json(item)) + rank.to_string()
 }
 
 test "opened records keep numbers and types or return the original for the Pion parser" {

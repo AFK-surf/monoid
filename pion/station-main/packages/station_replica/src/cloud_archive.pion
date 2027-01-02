@@ -303,15 +303,7 @@ pub fn cloud_manifest_to_json(m : CloudManifest) -> String {
 /// `HEAD` on `key`: `Ok(Some(size))` when present, `Ok(None)` on 404, `Err(...)` on auth/offline/other errors.
 pub fn s3_head_object(client : S3Client, key : String) -> Result[Option[Int64], S3ErrorKind] {
   let res = client.request("HEAD", key, Map::new(), Bytes::new(0), Map::new())?
-  if res.status == 404 { return Ok(None) }
-  if res.status >= 200 && res.status < 300 {
-    let sz = match header_get_ci(res.headers, "content-length") {
-      Some(s) => match base_codec::json_parse(s.trim()) { Ok(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
-      None => 0L
-    }
-    return Ok(Some(sz))
-  }
-  Err(s3_status_error(res.status, res.body))
+  parse_head_object_reply(res)
 }
 
 pub fn sink_head_object(sink : ReplicaSink, key : String) -> Result[Option[Int64], S3ErrorKind] {

@@ -2172,7 +2172,42 @@ int64_t sts_proc_start_ticks(int32_t pid) {
 }
 
 int32_t sts_proc_ppid(void) {
-    return 0;
+    DWORD self_pid = GetCurrentProcessId();
+    FILETIME self_ct, unused1, unused2, unused3;
+    if (!GetProcessTimes(GetCurrentProcess(), &self_ct, &unused1, &unused2, &unused3)) {
+        return 0;
+    }
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    PROCESSENTRY32W entry;
+    memset(&entry, 0, sizeof(entry));
+    entry.dwSize = sizeof(entry);
+    DWORD ppid = 0;
+    for (BOOL ok = Process32FirstW(snap, &entry); ok; ok = Process32NextW(snap, &entry)) {
+        if (entry.th32ProcessID == self_pid) {
+            ppid = entry.th32ParentProcessID;
+            break;
+        }
+    }
+    CloseHandle(snap);
+    if (ppid <= 1 || ppid == self_pid || ppid > (DWORD)INT32_MAX) {
+        return 0;
+    }
+    HANDLE parent = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, ppid);
+    if (parent == NULL) {
+        return 0;
+    }
+    int32_t result = 0;
+    FILETIME parent_ct;
+    if (WaitForSingleObject(parent, 0) == WAIT_TIMEOUT &&
+        GetProcessTimes(parent, &parent_ct, &unused1, &unused2, &unused3) &&
+        CompareFileTime(&parent_ct, &self_ct) <= 0) {
+        result = (int32_t)ppid;
+    }
+    CloseHandle(parent);
+    return result;
 }
 
 void *sts_boot_id(int64_t *out_len) {
@@ -2280,12 +2315,13 @@ void *sts_process_usage(const int32_t *pids, int32_t count, int64_t *out_len) {
         if (has_times) {
             cpu_ns = (ft64(kt) + ft64(ut)) * 100ULL;
         }
-        PROCESS_MEMORY_COUNTERS pmc;
+        PROCESS_MEMORY_COUNTERS_EX pmc;
         memset(&pmc, 0, sizeof(pmc));
+        pmc.cb = sizeof(pmc);
         uint64_t footprint = 0;
-        int has_mem = K32GetProcessMemoryInfo(h, &pmc, sizeof(pmc)) ? 1 : 0;
+        int has_mem = K32GetProcessMemoryInfo(h, (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc)) ? 1 : 0;
         if (has_mem) {
-            footprint = (uint64_t)pmc.WorkingSetSize;
+            footprint = (uint64_t)(pmc.PrivateUsage ? pmc.PrivateUsage : pmc.WorkingSetSize);
         }
         IO_COUNTERS ioc;
         memset(&ioc, 0, sizeof(ioc));

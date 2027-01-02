@@ -294,9 +294,13 @@ fn UpkeepRoutes::dispatch(
       Ok(retire_preview(db,t,data,v.workspace,v.home,inv.accounts,inv.connects,inv.jobs)?.to_json())
     }
     Search(v,ask) => {
-      let until_ms = match base_codec::json_parse(ask) {
-        Ok(raw) => match search_budget_ms(raw) { Some(b) => Some(host_shim::now_ms()+b); None => None }
-        Err(_) => None
+      let (until_ms, exclude_subchats) = match base_codec::json_parse(ask) {
+        Ok(raw) => {
+          let budget = match search_budget_ms(raw) { Some(b) => Some(host_shim::now_ms()+b); None => None }
+          let ex = match base_codec::json_get(raw, "subchats") { Some(Bool(false)) => true; _ => false }
+          (budget, ex)
+        }
+        Err(_) => (None, false)
       }
       let parsed_ask = upkeep_routes_wire::SearchQuery::from_json(ask)?
       let asked = parsed_ask.kinds.unwrap_or([])
@@ -350,6 +354,7 @@ fn UpkeepRoutes::dispatch(
         parsed_ask,
         self.search,
         until_ms=until_ms,
+        exclude_subchats~,
         sidecar_db=sidecar_db,
         jobs_sidecar_db=jobs_sidecar_db,
         jobs_sidecar_expected_dv=acq_jobs_dv,

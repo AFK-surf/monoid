@@ -229,6 +229,22 @@ export function liveOf(request: Request, env: Pick<EnvBase, "ACCOUNTS">, claims:
 export const notBetaReply = (env: Pick<EnvBase, "PUBLIC_ORIGIN">, request: Request) => reply({ error: "not_beta", message: tr(requestLang(request), "cloud.beta.notLetIn"), stable: env.PUBLIC_ORIGIN }, 403);
 
 /**
+ * Whether a call of the test channel comes from an account not let in: one with a valid token, not beta, as its
+ * account's object says with whether the token's session is live (asked once: `liveOf`). A device's events socket is
+ * its account's object's to refuse. The test channel is the web app on BETA_ORIGIN, with the API on its paths as on
+ * PUBLIC_ORIGIN, and the beta apps, whose core says `x-stillfail-channel: beta` on every call; signing in works for
+ * anyone (on the test channel's host it starts on PUBLIC_ORIGIN and comes back to its /auth/callback).
+ */
+export async function notBeta(request: Request, env: EnvBase): Promise<boolean> {
+  onTestChannel.add(request);
+  const token = bearerToken(request);
+  const claims = token ? await verifyToken(env, token, "access") : null;
+  // No token, or not a valid one: the call answers as it would anywhere (401 for an account's call).
+  if (!claims || new URL(request.url).pathname === "/v1/events") return false;
+  return (await liveOf(request, env, claims)) === "not_beta";
+}
+
+/**
  * The account a token signs in, or the answer to give: signed out (401), or over its requests a minute (429, tried
  * again later; it was answered as signed out before, and the apps said 登录已失效 to someone signed in).
  */

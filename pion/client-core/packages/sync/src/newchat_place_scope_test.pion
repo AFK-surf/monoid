@@ -188,7 +188,7 @@ test "newChat.place and newChat.create build station rows once per synchronous p
     let rt5 = effect::Runtime::new()
     let (core5, _, _) = cp_core(rt5, ChStation::new())
     let gen = cp_gen(core5)
-    core5.choose.placements.set("new:pp", ChoosePlacement::{ station: ch_st("st3"), policy, auto_mode: true, gen, carry: None, has_snapshot: false, target: None, picked: None })
+    core5.choose.placements.set("new:pp", ChoosePlacement::{ station: ch_st("st3"), policy, auto_mode: true, gen, carry: None, has_snapshot: false, target: None, picked: None, project: None })
     ncp_reset_cold(core5)
     let made = ch_ok(core5, 5, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:pp\"}")
     let rm5 = core5.overview_cache.station_rows_made

@@ -54,25 +54,6 @@ fn stale_timeout_ms(w : World) -> Int64 {
   }
 }
 
-fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
-  match cmd {
-    PostTask(_, _, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
-    DownloadFile(_, _, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
-    Ask(_, _, _, ms, _) => ms
-    Disconnect(_) => COMMA_ASK_TIMEOUT_MS
-    Notify(method, params) => comma_notice_timeout_ms(method, params)
-  }
-}
-
-fn cmd_workspace(cmd : CommaOutboundCmd) -> String {
-  match cmd {
-    PostTask(ws, _, _, _, _, _, _, _, _) => ws
-    DownloadFile(ws, _, _, _, _, _, _, _, _) => ws
-    Ask(ws, _, _, _, _) => ws
-    Disconnect(_) | Notify(_, _) => ""
-  }
-}
-
 fn reject_cmd(cmd : CommaOutboundCmd, reason : String) -> Unit {
   match cmd {
     PostTask(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -462,17 +443,16 @@ fn handle_pending_reply(
 pub fn run_comma_worker(
   w : World,
   data : String,
-  initial_cfg : LiveConnectConfig,
+  id : String,
   host : CommaHostInfo,
   handle : ConnectsHandle,
   bridge : CommaBridge,
   on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
+  out_ch : host_runtime::BoundedChan[CommaOutboundCmd],
 ) -> Unit {
   let instance_id = random_hex_str(16)
-  let out_ch : host_runtime::BoundedChan[CommaOutboundCmd] = host_runtime::BoundedChan::new(64)
   let queued : Array[QueuedOutbound] = []
-  bridge.register_worker(initial_cfg.id, out_ch)
   let mut state = CommaConnState::Disconnected
   let mut backoff = COMMA_INITIAL_BACKOFF_MS
   let mut cfg_err_backoff = 100L
@@ -486,7 +466,7 @@ pub fn run_comma_worker(
     let now_outer = clock_now_ms(w)
     drain_to_queue(now_outer, conn_gen, bridge, out_ch, queued)
     expire_queued(now_outer, queued)
-    let cfg = match find_live_comma_cfg_strict(data, initial_cfg.id) {
+    let cfg = match find_live_comma_cfg_strict(data, id) {
       Ok(Some(c)) if c.enabled && c.comma_server != "" && c.comma_token != "" => {
         cfg_err_backoff = 100L
         cfg_err_logged = false
@@ -494,7 +474,7 @@ pub fn run_comma_worker(
       }
       Err(e) => {
         if !cfg_err_logged {
-          io_eprintln(w, "comma: config.json unreadable; retrying (" + initial_cfg.id + "): " + e)
+          io_eprintln(w, "comma: config.json unreadable; retrying (" + id + "): " + e)
           cfg_err_logged = true
         }
         // timer: backoff on persistent unreadable config.json
@@ -504,7 +484,7 @@ pub fn run_comma_worker(
       }
       _ => {
         state = CommaConnState::Stopped("disabled or removed")
-        let _ = handle.apply_socket_event(initial_cfg.id, SocketEvent::Closed("disabled"))
+        let _ = handle.apply_socket_event(id, SocketEvent::Closed("disabled"))
         let _ = on_change.try_send(true)
         break
       }
@@ -520,12 +500,16 @@ pub fn run_comma_worker(
       continue
     }
     let scope_sig = comma_scope_signature(data, cfg)
+    // Another run may have been refused and exited before this one claimed the id.
+    if bridge.is_auth_failed(cfg.id, scope_sig) { break }
+    bridge.clear_auth_failed(cfg.id)
     fail_stale_queued(queued, conn_gen, eff_ws, "comma connect workspace changed")
     state = CommaConnState::Connecting
     let dial_name = if cfg.name != "" && cfg.name != cfg.id { cfg.name } else { host.hostname }
     let ws_url = match comma_connect_url(cfg.comma_server, dial_name, eff_ws, host.os, host.arch) {
       Ok(u) => u
       Err(e) => {
+        bridge.set_auth_failed(cfg.id, scope_sig)
         state = CommaConnState::Stopped(e)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(e))
         let _ = on_change.try_send(true)
@@ -798,9 +782,10 @@ pub fn run_comma_worker(
     if sleep_queue_aware(w, stop, backoff, conn_gen, bridge, out_ch, queued) { break }
     backoff = if backoff * 2L <= COMMA_MAX_BACKOFF_MS { backoff * 2L } else { COMMA_MAX_BACKOFF_MS }
   }
-  bridge.unregister_worker(initial_cfg.id)
+  // A sender may still hold this queue. Close it before rejecting the last requests.
+  out_ch.close()
+  bridge.unregister_worker(id)
   // P1-5: wake supervisor after unregister so a concurrent PutConnect re-enable can never be missed.
   bridge.reconcile_connects()
   fail_all_queued(queued, out_ch, "comma worker stopped")
-  out_ch.close()
 }

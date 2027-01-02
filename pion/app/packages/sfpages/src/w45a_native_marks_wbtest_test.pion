@@ -114,3 +114,58 @@ test "native view N mark: workspace (P1 #4/#5) preserves all four roles, members
     })
   }
 }
+
+test "native view N mark: w46b loginSessions, machineLogin, machineLoginScreen, stationSearch, letters" {
+  let ls_raw = "[{\"id\":\"l1\",\"name\":\"Native Mac\",\"current\":true,\"created_at\":1797740800,\"expires_at\":1800332800,\"time\":{\"created_at\":{\"ago\":\"12月20日 04:26\"},\"expires_at\":{\"until\":\"27 天后\"}}}]"
+  guard core_bus::view_read("loginSessions", ls_raw) is Some(ls_tv) else { panic("loginSessions view_read failed") }
+  with_native_mark(ls_tv, fn(mark) {
+    guard sfbase::login_sessions_view_of(Some(mark)) is Some(v) && v.items.items.length() == 1 else {
+      panic("login_sessions_view_of dropped items on native mark")
+    }
+    let item = v.items.items[0]
+    if item.id != Some("l1") || item.current != Some(true) || login_session_stamp(Some(item), "created_at", "ago") != "12月20日 04:26" || login_session_stamp(Some(item), "expires_at", "until") != "27 天后" {
+      panic("login_sessions_view_of corrupted fields or stamps on native mark")
+    }
+  })
+
+  let ml_raw = "{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"browser\",\"step\":\"open\",\"active\":true,\"url\":\"https://github.com/login\",\"domain\":\"github.com\",\"waiting\":false,\"listening\":false,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}"
+  guard core_bus::view_read("machineLogin", ml_raw) is Some(ml_tv) else { panic("machineLogin view_read failed") }
+  with_native_mark(ml_tv, fn(mark) {
+    let core = w45_mark_core("machineLogin", mark)
+    guard login_of(core, "ws1/st1", "ml1") is Some(lv) else { panic("login_of returned None on native mark") }
+    if lv.id != "ml1" || !lv.active || lv.domain != Some("github.com") {
+      panic("login_of lost fields on native mark")
+    }
+    if !login_carded(Some(lv)) {
+      panic("login_carded false for active native machineLogin")
+    }
+  })
+
+  let mls_raw = "{\"rows\":[\"line 0\",\"line 1\"],\"cursorX\":4,\"cursorY\":1,\"echo\":false,\"live\":true}"
+  guard core_bus::view_read("machineLoginScreen", mls_raw) is Some(mls_tv) else { panic("machineLoginScreen view_read failed") }
+  with_native_mark(mls_tv, fn(mark) {
+    guard sfbase::machine_login_screen_view_of(Some(mark)) is Some(sv) else { panic("machine_login_screen_view_of returned None") }
+    if sv.rows.items.length() != 2 || sv.cursor_x != 4L || sv.cursor_y != 1L || sv.echo || !sv.live {
+      panic("machine_login_screen_view_of corrupted fields")
+    }
+  })
+
+  let ss_raw = "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"thread\":9007199254740993}]}],\"extra\":-0}"
+  guard core_bus::view_read("stationSearch", ss_raw) is Some(ss_tv) else { panic("stationSearch view_read failed") }
+  with_native_mark(ss_tv, fn(mark) {
+    guard sfbase::station_search_view_of(Some(mark)) is Some(sv) && sv.groups is Some(gs) && gs.items.length() == 1 else {
+      panic("station_search_view_of lost groups on native mark")
+    }
+    if sv.extra.items.length() != 1 || sv.extra.items[0].key != "extra" {
+      panic("station_search_view_of lost extra on native mark")
+    }
+  })
+
+  let lt_raw = "{\"a\":null,\"big\":9007199254740993}"
+  guard core_bus::view_read("letters", lt_raw) is Some(lt_tv) else { panic("letters view_read failed") }
+  with_native_mark(lt_tv, fn(mark) {
+    guard sfbase::letters_view_of(Some(mark)) is Some(lv) && lv.fields.items.length() == 2 else {
+      panic("letters_view_of lost fields on native mark")
+    }
+  })
+}

@@ -15,6 +15,8 @@ pub impl Field for TypedStrEntry {
   fn read_value(name : String, r : json::Reader) -> Result[TypedStrEntry, json::DecodeError] { Ok(TypedStrEntry::{ key: name, value: r.read_string()? }) }
 }
 
+pub fn TypedStrEntry::to_tree[B : json::TreeBuild](self : TypedStrEntry) -> B { B::tree_string(self.value) }
+
 #derive(Eq)
 pub struct TypedStrMapEntry {
   pub key : String
@@ -402,7 +404,7 @@ pub struct TypedProfileTrouble {
   pub label : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedMaker {
   pub id : String
 }

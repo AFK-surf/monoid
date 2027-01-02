@@ -1006,7 +1006,7 @@ pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, co
           if !l.waiting {
             all = false
           }
-        } else if settings::flag(l.value, "active") {
+        } else if (match machine_login_view_of(l.value) { Some(lv) => lv.active; None => false }) {
           let (name, params) = machine_logins_ask(station)
           let s = ask(name, params)
           all = (opens_answered(s) || s.waiting) && all

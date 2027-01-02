@@ -93,17 +93,17 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
 
   // Helper grants for Documents/Desktop/Downloads (lines 362-392).
   let helper_asked : Array[String] = []
-  let helper = FileSearchHelper::{
-    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+  let helper = file_search_helper_serial(
+    fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for t in tops { if t.ends_with("Documents") { out.push(t) } }
       out
     },
-    search: fn(top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+    fn(top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       helper_asked.push(top)
       if top.ends_with("Documents") { [doc] } else { [desk] }
     },
-  }
+  )
   let state_h = FileSearchState::new()
   let empty_spot = fn(_q : String, _w : Array[String], _m : Int, _t : host_runtime::CancelToken) -> Array[String] { [] }
   let (gh, _) = file_search_query(state_h, home, [], [home + "/Documents"], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(empty_spot), helper=Some(helper))

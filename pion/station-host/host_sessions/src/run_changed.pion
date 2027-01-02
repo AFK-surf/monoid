@@ -41,6 +41,58 @@ fn posts_as(owner : TurnOwner, key : String) -> Option[String] {
   match changed_under_turn(owner, key) { Some(c) => c.identity; None => None }
 }
 
+// Records the actual lower-tier model observed on the active `(key, turn)` without mutating `sessions.model`.
+fn note_actual_turn_model(owner : TurnOwner, key : String, turn : String, actual : String) -> Unit {
+  let m = actual.trim()
+  if turn == "" || m == "" { return }
+  match owner.active.get(key) {
+    Some(r) if r.turn == turn => owner.failover.turn_ends.actual_models.set(key, (turn, m))
+    _ => ()
+  }
+}
+
+fn clear_actual_turn_model(owner : TurnOwner, key : String, turn : String) -> Unit {
+  match owner.failover.turn_ends.actual_models.get(key) {
+    Some((t, _)) if turn == "" || t == turn => { let _ = owner.failover.turn_ends.actual_models.remove(key) }
+    _ => ()
+  }
+}
+
+fn actual_turn_model(owner : TurnOwner, key : String) -> Option[String] {
+  match (owner.failover.turn_ends.actual_models.get(key), owner.active.get(key)) {
+    (Some((turn, model)), Some(r)) if turn == r.turn && model != "" => Some(model)
+    _ => None
+  }
+}
+
+fn identity_with_model(identity : String, actual : String) -> String {
+  let m = actual.trim()
+  if m == "" { return identity }
+  match base_codec::json_parse(identity) {
+    Ok(Obj(fs)) => {
+      let j = base_codec::json_obj(fs)
+      run_identity(base_codec::json_str(m), prop(j, "effort"), prop(j, "runtime"))
+    }
+    _ => identity
+  }
+}
+
+// Effective posting identity for the active turn, combining mid-turn config changes (`posts_as`) with any
+// silently downgraded actual model observed on the running turn.
+fn posts_as_for(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[String] {
+  let base = posts_as(owner, key)
+  match actual_turn_model(owner, key) {
+    None => base
+    Some(actual) => match base {
+      Some(raw) => Some(identity_with_model(raw, actual))
+      None => match db.first("SELECT effort, runtime FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)]) {
+        Ok(Some(r)) => Some(run_identity(base_codec::json_str(actual), sql_db::row_val(r, "effort"), sql_db::row_val(r, "runtime")))
+        _ => None
+      }
+    }
+  }
+}
+
 // The runtime the turn under way runs on, where its session's settings say `runtime`: that may be the next turn's.
 fn running_runtime(owner : TurnOwner, key : String, runtime : String) -> String {
   let on = match posts_as(owner, key) { Some(raw) => match base_codec::json_parse(raw) { Ok(j) => field(j, "runtime"); Err(_) => "" }; None => "" }
@@ -93,5 +145,40 @@ fn take_up_changed_runs(owner : TurnOwner, handed : Map[String, RunChanged]) -> 
   for key in handed.keys() {
     let c = handed[key]
     match owner.active.get(key) { Some(r) if r.turn == c.turn => note_run_changed(owner, key, c.identity); _ => () }
+  }
+}
+
+// Preserves the active turn's observed downgraded model across handover without setting `stale`/`restart`.
+fn with_actual_models(owner : TurnOwner, snaps : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for snap in snaps {
+    let key = field(snap, "key")
+    match (snap, owner.failover.turn_ends.actual_models.get(key), owner.active.get(key)) {
+      (Obj(fs), Some((turn, model)), Some(r)) if turn == r.turn && model != "" && field(prop(snap, "turn"), "id") == turn => {
+        let fields : Array[(String, base_codec::Json)] = fs.copy()
+        base_codec::json_obj_set(fields, "actualModel", base_codec::json_str(model))
+        out.push(base_codec::json_obj(fields))
+      }
+      _ => out.push(snap)
+    }
+  }
+  out
+}
+
+fn handed_actual_models(sessions : Array[base_codec::Json]) -> Map[String, (String, String)] {
+  let out : Map[String, (String, String)] = Map::new()
+  for snap in sessions {
+    let turn = field(prop(snap, "turn"), "id")
+    let model = field(snap, "actualModel").trim()
+    if turn == "" || model == "" { continue }
+    out.set(field(snap, "key"), (turn, model))
+  }
+  out
+}
+
+fn take_up_actual_models(owner : TurnOwner, handed : Map[String, (String, String)]) -> Unit {
+  for key in handed.keys() {
+    let (turn, model) = handed[key]
+    note_actual_turn_model(owner, key, turn, model)
   }
 }

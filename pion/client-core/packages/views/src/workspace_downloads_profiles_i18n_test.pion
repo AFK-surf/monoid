@@ -116,3 +116,30 @@ test "models_profiles_view: a station from before kind is named by its label, in
   // (a Pion `String` is UTF-8: U+2028 is three bytes there, never one code unit 0x2028)
   assert_eq("5 小时\u{2028}".length(), 11)
 }
+
+test "models_profiles_view: Grok third-party bonus window names, marks, and orders after weekly/monthly" {
+  let w_3p = base_codec::json_obj([
+    ("label", base_codec::json_str("赠送 · 第三方")),
+    ("kind", base_codec::json_str("bonus")),
+    ("scope", base_codec::json_str("grok-3p")),
+  ])
+  let w_week = base_codec::json_obj([
+    ("label", base_codec::json_str("每周")),
+    ("kind", base_codec::json_str("weekly")),
+    ("minutes", base_codec::json_int(10080)),
+  ])
+  let w_generic = base_codec::json_obj([
+    ("label", base_codec::json_str("赠送")),
+    ("kind", base_codec::json_str("bonus")),
+  ])
+  assert_eq(window_name_for(w_3p, "zh"), "第三方赠送")
+  assert_eq(window_name_for(w_3p, "zh-TW"), "第三方贈送")
+  assert_eq(window_name_for(w_3p, "en"), "Third-Party Bonus")
+  assert_eq(window_name_for(w_3p, "ja"), "サードパーティ特典")
+  assert_eq(window_name_for(w_3p, "ko"), "서드파티 보너스")
+  assert_eq(window_mark_for(w_3p, "zh"), ("第三方", 4))
+  assert_eq(window_mark_for(w_3p, "en"), ("3P", 4))
+  assert_eq(window_mark_for(w_generic, "en"), ("Bonus", 1))
+  let marks = window_marks_for([w_3p, w_week], "zh")
+  assert_eq(window_order(marks), [1, 0])
+}
