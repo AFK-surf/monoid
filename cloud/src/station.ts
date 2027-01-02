@@ -8,7 +8,7 @@ import { nowSeconds } from "./auth";
 import { header } from "./compat";
 import { CLOSE, SILENT_MS, sockets, type Delivery } from "./directory";
 import { personLockReplyFrame, personLockRetryFrame, readPersonalLockWithRetry } from "./directory/sockets";
-import type { Env } from "./env";
+import type { DirectoryCalls, EnvBase } from "./env";
 import { RELAY_TOKEN_TTL_SEC, relayTokenFrame } from "./grants";
 import { giveMembership, membershipDue, type MemberGiven, type MemberWant } from "./membership";
 import {
@@ -22,7 +22,7 @@ import {
   type RigRevokeSyncResult,
 } from "./rig-revoke";
 import { isSocketOpen, sendIfOpen } from "./ws-send";
-import { pushStationMissedSchedule } from "./push";
+import { pushStationMissedSchedule, type PushCalls } from "./push";
 import { stationDueFrom, STATION_DUE_GRACE_MS } from "./station-due";
 
 type StationDue = { next_due_at: number; alerted: boolean; dueGen: number; epoch: number };
@@ -71,7 +71,12 @@ function framed(frame: string, origin: string | undefined): string {
   }
 }
 
-export class Station extends DurableObject<Env> {
+/** What a station's object needs of the Env: its Directory's calls it makes (and pushing's) alone. */
+export type StationEnv = EnvBase & {
+  DIRECTORY: DirectoryCalls<PushCalls | "rigRevokeAuthorize" | "stationConnected" | "stationLeft" | "stationPersonLockAsks" | "stationSaid" | "stationScheduleEpoch" | "stationState">;
+};
+
+export class Station extends DurableObject<StationEnv> {
   /**
    * Sockets opening now (the Directory counts them already: `fetch`), and whether it was told something meanwhile (what
    * it read as it opened may be older), with the frames that were for its socket.
@@ -97,7 +102,7 @@ export class Station extends DurableObject<Env> {
   #scheduleReportGen = 0;
   #scheduleReportSeq = 0;
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: StationEnv) {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     if (sockets.where(env) === "primary") this.handBack();

@@ -18,7 +18,7 @@ import {
 } from "../../shared/pq-sig.ts";
 import { nowSeconds, randomSecret, validSecret } from "./auth";
 import { fail } from "./directory/types";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 
 export const MEMBER_TTL_SEC = 30 * 24 * 60 * 60;
 export const CREDENTIAL_ISSUER = "stillfail-cloud";
@@ -76,7 +76,7 @@ export interface IdentityTokenClaims {
  * reusing the existing grant signing key. Never includes `email`, a picture or any Monoid session identifier.
  */
 export async function signIdentityToken(
-  env: Env,
+  env: EnvBase,
   claims: IdentityTokenClaims,
 ): Promise<{ identity_token: string; token_type: typeof IDENTITY_TOKEN_TYPE; audience: string; expires_at: number }> {
   const audience = lookupIdentityAudience(claims.audience);
@@ -116,7 +116,7 @@ export interface MemberClaims {
   no_dl?: true;
 }
 
-function privateJwk(env: Env): JWK & { kid: string } {
+function privateJwk(env: EnvBase): JWK & { kid: string } {
   const jwk = JSON.parse(env.GRANT_SIGNING_JWK) as JWK & { kid?: string };
   if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519" || !jwk.d || !jwk.x) throw new Error("grant key misconfigured");
   return { ...jwk, kid: jwk.kid ?? "grant-1" };
@@ -135,7 +135,7 @@ export interface GrantMldsa87Jwk {
 let cachedPqSeed: string | null = null;
 let cachedPqPub: string | null = null;
 
-function mldsa87GrantKeyPair(env: Env): { publicKey: Uint8Array; secretKey: Uint8Array; kid: string } | null {
+function mldsa87GrantKeyPair(env: EnvBase): { publicKey: Uint8Array; secretKey: Uint8Array; kid: string } | null {
   const rawSeed = env.GRANT_MLDSA87_SEED?.trim();
   if (!rawSeed) return null;
   const seed = decodeBase64UrlStrict(rawSeed);
@@ -150,7 +150,7 @@ function mldsa87GrantKeyPair(env: Env): { publicKey: Uint8Array; secretKey: Uint
   }
 }
 
-function mldsa87GrantPublicB64(env: Env): string | null {
+function mldsa87GrantPublicB64(env: EnvBase): string | null {
   const rawSeed = env.GRANT_MLDSA87_SEED?.trim();
   if (!rawSeed) return null;
   if (cachedPqSeed === rawSeed && cachedPqPub !== null) return cachedPqPub;
@@ -164,7 +164,7 @@ function mldsa87GrantPublicB64(env: Env): string | null {
 }
 
 function signMldsa87Jwt(
-  env: Env,
+  env: EnvBase,
   typ: string,
   payload: Record<string, unknown>,
 ): string {
@@ -182,7 +182,7 @@ function signMldsa87Jwt(
 }
 
 /** The public half, as stations fetch it (Ed25519 OKP JWK, plus ML-DSA-87 AKP JWK when configured). */
-export function grantKeys(env: Env): { keys: (JWK | GrantMldsa87Jwk)[] } {
+export function grantKeys(env: EnvBase): { keys: (JWK | GrantMldsa87Jwk)[] } {
   const { d: _secret, ...rest } = privateJwk(env);
   const keys: (JWK | GrantMldsa87Jwk)[] = [{ ...rest, alg: "EdDSA", use: "sig" }];
   const pqPub = mldsa87GrantPublicB64(env);
@@ -205,7 +205,7 @@ export function grantKeys(env: Env): { keys: (JWK | GrantMldsa87Jwk)[] } {
  * it, however late or by whatever clock it is signed.
  */
 export async function signCredential(
-  env: Env,
+  env: EnvBase,
   claims: MemberClaims,
   alg: GrantAlg = "EdDSA",
   maxExpiresAt?: number,
@@ -250,7 +250,7 @@ export const RELAY_TOKEN_TYPE = "stillfail-relay+jwt";
 export const RELAY_TOKEN_TTL_SEC = 30 * 24 * 60 * 60;
 
 export async function signRelayToken(
-  env: Env,
+  env: EnvBase,
   endpoint: string,
   whose: { acc: string } | { st: string },
 ): Promise<{ token: string; expires_at: number }> {
@@ -270,7 +270,7 @@ export async function signRelayToken(
 
 /** A station's relay token as a frame of its presence socket: `{ type: "relay_token", token, expires_at }`, which a
  * station from before it ignores (station.ts, and directory/sockets.ts where the sockets are the Directory's). */
-export async function relayTokenFrame(env: Env, station: string): Promise<string> {
+export async function relayTokenFrame(env: EnvBase, station: string): Promise<string> {
   const { token, expires_at } = await signRelayToken(env, station, { st: station });
   return JSON.stringify({ type: "relay_token", token, expires_at });
 }
@@ -307,7 +307,7 @@ export async function verifyKeySignature(publicHex: string, signatureHex: string
 export const MEMBERSHIP_TOKEN_TYPE = "stillfail-membership+jwt";
 export const MEMBERSHIP_TTL_SEC = 10 * 60;
 
-export async function signMembershipToken(env: Env, origin: string, station: string, workspaces: string[]): Promise<{ token: string; expires_at: number }> {
+export async function signMembershipToken(env: EnvBase, origin: string, station: string, workspaces: string[]): Promise<{ token: string; expires_at: number }> {
   const now = nowSeconds();
   const expires = now + MEMBERSHIP_TTL_SEC;
   const jwk = privateJwk(env);
@@ -343,7 +343,7 @@ export function wholeWorkspacesOf(frame: string): string[] | null {
 
 /** A station's membership token as a frame of its presence socket: `{ type: "membership", token, expires_at }`, which
  * a station from before it ignores. */
-export async function membershipFrame(env: Env, origin: string, station: string, workspaces: string[]): Promise<string> {
+export async function membershipFrame(env: EnvBase, origin: string, station: string, workspaces: string[]): Promise<string> {
   const { token, expires_at } = await signMembershipToken(env, origin, station, workspaces);
   return JSON.stringify({ type: "membership", token, expires_at });
 }

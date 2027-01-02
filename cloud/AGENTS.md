@@ -37,11 +37,14 @@
   - Keep `L4ES_IMAGE_MANIFEST` exported from `cloud/src/install.ts` and `relayTokenOf` exported from
     `cloud/relay/relay-worker.ts`. Update `monoid-enterprise` callers before renaming either symbol or changing their paths.
   - Its `Env` replaces `DIRECTORY` with a Directory of its own, and its Directory db and host are its own types. Functions
-    it calls take `EnvBase` (`src/env.ts`), a `Pick<Env, …>`, or a narrowed db/host type (`DirectorySql`, `LocksDb`/`LocksHost`,
-    `RelaysDb`/`RelaysHost`, `IndexesHost`), never `Env`, `DirectoryDb` or `DirectoryHost` as a whole. Downstream
-    behaviour plugs in through optional host members (`beforeLockChange`, `excludedCapStations`, `relaysChanged`, `holdIndexes`),
-    `indexesLeft`'s index list, `addWebRedirectPath` and `Pairing`'s protected `log`. Keep those names and signatures
-    generic and stable, and never name downstream products in them.
+    it calls take `EnvBase` (`src/env.ts`), a `Pick<Env, …>`, `EnvBase` with `DirectoryCalls<…>` of the Directory methods
+    they call (`AccountEnv`, `PushEnv`, `StationEnv`, `StatusEnv`, `MoveEnv`), or a narrowed db/host type (`DirectorySql`,
+    `LocksDb`/`LocksHost`, `RelaysDb`/`RelaysHost`, `IndexesHost`), never `Env`, `DirectoryDb` or `DirectoryHost` as a whole.
+    Downstream behaviour plugs in through optional host members (`beforeLockChange`, `excludedCapStations`, `relaysChanged`,
+    `holdIndexes`), `indexesLeft`'s index list, `addWebRedirectPath`, protected members (`Pairing.log`,
+    `Account.onRefreshOutcome`, `Station.pushMissedSchedule`) and optional hook arguments (`PushHooks`, `ReleaseHooks`,
+    `StatusCheckHooks`, `MoveHooks`, `ChangelogHooks`, `passwordSignIn`'s `consumeRate`), each doing nothing extra when
+    left out. Keep those names and signatures generic and stable, and never name downstream products in them.
 - **Production deploys**:
   - Hosted `app.monoid.build` / `app.still.fail` API and Admin deploy exclusively via `.github/deploy-enterprise.sh`
     (which bridges into `AFK-surf/monoid-enterprise` with `L4ES_PLATFORM_JSON`, `REPLICA_R2_JSON`, `AFK_OIDC_PRIMARY`, etc.).
