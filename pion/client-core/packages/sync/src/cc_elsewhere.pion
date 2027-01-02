@@ -730,18 +730,27 @@ pub fn ClientCore::chat_reads_touched(
       }
     }
     if tcid.length() > 0 {
-      let moved_dst = match self.resolve_explicit_chat_id_thread(norm_tst, Some(tcid), None, if tsess.length() > 0 { Some(tsess) } else { None }) {
-        ExplicitChatIdCheck::Moved(dst, _, _) => Some(dst)
-        _ => None
-      }
-      let norm_dst = match moved_dst { Some(d) => Some(self.page_station(d)); None => None }
+      // Filter in memory first so unrelated refreshes never traverse `moved` or query `chat`.
+      let mut any_non_origin = false
       for pair in sessions {
-        let on_origin = pair.0 == tst || pair.0 == norm_tst || self.page_station(pair.0) == norm_tst
-        let on_dst = match (moved_dst, norm_dst) {
-          (Some(d), Some(nd)) => pair.0 == d || pair.0 == nd || self.page_station(pair.0) == nd
-          _ => false
+        if pair.1 == tcid || (tsess.length() > 0 && pair.1 == tsess) {
+          if pair.0 == tst || pair.0 == norm_tst || self.page_station(pair.0) == norm_tst {
+            return true
+          }
+          any_non_origin = true
         }
-        if (on_origin || on_dst) && (pair.1 == tcid || (tsess.length() > 0 && pair.1 == tsess)) { return true }
+      }
+      if any_non_origin {
+        let sess_opt = if tsess.length() > 0 { Some(tsess) } else { None }
+        return self.explicit_chat_id_moved_to(norm_tst, tcid, sess_opt, fn(dst : String) -> Bool {
+          let norm_dst = self.page_station(dst)
+          for pair in sessions {
+            if (pair.1 == tcid || (tsess.length() > 0 && pair.1 == tsess)) && (pair.0 == dst || pair.0 == norm_dst || self.page_station(pair.0) == norm_dst) {
+              return true
+            }
+          }
+          false
+        })
       }
     }
   }

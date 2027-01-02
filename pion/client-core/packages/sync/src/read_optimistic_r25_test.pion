@@ -381,6 +381,49 @@ test "subscribe:chat chatId: chat_ident isolation, dual-sub hide safety, no-thre
   }
   rop_must(matched_chat_link, "P1-3 link_surface_refresh_many([dest]) must refresh moved chatId-only topic")
   rop_must(core.chat_reads_touched(t_hop, [(st2, "hop-x")], [], Map::new()), "P1-3 chat_reads_touched must match moved dest for chatId-only topic")
+  // P2: unrelated station in chat_reads_touched does not falsely match.
+  rop_must(!core.chat_reads_touched(t_hop, [(st_other, "unrelated")], [], Map::new()), "P2 unrelated session must NOT match chat_reads_touched")
+
+  // P1-2 counterexample: moved(st1, "clash-x") -> st_clash (which lacks "clash-x") + moved(st1, "clash-s") -> st2
+  // (which has id="clash-x", session="clash-s", thread=3133). ID-only MUST NOT early-return Missing on st_clash.
+  let st_clash = "ws/st-clash"
+  let _ = store::put_moved_i64(db, st1, "clash-x", Some(store::MovedToI64::{ station: st_clash, thread: Some(1L), there: Some(4001L), at: None, came: false }))
+  let _ = store::put_moved_i64(db, st1, "clash-s", Some(store::MovedToI64::{ station: st2, thread: Some(2L), there: Some(3133L), at: None, came: false }))
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 3133, 1, 2, 0, 1, 1003, 1003, 'ember', 'clash-s', '{\"id\":3133,\"surface\":\"ember\",\"last\":2,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st2)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'clash-x', 7, 'clash-s', 3133, 1, 1, 'done', '{\"id\":\"clash-x\",\"session\":\"clash-s\",\"mine\":true}')", params=[base_codec::json_str(st2)])
+  let _ = db.flush_soon()
+  let t_clash = mk_t([("station", base_codec::json_str(st1)), ("chatId", base_codec::json_str("clash-x"))])
+  match core.answer_chat_topic(19L, t_clash, host) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(cv))) => {
+      let tid = match cv.thread { Some(th) => th.id; None => -1L }
+      rop_must(tid == 3133L, "P1-2 clash counterexample must resolve thread 3133, got " + tid.to_string())
+      rop_must(cv.chat_id == Some("clash-x"), "P1-2 clash counterexample must preserve chatId=clash-x")
+      rop_must(cv.thread_station == Some(st2), "P1-2 clash counterexample must report dest station st2")
+    }
+    Some(protocol::CoreEvent::Err(_, e)) => panic("P1-2 clash counterexample failed: " + e.code + ": " + e.message)
+    _ => panic("P1-2 clash counterexample must NOT early-return Missing on unrelated moved(st1, clash-x)")
+  }
+
+  // P1-2: >64 direct 1-hop destinations must NOT truncate alphabetically late valid target.
+  for i in 0..<65 {
+    let pad = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let dst = "ws/d-" + pad
+    let _ = store::put_moved_i64(db, st1, "dummy-" + pad, Some(store::MovedToI64::{ station: dst, thread: Some(1L), there: Some(5000L + i.to_int64()), at: None, came: false }))
+  }
+  let st_late = "ws/d-zz"
+  let _ = store::put_moved_i64(db, st1, "late-s", Some(store::MovedToI64::{ station: st_late, thread: Some(1L), there: Some(3134L), at: None, came: false }))
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 3134, 1, 2, 0, 1, 1004, 1004, 'ember', 'late-s', '{\"id\":3134,\"surface\":\"ember\",\"last\":2,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st_late)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'late-x', 8, 'late-s', 3134, 1, 1, 'done', '{\"id\":\"late-x\",\"session\":\"late-s\",\"mine\":true}')", params=[base_codec::json_str(st_late)])
+  let _ = db.flush_soon()
+  let t_late = mk_t([("station", base_codec::json_str(st1)), ("chatId", base_codec::json_str("late-x"))])
+  match core.answer_chat_topic(20L, t_late, host) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(cv))) => {
+      let tid = match cv.thread { Some(th) => th.id; None => -1L }
+      rop_must(tid == 3134L && cv.thread_station == Some(st_late), "P1-2 >64 1-hop destination must not be truncated")
+    }
+    Some(protocol::CoreEvent::Err(_, e)) => panic("P1-2 >64 1-hop failed: " + e.code + ": " + e.message)
+    _ => panic("P1-2 >64 1-hop must resolve ws/d-zz/late-x")
+  }
 
   core.stop()
   sq.dispose()

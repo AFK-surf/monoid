@@ -237,16 +237,13 @@ fn ClientCore::chat_topic_matches(self : ClientCore, topic : protocol::Topic, ma
   let session = topic_text(topic, "session")
   let key = if session == "" { topic_text(topic, "key") } else { session }
   if key != "" {
-    match store::resolve_chat_now(self.db, source, key) {
-      sql::SqlResult::Ok(Some(to)) => if matches(to.station) { return true }
-      _ => ()
+    return match store::resolve_chat_now(self.db, source, key) {
+      sql::SqlResult::Ok(Some(to)) => matches(to.station)
+      _ => false
     }
   }
   match topic.param_nonempty_str("chatId") {
-    Some(cid) => match self.resolve_explicit_chat_id_thread(source, Some(cid), None, if key == "" { None } else { Some(key) }) {
-      ExplicitChatIdCheck::Moved(dst, _, _) => matches(dst)
-      _ => false
-    }
+    Some(cid) => self.explicit_chat_id_moved_to(source, cid, None, matches)
     None => false
   }
 }
