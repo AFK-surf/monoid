@@ -1181,7 +1181,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // workspace/account revocation, and delegation completion only while awaiting a delegation).
   let vc_last_sk : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
   let vc_last_ws : signals::Ref[Option[String]] = signals::ref_new(Option::None)
-  let vc_last_del : signals::Ref[(String, String, Bool, Bool, Int64, Int64, String, String, Bool, String, Int64)] = signals::ref_new(("", "", false, false, 0L, 0L, "", "", false, "", 0L))
+  let vc_last_del : signals::Ref[(String, String, Bool, Bool, Int64, Int64, String, String, Bool, String, Int64, Int64, String, Bool)] = signals::ref_new(("", "", false, false, 0L, 0L, "", "", false, "", 0L, 0L, "", false))
   host_reacts(root, wid, fn() {
     let sk = settings::skydive_state()
     let sk_holds = sfbase::mic_skydive_holds(sk.capsule_open, sk.mic_on, sk.paused)
@@ -1205,11 +1205,11 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     s.station != "" &&
     (s.session != "" || s.thread > 0.0)
     let del_obs = if !want_chat {
-      ("", "", false, false, false, 0L, 0L, "", "", false, "", 0L)
+      ("", "", false, false, false, 0L, 0L, "", "", false, "", 0L, 0L, "", false)
     } else {
       let r = sfbase::voice_call_chat_ref(s)
       let obs = sfbase::voice_chat_observe(src, r)
-      (s.chat_key, s.delegation_id, sfbase::voice_stop_pending(), obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text, obs.outbox_state, obs.outbox_unsure, obs.outbox_error, obs.last_entry_seq)
+      (s.chat_key, s.delegation_id, sfbase::voice_stop_pending(), obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text, obs.outbox_state, obs.outbox_unsure, obs.outbox_error, obs.last_entry_seq, obs.next_user_seq, obs.terminal_status, obs.turn_ended)
     }
     (sk_holds, ws_now, obs_gen, raw, del_obs)
   }, fn(st) {
@@ -1221,7 +1221,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     if vc_last_ws.v != Some(ws_now) {
       vc_last_ws.v = Some(ws_now)
       if sfbase::voice_on_account_revoked(src, ws_now) {
-        vc_last_del.v = ("", "", false, false, 0L, 0L, "", "", false, "", 0L)
+        vc_last_del.v = ("", "", false, false, 0L, 0L, "", "", false, "", 0L, 0L, "", false)
         return
       }
     }
@@ -1231,7 +1231,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     if del_obs.2 && del_obs.3 {
       sfbase::voice_try_flush_pending_stop(src)
     }
-    let cur_del = (del_obs.0, del_obs.1, del_obs.3, del_obs.4, del_obs.5, del_obs.6, del_obs.7, del_obs.8, del_obs.9, del_obs.10, del_obs.11)
+    let cur_del = (del_obs.0, del_obs.1, del_obs.3, del_obs.4, del_obs.5, del_obs.6, del_obs.7, del_obs.8, del_obs.9, del_obs.10, del_obs.11, del_obs.12, del_obs.13, del_obs.14)
     if cur_del.0 != "" && vc_last_del.v != cur_del {
       vc_last_del.v = cur_del
       sfbase::voice_on_agent_state(
@@ -1248,6 +1248,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
         outbox_unsure=cur_del.8,
         outbox_error=cur_del.9,
         last_entry_seq=cur_del.10,
+        next_user_seq=cur_del.11,
+        terminal_status=cur_del.12,
+        turn_ended=cur_del.13,
       )
     } else if cur_del.0 == "" {
       vc_last_del.v = cur_del
