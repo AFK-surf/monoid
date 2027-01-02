@@ -520,7 +520,7 @@ pub fn project_chat_by_params(
       if cid.length() > 0 {
         match store::rows_typed(
           db,
-          "SELECT archived, json FROM chat WHERE station = ?1 AND id = ?2 LIMIT 1",
+          "SELECT archived, json FROM chat WHERE station = ?1 AND id = ?2 ORDER BY archived ASC LIMIT 1",
           [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(cid)],
           fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
         ) {

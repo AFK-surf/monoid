@@ -1218,12 +1218,15 @@ fn ClientCore::resolve_older_raw_target(
   // R23b P1-2 + R24 P1-3: verify explicit chatId against chat(station, id) before session fallback; rebind moved chats.
   let (next_th64, explicit_id_verified, next_st, next_cid) = match self.resolve_explicit_chat_id_thread(st, chat_id_opt, th_i64_opt, sess_opt) {
     ExplicitChatIdCheck::Verified(rth) => (Some(rth), true, st, chat_id_opt)
-    ExplicitChatIdCheck::Moved(dst, dth, ncid) => (dth, false, dst, ncid)
+    ExplicitChatIdCheck::Moved(dst, dth, ncid) => (dth, ncid.is_some(), dst, ncid)
     ExplicitChatIdCheck::Mismatch(msg) => return OlderRawTargetStep::Return(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg })))
     ExplicitChatIdCheck::Missing if th_i64_opt.is_none() => return OlderRawTargetStep::Return(self.chat_wait_event(id, if !self.can_read_station(st) { "station_unreadable" } else { "chat_id_missing" }))
     _ => (th_i64_opt, false, st, chat_id_opt)
   }
   th_i64_opt = next_th64; st = next_st; chat_id_opt = next_cid
+  if st != orig_st && !self.can_read_station(st) {
+    return OlderRawTargetStep::Return(self.chat_wait_event(id, "dest_station_unreadable"))
+  }
   if let Some(th64) = th_i64_opt {
     if th64 > 2147483647L || th64 < -2147483648L {
       if !explicit_id_verified { if let Some(sk) = sess_opt { if self.lookup_thread_for_session_i64(st, sk) is Some(bth) && bth != th64 { return OlderRawTargetStep::Return(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: "session belongs to a different thread" }))) } } }

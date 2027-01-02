@@ -1069,3 +1069,73 @@ test "w35_md_store_read_guard_rollback_savepoint_and_external_write_4k_wal" (wor
   tp.ps.close()
   phys_test_gone(dir)
 }
+
+test "wire_subscribe_chat_chatid_disambiguates_skips_union_normalizes_empty_moved_and_rejects_mismatch_4k_wal" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let p = dir + "/chat_sub_chatid.db"
+  let (tp, core) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0", "s1"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open chatid e2e: " + e) }
+  }
+  let db = core.db
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('ws/s0', 3001, 1, 1, 0, 1, 1000, 1000, 'ember', 'amb-s', '{\"id\":3001,\"surface\":\"ember\",\"last\":1,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')")
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('ws/s0', 3002, 1, 1, 0, 1, 1001, 1001, 'ember', 'amb-s', '{\"id\":3002,\"surface\":\"ember\",\"last\":1,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')")
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES ('ws/s0', 0, 'amb-a', 1, 'amb-s', 3001, 1, 1, 'done', '{\"id\":\"amb-a\",\"session\":\"amb-s\",\"thread\":3001,\"title\":\"Ambiguous A\",\"mine\":true}')")
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES ('ws/s0', 0, 'amb-b', 2, 'amb-s', 3002, 1, 1, 'done', '{\"id\":\"amb-b\",\"session\":\"amb-s\",\"thread\":3002,\"title\":\"Ambiguous B\",\"mine\":true}')")
+  // Moved chat reachable by {station, chatId} only (no thread, no session).
+  let _ = store::put_moved_i64(db, "ws/s0", "mv-x", Some(store::MovedToI64::{ station: "ws/s1", thread: Some(3003L), there: Some(3003L), at: None, came: false }))
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('ws/s1', 3003, 1, 1, 0, 1, 1002, 1002, 'ember', 'mv-s', '{\"id\":3003,\"surface\":\"ember\",\"last\":1,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')")
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES ('ws/s1', 0, 'mv-x', 1, 'mv-s', 3003, 1, 1, 'done', '{\"id\":\"mv-x\",\"session\":\"mv-s\",\"thread\":3003,\"title\":\"Moved Chat X\",\"mine\":true}')")
+  let _ = db.flush_soon()
+
+  let saw_union = fn(logs : Array[SqlLogEntry]) -> Bool {
+    for l in logs {
+      if l.sql.contains("UNION ALL") { return true }
+    }
+    false
+  }
+
+  // 1. Explicit chatId='amb-b' disambiguates session='amb-s' and SKIPS UNION ALL ambiguity query.
+  tp.logs.clear(); tp.enabled = true
+  let out_b = w35_ok_wire(rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"session\":\"amb-s\",\"chatId\":\"amb-b\"}}", "sub amb-b"), "sub amb-b")
+  tp.enabled = false
+  w35_must(out_b.contains("\"title\":\"Ambiguous B\""), "expected Ambiguous B, got: " + out_b)
+  w35_must(out_b.contains("\"chatId\":\"amb-b\""), "expected chatId=amb-b, got: " + out_b)
+  w35_must(!saw_union(tp.logs), "explicit chatId=amb-b must skip UNION ALL ambiguity query")
+
+  // 2. Explicit chatId='amb-a' hits the sibling on the same session and also SKIPS UNION ALL.
+  tp.logs.clear(); tp.enabled = true
+  let out_a = w35_ok_wire(rt_wire_must(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"session\":\"amb-s\",\"chatId\":\"amb-a\"}}", "sub amb-a"), "sub amb-a")
+  tp.enabled = false
+  w35_must(out_a.contains("\"title\":\"Ambiguous A\""), "expected Ambiguous A, got: " + out_a)
+  w35_must(out_a.contains("\"chatId\":\"amb-a\""), "expected chatId=amb-a, got: " + out_a)
+  w35_must(!saw_union(tp.logs), "explicit chatId=amb-a must skip UNION ALL ambiguity query")
+
+  // 3. Empty chatId="" normalizes to omitted (hits UNION ALL ambiguity check and suppresses chatId).
+  tp.logs.clear(); tp.enabled = true
+  let out_empty = w35_ok_wire(rt_wire_must(core, "{\"id\":3,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"session\":\"amb-s\",\"chatId\":\"\"}}", "sub empty chatId"), "sub empty chatId")
+  tp.enabled = false
+  w35_must(saw_union(tp.logs), "empty chatId=\"\" must normalize to omitted and run UNION ALL ambiguity check")
+  w35_must(!out_empty.contains("\"chatId\":\"amb-a\"") && !out_empty.contains("\"chatId\":\"amb-b\""), "ambiguous session with empty chatId must suppress chatId")
+
+  // 4. Conflicting session + chatId over wire returns chat_selector_mismatch.
+  match rt_wire_must(core, "{\"id\":4,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"session\":\"other-s\",\"chatId\":\"amb-b\"}}", "sub bad chatId") {
+    Err(e) => w35_must(e.contains("\"chat_selector_mismatch\""), "expected chat_selector_mismatch, got: " + e)
+    Ok((out, _)) => panic("expected chat_selector_mismatch error frame, got Ok: " + out)
+  }
+
+  // 5. Moved chatId with no thread and no session resolves destination station and thread.
+  let out_mv = w35_ok_wire(rt_wire_must(core, "{\"id\":5,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"chatId\":\"mv-x\"}}", "sub moved chatId"), "sub moved chatId")
+  w35_must(out_mv.contains("\"title\":\"Moved Chat X\""), "expected Moved Chat X, got: " + out_mv)
+  w35_must(out_mv.contains("\"chatId\":\"mv-x\""), "expected chatId=mv-x, got: " + out_mv)
+  w35_must(out_mv.contains("\"threadMoved\":true"), "expected threadMoved=true, got: " + out_mv)
+
+  // 6. Missing chatId over wire waits (never falls back to another chat).
+  let out_miss = w35_ok_wire(rt_wire_must(core, "{\"id\":6,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"chatId\":\"does-not-exist\"}}", "sub missing chatId"), "sub missing chatId")
+  w35_must(out_miss.contains("\"waiting\""), "expected waiting event for missing chatId, got: " + out_miss)
+
+  core.stop()
+  tp.ps.close()
+  phys_test_gone(dir)
+}

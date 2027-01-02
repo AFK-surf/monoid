@@ -220,3 +220,104 @@ test "optimistic read persist r25 P1-7: auto-continue full page 1-50 -> 51-100 a
   core.stop()
   sq.dispose()
 }
+
+test "subscribe:chat chatId: chat_ident isolation, dual-sub hide safety, no-thread stub mismatch, moved ambiguous/unreadable" {
+  let rt = effect::Runtime::new()
+  let st1 = "ws/st1"
+  let st2 = "ws/st2"
+  let st_bad = "ws-revoked/st9"
+  let (sq, db) = rop_open_real_sqlite(rt, "chatid-full-sync")
+  let core = rop_make_core(rt, db, st1, 1L)
+  core.start()
+
+  // 1. chat_ident isolation & empty/null normalization & lossless Int64 thread id.
+  let mk_t = fn(params : Array[(String, base_codec::Json)]) -> protocol::Topic {
+    protocol::Topic::{ name: "chat", params }
+  }
+  let t_omit = mk_t([("station", base_codec::json_str(st1)), ("thread", base_codec::json_int(2130)), ("session", base_codec::json_str("B"))])
+  let t_empty = mk_t([("station", base_codec::json_str(st1)), ("thread", base_codec::json_int(2130)), ("session", base_codec::json_str("B")), ("chatId", base_codec::json_str(""))])
+  let t_null = mk_t([("station", base_codec::json_str(st1)), ("thread", base_codec::json_int(2130)), ("session", base_codec::json_str("B")), ("chatId", base_codec::json_null())])
+  let t_x = mk_t([("station", base_codec::json_str(st1)), ("thread", base_codec::json_int(2130)), ("session", base_codec::json_str("B")), ("chatId", base_codec::json_str("X"))])
+  let t_y = mk_t([("station", base_codec::json_str(st1)), ("thread", base_codec::json_int(2130)), ("session", base_codec::json_str("B")), ("chatId", base_codec::json_str("Y"))])
+  let t_sess_x = mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("X"))])
+  let t_cid_x = mk_t([("station", base_codec::json_str(st1)), ("chatId", base_codec::json_str("X"))])
+  let t_wide = mk_t([("station", base_codec::json_str(st1)), ("thread", base_codec::json_int64(4294967297L)), ("chatId", base_codec::json_str("W"))])
+
+  let id_omit = chat_ident(t_omit)
+  let id_x = chat_ident(t_x)
+  let id_y = chat_ident(t_y)
+  rop_must(id_omit == chat_ident(t_empty), "chatId=\"\" must match omitted chat_ident")
+  rop_must(id_omit == chat_ident(t_null), "chatId=null must match omitted chat_ident")
+  rop_must(id_x != id_y && id_x != id_omit && id_y != id_omit, "distinct chatIds must have distinct chat_idents")
+  rop_must(chat_ident(t_sess_x) != chat_ident(t_cid_x), "session=X and chatId=X must not collide")
+  rop_must(chat_ident(t_wide).contains("4294967297"), "chat_ident must preserve lossless Int64 thread id")
+
+  // 2. Dual subscription isolation: hiding X keeps Y's chat_reads/chat_agents/chat_accounts alive.
+  core.holders.adjust(t_x, 1)
+  core.holders.adjust(t_y, 1)
+  core.transcripts.chat_agents.set(id_x, [(st1, "ag-x")])
+  core.transcripts.chat_agents.set(id_y, [(st1, "ag-y")])
+  core.chat_reads_now(id_x, [(st1, "ag-x")])
+  core.chat_reads_now(id_y, [(st1, "ag-y")])
+  rop_must(core.chat_reads_touched(t_x, [(st1, "ag-x")], [], Map::new()), "t_x touched by ag-x")
+  rop_must(!core.chat_reads_touched(t_x, [(st1, "ag-y")], [], Map::new()), "t_x must NOT be touched by ag-y")
+  rop_must(core.chat_reads_touched(t_cid_x, [(st1, "X")], [], Map::new()), "no-thread chatId=X touched before chat_agents populated")
+  core.holders.adjust(t_x, -1)
+  core.chat_reads_hidden(t_x)
+  rop_must(core.transcripts.chat_reads.get(id_x).is_none() && !core.transcripts.chat_agents.contains(id_x), "X cleaned up on hide")
+  rop_must(core.transcripts.chat_reads.get(id_y).is_some() && core.transcripts.chat_agents.contains(id_y), "Y preserved when X hidden")
+  core.holders.adjust(t_y, -1)
+  core.chat_reads_hidden(t_y)
+
+  // 3. No-thread chatId gating: missing waits, local hit succeeds, stub session mismatch errors.
+  let host = core.own_topic_host()
+  match core.answer_chat_topic(10L, mk_t([("station", base_codec::json_str(st1)), ("chatId", base_codec::json_str("no-such"))]), host) {
+    Some(protocol::CoreEvent::Waiting(_)) => ()
+    _ => panic("missing chatId without thread must wait")
+  }
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'stub-x', 1, 'real-s', 0, 0, 1, 'done', '{\"id\":\"stub-x\",\"session\":\"real-s\",\"mine\":true}')", params=[base_codec::json_str(st1)])
+  let _ = db.flush_soon()
+  match core.answer_chat_topic(11L, mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("wrong-s")), ("chatId", base_codec::json_str("stub-x"))]), host) {
+    Some(protocol::CoreEvent::Err(_, e)) => rop_must(e.code == "chat_selector_mismatch", "expected chat_selector_mismatch for stub row, got " + e.code)
+    _ => panic("expected chat_selector_mismatch for stub row with conflicting session")
+  }
+
+  // 4. Moved chatId to readable station with ambiguous sibling sharing session='Bm' still resolves X cleanly.
+  let _ = store::put_moved_i64(db, st1, "Bm", Some(store::MovedToI64::{ station: st2, thread: Some(2130L), there: Some(3130L), at: None, came: false }))
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 3130, 1, 2, 0, 1, 1000, 1000, 'ember', 'Bm', '{\"id\":3130,\"surface\":\"ember\",\"last\":2,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st2)])
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 3131, 1, 2, 0, 1, 1000, 1000, 'ember', 'Bm', '{\"id\":3131,\"surface\":\"ember\",\"last\":2,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st2)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'Xm', 1, 'Bm', 3130, 1, 1, 'done', '{\"id\":\"Xm\",\"session\":\"Bm\",\"mine\":true}')", params=[base_codec::json_str(st2)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'Bm-other', 2, 'Bm', 3131, 1, 1, 'done', '{\"id\":\"Bm-other\",\"session\":\"Bm\",\"mine\":true}')", params=[base_codec::json_str(st2)])
+  let _ = db.flush_soon()
+  match core.answer_chat_topic(12L, mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("Bm")), ("chatId", base_codec::json_str("Xm"))]), host) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(cv))) => {
+      let tid = match cv.thread { Some(th) => th.id; None => -1L }
+      rop_must(tid == 3130L, "moved ambiguous dest must resolve thread 3130, got " + tid.to_string())
+      rop_must(cv.chat_id == Some("Xm"), "moved ambiguous dest must preserve chatId=Xm")
+      rop_must(cv.thread_moved == Some(true), "expected thread_moved=Some(true)")
+    }
+    Some(protocol::CoreEvent::Err(_, e)) => panic("moved ambiguous dest must not fail: " + e.code + ": " + e.message)
+    _ => panic("expected moved chat view")
+  }
+  // Moved chatId with conflicting session on readable destination MUST reject.
+  let _ = store::put_moved_i64(db, st1, "BadS", Some(store::MovedToI64::{ station: st2, thread: Some(2130L), there: Some(3130L), at: None, came: false }))
+  let _ = db.flush_soon()
+  match core.answer_chat_topic(13L, mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("BadS")), ("chatId", base_codec::json_str("Xm"))]), host) {
+    Some(protocol::CoreEvent::Err(_, e)) => rop_must(e.code == "chat_selector_mismatch", "expected mismatch on dest session conflict, got " + e.code)
+    _ => panic("expected chat_selector_mismatch on dest session conflict")
+  }
+  // Moved chatId to unreadable destination MUST wait with dest_station_unreadable (no dest read leak).
+  let _ = store::put_moved_i64(db, st1, "mv-unr", Some(store::MovedToI64::{ station: st_bad, thread: Some(9L), there: Some(9L), at: None, came: false }))
+  let _ = core.membership.latch_purge("ws-revoked", [st_bad])
+  let _ = db.flush_soon()
+  match core.answer_chat_topic(14L, mk_t([("station", base_codec::json_str(st1)), ("chatId", base_codec::json_str("mv-unr"))]), host) {
+    Some(protocol::CoreEvent::Waiting(_)) => {
+      let reason = core.take_chat_wait_reason()
+      rop_must(reason == "dest_station_unreadable", "expected dest_station_unreadable, got " + reason)
+    }
+    _ => panic("moved chatId to unreadable destination must wait")
+  }
+
+  core.stop()
+  sq.dispose()
+}
