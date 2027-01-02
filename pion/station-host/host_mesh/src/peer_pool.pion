@@ -486,10 +486,16 @@ fn Plane::pool_redial_pending_probe(self : Plane, pending : ImmArray[Exchange], 
   }
 }
 
+// What a stream refused on a connection the peer is gracefully stopping says (Rust front `Handle::Gone` when the
+// close reason is `"station stopping"`).
+fn is_stopping_open_error(err : String) -> Bool {
+  err.contains("connection closed: station stopping")
+}
+
 // What a stream refused on a connection already closed says: the front's words for one it let go of, or the shell's own
-// for a handle gone (a front from before, or none).
+// for a handle gone (a front from before, none, or the Rust front's `Handle::Gone` `"connection closed: <reason>"`).
 fn is_closed_open_error(err : String) -> Bool {
-  err.contains("the connection is closed") || err.contains("no handle ")
+  err.contains("the connection is closed") || err.contains("no handle ") || err.contains("connection closed:")
 }
 
 // The reason a pooled connection found closed before a request went on it is let go with: what waited on its probe is
@@ -521,6 +527,16 @@ fn Plane::pool_on_conn_closed(self : Plane, pc : PooledConn, stopping : Bool, no
   self.pool_evict_maps(pc)
   let _ = self.net.pool.closing_by_conn.remove(pc.conn)
   self.pool_clear_calls(pc)
+  let waiting = pc.waiting_close.to_imm()
+  pc.waiting_close.clear()
+  if !pc.stopping {
+    for w in waiting {
+      if is_stopping_open_error(w.err) {
+        pc.stopping = true
+        let _ = self.net.pool.mux_capable.remove(pc.peer)
+      }
+    }
+  }
   let why = if pc.stopping { PEER_STOPPING_ERR } else { PEER_GONE_ERR }
   let act = self.pool_active_on_conn(pc.conn)
   for q in act {
@@ -530,8 +546,6 @@ fn Plane::pool_on_conn_closed(self : Plane, pc : PooledConn, stopping : Bool, no
     if self.pool_redial_closed(q, pc.stopping, now, secs) { continue }
     self.end_unreached(q, why, now, stopped=(pc.stopping || !pre_write), stopping=pc.stopping)
   }
-  let waiting = pc.waiting_close.to_imm()
-  pc.waiting_close.clear()
   for w in waiting {
     w.exchange.connection = -1L
     if self.pool_redial_closed(w.exchange, pc.stopping, now, secs) { continue }
@@ -579,11 +593,12 @@ fn Plane::pool_on_probe_done(self : Plane, pc : PooledConn, alive : Bool, now : 
   pc.gone = true
   self.pool_evict_maps(pc)
   let act = self.pool_active_on_conn(pc.conn)
+  let act_why = if pc.stopping { PEER_STOPPING_ERR } else { PEER_GONE_ERR }
   for q in act {
     self.remove_active(q)
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     q.connection = -1L
-    self.end_unreached(q, PEER_GONE_ERR, now, stopped=!pre_write)
+    self.end_unreached(q, act_why, now, stopped=(pc.stopping || !pre_write), stopping=pc.stopping)
   }
   let pending = pc.pending_probe.to_imm()
   pc.pending_probe.clear()
@@ -772,9 +787,13 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
         if hard_fail {
           self.end_exchange(q, Err(reason), now)
         } else if recoverable {
-          if reason == POOL_CLOSED_REASON && self.pool_redial_closed(q, false, now, secs) { continue }
-          let why = if reason == "its relay turned off" { "relay disabled" } else { PEER_GONE_ERR }
-          self.end_unreached(q, why, now, stopped=!pre_write)
+          if pc.stopping {
+            self.end_unreached(q, PEER_STOPPING_ERR, now, stopped=true, stopping=true)
+          } else {
+            if reason == POOL_CLOSED_REASON && self.pool_redial_closed(q, false, now, secs) { continue }
+            let why = if reason == "its relay turned off" { "relay disabled" } else { PEER_GONE_ERR }
+            self.end_unreached(q, why, now, stopped=!pre_write)
+          }
         } else {
           self.end_unreached(q, reason, now, stopped=!pre_write)
         }
@@ -787,9 +806,13 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
         if hard_fail {
           self.end_exchange(w.exchange, Err(reason), now)
         } else if recoverable {
-          if reason == POOL_CLOSED_REASON && self.pool_redial_closed(w.exchange, false, now, secs) { continue }
-          let why = if reason == "its relay turned off" { "relay disabled" } else { PEER_GONE_ERR }
-          self.end_unreached(w.exchange, why, now, stopped=!w.pre_write)
+          if pc.stopping {
+            self.end_unreached(w.exchange, PEER_STOPPING_ERR, now, stopped=true, stopping=true)
+          } else {
+            if reason == POOL_CLOSED_REASON && self.pool_redial_closed(w.exchange, false, now, secs) { continue }
+            let why = if reason == "its relay turned off" { "relay disabled" } else { PEER_GONE_ERR }
+            self.end_unreached(w.exchange, why, now, stopped=!w.pre_write)
+          }
         } else {
           self.end_unreached(w.exchange, w.err, now, stopped=!w.pre_write)
         }
@@ -825,11 +848,16 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
     self.end_unreached(q, err, now, stopped=!pre_write)
     return
   }
+  let stopping_err = is_stopping_open_error(err)
   let closed_err = is_closed_open_error(err) || handoff_reset
   let pc = match self.pool_find_conn(conn) {
     Some(v) => v
     None => {
       q.connection = -1L
+      if stopping_err {
+        self.end_unreached(q, PEER_STOPPING_ERR, now, stopped=true, stopping=true)
+        return
+      }
       // (let go already, `conn.closed` heard before the stream's refusal came)
       if closed_err && self.pool_redial_closed(q, false, now, secs) { return }
       self.end_unreached(q, if closed_err { PEER_GONE_ERR } else { err }, now, stopped=!pre_write)
@@ -839,7 +867,14 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
   if pc.in_flight > 0 { pc.in_flight -= 1 }
   if pc.in_flight == 0 { pc.idle_since = now }
   q.connection = -1L
-  if !pc.stopping && (pc.closed_heard || (!pc.front_closed_queued && is_closed_open_error(err))) && q.stage is Open && q.reused && !q.redialed {
+  if !pc.front_closed_queued && stopping_err {
+    pc.stopping = true
+    let _ = self.net.pool.mux_capable.remove(pc.peer)
+    self.end_unreached(q, PEER_STOPPING_ERR, now, stopped=true, stopping=true)
+    if !pc.closed_heard && !pc.gone { self.pool_probe_now(pc) }
+    return
+  }
+  if !pc.stopping && !stopping_err && (pc.closed_heard || (!pc.front_closed_queued && is_closed_open_error(err))) && q.stage is Open && q.reused && !q.redialed {
     if !pc.closed_heard && !pc.gone { self.pool_evict_conn(pc.conn, POOL_CLOSED_REASON, now=now, secs=secs) }
     if self.pool_redial_closed(q, false, now, secs) { return }
     // (not dialed anew, given up or out of time: ended now, never left waiting on the connection let go)
@@ -921,9 +956,14 @@ fn Plane::pool_tick_waiting_close(self : Plane, pc : PooledConn, now : Int64, se
   for w in pc.waiting_close {
     if w.deadline <= now {
       w.exchange.connection = -1L
-      if pc.gone && !pc.stopping && w.closed_err && self.pool_redial_closed(w.exchange, false, now, secs) { continue }
-      let why = if pc.stopping { PEER_STOPPING_ERR } else if pc.gone && w.closed_err { PEER_GONE_ERR } else { w.err }
-      self.end_unreached(w.exchange, why, now, stopped=(pc.stopping || !w.pre_write), stopping=pc.stopping)
+      let w_stopping = pc.stopping || is_stopping_open_error(w.err)
+      if w_stopping && !pc.stopping {
+        pc.stopping = true
+        let _ = self.net.pool.mux_capable.remove(pc.peer)
+      }
+      if pc.gone && !w_stopping && w.closed_err && self.pool_redial_closed(w.exchange, false, now, secs) { continue }
+      let why = if w_stopping { PEER_STOPPING_ERR } else if pc.gone && w.closed_err { PEER_GONE_ERR } else { w.err }
+      self.end_unreached(w.exchange, why, now, stopped=(w_stopping || !w.pre_write), stopping=w_stopping)
     } else {
       kept.push(w)
     }
