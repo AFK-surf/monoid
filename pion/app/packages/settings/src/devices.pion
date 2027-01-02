@@ -1261,7 +1261,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
   let first = d0()
   let via = first.via
   let first_name = first.name
-  let role = text(workspace_view(core, here).value, "role")
+  let role = ws_role(workspace_typed_of(core, here))
   let manager = role == "owner" || role == "admin"
   let d_protos = fn() { match d0().protocols { Some(ps) => ps.items.to_array(); None => [] } }
   let can_remove = fn() { via != "phone" && (d0().mine || (via == "station" && manager)) }

@@ -40,8 +40,8 @@ fn wrn_rename(core : ClientCore, id : Int, fields : String) -> Option[base_codec
 /// The `workspace` topic's value as a page reads it now.
 fn wrn_view(core : ClientCore) -> base_codec::Json {
   match core.evaluate_workspace_topic(900L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(CH_WS))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => base_codec::Json::Null
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Workspace(wv))) => protocol::view_as_json(core_bus::TypedView::Workspace(wv))
+    _ => panic("workspace topic did not return TypedView::Workspace")
   }
 }
 

@@ -2,7 +2,7 @@ import { STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { nowSeconds } from "../auth";
 import { MESH_RELAY_TABLES } from "../mesh-relay-registry";
 import { RELAY_TABLES } from "../relay-registry";
-import type { DirectoryDb } from "./db";
+import type { DirectoryDb, DirectorySql } from "./db";
 import { indexesLeft, type LateIndex } from "./indexes";
 
 /**
@@ -160,7 +160,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   return left;
 }
 
-export function workspaceLatestSeen(db: DirectoryDb): void {
+export function workspaceLatestSeen(db: DirectorySql): void {
   db.run(`UPDATE workspaces INDEXED BY workspaces_latest_seen_null SET latest_seen = COALESCE((SELECT MAX(CASE WHEN s.last_seen > 0 THEN s.last_seen END)
     FROM station_members sm JOIN stations s ON s.id = sm.station WHERE sm.workspace = workspaces.id AND (sm.rig IS NULL OR sm.rig = 1)), 0)
     WHERE latest_seen IS NULL`);
@@ -170,7 +170,7 @@ export function emailLowers(db: DirectoryDb): void {
   db.lowerEmails();
 }
 
-export function migrateStationMembers(db: DirectoryDb): void {
+export function migrateStationMembers(db: DirectorySql): void {
   const columns = new Set(db.rows("PRAGMA table_info(stations)").map((r) => r.name as string));
   if (!columns.has("workspace")) return;
   const kept = (column: string) => (columns.has(column) ? column : "NULL");
@@ -184,7 +184,7 @@ export function migrateStationMembers(db: DirectoryDb): void {
   });
 }
 
-export function migrateFreePlan(db: DirectoryDb): void {
+export function migrateFreePlan(db: DirectorySql): void {
   if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'free-plan'")) return;
   db.ctx.storage.transactionSync(() => {
     db.run(`UPDATE users SET admitted = 'granted' WHERE sub IN (SELECT created_by FROM workspaces)
@@ -193,7 +193,7 @@ export function migrateFreePlan(db: DirectoryDb): void {
   });
 }
 
-export function migrateStationCapFloor(db: DirectoryDb): void {
+export function migrateStationCapFloor(db: DirectorySql): void {
   if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'station-cap-floor'")) return;
   db.ctx.storage.transactionSync(() => {
     db.run("UPDATE workspaces SET max_stations = ? WHERE max_members IS NOT NULL AND max_stations IS NOT NULL AND max_stations <> ?", STATIONS_PER_WORKSPACE, STATIONS_PER_WORKSPACE);
@@ -201,7 +201,7 @@ export function migrateStationCapFloor(db: DirectoryDb): void {
   });
 }
 
-export function migrateProvisionKeysWorkspaceLevel(db: DirectoryDb): void {
+export function migrateProvisionKeysWorkspaceLevel(db: DirectorySql): void {
   if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'provision_keys_workspace_level'")) return;
   const now = nowSeconds();
   db.run(

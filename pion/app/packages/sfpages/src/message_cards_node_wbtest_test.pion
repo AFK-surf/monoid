@@ -349,7 +349,7 @@ fn card_login_src(login : Option[codec::Json], can? : Bool, calls? : Array[(Stri
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.unwrap_or(codec::Json::Null)), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", (if can { codec::Json::True } else { codec::Json::False })), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", (if can { codec::Json::True } else { codec::Json::False })), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
   }, call: fn(name, params, _) { calls.push((name, params)) } }
@@ -434,7 +434,7 @@ test "a login's card ended while it shows: the card and who is to finish it go, 
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.get()), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
   } }

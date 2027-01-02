@@ -16,12 +16,17 @@ test "remote sidebar lists watched screens and keeps idle devices available to c
     let screen = settings::obj([
       ("id", settings::str(if kind == "browser" { "browser:shared" } else { "android:pixel" })),
       ("kind", settings::str(kind)),
+      ("title", settings::str("")),
+      ("width", codec::Json::Number(0.0, Option::None)),
+      ("height", codec::Json::Number(0.0, Option::None)),
+      ("line", settings::str("")),
+      ("link", settings::str("")),
       ("views", codec::Json::Array(views)),
     ])
     let src = sfbase::made_source(topic=fn(name, _) {
       match name {
         "stations" => Some(codec::Json::Array([station]))
-        "screens" => Some(settings::obj([("screens", codec::Json::Array([screen]))]))
+        "screens" => Some(settings::obj([("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("screens", codec::Json::Array([screen]))]))
         _ => Option::None
       }
     })
@@ -35,14 +40,18 @@ test "remote sidebar lists watched screens and keeps idle devices available to c
     if m.running().length() != 1 || remote_connect_views(m, address).length() != 1 { panic("all: \{kind}") }
     sfbase::remote_show_all("ws1", false)
   }
-  for kind in ["simulator", "browser"] {
-    check(kind, [settings::obj([("mine", codec::Json::True)])], true)
-    check(kind, [settings::obj([("here", codec::Json::True)])], true)
+  let view = fn(name : String, here : Bool, agent : Bool, mine : Bool) {
+    let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+    settings::obj([("id", settings::str("")), ("name", settings::str(name)), ("device", settings::str("")), ("at", codec::Json::Number(0.0, Option::None)), ("ago", settings::str("")), ("control", codec::Json::False), ("here", flag(here)), ("agent", flag(agent)), ("mine", flag(mine))])
   }
-  check("simulator", [settings::obj([("agent", codec::Json::True), ("here", codec::Json::True)])], false)
-  check("browser", [settings::obj([("agent", codec::Json::True), ("here", codec::Json::True)])], false)
+  for kind in ["simulator", "browser"] {
+    check(kind, [view("", false, false, true)], true)
+    check(kind, [view("", true, false, false)], true)
+  }
+  check("simulator", [view("", true, true, false)], false)
+  check("browser", [view("", true, true, false)], false)
   check("simulator", [], false)
-  check("browser", [settings::obj([("name", settings::str("Sam"))])], false)
+  check("browser", [view("Sam", false, false, false)], false)
 }
 
 ///|

@@ -96,9 +96,9 @@ fn typed_state_from(v : codec::Json) -> Option[core_bus::TypedProfileState] {
 }
 
 fn typed_software_of(v : codec::Json) -> Option[core_bus::TypedSoftwareVersion] {
-  match sfbase::software_version_from_json(v) {
-    Some(sv) => Some(sv)
-    Option::None => panic("typed_software_of: decode failed")
+  match core_bus::view_read("stationPart updates", "[" + v.stringify() + "]") {
+    Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Updates(us))) if us.items.length() == 1 => Some(us.items[0])
+    _ => panic("typed_software_of: decode failed")
   }
 }
 

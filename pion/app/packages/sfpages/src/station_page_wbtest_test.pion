@@ -65,16 +65,18 @@ test "who is on a screen: each view's device and mode; a member lets one go or a
     let calls : Array[(String, codec::Json)] = []
     let base = sffixture::fixture("settings")
     let view = fn(id : String, name : String, control : Bool, more : collections::OrderedMap[String, codec::Json]) -> codec::Json {
-      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("device", codec::Json::String("still.fail 桌面版 · 书房")), ("ago", codec::Json::String("13 小时前")), ("control", (if control { codec::Json::True } else { codec::Json::False }))])
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("device", codec::Json::String("still.fail 桌面版 · 书房")), ("at", codec::Json::Number(0.0, Option::None)), ("ago", codec::Json::String("13 小时前")), ("control", (if control { codec::Json::True } else { codec::Json::False }))])
       more.each(fn(k, v) { m.set(k, v) })
       codec::Json::Object(m)
     }
     let may : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("may", codec::Json::True)])
-    let screen : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("views", codec::Json::Array([view("v1", "Willow", true, may), view("v2", "Bob", false, may), view("v3", "Agent「部署」", true, ({ let pairs : Array[(String, codec::Json)] = [("agent", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))]))]))
+    let screen : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String("")), ("views", codec::Json::Array([view("v1", "Willow", true, may), view("v2", "Bob", false, may), view("v3", "Agent「部署」", true, ({ let pairs : Array[(String, codec::Json)] = [("agent", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))]))]))
+    let screens_val = Some(settings::obj([("screens", codec::Json::Array([screen])), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    let typed_screen = match sfbase::screens_view_of(screens_val) { Some(sv) => Some(sv.screens.items[0]), None => None }
     let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "screens" {
         sfbase::Topic::{
-          value: Some(settings::obj([("screens", codec::Json::Array([screen])), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),),
+          value: screens_val,
           error: Option::None,
           version: 1,
         }
@@ -88,7 +90,7 @@ test "who is on a screen: each view's device and mode; a member lets one go or a
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       screen_views_node(p, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, "ws1/st1", fn() {
-        Some(screen)
+        typed_screen
       })
     }, w=w, h=500.0, platform=platform)
     if !(t.find("still.fail 桌面版 · 书房 · 控制中 · 13 小时前") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:105: \{dmath::format_double_shortest(w)} platform \{platform}") }
@@ -2574,7 +2576,7 @@ test "before its station answers, a row's × ends nothing and says what it waits
   let terms_ver : signals::Signal[Int] = signals::signal(-3)
   let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
-  let screens_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::True), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs"))]))]))]))
+  let screens_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::True), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String(""))]))]))]))
   let terms_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", codec::Json::String("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)]))]))]))
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "screens" {
@@ -2708,7 +2710,7 @@ test "remote_browser_view reports why a station has no browser or is view-only, 
   let calls : Array[String] = []
   let base = sffixture::fixture("settings")
   let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
-  let screen = fn(id : String, kind : String, title : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("kind", codec::Json::String(kind)), ("title", codec::Json::String(title)), ("userTab", flag(kind == "browser"))])) }
+  let screen = fn(id : String, kind : String, title : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("kind", codec::Json::String(kind)), ("title", codec::Json::String(title)), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String("")), ("userTab", flag(kind == "browser"))])) }
   // what it says of its screens, its display always among them
   let says = fn(confirmed : Bool, browser : Bool, control : Bool, tabs : Array[codec::Json]) {
     let all = [screen("desktop", "desktop", "Willow 的屏幕")]
@@ -2743,7 +2745,7 @@ test "remote_browser_view reports why a station has no browser or is view-only, 
 test "remote_row_close re-verifies live target existence and capability at invocation time" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
-  let screens_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs"))]))]))])))
+  let screens_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String(""))]))]))])))
   let terms_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", codec::Json::String("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)]))]))])))
   let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
@@ -4577,15 +4579,9 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
           sf::group_node(p, fn(g) {
             software_list_node(g, core, "ws1/st1", fn() {
               match rows {
-                codec::Json::Array(xs) => {
-                  let out : Array[core_bus::TypedSoftwareVersion] = []
-                  for x in xs {
-                    match sfbase::software_version_from_json(x) {
-                      Some(v) => out.push(v)
-                      Option::None => panic("invalid software update fixture")
-                    }
-                  }
-                  out
+                codec::Json::Array(_) => match core_bus::view_read("stationPart updates", rows.stringify()) {
+                  Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Updates(us))) => us.items.to_array()
+                  _ => panic("invalid software update fixture")
                 }
                 _ => []
               }

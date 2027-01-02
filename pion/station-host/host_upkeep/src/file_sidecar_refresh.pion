@@ -66,6 +66,17 @@ fn darwin_dir_inode_record(dctx : DarwinSidecarCtx, path : String, dev : Int64, 
     match m.get(path) { Some(prev) => if prev.0 == dev && prev.1 == ino { false } else { m.set(path, (dev, ino)); true }; None => { if m.length() < FILE_SIDECAR_DARWIN_INODE_CAP { m.set(path, (dev, ino)) }; false } }
   })
 }
+fn darwin_dir_inode_drop_prefixes(dctx : DarwinSidecarCtx, paths : Array[String]) -> Unit {
+  if paths.length() == 0 { return }
+  let seen : Map[String, Bool] = Map::new()
+  for p in paths { if p != "" { seen.set(p, true) } }
+  if seen.length() == 0 { return }
+  dctx.dir_inodes.with_lock(fn(m) {
+    let drop : Array[String] = []
+    for k in m.keys() { if seen.contains(k) || file_sidecar_has_ancestor(seen, k) { drop.push(k) } }
+    for k in drop { let _ = m.remove(k) }
+  })
+}
 
 fn file_sidecar_darwin_ctx_build(
   w : World, home : String, roots : Array[String], apps : Array[String], protect : Array[String],
@@ -161,15 +172,14 @@ fn file_sidecar_darwin_expand_dirty(
 ) -> (Array[String], Array[String], Bool) {
   let out : Array[String] = []; let out_seen : Map[String, Bool] = Map::new(); let cands : Array[String] = []; let cand_seen : Map[String, Bool] = Map::new(); let targets : Array[String] = []; let tgt_seen : Map[String, Bool] = Map::new(); let mut need_full = false
   let walk_up = fn(root : String, rel : String, on_step : (String) -> Bool) -> Bool {
-    if rel == "" { return false }
+    if rel == "" { return on_step(root) }
     let mut cur = if root == "/" { "/" + rel } else { root + "/" + rel }
     while cur.length() >= root.length() { if on_step(cur) { return true }; let next = file_search_dirname(cur); if cur == root || next == cur { break }; cur = next }
     false
   }
   let kept : Array[(String, String)] = []
   for pair in rel_pairs {
-    if pair.1 == "" { need_full = true; continue }
-    let full = if pair.0 == "/" { "/" + pair.1 } else { pair.0 + "/" + pair.1 }
+    let full = if pair.1 == "" { pair.0 } else if pair.0 == "/" { "/" + pair.1 } else { pair.0 + "/" + pair.1 }
     if file_sidecar_darwin_skip_event(full, pair.1, priv_home, resolved_home, protect, priv_home != "" && (pair.0 == priv_home || pair.0 == resolved_home)) { continue }
     kept.push(pair); if !tgt_seen.contains(full) { tgt_seen.set(full, true); targets.push(full) }
     let _ = walk_up(pair.0, pair.1, fn(c) { if !cand_seen.contains(c) { cand_seen.set(c, true); cands.push(c) }; false })
@@ -351,6 +361,7 @@ fn RefreshBatch::flush(
   db_path : String,
   max_files : Int,
   max_db_bytes : Int64,
+  darwin_ctx~ : Option[DarwinSidecarCtx] = None,
 ) -> Result[Bool, String] {
   if self.is_empty() {
     self.bytes = 0L
@@ -365,6 +376,7 @@ fn RefreshBatch::flush(
     add_pending_dirs=self.add_pending,
     delete_path_prefixes=self.del_prefixes,
   )?
+  if self.del_prefixes.length() > 0 { match darwin_ctx { Some(dctx) => darwin_dir_inode_drop_prefixes(dctx, self.del_prefixes); None => () } }
   if self.mark_pending.length() > 0 {
     builders_search::file_sidecar_mark_dirs_pending_by_paths(db, self.mark_pending)?
   }
@@ -415,7 +427,6 @@ fn file_sidecar_rescan_one_dir(
 ) -> Result[(Int, Int, Int64, Bool, Bool, Bool), String] {
   let drop_d = fn() -> Result[(Int, Int, Int64, Bool, Bool, Bool), String] {
     batch.del_prefixes.push(d.path); removed_dirs_out.push(d.path)
-    match darwin_ctx { Some(dctx) => dctx.dir_inodes.with_lock(fn(m) { let _ = m.remove(d.path) }); None => () }
     Ok((0, 1, 0L, true, false, false))
   }
   if file_sidecar_is_protected(d.path, exp_real, protect) || file_search_is_go_cache_path(d.path) || (exp_real != d.path && file_search_is_go_cache_path(exp_real)) { return drop_d() }
@@ -578,7 +589,7 @@ fn file_sidecar_rescan_one_dir(
       }
     }
     if batch.should_flush() {
-      if batch.flush(db, db_path, max_files, max_db_bytes)? { eff_cap = true }
+      match batch.flush(db, db_path, max_files, max_db_bytes, darwin_ctx~) { Ok(c) => if c { eff_cap = true }; Err(e) => { close_all(); return Err(e) } }
       if file_sidecar_yield(stop, active_search) { close_all(); return Ok((updated, deleted, bytes_read, false, true, eff_cap)) }
     }
   }
@@ -713,13 +724,13 @@ pub fn file_sidecar_refresh_dirs(
     if cc { content_capped = true }
     if ab { aborted = true }
     if batch.should_flush() {
-      if batch.flush(db, db_path, max_files, max_db_bytes)? { content_capped = true }
+      if batch.flush(db, db_path, max_files, max_db_bytes, darwin_ctx~)? { content_capped = true }
       if file_sidecar_yield(stop, active_search) { aborted = true }
     }
     Ok(cleared_pending)
   }
   let flush_batch = fn(update_cap : Bool) -> Result[Unit, String] {
-    if batch.flush(db, db_path, max_files, max_db_bytes)? && update_cap { content_capped = true }
+    if batch.flush(db, db_path, max_files, max_db_bytes, darwin_ctx~)? && update_cap { content_capped = true }
     Ok(())
   }
   let process_paths = fn(paths : Array[String]) -> Result[Unit, String] {

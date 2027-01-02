@@ -160,6 +160,11 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::LinkPreview(_)) => "linkPreview;" + head.stringify()
     Some(core_bus::TypedView::Resources(_)) => "resources;" + head.stringify()
     Some(core_bus::TypedView::Net(_)) => "net;" + head.stringify()
+    Some(core_bus::TypedView::MachineLogins(_)) => "machineLogins;" + head.stringify()
+    Some(core_bus::TypedView::Screens(_)) => "screens;" + head.stringify()
+    Some(core_bus::TypedView::Memory(_)) => "memory;" + head.stringify()
+    Some(core_bus::TypedView::StationResources(_)) => "stationResources;" + head.stringify()
+    Some(core_bus::TypedView::Workspace(_)) => "workspace;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -3050,6 +3055,48 @@ test "plugins and plugin cross typed, mark sensitivity, omit empty optional fiel
     panic("plugin null JSON frame rejected")
   }
   guard s.value is Some(codec::Json::Null) else { panic("expected Json::Null for absent plugin") }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "screens and machineLogins cross real typed_came registration and preserve capabilities and tries" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let sc = client.subscribe("screens")
+  let sc_raw = "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Box\",\"width\":1280,\"height\":720,\"line\":\"\",\"link\":\"\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true,\"denied\":false,\"note\":\"ok\"}"
+  guard core_bus::view_read("screens", sc_raw) is Some(core_bus::TypedView::Screens(sc_snap)) else { panic("bad screens view") }
+  let sc_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sc.id.to_int64(), core_bus::TypedView::Screens(sc_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1), page_seq: 0L })
+  if !receive_said(sc_mark, Option::None) { panic("screens frame not taken") }
+  guard sc.value is Some(sc_head) && sc_head is codec::Json::String(sc_tag) && sc_tag.starts_with("view ") else {
+    panic("expected view N head for screens")
+  }
+  match typed_of(sc_head) {
+    Some(core_bus::TypedView::Screens(v)) => {
+      if !v.confirmed || !v.known || !v.control || v.browser != Some(true) || v.note != Some("ok") || v.screens.items.length() != 1 {
+        panic("screens fields lost through typed_came")
+      }
+    }
+    _ => panic("screens typed_of missed real typed_came registration")
+  }
+  let ml = client.subscribe("machineLogins")
+  let ml_raw = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}],\"tools\":[{\"name\":\"gh\",\"summaryText\":\"Pending\",\"failed\":false,\"countText\":\"1\",\"tries\":[{\"id\":\"tr1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}]}]}"
+  guard core_bus::view_read("machineLogins", ml_raw) is Some(core_bus::TypedView::MachineLogins(ml_snap)) else { panic("bad machineLogins view") }
+  let ml_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ml.id.to_int64(), core_bus::TypedView::MachineLogins(ml_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1), page_seq: 0L })
+  if !receive_said(ml_mark, Option::None) { panic("machineLogins frame not taken") }
+  guard ml.value is Some(ml_head) && ml_head is codec::Json::String(ml_tag) && ml_tag.starts_with("view ") else {
+    panic("expected view N head for machineLogins")
+  }
+  match typed_of(ml_head) {
+    Some(core_bus::TypedView::MachineLogins(v)) => {
+      if !v.supported || !v.can_login || v.tools.items.length() != 1 || v.tools.items[0].tries.items.length() != 1 || v.tools.items[0].tries.items[0].id != "tr1" {
+        panic("machineLogins tries lost through typed_came")
+      }
+    }
+    _ => panic("machineLogins typed_of missed real typed_came registration")
+  }
   tw_off()
   serve_end()
   client.reset()

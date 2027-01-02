@@ -97,6 +97,8 @@ fn rv_share_by_key[T](
   out
 }
 
+fn rv_to_json(t : base_codec::CompactJson) -> base_codec::Json { t.j }
+
 fn rv_share_field[T](
   pj : base_codec::Json,
   key : String,
@@ -105,13 +107,13 @@ fn rv_share_field[T](
   kfn : (T) -> String,
   eq : (T, T) -> Bool,
   patch : (T, base_codec::Json, T) -> Option[base_codec::Json],
-  fresh : (T) -> String,
+  fresh : (T) -> base_codec::Json,
 ) -> Option[base_codec::Json] {
   guard pj is base_codec::Json::Obj(pf) else { return None }
   let i = obj_find_key(pf, key)
   guard i >= 0 && pf[i].1 is base_codec::Json::Arr(pa) && pa.length() == old.length() else { return None }
   let out = pf.copy()
-  out[i] = (key, base_codec::Json::Arr(rv_share_by_key(old, pa, now, kfn, eq, patch, fn(b) { parse_json_or_str(fresh(b)) })))
+  out[i] = (key, base_codec::Json::Arr(rv_share_by_key(old, pa, now, kfn, eq, patch, fresh)))
   Some(base_codec::Json::Obj(out))
 }
 
@@ -126,6 +128,7 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
   let ck = fn(x : core_bus::TypedChatItem) { x.station + "\u{0}" + x.id }
   let ceq = fn(a : core_bus::TypedChatItem, b : core_bus::TypedChatItem) { physical_equal(a, b) }
   let no_patch = fn(_a : core_bus::TypedChatItem, _j : base_codec::Json, _b : core_bus::TypedChatItem) -> Option[base_codec::Json] { None }
+  let cjson = fn(n : core_bus::TypedChatItem) { parse_json_or_str(core_bus::chat_item_to_json(n)) }
   let out = pfields.copy()
   if !physical_equal(pv.days.items, nv.days.items) {
     let di = obj_find_key(out, "days")
@@ -141,7 +144,7 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
         continue
       }
       guard pd.days_ago == nd.days_ago && pd.label == nd.label else { return view_as_json(core_bus::TypedView::Chats(nv)) }
-      guard rv_share_field(pj_days[i], "items", pd.items.items, nd.items.items, ck, ceq, no_patch, core_bus::chat_item_to_json) is Some(dj) else {
+      guard rv_share_field(pj_days[i], "items", pd.items.items, nd.items.items, ck, ceq, no_patch, cjson) is Some(dj) else {
         return view_as_json(core_bus::TypedView::Chats(nv))
       }
       next_days.push(dj)
@@ -169,7 +172,7 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
       a.asking_count == b.asking_count && a.unread_count == b.unread_count && a.latest_active_at == b.latest_active_at &&
       a.collapsed == b.collapsed && a.day_breaks == b.day_breaks && a.has_info == b.has_info && a.icon == b.icon
       guard gm else { return view_as_json(core_bus::TypedView::Chats(nv)) }
-      guard rv_share_field(pj_groups[i], "items", a.items.items, b.items.items, ck, ceq, no_patch, core_bus::chat_item_to_json) is Some(gj) else {
+      guard rv_share_field(pj_groups[i], "items", a.items.items, b.items.items, ck, ceq, no_patch, cjson) is Some(gj) else {
         return view_as_json(core_bus::TypedView::Chats(nv))
       }
       next_groups.push(gj)
@@ -188,12 +191,12 @@ fn rv_mark_key(it : core_bus::TypedMarkItem) -> String {
 
 fn rv_ws_mark_from(pm : core_bus::TypedWorkspaceMark, pj : base_codec::Json, nm : core_bus::TypedWorkspaceMark) -> base_codec::Json {
   if physical_equal(pm, nm) { return pj }
-  let fresh = fn() { parse_json_or_str(core_bus::mark_to_json(nm)) }
+  let fresh = fn() { rv_to_json(nm.to_tree()) }
   guard pj is base_codec::Json::Obj(pf) && nm.snoozed_items == pm.snoozed_items else { return fresh() }
   let pii = obj_find_key(pf, "items")
   guard pii >= 0 && pf[pii].1 is base_codec::Json::Arr(oj) && oj.length() == pm.items.length() else { return fresh() }
   let sm = core_bus::TypedWorkspaceMark::{ ..nm, items: ImmArray::new(), snoozed_items: None }
-  guard parse_json_or_str(core_bus::mark_to_json(sm)) is base_codec::Json::Obj(sf) else { return fresh() }
+  guard rv_to_json(sm.to_tree()) is base_codec::Json::Obj(sf) else { return fresh() }
   let out = sf.copy()
   let ii = obj_find_key(out, "items")
   guard ii >= 0 else { return fresh() }
@@ -201,7 +204,7 @@ fn rv_ws_mark_from(pm : core_bus::TypedWorkspaceMark, pj : base_codec::Json, nm 
     pm.items, oj, nm.items, rv_mark_key,
     fn(o, n) { physical_equal(o, n) },
     fn(_o, _j, _n) { None },
-    fn(n) { parse_json_or_str(core_bus::mark_item_to_json(n)) },
+    fn(n) { rv_to_json(n.to_tree()) },
   )
   out[ii] = ("items", base_codec::Json::Arr(items))
   if nm.snoozed_items.is_some() {
@@ -252,7 +255,7 @@ fn rv_workspace_marks_as_json_from(
       pv.workspaces.items, pvals, nv.workspaces.items, fn(e) { e.0 },
       fn(o, n) { o.0 == n.0 && physical_equal(o.1, n.1) },
       fn(o, j, n) { if o.0 == n.0 { Some(rv_ws_mark_from(o.1, j, n.1)) } else { None } },
-      fn(n) { parse_json_or_str(core_bus::mark_to_json(n.1)) },
+      fn(n) { rv_to_json(n.1.to_tree()) },
     )
     let next_ws : Array[(String, base_codec::Json)] = []
     for i in 0..<vals.length() { next_ws.push((nv.workspaces.items[i].0, vals[i])) }
@@ -277,20 +280,16 @@ fn rv_set(out : Array[(String, base_codec::Json)], k : String, v : base_codec::J
   i >= 0
 }
 
-fn rv_rows_from[T : Eq](
+fn rv_rows_tree[T : Eq](
   pj : base_codec::Json,
   old : core_bus::Rows[T],
   now : core_bus::Rows[T],
   key : (T) -> String,
-  to_json : (T) -> String,
+  fresh : (T) -> base_codec::Json,
 ) -> Option[base_codec::Json] {
   if physical_equal(old.items, now.items) { return Some(pj) }
   guard pj is base_codec::Json::Arr(pa) && pa.length() == old.length() else { return None }
-  let next = rv_share_by_key(
-    old.items, pa, now.items, key, rv_eq,
-    fn(_o, _oj, _n) { None },
-    fn(n) { parse_json_or_str(to_json(n)) },
-  )
+  let next = rv_share_by_key(old.items, pa, now.items, key, rv_eq, fn(_o, _oj, _n) { None }, fresh)
   Some(if physical_equal(next, pa) { pj } else { base_codec::Json::Arr(next) })
 }
 
@@ -300,13 +299,18 @@ fn rv_composer_as_json_from(
   nv : core_bus::TypedComposerView,
 ) -> base_codec::Json {
   if physical_equal(pv, nv) { return pj }
+  let nv = core_bus::typed_composer_strip_pv(nv)
   let fresh = fn() { view_as_json(core_bus::TypedView::Composer(nv)) }
   guard pj is base_codec::Json::Obj(pf) else { return fresh() }
   let qi = obj_find_key(pf, "quotes")
   let fi = obj_find_key(pf, "files")
   guard qi >= 0 && fi >= 0 else { return fresh() }
-  guard rv_rows_from(pf[qi].1, pv.quotes, nv.quotes, fn(q) { q.id }, fn(q) { core_bus::composer_quote_to_json(q) }) is Some(qj) else { return fresh() }
-  guard rv_rows_from(pf[fi].1, pv.files, nv.files, fn(f) { f.id }, fn(f) { core_bus::composer_file_to_json(f) }) is Some(fj) else { return fresh() }
+  guard rv_rows_tree(pf[qi].1, pv.quotes, nv.quotes, fn(q) { q.id }, fn(q) { rv_to_json(q.to_tree()) }) is Some(qj) else {
+    return fresh()
+  }
+  guard rv_rows_tree(pf[fi].1, pv.files, nv.files, fn(f) { f.id }, fn(f) { rv_to_json(f.to_tree()) }) is Some(fj) else {
+    return fresh()
+  }
   let opt_same = pv.focus == nv.focus && pv.error == nv.error && pv.draft_id == nv.draft_id &&
   pv.encoding == nv.encoding && pv.content_rev.is_some() == nv.content_rev.is_some()
   if opt_same {
@@ -357,16 +361,16 @@ fn rv_history_as_json_from(
     }
   }
   let overflow = [false]
-  let enc = fn(it : core_bus::TypedHistoryItem) -> String {
+  let enc = fn(it : core_bus::TypedHistoryItem) -> base_codec::Json {
     match core_bus::history_item_to_json_opt(it) {
-      Some(s) => s
+      Some(s) => parse_json_or_str(s)
       None => {
         overflow[0] = true
-        ""
+        base_codec::json_null()
       }
     }
   }
-  guard rv_rows_from(pf[ii].1, pv.items, nv.items, fn(it) { it.key }, enc) is Some(items_j) && !overflow[0] else {
+  guard rv_rows_tree(pf[ii].1, pv.items, nv.items, fn(it) { it.key }, enc) is Some(items_j) && !overflow[0] else {
     return fresh()
   }
   if core_bus::typed_history_same(core_bus::TypedHistoryView::{ ..nv, items: pv.items }, pv) {
@@ -390,9 +394,12 @@ fn rv_lock_person_from(
     oj, "groups", o.groups.items, n.groups.items, fn(g) { g.app_text }, rv_eq,
     fn(og, ogj, ng) {
       if og.devices == ng.devices || og.app_text != ng.app_text { return None }
-      rv_share_field(ogj, "devices", og.devices.items, ng.devices.items, fn(d) { d.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::lock_device_to_json)
+      rv_share_field(
+        ogj, "devices", og.devices.items, ng.devices.items, fn(d) { d.id }, rv_eq,
+        fn(_a, _j, _b) { None }, fn(d) { rv_to_json(d.to_tree()) },
+      )
     },
-    core_bus::lock_group_to_json,
+    fn(g) { rv_to_json(g.to_tree()) },
   )
 }
 
@@ -402,11 +409,11 @@ fn rv_lock_rows_opt[T : Eq](
   old : core_bus::Rows[T],
   now : core_bus::Rows[T],
   kfn : (T) -> String,
-  to_json : (T) -> String,
+  fresh : (T) -> base_codec::Json,
 ) -> Option[base_codec::Json] {
   let i = obj_find_key(pf, key)
   if i < 0 { return None }
-  rv_rows_from(pf[i].1, old, now, kfn, to_json)
+  rv_rows_tree(pf[i].1, old, now, kfn, fresh)
 }
 
 fn rv_lock_as_json_from(
@@ -423,7 +430,7 @@ fn rv_lock_as_json_from(
   } else {
     match rv_share_field(
       pj, "members", pv.members.items, nv.members.items, fn(p) { p.sub }, rv_eq,
-      rv_lock_person_from, core_bus::lock_person_to_json,
+      rv_lock_person_from, fn(p) { rv_to_json(p.to_tree()) },
     ) {
       Some(base_codec::Json::Obj(nf)) => {
         let mi = obj_find_key(nf, "members")
@@ -433,16 +440,24 @@ fn rv_lock_as_json_from(
     }
   }
   guard members_j is Some(mj) else { return fresh() }
-  guard rv_lock_rows_opt(pf, "stations", pv.stations, nv.stations, fn(s) { s.id }, core_bus::lock_station_to_json) is Some(sj) else { return fresh() }
-  guard rv_lock_rows_opt(pf, "renew", pv.renew, nv.renew, fn(d) { d.id }, core_bus::lock_device_to_json) is Some(rj) else { return fresh() }
-  guard rv_lock_rows_opt(pf, "pending", pv.pending, nv.pending, fn(p) { p.id }, core_bus::lock_pending_to_json) is Some(penj) else { return fresh() }
+  guard rv_lock_rows_opt(pf, "stations", pv.stations, nv.stations, fn(s) { s.id }, fn(s) { rv_to_json(s.to_tree()) }) is Some(sj) else {
+    return fresh()
+  }
+  guard rv_lock_rows_opt(pf, "renew", pv.renew, nv.renew, fn(d) { d.id }, fn(d) { rv_to_json(d.to_tree()) }) is Some(rj) else {
+    return fresh()
+  }
+  guard rv_lock_rows_opt(pf, "pending", pv.pending, nv.pending, fn(p) { p.id }, fn(p) { rv_to_json(p.to_tree()) }) is Some(penj) else {
+    return fresh()
+  }
   let waiting_j : Option[base_codec::Json] = match (pv.waiting_people, nv.waiting_people) {
-    (Some(pw), Some(nw)) => rv_lock_rows_opt(pf, "waitingPeople", pw, nw, fn(w) { w.base }, core_bus::lock_waiting_person_to_json)
+    (Some(pw), Some(nw)) => rv_lock_rows_opt(pf, "waitingPeople", pw, nw, fn(w) { w.base }, fn(w) { rv_to_json(w.to_tree()) })
     _ => None
   }
   let own_dev_j : Option[base_codec::Json] = match (pv.own, nv.own, obj_find_key(pf, "own")) {
     (Some(po), Some(no), oi) if oi >= 0 => match pf[oi].1 {
-      base_codec::Json::Obj(pof) => rv_lock_rows_opt(pof, "devices", po.devices, no.devices, fn(d) { d.id }, core_bus::lock_own_device_to_json)
+      base_codec::Json::Obj(pof) => rv_lock_rows_opt(
+        pof, "devices", po.devices, no.devices, fn(d) { d.id }, fn(d) { rv_to_json(d.to_tree()) },
+      )
       _ => None
     }
     _ => None
@@ -535,25 +550,37 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
             pj, "rigs", pr.rigs.items, nr.rigs.items, fn(r) { r.id }, rv_eq,
             fn(o, oj, n) {
               if o.requests == n.requests || !(o == core_bus::TypedRigRow::{ ..n, requests: o.requests }) { return None }
-              rv_share_field(oj, "requests", o.requests.items, n.requests.items, fn(q) { q.station + "\u{0}" + q.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::rig_req_to_json)
+              rv_share_field(
+                oj, "requests", o.requests.items, n.requests.items, fn(q) { q.station + "\u{0}" + q.id },
+                rv_eq, fn(_a, _j, _b) { None }, fn(q) { rv_to_json(q.to_tree()) },
+              )
             },
-            core_bus::rig_row_to_json,
+            fn(r) { rv_to_json(r.to_tree()) },
           ) is Some(j) { j } else { view_as_json(now) }
         }
         (core_bus::TypedView::Devices(pd), core_bus::TypedView::Devices(nd)) => {
           let dk = fn(d : core_bus::TypedDeviceRow) { d.via + "\u{0}" + d.station + "\u{0}" + d.id }
-          if pd.app == nd.app && rv_share_field(pj, "devices", pd.devices.items, nd.devices.items, dk, rv_eq, fn(_a, _j, _b) { None }, core_bus::device_row_to_json) is Some(j) {
+          if pd.app == nd.app && rv_share_field(
+            pj, "devices", pd.devices.items, nd.devices.items, dk, rv_eq,
+            fn(_a, _j, _b) { None }, fn(d) { rv_to_json(d.to_tree()) },
+          ) is Some(j) {
             j
           } else { view_as_json(now) }
         }
         (core_bus::TypedView::Vaults(pv), core_bus::TypedView::Vaults(nv)) => {
           if pv == core_bus::TypedVaultsView::{ ..nv, vaults: pv.vaults, requests: pv.requests } {
             let j1 = if physical_equal(pv.vaults.items, nv.vaults.items) { Some(pj) } else {
-              rv_share_field(pj, "vaults", pv.vaults.items, nv.vaults.items, fn(r) { r.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::vault_row_to_json)
+              rv_share_field(
+                pj, "vaults", pv.vaults.items, nv.vaults.items, fn(r) { r.id }, rv_eq,
+                fn(_a, _j, _b) { None }, fn(r) { rv_to_json(r.to_tree()) },
+              )
             }
             let j2 = match j1 {
               Some(cur) => if physical_equal(pv.requests.items, nv.requests.items) { Some(cur) } else {
-                rv_share_field(cur, "requests", pv.requests.items, nv.requests.items, fn(q) { q.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::vault_req_to_json)
+                rv_share_field(
+                  cur, "requests", pv.requests.items, nv.requests.items, fn(q) { q.id }, rv_eq,
+                  fn(_a, _j, _b) { None }, fn(q) { rv_to_json(q.to_tree()) },
+                )
               }
               None => None
             }
@@ -571,7 +598,7 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
 /// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff` / `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
 /// `chats`, `search`, `chatSearch`, `station`, `stations`, `history`, `chatOutline`, `profileModels`, `chatSubchats`, `driveTransfers`, `status`, `imageNear`, `connection`, `boardDrafts`, `workspaceWays`, `folders`, `folder`, `chatRow`, `chatPeek`, `terminals`, `projects`, `project`, `live`, `filesTabs`, `drivePlace`, `fonts`, `settings`, `filePeek`, `driveBrowse`, `lockDraft`, `lockLive`, `shareIn`, `notify`, `lockPrompts`, `stationRates`, `agentCard`, `accounts`, `job`, `chatJobs`, `longJobs`, `workspaceMarks`, `composer` and `vaults` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
 pub fn wire_delta_view(topic_name : String, keyed : Bool) -> Bool {
-  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "stations" || topic_name == "history" || topic_name == "chatOutline" || topic_name == "profileModels" || topic_name == "chatSubchats" || topic_name == "driveTransfers" || topic_name == "status" || topic_name == "imageNear" || topic_name == "connection" || topic_name == "boardDrafts" || topic_name == "workspaceWays" || topic_name == "folders" || topic_name == "folder" || topic_name == "chatRow" || topic_name == "chatPeek" || topic_name == "terminals" || topic_name == "projects" || topic_name == "project" || topic_name == "live" || topic_name == "filesTabs" || topic_name == "drivePlace" || topic_name == "fonts" || topic_name == "settings" || topic_name == "filePeek" || topic_name == "driveBrowse" || topic_name == "lockDraft" || topic_name == "lockLive" || topic_name == "shareIn" || topic_name == "notify" || topic_name == "lockPrompts" || topic_name == "stationRates" || topic_name == "agentCard" || topic_name == "accounts" || topic_name == "job" || topic_name == "chatJobs" || topic_name == "longJobs" || topic_name == "workspaceMarks" || topic_name == "rigs" || topic_name == "devices" || topic_name == "passwords" || topic_name == "composer" || topic_name == "vaults" || topic_name == "lock" || topic_name == "plugins" || topic_name == "plugin" || topic_name == "way" || topic_name == "draft" || topic_name == "linkPreview" || topic_name == "resources" || topic_name == "net" {
+  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "stations" || topic_name == "history" || topic_name == "chatOutline" || topic_name == "profileModels" || topic_name == "chatSubchats" || topic_name == "driveTransfers" || topic_name == "status" || topic_name == "imageNear" || topic_name == "connection" || topic_name == "boardDrafts" || topic_name == "workspaceWays" || topic_name == "folders" || topic_name == "folder" || topic_name == "chatRow" || topic_name == "chatPeek" || topic_name == "terminals" || topic_name == "projects" || topic_name == "project" || topic_name == "live" || topic_name == "filesTabs" || topic_name == "drivePlace" || topic_name == "fonts" || topic_name == "settings" || topic_name == "filePeek" || topic_name == "driveBrowse" || topic_name == "lockDraft" || topic_name == "lockLive" || topic_name == "shareIn" || topic_name == "notify" || topic_name == "lockPrompts" || topic_name == "stationRates" || topic_name == "agentCard" || topic_name == "accounts" || topic_name == "job" || topic_name == "chatJobs" || topic_name == "longJobs" || topic_name == "workspaceMarks" || topic_name == "rigs" || topic_name == "devices" || topic_name == "passwords" || topic_name == "composer" || topic_name == "vaults" || topic_name == "lock" || topic_name == "plugins" || topic_name == "plugin" || topic_name == "way" || topic_name == "draft" || topic_name == "linkPreview" || topic_name == "resources" || topic_name == "net" || topic_name == "machineLogins" || topic_name == "screens" || topic_name == "memory" || topic_name == "stationResources" || topic_name == "workspace" {
     true
   } else {
     keyed && spec_for_topic(topic_name).is_some()

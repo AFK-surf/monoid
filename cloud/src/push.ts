@@ -18,7 +18,7 @@ import { isLang, langOf, requestLang, tr, type Lang } from "./i18n.ts";
 import { productOf } from "../../client/i18n/brand.ts";
 import { pushNoticeCode } from "./pushCode.ts";
 import { supersededBy } from "./pushProduct.ts";
-import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, ssoRequiredPushBody, ssoRequiredPushTitle, type Shows } from "./noticeText";
+import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
 
@@ -26,6 +26,8 @@ const hexBytes = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).pad
 
 /** What pushing needs of the Env: its Directory's calls it makes alone, so another Directory class with them passes. */
 export type PushEnv = EnvBase & { DIRECTORY: DirectoryCalls<PushCalls> };
+/** The Directory calls a delivery makes: dropping the devices found gone, keeping the credentials that took an app's token. */
+export type DeliverCalls = "dropPush" | "pushApps";
 export type PushCalls = "advanceActivities" | "dropActivity" | "dropPush" | "isStation" | "pushApps" | "pushLanguage" | "pushTargets" | "registerActivity" | "registerPush" | "unregisterPush";
 
 /** A push service's failures of one delivery, one entry each by service and answer, with how many sends it refused. */
@@ -50,7 +52,15 @@ export type PushNotifyOutcome = {
 export type PushHooks = {
   onDeliveryFailed?(failures: readonly DeliveryFailure[]): Promise<void> | void;
   onNotifyDone?(outcome: PushNotifyOutcome, response: Response): Response | Promise<Response>;
+  /** Words a device is shown instead of a notice's own, or null for the notice: with them it carries none of the
+   * chat's words and opens the workspace. */
+  redactDevice?(device: PushRegistration): { title: string; body: string } | null;
 };
+
+/** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. */
+function redacted(hooks: PushHooks, device: PushRegistration): { title: string; body: string } | null {
+  return hooks.redactDevice?.(device) ?? null;
+}
 
 /** The station that signed `body` (over `tag`, or one of the `former` ones), if it is enrolled now; else null. */
 export async function stationSender(request: Request, env: EnvBase & { DIRECTORY: DirectoryCalls<"isStation"> }, body: string, tag: string, former: readonly string[] = []): Promise<string | null> {
@@ -497,20 +507,22 @@ export async function stationNotify(request: Request, env: PushEnv, ctx?: Pick<E
       // (made only for those pushed: a burst past MAX_PUSHES makes no more of them, as before)
       else sends.push({
         device,
-        said: () =>
-          device.sso_required
+        said: () => {
+          const hidden = redacted(hooks, device);
+          return hidden
             ? {
                 type: "notice",
                 kind: n.kind,
-                title: ssoRequiredPushTitle(device.lang),
-                body: ssoRequiredPushBody(device.lang),
+                title: hidden.title,
+                body: hidden.body,
                 tag: opensProfiles ? `${base}/${n.session || "billed"}` : chatTag(groupTag, n.kind),
                 ...(opensProfiles ? {} : { groupTag }),
                 url: `/w/${targets.workspace}`,
                 workspace: targets.workspace,
                 at: String(n.at),
               }
-            : withCode(payload(device.lang, device.shows), n, device),
+            : withCode(payload(device.lang, device.shows), n, device);
+        },
       });
     }
   }
@@ -618,7 +630,7 @@ interface DeliverStats {
  * failures logged once each, a device its service says is gone dropped, the credentials that took an app's token kept
  * to be tried first. Returns per-provider outcome counts.
  */
-async function deliver(env: EnvBase, dir: ReturnType<PushEnv["DIRECTORY"]["getByName"]>, sends: Send[], hooks: PushHooks = {}): Promise<DeliverStats> {
+async function deliver(env: EnvBase, dir: ReturnType<DirectoryCalls<DeliverCalls>["getByName"]>, sends: Send[], hooks: PushHooks = {}): Promise<DeliverStats> {
   const keys = vapid(env);
   const fcm = serviceAccounts(env.FCM_SERVICE_ACCOUNT, env.FCM_SERVICE_ACCOUNT_MORE);
   const apns = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
@@ -712,7 +724,7 @@ async function deliver(env: EnvBase, dir: ReturnType<PushEnv["DIRECTORY"]["getBy
  * nothing of the lock, which only the devices decide. still.fail's app is told beside monoid's (`supersededBy` is not
  * asked): either may be the device that can let them in. How many were sent.
  */
-export async function lockRequestPush(env: PushEnv, devices: PushRegistration[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string, hooks: PushHooks = {}): Promise<number> {
+export async function lockRequestPush(env: EnvBase & { DIRECTORY: DirectoryCalls<DeliverCalls> }, devices: PushRegistration[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string, hooks: PushHooks = {}): Promise<number> {
   const dir = env.DIRECTORY.getByName("primary");
   const seen = new Set<string>();
   const sends: Send[] = [];
@@ -742,20 +754,15 @@ export async function pushStationMissedSchedule(env: PushEnv, station: string, d
     seen.add(key);
     sends.push({
       device,
-      said: () =>
-        device.sso_required
-          ? {
-              type: "notice", kind: "failed", workspace, at,
-              title: ssoRequiredPushTitle(device.lang),
-              body: ssoRequiredPushBody(device.lang),
-              tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
-            }
-          : {
-              type: "notice", kind: "failed", workspace, at,
-              title: tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
-              body: tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
-              tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
-            },
+      said: () => {
+        const hidden = redacted(hooks, device);
+        return {
+          type: "notice", kind: "failed", workspace, at,
+          title: hidden?.title ?? tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
+          body: hidden?.body ?? tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
+          tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
+        };
+      },
     });
   }
   const delivery = await deliver(env, dir, sends, hooks);

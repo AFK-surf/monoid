@@ -3,6 +3,8 @@
 // 2^53-1, `-0`, a fraction or an exponent. A safe integer is read with no text kept (no slice, no `strtod`) and written
 // from its double.
 
+import "json"
+
 pub enum Json {
   Null
   Bool(Bool)
@@ -1052,5 +1054,35 @@ pub fn parse_int64_str(text : String) -> Option[Int64] {
     Some(acc)
   } else {
     Some(-acc)
+  }
+}
+
+/// JSON tree builder that omits object fields whose value is `Null` (including `NaN`/`±Inf`)
+/// in one pass while keeping `Null` array elements.
+pub struct CompactJson {
+  pub j : Json
+}
+
+pub impl json::TreeBuild for CompactJson {
+  fn tree_null() -> CompactJson { CompactJson::{ j: Json::Null } }
+  fn tree_bool(v : Bool) -> CompactJson { CompactJson::{ j: Json::Bool(v) } }
+  fn tree_int(v : Int) -> CompactJson { CompactJson::{ j: json_int(v) } }
+  fn tree_int64(v : Int64) -> CompactJson { CompactJson::{ j: json_int64(v) } }
+  fn tree_double(v : Double) -> CompactJson {
+    if is_nan_or_inf(v) { return CompactJson::{ j: Json::Null } }
+    let sb = StringBuilder::new()
+    json::write_json_double(sb, v)
+    CompactJson::{ j: Json::Num(v, sb.to_string()) }
+  }
+  fn tree_string(v : String) -> CompactJson { CompactJson::{ j: Json::Str(v) } }
+  fn tree_array(items : Array[CompactJson]) -> CompactJson {
+    let out : Array[Json] = Array::with_capacity(items.length())
+    for x in items { out.push(x.j) }
+    CompactJson::{ j: Json::Arr(out) }
+  }
+  fn tree_object(fields : Array[(String, CompactJson)]) -> CompactJson {
+    let out : Array[(String, Json)] = Array::with_capacity(fields.length())
+    for f in fields { if !(f.1.j is Json::Null) { out.push((f.0, f.1.j)) } }
+    CompactJson::{ j: Json::Obj(out) }
   }
 }

@@ -223,7 +223,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let draw = fn(line : view::View) {
         if made_as == 6 {
           let summed = signals::computed(fn(_) {
-            sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value)
+            sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=sfbase::workspace_view_of(src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value))
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
           let ov_label = fn() { sf::t("web-pages.stations.overview.title") }
           sf::nav_item_node(line, list_at, fn() { lit("ov") }, ov_label, fn(_) {

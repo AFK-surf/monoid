@@ -5,13 +5,13 @@
 
 import "json"
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedOpenChat {
   pub station : String
   pub key : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedBadgeKinds {
   #json(default = false)
   pub on : Bool
@@ -35,7 +35,7 @@ pub fn TypedBadgeKinds::none() -> TypedBadgeKinds {
   TypedBadgeKinds::{ on: false, wait: false, failed: false, done: false, message: false, services: false }
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedMarkItem {
   pub kind : String
@@ -65,7 +65,7 @@ pub struct TypedMarkItem {
   pub last_seq : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedWorkspaceMark {
   #json(default = 0L)
@@ -135,7 +135,13 @@ pub impl json::FromJson for TypedWorkspaceMarksMap {
   }
 }
 
-#derive(Eq, Json)
+pub fn TypedWorkspaceMarksMap::to_tree[B : json::TreeBuild](self : TypedWorkspaceMarksMap) -> B {
+  let out : Array[(String, B)] = Array::with_capacity(self.items.length())
+  for i in 0..<self.items.length() { out.push((self.items[i].0, self.items[i].1.to_tree())) }
+  B::tree_object(out)
+}
+
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedWorkspaceMarksView {
   pub workspaces : TypedWorkspaceMarksMap
@@ -143,7 +149,3 @@ pub struct TypedWorkspaceMarksView {
   #json(default = TypedBadgeKinds::none())
   pub badge_kinds : TypedBadgeKinds
 }
-
-pub fn mark_to_json(m : TypedWorkspaceMark) -> String { strip_null_fields(json::to_string(m)) }
-
-pub fn mark_item_to_json(it : TypedMarkItem) -> String { strip_null_fields(json::to_string(it)) }

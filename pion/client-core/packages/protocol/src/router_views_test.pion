@@ -2782,14 +2782,14 @@ test "rv_share_by_key skips key_of and Map on 400-row single edit, insert, and d
   for i in 0..<400 {
     let it = rv_mark_item(i, "orig")
     old_a.push(it)
-    pj.push(parse_json_or_str(core_bus::mark_item_to_json(it)))
+    pj.push(rv_to_json(it.to_tree()))
   }
   let old = old_a.copy().take_imm()
   let key_calls = [0]
   let key_fn = fn(it : core_bus::TypedMarkItem) -> String { key_calls[0] += 1; rv_mark_key(it) }
   let eq_fn = fn(o : core_bus::TypedMarkItem, n : core_bus::TypedMarkItem) -> Bool { physical_equal(o, n) }
   let patch_fn = fn(_o : core_bus::TypedMarkItem, _j : base_codec::Json, _n : core_bus::TypedMarkItem) -> Option[base_codec::Json] { None }
-  let fresh_fn = fn(n : core_bus::TypedMarkItem) -> base_codec::Json { parse_json_or_str(core_bus::mark_item_to_json(n)) }
+  let fresh_fn = fn(n : core_bus::TypedMarkItem) -> base_codec::Json { rv_to_json(n.to_tree()) }
   // Single in-place edit: 0 key_of calls, 399 reused pointers.
   let ed_a = old_a.copy()
   ed_a[17] = rv_mark_item(17, "edited")
@@ -3072,7 +3072,7 @@ test "contract: 32-row keyed reuse across Stations, Rigs, and Devices (0 unchang
   let dv_e = core_bus::Rows::of(dv_edge)
   rv_check_keyed_32_contract(
     "devices", dv0.items, dv_r.items, dv_n.items, dv_e.items,
-    dv_k, rv_eq, fn(n) { parse_json_or_str(core_bus::device_row_to_json(n)) },
+    dv_k, rv_eq, fn(n) { rv_to_json(n.to_tree()) },
   )
   let dvv0 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: dv0 })
   let dvj0 = view_as_json(dvv0)
@@ -3109,7 +3109,7 @@ test "contract: 32-row keyed reuse across Stations, Rigs, and Devices (0 unchang
   let rg_e = core_bus::Rows::of(rg_edge)
   rv_check_keyed_32_contract(
     "rigs", rg0.items, rg_r.items, rg_n.items, rg_e.items,
-    fn(r) { r.id }, rv_eq, fn(n) { parse_json_or_str(core_bus::rig_row_to_json(n)) },
+    fn(r) { r.id }, rv_eq, fn(n) { rv_to_json(n.to_tree()) },
   )
   let rgv0 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: rg0 })
   let rgj0 = view_as_json(rgv0)
@@ -3745,4 +3745,167 @@ test "router views: way, draft, linkPreview, resources, and net normalize off-bu
     }
     _ => rv_must(false, "expected net off-bus frame 2 Delta")
   }
+}
+
+test "router views: machineLogins, screens, memory, stationResources, and workspace match frozen wire JSON in unkeyed and keyed Subscribe(true)" {
+  for name in ["machineLogins", "screens", "memory", "stationResources", "workspace"] {
+    rv_must(wire_delta_view(name, false), "unkeyed wire_delta_view must be true for " + name)
+    rv_must(wire_delta_view(name, true), "keyed wire_delta_view must be true for " + name)
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  // Frozen expected JSON strings (independent of view_text) covering omitted tool options,
+  // screen access without help, memory share:null/allow:null/conflicts:[], stationResources
+  // machine.arch/total.gpu/nulls, and workspace garden:null/relays:[null,"r"]/open 9007199254740993.
+  let cases : Array[(String, Topic, String, String)] = [
+    (
+      "machineLogins",
+      Topic::{ name: "machineLogins", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[],\"tools\":[{\"name\":\"x\",\"summaryText\":\"ok\",\"failed\":false,\"countText\":\"1\",\"tries\":[]}]}",
+      "{\"supported\":true,\"loaded\":true,\"canLogin\":false,\"canRelay\":true,\"logins\":[],\"tools\":[{\"name\":\"x\",\"summaryText\":\"done\",\"failed\":false,\"countText\":\"1\",\"tries\":[]}]}",
+    ),
+    (
+      "screens",
+      Topic::{ name: "screens", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"D\",\"width\":1280,\"height\":720,\"viewers\":[],\"controlledBy\":[],\"agent\":false,\"views\":[],\"access\":{\"capture\":false,\"control\":true},\"clipboard\":[],\"peek\":false,\"closable\":false,\"debug\":false,\"install\":\"\",\"poses\":false,\"panels\":[],\"chrome\":[],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":false}",
+      "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"D\",\"width\":1280,\"height\":720,\"viewers\":[],\"controlledBy\":[],\"agent\":false,\"views\":[],\"access\":{\"capture\":true,\"control\":true},\"clipboard\":[],\"peek\":false,\"closable\":false,\"debug\":false,\"install\":\"\",\"poses\":false,\"panels\":[],\"chrome\":[],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}",
+    ),
+    (
+      "memory",
+      Topic::{ name: "memory", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "{\"global\":{\"text\":\"Longer shared memory body preserved across updates so incremental delta stays smaller than the full view.\",\"sections\":[]},\"skills\":[{\"name\":\"s1\",\"description\":\"Shared skill description preserved across incremental updates.\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[]}]}",
+      "{\"global\":{\"text\":\"Longer shared memory body preserved across updates so incremental delta stays smaller than the full view.\",\"sections\":[]},\"skills\":[{\"name\":\"s1\",\"description\":\"Shared skill description preserved across incremental updates.\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"sh\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}",
+    ),
+    (
+      "stationResources",
+      Topic::{ name: "stationResources", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "{\"at\":null,\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":null,\"gpu\":2},\"chats\":null,\"groups\":[{\"id\":\"station\",\"kind\":\"station\",\"name\":\"station\",\"cpu\":12.5,\"memory\":268435456,\"count\":1}],\"history\":null}",
+      "{\"at\":2000,\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":3},\"chats\":null,\"groups\":[{\"id\":\"station\",\"kind\":\"station\",\"name\":\"station\",\"cpu\":12.5,\"memory\":268435456,\"count\":1}],\"history\":[]}",
+    ),
+    (
+      "workspace",
+      Topic::{ name: "workspace", params: [("workspace", base_codec::json_str("ws1"))] },
+      "{\"id\":\"ws1\",\"name\":\"One\",\"role\":\"owner\",\"relays\":[null,\"r\"],\"members\":[],\"garden\":null,\"org\":{\"name\":\"Acme Corp\",\"allow_guests\":true},\"future\":9007199254740992}",
+      "{\"id\":\"ws1\",\"name\":\"Two\",\"role\":\"owner\",\"relays\":[null,\"r\"],\"members\":[],\"org\":{\"name\":\"Acme Corp\",\"allow_guests\":true},\"future\":9007199254740993}",
+    ),
+  ]
+  for i in 0..<cases.length() {
+    let (label, topic, frozen0, frozen1) = cases[i]
+    let v0 = match core_bus::view_read(label, frozen0) { Some(v) => v; None => panic(label + " v0") }
+    let v1 = match core_bus::view_read(label, frozen1) { Some(v) => v; None => panic(label + " v1") }
+    if label == "workspace" {
+      rv_must(core_bus::view_text(v0).1.contains("9007199254740992"), "workspace v0 lost exact 9007199254740992 text")
+      rv_must(core_bus::view_text(v1).1.contains("9007199254740993"), "workspace v1 lost exact 9007199254740993 text")
+    }
+    if label == "stationResources" {
+      let s0 = core_bus::view_text(v0).1
+      rv_must(s0.contains("\"id\":\"station\"") && !s0.contains("\"key\"") && !s0.contains("\"processes\""), "hub legacy group altered: " + s0)
+    }
+    let cur = [v0]
+    let want0 = rv_parse_json(frozen0)
+    let want1 = rv_parse_json(frozen1)
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+    // Unkeyed subscription: first frame Value equals frozen0; delta applies to frozen1.
+    let sub_unkeyed = (i * 2 + 1).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_unkeyed, topic, false, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => {
+        rv_must(id == sub_unkeyed && json_equal(v, want0), label + " unkeyed frame 1 != frozen0")
+        if label == "workspace" {
+          rv_must(base_codec::json_stringify(v).contains("9007199254740992"), "workspace unkeyed frame 1 rounded 9007199254740992")
+        }
+      }
+      _ => rv_must(false, "expected " + label + " unkeyed frame 1 Value")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_unkeyed) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        let got1 = apply_keyed(want0, ops)
+        rv_must(id == sub_unkeyed && json_equal(got1, want1), label + " unkeyed frame 2 Delta != frozen1")
+        if label == "workspace" {
+          let s1 = base_codec::json_stringify(got1)
+          rv_must(s1.contains("9007199254740993") && !s1.contains("9007199254740992"), "workspace unkeyed frame 2 delta lost exact 9007199254740993: " + s1)
+        }
+      }
+      _ => rv_must(false, "expected " + label + " unkeyed frame 2 Delta")
+    }
+    // Real keyed Subscribe(true): first frame Value equals frozen0; delta applies to frozen1.
+    let sub_keyed = (i * 2 + 2).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_keyed, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => {
+        rv_must(id == sub_keyed && json_equal(v, want0), label + " keyed frame 1 != frozen0")
+        if label == "workspace" {
+          rv_must(base_codec::json_stringify(v).contains("9007199254740992"), "workspace keyed frame 1 rounded 9007199254740992")
+        }
+      }
+      _ => rv_must(false, "expected " + label + " keyed frame 1 Value")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_keyed) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        let got1 = apply_keyed(want0, ops)
+        rv_must(id == sub_keyed && json_equal(got1, want1), label + " keyed frame 2 Delta != frozen1")
+        if label == "workspace" {
+          let s1 = base_codec::json_stringify(got1)
+          rv_must(s1.contains("9007199254740993") && !s1.contains("9007199254740992"), "workspace keyed frame 2 delta lost exact 9007199254740993: " + s1)
+        }
+      }
+      _ => rv_must(false, "expected " + label + " keyed frame 2 Delta")
+    }
+  }
+}
+
+test "CompactJson ToTree matches view_text byte-for-byte and strips composer pv" {
+  let dt = core_bus::TypedDriveTransferShown::{
+    id: "t1", station: "ws/s1", station_name: "S1", from_station: "ws/s1", from_station_name: "S1",
+    from_root: "r", from_path: "/a", names: core_bus::Rows::of(["a"]), to_root: "r", to_path: "/b",
+    to_text: "b", title: "T", is_move: true, state: "done", active: false, progress: 0.25,
+    total: 10L, copied: 10L, count: 1L, files: 1L, current: None,
+    status_text: "ok", error: None, created_at: 1L, ended_at: None,
+  }
+  let dv = core_bus::TypedView::DriveTransfers(core_bus::TypedDriveTransfersView::{
+    supported: true, loaded: true, transfers: core_bus::Rows::of([dt]),
+  })
+  let dt_s = base_codec::json_stringify(rv_to_json(dt.to_tree()))
+  rv_must(core_bus::view_text(dv).1 == "{\"supported\":true,\"loaded\":true,\"transfers\":[" + dt_s + "]}", "driveTransfer")
+  let mk = core_bus::TypedWorkspaceMark::{
+    alert: 0L, unread: 0L, wait: None, tone: None, label: None, chat: None, badge: 0L,
+    workspace_name: None, workspace_emoji: None, workspace_icon: None, items: ImmArray::new(),
+    item_count: None, item_tone: None, action_count: None, elsewhere: None, mine_tone: None,
+    watching_tone: None, others: None, others_label: None, muted: None, snoozed_count: None, snoozed_items: None,
+  }
+  let ws = core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("w", mk)].take_imm() },
+    badge: None, badge_kinds: core_bus::TypedBadgeKinds::none(),
+  }
+  rv_must(base_codec::json_stringify(rv_to_json(ws.to_tree())) == core_bus::view_text(core_bus::TypedView::WorkspaceMarks(ws)).1, "marks")
+  let lock_s = core_bus::TypedLockStation::{
+    id: "s1", name: "S1", version: None, online: true, protected: false, too_old: None, emoji: None, icon: None,
+  }
+  let ls = base_codec::json_stringify(rv_to_json(lock_s.to_tree()))
+  rv_must(ls == "{\"id\":\"s1\",\"name\":\"S1\",\"online\":true,\"protected\":false}", "lockStation")
+  let vm = core_bus::TypedVaultMember::{
+    sub: "u1", name: "Lin", email: None, keyed: Some(true), approves: None, is_self: Some(false), pending_devices: None,
+  }
+  let vs = base_codec::json_stringify(rv_to_json(vm.to_tree()))
+  rv_must(vs == "{\"sub\":\"u1\",\"name\":\"Lin\",\"keyed\":true,\"self\":false}", "vaultMember")
+  let att = core_bus::TypedChatAttachment::{
+    name: "a", path: "p", size: 1L, width: None, height: None, thumbhash: None, duration: None,
+    frames: None, owner: None, upload: None, sub: None, unsigned: None, join: None,
+    old_station: None, held: None, pv: Some("secret"),
+  }
+  let cf = core_bus::TypedComposerFile::{
+    id: "f1", name: "a.txt", size: 3L, sent: None, width: None, height: None, done: Some(att),
+    error: None, retryable: None, waits: None, pasted: None, file_ref: None, link: None,
+  }
+  let c0 = core_bus::TypedComposerView::{
+    text: "", rev: 0L, quotes: core_bus::Rows::of([]), focus: None, files: core_bus::Rows::of([]),
+    uploading: false, ready: false, starting: false, error: None, version: 0L,
+    draft_id: None, content_rev: None, encoding: None,
+  }
+  let c1 = core_bus::TypedComposerView::{ ..c0, files: core_bus::Rows::of([cf]) }
+  let cj = view_as_json_from(Some((core_bus::TypedView::Composer(c0), view_as_json(core_bus::TypedView::Composer(c0)))), core_bus::TypedView::Composer(c1))
+  rv_must(!base_codec::json_stringify(cj).contains("\"pv\""), "composer pv stripped")
 }

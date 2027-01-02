@@ -1,0 +1,147 @@
+import "base_codec"
+import "core_bus"
+import "views"
+
+fn w45_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid json: " + e)
+  }
+}
+
+test "memory_view_typed: preserves null/empty/extra and rejects invalid at" {
+  let raw = w45_parse("{\"global\":{\"text\":\"hi\",\"by\":null,\"prev\":null,\"sections\":[],\"gExtra\":\"x\"},\"skills\":[{\"name\":\"builtin\",\"description\":\"\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[]},{\"name\":\"nullconf\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":null,\"files\":[{\"name\":\"ref.md\",\"text\":\"r\",\"x\":9007199254740993}]},{\"name\":\"borrowed\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"s\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}")
+  guard memory_view_typed(raw) is Some(mv) else { panic("expected Some(TypedStationMemory)") }
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::Memory(mv))
+  if !wire.contains("\"by\":null") || !wire.contains("\"prev\":null") || !wire.contains("\"conflicts\":null") {
+    panic("memory wire lost explicit nullable fields: " + wire)
+  }
+  if !wire.contains("\"share\":null") || !wire.contains("\"allow\":null") || !wire.contains("\"conflicts\":[]") || !wire.contains("\"gExtra\":\"x\"") {
+    panic("memory wire lost null/empty/extra: " + wire)
+  }
+  if !wire.contains("9007199254740993") {
+    panic("memory wire lost nested exact number: " + wire)
+  }
+  if wire.contains("\"users\"") || wire.contains("\"missing\"") {
+    panic("memory invented users/missing: " + wire)
+  }
+  // Round 4 P1 #2: all remaining optional fields preserve explicit null vs omitted on native producer path.
+  let mem_nulls_s = "{\"global\":{\"text\":\"hi\",\"sections\":[{\"title\":\"S\",\"text\":\"T\",\"note\":\"N\",\"whenChanged\":null,\"diff\":null}]},\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"hash\":null,\"at\":null,\"by\":null,\"prev\":null,\"whenChanged\":null,\"diff\":null,\"body\":null,\"about\":null,\"brief\":null,\"size\":null,\"files\":[{\"name\":\"a.md\",\"text\":\"x\",\"label\":null,\"size\":null}],\"share\":{\"id\":null,\"role\":null,\"host\":null,\"allow\":null,\"missing\":[{\"station\":null,\"why\":\"off\"}],\"unread\":null,\"unreadText\":null},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p\",\"label\":\"P\",\"size\":null,\"text\":\"t\"}],\"conflicts\":null}]}"
+  let mem_omits_s = "{\"global\":{\"text\":\"hi\",\"sections\":[{\"title\":\"S\",\"text\":\"T\",\"note\":\"N\"}]},\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"files\":[{\"name\":\"a.md\",\"text\":\"x\"}],\"share\":{\"missing\":[{\"why\":\"off\"}]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p\",\"label\":\"P\",\"text\":\"t\"}]}]}"
+  guard memory_view_typed(w45_parse(mem_nulls_s)) is Some(mnv) else { panic("mem_nulls_s rejected") }
+  guard memory_view_typed(w45_parse(mem_omits_s)) is Some(mov) else { panic("mem_omits_s rejected") }
+  let (_, mn_w) = core_bus::view_text(core_bus::TypedView::Memory(mnv))
+  let (_, mo_w) = core_bus::view_text(core_bus::TypedView::Memory(mov))
+  if mn_w != mem_nulls_s { panic("mem_nulls_s producer mismatch:\n got: " + mn_w + "\nwant: " + mem_nulls_s) }
+  if mo_w != mem_omits_s { panic("mem_omits_s producer mismatch:\n got: " + mo_w + "\nwant: " + mem_omits_s) }
+  if core_bus::same_view(Some(core_bus::TypedView::Memory(mnv)), Some(core_bus::TypedView::Memory(mov))) {
+    panic("memory producer omitted vs explicit null must differ")
+  }
+  let mem_dup_s = "{\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"by\":null,\"by\":\"ana\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  let mem_dup_w = "{\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"by\":\"ana\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  guard memory_view_typed(w45_parse(mem_dup_s)) is Some(mdup) && core_bus::view_text(core_bus::TypedView::Memory(mdup)).1 == mem_dup_w else {
+    panic("memory producer dup key did not clear null mark")
+  }
+  guard memory_view_typed(w45_parse(mem_dup_w)) is Some(mdw) && core_bus::same_view(Some(core_bus::TypedView::Memory(mdup)), Some(core_bus::TypedView::Memory(mdw))) else {
+    panic("memory producer dup key must equal non-null")
+  }
+  for bad in [
+    "{\"global\":{\"text\":\"hi\",\"at\":1.5,\"sections\":[]},\"skills\":[]}",
+    "{\"global\":{\"text\":\"hi\",\"at\":1.0000000000000001,\"sections\":[]},\"skills\":[]}",
+    "{\"global\":{\"text\":\"hi\",\"at\":9007199254740992,\"sections\":[]},\"skills\":[]}",
+  ] {
+    if memory_view_typed(w45_parse(bad)).is_some() { panic("memory_view_typed accepted invalid at: " + bad) }
+  }
+}
+
+test "station_resources_typed: preserves machine/total extras, nulls, exact numbers, and legacy hub id groups" {
+  let raw1 = w45_parse("{\"groups\":[],\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":2}}")
+  let raw2 = w45_parse("{\"groups\":[],\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":3}}")
+  guard station_resources_typed(raw1) is Some(v1) else { panic("raw1 rejected") }
+  guard station_resources_typed(raw2) is Some(v2) else { panic("raw2 rejected") }
+  let (_, w1) = core_bus::view_text(core_bus::TypedView::StationResources(v1))
+  if !w1.contains("\"arch\":\"arm\"") || !w1.contains("\"gpu\":2") { panic("lost machine/total extras: " + w1) }
+  if core_bus::same_view(Some(core_bus::TypedView::StationResources(v1)), Some(core_bus::TypedView::StationResources(v2))) {
+    panic("total.gpu delta dropped")
+  }
+  // Exact frozen live-contract-hub sample: legacy group with string id, omitted key/processes.
+  let hub_raw = w45_parse("{\"at\":1700000000000,\"machine\":{\"cores\":4,\"memory\":4294967296},\"groups\":[{\"id\":\"station\",\"kind\":\"station\",\"name\":\"station\",\"cpu\":12.5,\"memory\":268435456,\"count\":1}],\"chats\":[]}")
+  guard station_resources_typed(hub_raw) is Some(hv) else { panic("live-contract-hub sample rejected") }
+  let (_, hw) = core_bus::view_text(core_bus::TypedView::StationResources(hv))
+  if !hw.contains("\"id\":\"station\"") || !hw.contains("\"cpu\":12.5") || !hw.contains("\"memory\":268435456") || !hw.contains("\"count\":1") {
+    panic("hub sample lost fields: " + hw)
+  }
+  if hw.contains("\"key\"") || hw.contains("\"processes\"") {
+    panic("hub sample fabricated key or processes: " + hw)
+  }
+  // Explicit nulls (machine:null, total:null, group.cpu:null) and exact raw number text.
+  let nulls = w45_parse("{\"at\":null,\"machine\":null,\"total\":null,\"chats\":null,\"groups\":[{\"key\":\"g\",\"session\":null,\"cpu\":null}],\"history\":null}")
+  guard station_resources_typed(nulls) is Some(vn) else { panic("nulls rejected") }
+  let (_, wn) = core_bus::view_text(core_bus::TypedView::StationResources(vn))
+  if !wn.contains("\"at\":null") || !wn.contains("\"machine\":null") || !wn.contains("\"total\":null") || !wn.contains("\"cpu\":null") || !wn.contains("\"chats\":null") || !wn.contains("\"history\":null") {
+    panic("stationResources lost explicit nulls: " + wn)
+  }
+  if wn.contains("\"processes\"") {
+    panic("omitted group.processes fabricated: " + wn)
+  }
+  let exact_nums = w45_parse("{\"total\":{\"memory\":9007199254740993,\"cpu\":0.10000000000000001},\"groups\":[]}")
+  guard station_resources_typed(exact_nums) is Some(ve) else { panic("exact_nums rejected") }
+  let (_, we) = core_bus::view_text(core_bus::TypedView::StationResources(ve))
+  if !we.contains("9007199254740993") || !we.contains("0.10000000000000001") {
+    panic("stationResources rounded exact numeric literals: " + we)
+  }
+  // Round 4 P1 #1/#3: -0, everyMs SrOptNum, pid_raw, and explicit null flags on producer path.
+  let sr_negzero = "{\"total\":{\"cpu\":-0},\"groups\":[]}"
+  let sr_null_flags = "{\"everyMs\":null,\"counted\":null,\"net\":null,\"disk\":null,\"groups\":[]}"
+  let sr_omit_flags = "{\"groups\":[]}"
+  let sr_sci = "{\"everyMs\":1e3,\"groups\":[{\"key\":\"g\",\"kind\":null,\"processes\":[{\"pid\":2e2,\"name\":\"p\",\"endable\":null}]}]}"
+  let sr_sci_omit = "{\"everyMs\":1e3,\"groups\":[{\"key\":\"g\",\"processes\":[{\"pid\":2e2,\"name\":\"p\"}]}]}"
+  let sr_big_every = "{\"everyMs\":9007199254740993,\"groups\":[]}"
+  for s in [sr_negzero, sr_null_flags, sr_omit_flags, sr_sci, sr_sci_omit, sr_big_every] {
+    guard station_resources_typed(w45_parse(s)) is Some(sv) else { panic("station_resources_typed rejected: " + s) }
+    let (_, sw) = core_bus::view_text(core_bus::TypedView::StationResources(sv))
+    if sw != s { panic("station_resources_typed exact roundtrip mismatch:\n got: " + sw + "\nwant: " + s) }
+  }
+  guard station_resources_typed(w45_parse(sr_null_flags)) is Some(snf) && station_resources_typed(w45_parse(sr_omit_flags)) is Some(sof) else { panic("sr prod flags") }
+  if core_bus::same_view(Some(core_bus::TypedView::StationResources(snf)), Some(core_bus::TypedView::StationResources(sof))) {
+    panic("station_resources_typed omitted vs explicit null flags must differ")
+  }
+  guard station_resources_typed(w45_parse(sr_sci)) is Some(ssn) && station_resources_typed(w45_parse(sr_sci_omit)) is Some(sso) else { panic("sr prod sci") }
+  if core_bus::same_view(Some(core_bus::TypedView::StationResources(ssn)), Some(core_bus::TypedView::StationResources(sso))) {
+    panic("station_resources_typed omitted vs explicit null kind/endable must differ")
+  }
+  let sr_dup_s = "{\"counted\":null,\"counted\":true,\"groups\":[{\"key\":\"g\",\"kind\":null,\"kind\":\"k\",\"processes\":[{\"pid\":1,\"name\":\"p\",\"endable\":null,\"endable\":false}]}]}"
+  let sr_dup_w = "{\"counted\":true,\"groups\":[{\"key\":\"g\",\"kind\":\"k\",\"processes\":[{\"pid\":1,\"name\":\"p\",\"endable\":false}]}]}"
+  guard station_resources_typed(w45_parse(sr_dup_s)) is Some(sdup) && core_bus::view_text(core_bus::TypedView::StationResources(sdup)).1 == sr_dup_w else {
+    panic("station_resources_typed dup key did not clear null mark")
+  }
+  guard station_resources_typed(w45_parse(sr_dup_w)) is Some(sdw) && core_bus::same_view(Some(core_bus::TypedView::StationResources(sdup)), Some(core_bus::TypedView::StationResources(sdw))) else {
+    panic("station_resources_typed dup key must equal non-null")
+  }
+  for bad in [
+    "{\"at\":1.5,\"groups\":[]}",
+    "{\"at\":1.0000000000000001,\"groups\":[]}",
+    "{\"at\":9007199254740992,\"groups\":[]}",
+    "{\"groups\":[null]}",
+    "{\"groups\":[{\"kind\":\"station\"}]}",
+    "{\"groups\":[{\"key\":\"g\",\"processes\":[null]}]}",
+    "{\"at\":1}",
+  ] {
+    if station_resources_typed(w45_parse(bad)).is_some() { panic("station_resources_typed accepted invalid: " + bad) }
+  }
+}
+
+test "workspace_view_typed: preserves garden:null, relays:[null,\"r\"], strips member tokens, and keeps exact open numbers" {
+  let raw = w45_parse("{\"id\":\"w\",\"name\":\"W\",\"garden\":null,\"relays\":[null,\"r\"],\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"accessToken\":null,\"future\":9007199254740993}],\"x\":null}")
+  let wv = views::workspace_view_typed(raw)
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::Workspace(wv))
+  if !wire.contains("\"garden\":null") || !wire.contains("\"relays\":[null,\"r\"]") || !wire.contains("\"x\":null") {
+    panic("workspace lost null/relays: " + wire)
+  }
+  if !wire.contains("9007199254740993") {
+    panic("workspace lost exact member number after accessToken removal: " + wire)
+  }
+  if wire.contains("accessToken") {
+    panic("workspace leaked member accessToken: " + wire)
+  }
+}

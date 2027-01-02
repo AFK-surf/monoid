@@ -11,7 +11,7 @@ import "ui"
 ///|
 /// The station's `screens` with its desktop alone and no browser page listed; `control` whether it allows control.
 fn screens_unlisted(control : Bool) -> codec::Json {
-  let desktop = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("line", codec::Json::String("1920 × 1080")), ("link", codec::Json::String(""))]))
+  let desktop = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("1920 × 1080")), ("link", codec::Json::String(""))]))
   codec::Json::Object(collections::ordered_map_from_array([("browser", codec::Json::True), ("control", if control { codec::Json::True } else { codec::Json::False }), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("screens", codec::Json::Array([desktop]))]))
 }
 
@@ -118,7 +118,9 @@ test "an unlisted tab with no × (no control, or neither own nor opening address
 ///|
 test "a listed tab's × follows the station's closable and opening" {
   let tab = fn(closable : Bool, opening : Bool) {
-    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:t")), ("kind", codec::Json::String("browser")), ("closable", if closable { codec::Json::True } else { codec::Json::False }), ("opening", if opening { codec::Json::True } else { codec::Json::False })]))
+    let item = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:t")), ("kind", codec::Json::String("browser")), ("title", codec::Json::String("")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String("")), ("closable", if closable { codec::Json::True } else { codec::Json::False }), ("opening", if opening { codec::Json::True } else { codec::Json::False })]))
+    let wrapped = Some(settings::obj([("screens", codec::Json::Array([item])), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    match sfbase::screens_view_of(wrapped) { Some(sv) => sv.screens.items[0]; None => panic("bad tab fixture") }
   }
   if !listed_tab_closable(tab(true, false)) { panic("assertion failed: closable and made") }
   if listed_tab_closable(tab(true, true)) { panic("assertion failed: still opening") }
@@ -127,8 +129,8 @@ test "a listed tab's × follows the station's closable and opening" {
   r.state("live", more=unlisted_state(true, true, "收件箱 - Proton Mail"))
   r.config()
   r.frame(1000.0)
-  let sc = Some(browser_screens())
-  let listed = collections::arr_filter(settings::items(sc, "screens"), fn(item) { is_browser_screen(Some(item)) })
+  let sc = sfbase::screens_view_of(Some(browser_screens()))
+  let listed = match sc { Some(sv) => collections::arr_filter(sv.screens.items.to_array(), fn(item) { is_browser_screen(item) }); None => [] }
   // a listed tab by the station's flags, whatever the viewer's own state says
   if !tab_closable(r.sess(), sc, listed, "browser:u_gh") { panic("assertion failed: listed closable tab") }
   if !(closes_by(shown_tab(r), "browser:u_mail")) { panic("assertion failed: the listed tab shown has its ×") }
@@ -149,9 +151,17 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
       codec::Json::Object(collections::ordered_map_from_array([
         ("id", codec::Json::String("browser:tab-1")),
         ("kind", codec::Json::String("browser")),
-        ("openedBy", codec::Json::String("chat:s1")),
+        ("chat", codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("chat:s1")),
+          ("title", codec::Json::String("")),
+          ("link", codec::Json::String("")),
+        ]))),
         ("closable", codec::Json::False),
         ("title", codec::Json::String("Sign in · Example")),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", codec::Json::String("")),
+        ("link", codec::Json::String("")),
       ])),
       codec::Json::Object(collections::ordered_map_from_array([
         ("id", codec::Json::String("browser:u_mail")),
@@ -159,6 +169,10 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
         ("userTab", codec::Json::True),
         ("closable", codec::Json::True),
         ("title", codec::Json::String("收件箱 - Proton Mail")),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", codec::Json::String("")),
+        ("link", codec::Json::String("")),
       ])),
       codec::Json::Object(collections::ordered_map_from_array([
         ("id", codec::Json::String("browser:u_gh")),
@@ -166,6 +180,10 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
         ("userTab", codec::Json::True),
         ("closable", codec::Json::True),
         ("title", codec::Json::String("GitHub")),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", codec::Json::String("")),
+        ("link", codec::Json::String("")),
       ])),
     ])),
   ]))

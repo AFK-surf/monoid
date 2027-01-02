@@ -101,6 +101,7 @@ pub struct TypedDriveRoot {
 
 #derive(Eq, Json)
 pub struct TypedDriveRoots {
+  #json(default = Rows::of([]))
   pub roots : Rows[TypedDriveRoot]
   pub anywhere : Option[Bool]
   pub home : Option[String]
@@ -300,7 +301,7 @@ pub struct TypedSafeModeBlock {
   pub can_update : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedMeter {
   #json(default = "")

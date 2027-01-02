@@ -666,3 +666,27 @@ test "json stringify: root size guess covers lengths 0, 1, 2, 4, 8, 9, 65, escap
   jn_assert(json_size_guess_root(json_arr([]), JSON_GUESS_DEPTH) == 2, "empty arr guess")
   jn_assert(json_size_guess_root(json_null(), JSON_GUESS_DEPTH) == 4, "scalar delegates to json_size_guess")
 }
+
+test "CompactJson TreeBuild omits object nulls, keeps array nulls, and matches float/int64 JSON" {
+  let d_cases = [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, -0.0, 0.0, 1.0, 0.25, 1e20, 1e21, 1e-7]
+  let d_want = ["null", "null", "null", "-0.0", "0.0", "1.0", "0.25", "1e+20", "1e+21", "1e-7"]
+  for i in 0..<d_cases.length() {
+    let built = CompactJson::tree_double(d_cases[i]).j
+    let got = json_stringify(built)
+    jn_assert(got == d_want[i], "tree_double[" + i.to_string() + "]: " + got + " != " + d_want[i])
+    let parsed = match json_parse(d_want[i]) { JsonParseResult::Ok(j) => j; JsonParseResult::Err(e) => panic(e) }
+    jn_assert(json_eq(built, parsed), "tree_double ast[" + i.to_string() + "]")
+  }
+  for v in [0L, 9007199254740991L, 9007199254740993L, 9223372036854775807L, -9223372036854775808L] {
+    jn_assert(json_stringify(CompactJson::tree_int64(v).j) == v.to_string(), "tree_int64: " + v.to_string())
+  }
+  let obj = CompactJson::tree_object([
+    ("a", CompactJson::tree_null()),
+    ("b", CompactJson::tree_double(0.0 / 0.0)),
+    ("c", CompactJson::tree_bool(true)),
+    ("d", CompactJson::tree_int(7)),
+    ("e", CompactJson::tree_string("hi")),
+    ("f", CompactJson::tree_array([CompactJson::tree_null(), CompactJson::tree_double(-0.0)])),
+  ]).j
+  jn_assert(json_stringify(obj) == "{\"c\":true,\"d\":7,\"e\":\"hi\",\"f\":[null,-0.0]}", "CompactJson")
+}

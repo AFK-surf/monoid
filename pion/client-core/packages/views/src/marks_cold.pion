@@ -9,6 +9,30 @@ let MARKS_FILTER : String = "c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.to
 pub let MARKS_MANY : String = "SELECT c.station, c.id, m.last_active, m.json, m.unread FROM json_each(?) AS s CROSS JOIN " + MARKS_JOIN + " WHERE c.station = s.value AND " + MARKS_FILTER
 pub let MARKS_ONE : String = "SELECT c.id, m.last_active, m.json, m.unread FROM " + MARKS_JOIN + " WHERE c.station = ? AND " + MARKS_FILTER
 pub let MARKS_MISSES : String = "SELECT j.key, c.last_active, c.json, c.unread FROM json_each(?) AS j CROSS JOIN chat AS c ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[1]')"
+let MARKS_DIRTY_HEAD : String = "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN "
+let MARKS_DIRTY_TAIL : String = " ON c.id = j.value WHERE c.station = ? AND " + MARKS_FILTER
+pub let MARKS_DIRTY : String = MARKS_DIRTY_HEAD + "chat AS c INDEXED BY chat_marks" + MARKS_DIRTY_TAIL
+let MARKS_DIRTY_PLAIN : String = MARKS_DIRTY_HEAD + "chat c" + MARKS_DIRTY_TAIL
+
+fn marks_index_evict(db : sql::Sql, msg : String) -> Bool {
+  let miss = msg.contains("no such index") || msg.contains("cannot use index") || msg.contains("no query solution")
+  if miss { db.verified_tables.remove("chat_marks") }
+  miss
+}
+
+fn read_dirty_mark_rows(db : sql::Sql, station : String, dirty : Array[String]) -> sql::SqlResult[Array[ColdMarkRow]] {
+  let ids : Array[base_codec::Json] = []
+  for key in dirty { ids.push(base_codec::json_str(key)) }
+  let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(station)]
+  let of = fn(r : sql::SqlRow) -> ColdMarkRow { warm_mark_row(station, r) }
+  if db.verified_tables.contains("chat_marks") && !db.indexes_later.contains("chat_marks") {
+    match store::rows_typed(db, MARKS_DIRTY, params, of) {
+      sql::SqlResult::Ok(rows) => return sql::SqlResult::Ok(rows)
+      sql::SqlResult::Err(e) => if !marks_index_evict(db, e.message) { return sql::SqlResult::Err(e) }
+    }
+  }
+  store::rows_typed(db, MARKS_DIRTY_PLAIN, params, of)
+}
 
 /// A marked chat as 待处理 reads it cold: its record's text, or where `chat_marks_row` missed it, the record as
 /// `store::chat_marks_slim_parsed` read it (`parsed`, `text` then ""), so it is never written out and read back.
@@ -190,9 +214,7 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
     true
   }) {
     sql::SqlResult::Err(e) => {
-      if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
-        db.verified_tables.remove("chat_marks")
-      }
+      let _ = marks_index_evict(db, e.message)
       return None
     }
     _ => ()
@@ -471,9 +493,7 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
         true
       }) {
         sql::SqlResult::Err(e) => {
-          if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
-            db.verified_tables.remove("chat_marks")
-          }
+          let _ = marks_index_evict(db, e.message)
           return
         }
         _ => ()
@@ -499,9 +519,7 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
       true
     }) {
       sql::SqlResult::Err(e) => {
-        if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
-          db.verified_tables.remove("chat_marks")
-        }
+        let _ = marks_index_evict(db, e.message)
         return
       }
       _ => ()

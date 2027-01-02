@@ -347,7 +347,6 @@ const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_mem
 // names), which only fall.
 const R20_REPLACE_MOST = {
   "packages/store/src/chat_held.pion#entry": 2,
-  "packages/store/src/chat_tag.pion#chat_tag": 2,
   "packages/store/src/connect_active.pion#session_connect_active_row": 1,
   "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
@@ -366,31 +365,27 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
   "jobs", "letters", "link",
-  "loginSessions", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memory", "newChat",
+  "loginSessions", "machineLogin", "machineLoginScreen",
+  "newChat",
   "overview", "pick", "prefs", "profile",
   "profileDetail", "profiles",
-  "screens", "session", "sessions",
-  "stationResources", "stationSearch",
+  "session", "sessions",
+  "stationSearch",
   "thread",
-  "workspace",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 // Rule 28: cross-line `stringify`/`to_string`/`_to_json` -> `parse`/`from_str` roundtrips across `client-core` and
 // `app` production `.pion` files (drop-only ratchet; awaits upstream Pion std/json tree Read/Write derive).
 const R28_JSON_ROUNDTRIP_MOST = {
   "pion/app/packages/core/src/bus_wire.pion": 1,
-  "pion/app/packages/sfbase/src/station_part_typed.pion": 1,
   "pion/app/packages/sfbase/src/view_typed.pion": 1,
-  "pion/app/packages/sfpages/src/station_target_tags.pion": 1,
   "pion/client-core/packages/present/src/chat_pages.pion": 1,
-  "pion/client-core/packages/protocol/src/router_views.pion": 5,
-  "pion/client-core/packages/sync/src/cc_drive_transfers.pion": 1,
+  "pion/client-core/packages/protocol/src/router_views.pion": 2,
   "pion/client-core/packages/views/src/chat_typed_io.pion": 1,
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
 const R28_PARSE = /(?:\bjson::from_str|\bjson::array_from_str|\bbase_codec::json_parse|\bcodec::parse_json|\bparse_json_or_str|\bstation_row_read|\bsoftware_version_read)\s*\(/;
-const R22_UNTYPED_MOST = 22;
+const R22_UNTYPED_MOST = 17;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
@@ -432,11 +427,9 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/count_fill.pion#chat_tag_counts": 1,
   "packages/store/src/entry_span.pion#entry_span": 5,
   "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#md_kept_v2": 2,
-  "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
+  "packages/store/src/md_kept_bytes.pion#log_bytes": 2,
   "packages/store/src/schema.pion#*": 1,
-  "packages/store/src/transcript.pion#session": 1,
-  "packages/store/src/transcript_room.pion#log_bytes": 3,
+  "packages/store/src/transcript_room.pion#log_bytes": 2,
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
 };
@@ -6089,8 +6082,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     for (const [p, fromStr, toStr, want] of [
       ["packages/core_runtime/src/former_records.pion", "FROM owned CROSS JOIN rec ON", "FROM rec JOIN owned ON", 2],
       ["packages/store/src/chat_apart_filter.pion", "CROSS JOIN chat AS c INDEXED BY", "JOIN chat AS c INDEXED BY", 2],
-      ["packages/views/src/marks_row_eq.pion", "CROSS JOIN chat c", "JOIN chat c", 1],
-      ["packages/views/src/marks_warm_sum.pion", "CROSS JOIN chat c", "JOIN chat c", 1],
+      ["packages/views/src/marks_cold.pion", "json_each(?) j CROSS JOIN ", "json_each(?) j JOIN ", 1],
     ]) {
       const broken = read(p).replaceAll(fromStr, toStr);
       assert(broken !== read(p), `rule 29 probe target missing in ${p}`);

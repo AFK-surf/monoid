@@ -336,8 +336,8 @@ pub fn local_join_due(src : Source) -> Option[LocalJoin] {
   // (nor one somebody was let into already, by email or by a link: they would read these chats, their person never asked.
   // Not known, not joined)
   let due = match found { Some(d) => d; None => return None }
-  match src.topic("workspace", settings::ws_params(due.workspace)).get().value {
-    Some(v) if settings::items(Some(v), "added").length() == 0 && settings::items(Some(v), "invitations").length() == 0 => found
+  match workspace_view_of(src.topic("workspace", settings::ws_params(due.workspace)).get().value) {
+    Some(w) if (match w.added { Some(a) => a.items.length(); None => 0 }) == 0 && (match w.invitations { Some(i) => i.items.length(); None => 0 }) == 0 => found
     _ => None
   }
 }

@@ -1402,6 +1402,12 @@ pub fn Db::attach_readonly_isolated(path : String, wait_ms : Int = 250) -> Resul
   Ok(db)
 }
 
+/// Opens an existing database strictly read-only (`OPEN_READONLY`), uncharged to the derived pool, with `query_only = ON`.
+pub fn Db::attach_readonly(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  let db = open_db(path, sqlite_ffi::OPEN_READONLY, wait_ms, derived=false)?
+  match db.set_query_only(true) { Ok(_) => Ok(db); Err(e) => { db.close(); Err(e) } }
+}
+
 fn sqlite_uri_encode_path(path : String) -> String {
   let hex = "0123456789ABCDEF"
   let sb = StringBuilder::new()
@@ -2083,6 +2089,9 @@ pub unsafe fn Db::lock_waits_most(self : Db, ms : Int, word : Option[Ptr]) -> Bo
 pub fn Db::stop_said(self : Db) -> Bool {
   match self.stop_word { Some(w) => unsafe { stop_word_said(w) }; None => false }
 }
+
+/// Whether this connection currently has a stop word bound (`stop_on`).
+pub fn Db::has_stop_on(self : Db) -> Bool { self.stop_word.is_some() }
 
 /// `sqlite_ffi::table_use`: connections now, most at once, statements now, most at once.
 pub fn table_use() -> (Int64, Int64, Int64, Int64) {

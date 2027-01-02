@@ -144,3 +144,37 @@ test "on_stop_began anchored at stop arrival preserves t=0 across a 12s health_w
   adb_check(stop_started_mono_ms_from_word(word_id) == 10_000L, "stop_word remains t0")
   adb_check(marked.length() == 2 && marked[0] == t0 && marked[1] == t0, "both calls report t0")
 }
+
+test "begin_shutdown_watch and ensure_stop_began mark owner_threads at t=0 without marking loose_threads" (_w : World) {
+  let owners = host_mesh::owner_threads()
+  let loose = host_mesh::loose_threads()
+  owners.begin()
+  loose.begin()
+
+  let watch_word = sql_db::stop_word()
+  let watch_id = unsafe { sql_db::stop_word_id(watch_word) }
+  let watch_at : Array[Int64] = [0L, 0L]
+  let watch_tok = host_runtime::CancelToken::new()
+  let wb = begin_shutdown_watch(watch_id, watch_at, watch_tok, now_fn=fn() -> Int64 { 50_000_000L })
+  adb_check(wb == 50_000_000L, "begin_shutdown_watch returns t0")
+  adb_check(owners.shutdown_at() == 50_000_000L, "begin_shutdown_watch marks owner_threads at t0")
+  adb_check(loose.shutdown_at() == 0L, "begin_shutdown_watch does not mark loose_threads at t0")
+
+  owners.begin()
+  loose.begin()
+  let stop_word = sql_db::stop_word()
+  let stop_id = unsafe { sql_db::stop_word_id(stop_word) }
+  let stop_at : Array[Int64] = [0L, 0L]
+  let eb = ensure_stop_began(stop_id, stop_at)
+  adb_check(eb > 0L && owners.shutdown_at() == eb, "ensure_stop_began marks owner_threads at stop start")
+  adb_check(loose.shutdown_at() == 0L, "ensure_stop_began does not mark loose_threads at stop start")
+
+  // First writer wins when cancel(token) stamps loose_threads before the fallback mark_shutdown(stop_began_us).
+  let cancel_at = eb + 500_000L
+  loose.mark_shutdown(cancel_at)
+  loose.mark_shutdown(eb)
+  adb_check(loose.shutdown_at() == cancel_at, "loose_threads keeps cancel timestamp over later fallback")
+
+  owners.begin()
+  loose.begin()
+}

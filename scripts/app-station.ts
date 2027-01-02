@@ -12,10 +12,13 @@
 // an error). Anything else that keeps it from being had or trusted fails the build, never an app shipped without it
 // unsaid.
 // STILLFAIL_RELEASES: where releases are fetched from (default https://app.still.fail/releases).
-// Fetch uses per-phase idle timeouts (headers and body chunks) plus a per-attempt cap and exponential backoff so a
-// stalled connection fails and retries within the CI wait budget without cutting healthy slow transfers.
+// Fetch uses per-phase idle timeouts (headers and body chunks), a body low-throughput guard, a per-attempt cap,
+// exponential backoff, and fresh HTTP/1.1 sockets on retries so a stalled or throttled connection fails and switches
+// off a slow pooled socket within the CI wait budget without cutting healthy slow transfers.
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import { crc32, gunzipSync, inflateRawSync } from "node:zlib";
 import { verifyFeed } from "../shared/release-signed.ts";
@@ -453,10 +456,14 @@ function nonNegativeEnv(name: string, fallback: number): number {
 }
 
 const MAX_ATTEMPTS = 3;
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const HEADER_TIMEOUT_MS = positiveEnv("STILLFAIL_APP_STATION_HEADER_TIMEOUT_MS", 15_000);
 const STALL_TIMEOUT_MS = positiveEnv("STILLFAIL_APP_STATION_STALL_TIMEOUT_MS", 15_000);
 const ATTEMPT_TIMEOUT_MS = positiveEnv("STILLFAIL_APP_STATION_ATTEMPT_TIMEOUT_MS", 90_000);
 const RETRY_BASE_MS = nonNegativeEnv("STILLFAIL_APP_STATION_RETRY_MS", 1_000);
+const MIN_BYTES_PER_SEC = nonNegativeEnv("STILLFAIL_APP_STATION_MIN_BYTES_PER_SEC", 100 * 1024);
+const RATE_WINDOW_MS = positiveEnv("STILLFAIL_APP_STATION_RATE_WINDOW_MS", 10_000);
 
 function logStage(msg: string): void {
   process.stderr.write(`${new Date().toISOString()} app-station: ${msg}\n`);
@@ -468,23 +475,221 @@ function formatError(e: unknown): string {
   return `${msg}${inner}`.replace(/\s+/g, " ").trim();
 }
 
+function formatRate(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec < 0) return "-";
+  if (bytesPerSec >= 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(1)}MB/s`;
+  if (bytesPerSec >= 1024) return `${Math.round(bytesPerSec / 1024)}KB/s`;
+  return `${Math.round(bytesPerSec)}B/s`;
+}
+
 function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
+}
+
+function hasProxyEnv(url: URL): boolean {
+  const env = process.env;
+  if (env.ALL_PROXY || env.all_proxy) return true;
+  if (url.protocol === "https:") return Boolean(env.HTTPS_PROXY || env.https_proxy);
+  return Boolean(env.HTTP_PROXY || env.http_proxy);
+}
+
+type TransportName = "fetch" | "fresh";
+
+type TransportResponse = {
+  status: number;
+  ok: boolean;
+  transport: TransportName;
+  readBody: (onChunk: (byteLength: number) => void) => Promise<Buffer>;
+  cancel: () => Promise<void>;
+};
+
+async function openFetchResponse(url: string, signal: AbortSignal): Promise<TransportResponse> {
+  const r = await fetch(url, { signal });
+  return {
+    status: r.status,
+    ok: r.ok,
+    transport: "fetch",
+    cancel: async () => {
+      await r.body?.cancel().catch(() => {});
+    },
+    readBody: async (onChunk) => {
+      const chunks: Uint8Array[] = [];
+      if (r.body) {
+        const reader = r.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value.byteLength > 0) {
+              chunks.push(value);
+              onChunk(value.byteLength);
+            }
+          }
+        } catch (err) {
+          reader.cancel().catch(() => {});
+          throw err;
+        }
+      }
+      return Buffer.concat(chunks);
+    },
+  };
+}
+
+async function openFreshResponse(rawUrl: string, signal: AbortSignal): Promise<TransportResponse> {
+  let currentUrl = rawUrl;
+  for (let hop = 0; ; hop++) {
+    const parsed = new URL(currentUrl);
+    if (hasProxyEnv(parsed)) return openFetchResponse(currentUrl, signal);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(`unsupported protocol: ${parsed.protocol}`);
+    }
+    if (signal.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted"));
+    }
+    const doRequest = parsed.protocol === "https:" ? httpsRequest : httpRequest;
+    const { req, res } = await new Promise<{
+      req: import("node:http").ClientRequest;
+      res: import("node:http").IncomingMessage;
+    }>((resolve, reject) => {
+      let settled = false;
+      const req = doRequest(
+        parsed,
+        {
+          method: "GET",
+          // Bypass undici and Node's globalAgent so retries never stay pinned to a throttled pooled/HTTP2 connection.
+          agent: false,
+          headers: {
+            connection: "close",
+            "accept-encoding": "identity",
+          },
+          signal,
+        },
+        (res) => {
+          if (settled) {
+            res.destroy();
+            return;
+          }
+          settled = true;
+          resolve({ req, res });
+        },
+      );
+      req.on("error", (err) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      req.end();
+    });
+
+    const status = res.statusCode ?? 0;
+    const location = res.headers.location;
+    if (REDIRECT_STATUSES.has(status) && typeof location === "string" && location.length > 0) {
+      res.destroy();
+      req.destroy();
+      if (hop >= MAX_REDIRECTS) throw new Error(`too many redirects (max ${MAX_REDIRECTS})`);
+      currentUrl = new URL(location, parsed).toString();
+      continue;
+    }
+
+    const encoding = String(res.headers["content-encoding"] ?? "").trim().toLowerCase();
+    if (encoding && encoding !== "identity") {
+      res.destroy();
+      req.destroy();
+      throw new Error(`unsupported content-encoding: ${encoding}`);
+    }
+
+    return {
+      status,
+      ok: status >= 200 && status < 300,
+      transport: "fresh",
+      cancel: async () => {
+        res.destroy();
+        req.destroy();
+      },
+      readBody: (onChunk) =>
+        new Promise<Buffer>((resolve, reject) => {
+          if (signal.aborted) {
+            res.destroy();
+            req.destroy();
+            reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted")));
+            return;
+          }
+          const chunks: Buffer[] = [];
+          let finished = false;
+          const cleanup = () => {
+            res.removeListener("data", onData);
+            res.removeListener("end", onEnd);
+            res.removeListener("close", onClose);
+            res.removeListener("error", onError);
+            req.removeListener("error", onError);
+            signal.removeEventListener("abort", onAbort);
+          };
+          const fail = (err: unknown) => {
+            if (finished) return;
+            finished = true;
+            cleanup();
+            res.destroy();
+            req.destroy();
+            reject(err);
+          };
+          const onData = (chunk: Buffer | string) => {
+            const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+            if (buf.byteLength > 0) {
+              chunks.push(buf);
+              onChunk(buf.byteLength);
+            }
+          };
+          const onEnd = () => {
+            if (finished) return;
+            finished = true;
+            cleanup();
+            resolve(Buffer.concat(chunks));
+          };
+          const onClose = () => {
+            if (finished) return;
+            if (res.complete) {
+              onEnd();
+              return;
+            }
+            fail(signal.aborted ? signal.reason : new Error("response closed before end"));
+          };
+          const onError = (err: Error) => {
+            fail(signal.aborted ? signal.reason : err);
+          };
+          const onAbort = () => {
+            fail(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "aborted")));
+          };
+          res.on("data", onData);
+          res.on("end", onEnd);
+          res.on("close", onClose);
+          res.on("error", onError);
+          req.on("error", onError);
+          signal.addEventListener("abort", onAbort, { once: true });
+        }),
+    };
+  }
 }
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms)); // timer: retry backoff after a transient fetch failure
 
 async function getOptional(label: string, url: string): Promise<Buffer | null> {
   let why = "";
+  const parsedUrl = new URL(url);
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const started = performance.now();
     const elapsedMs = () => Math.round(performance.now() - started);
     const controller = new AbortController();
     let phase: "headers" | "body" = "headers";
     let headerMs: number | null = null;
+    let bodyStarted: number | null = null;
+    let windowStarted = 0;
+    let windowBytes = 0;
     let received = 0;
+    let transport: TransportName = attempt >= 2 && !hasProxyEnv(parsedUrl) ? "fresh" : "fetch";
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let rateTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeRes: TransportResponse | undefined;
     const armIdle = (nextPhase: "headers" | "body", ms: number) => {
       phase = nextPhase;
       clearTimeout(idleTimer);
@@ -492,28 +697,52 @@ async function getOptional(label: string, url: string): Promise<Buffer | null> {
         controller.abort(new Error(`${nextPhase} idle timeout after ${ms}ms`));
       }, ms);
     };
+    const armRate = () => {
+      if (MIN_BYTES_PER_SEC <= 0) return;
+      clearTimeout(rateTimer);
+      rateTimer = setTimeout(() => { // timer: body throughput window check to cut trickling connections early
+        const windowElapsedMs = Math.max(1, performance.now() - windowStarted);
+        if (windowBytes > 0) {
+          const windowRate = (windowBytes * 1000) / windowElapsedMs;
+          if (windowRate < MIN_BYTES_PER_SEC) {
+            controller.abort(
+              new Error(`low throughput (${formatRate(windowRate)} < ${formatRate(MIN_BYTES_PER_SEC)} over ${Math.round(windowElapsedMs)}ms)`),
+            );
+            return;
+          }
+        }
+        windowStarted = performance.now();
+        windowBytes = 0;
+        armRate();
+      }, RATE_WINDOW_MS);
+    };
     const totalTimer = setTimeout(() => { // timer: per-attempt total timeout cap
       controller.abort(new Error(`attempt timeout after ${ATTEMPT_TIMEOUT_MS}ms (phase=${phase})`));
     }, ATTEMPT_TIMEOUT_MS);
     let retryDelay: number | null = null;
     let fatal = false;
-    logStage(`fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} start url=${url}`);
+    logStage(`fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} start transport=${transport} url=${url}`);
     try {
       armIdle("headers", HEADER_TIMEOUT_MS);
-      const r = await fetch(url, { signal: controller.signal });
+      const r =
+        transport === "fresh"
+          ? await openFreshResponse(url, controller.signal)
+          : await openFetchResponse(url, controller.signal);
+      activeRes = r;
+      transport = r.transport;
       headerMs = elapsedMs();
       if (r.status === 404) {
-        await r.body?.cancel().catch(() => {});
-        logStage(`fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=404 headers=${headerMs}ms total=${elapsedMs()}ms`);
+        await r.cancel();
+        logStage(`fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=404 headers=${headerMs}ms total=${elapsedMs()}ms transport=${transport}`);
         return null;
       }
       if (!r.ok) {
-        await r.body?.cancel().catch(() => {});
+        await r.cancel();
         why = `${r.status}`;
         const retryable = isRetryableStatus(r.status) && attempt < MAX_ATTEMPTS;
         retryDelay = retryable ? RETRY_BASE_MS * 2 ** (attempt - 1) : null;
         logStage(
-          `fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=${r.status} headers=${headerMs}ms total=${elapsedMs()}ms` +
+          `fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=${r.status} headers=${headerMs}ms total=${elapsedMs()}ms transport=${transport}` +
             (retryDelay !== null ? ` retry_in=${retryDelay}ms` : ""),
         );
         if (!retryable) {
@@ -521,38 +750,42 @@ async function getOptional(label: string, url: string): Promise<Buffer | null> {
           throw new Error(`${url}: ${why}`);
         }
       } else {
-        const chunks: Uint8Array[] = [];
-        if (r.body) {
+        bodyStarted = performance.now();
+        windowStarted = bodyStarted;
+        windowBytes = 0;
+        armIdle("body", STALL_TIMEOUT_MS);
+        armRate();
+        const bytes = await r.readBody((byteLength) => {
+          received += byteLength;
+          windowBytes += byteLength;
           armIdle("body", STALL_TIMEOUT_MS);
-          reader = r.body.getReader();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value.byteLength > 0) {
-              chunks.push(value);
-              received += value.byteLength;
-              armIdle("body", STALL_TIMEOUT_MS);
-            }
-          }
-        }
-        const bytes = Buffer.concat(chunks);
-        logStage(`fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=${r.status} bytes=${bytes.length} headers=${headerMs}ms total=${elapsedMs()}ms`);
+        });
+        const bodyElapsedMs = Math.max(1, performance.now() - bodyStarted);
+        const avgRate = (bytes.length * 1000) / bodyElapsedMs;
+        logStage(
+          `fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} status=${r.status} bytes=${bytes.length} headers=${headerMs}ms total=${elapsedMs()}ms rate=${formatRate(avgRate)} transport=${transport}`,
+        );
         return bytes;
       }
     } catch (e) {
       if (fatal) throw e;
       const cause = controller.signal.aborted ? controller.signal.reason : e;
-      if (reader) reader.cancel().catch(() => {});
+      if (activeRes) await activeRes.cancel().catch(() => {});
       why = formatError(cause);
+      const rateSuffix =
+        bodyStarted !== null
+          ? ` rate=${formatRate((received * 1000) / Math.max(1, performance.now() - bodyStarted))}`
+          : "";
       const retryable = attempt < MAX_ATTEMPTS;
       retryDelay = retryable ? RETRY_BASE_MS * 2 ** (attempt - 1) : null;
       logStage(
-        `fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} phase=${phase} bytes=${received} headers=${headerMs === null ? "-" : `${headerMs}ms`} total=${elapsedMs()}ms error=${why}` +
+        `fetch ${label} attempt=${attempt}/${MAX_ATTEMPTS} phase=${phase} bytes=${received} headers=${headerMs === null ? "-" : `${headerMs}ms`} total=${elapsedMs()}ms${rateSuffix} transport=${transport} error=${why}` +
           (retryDelay !== null ? ` retry_in=${retryDelay}ms` : ""),
       );
       if (!retryable) throw new Error(`${url}: ${why}`);
     } finally {
       clearTimeout(idleTimer);
+      clearTimeout(rateTimer);
       clearTimeout(totalTimer);
     }
     if (retryDelay !== null && retryDelay > 0) await pause(retryDelay);

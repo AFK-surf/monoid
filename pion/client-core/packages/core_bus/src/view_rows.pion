@@ -41,6 +41,12 @@ pub fn Rows::read_json[T : json::FromJson](r : json::Reader) -> Result[Rows[T], 
   }
 }
 
+pub fn Rows::to_tree[T, B : json::TreeBuild](self : Rows[T], f : (T) -> B) -> B {
+  let out : Array[B] = Array::with_capacity(self.items.length())
+  for i in 0..<self.items.length() { out.push(f(self.items[i])) }
+  B::tree_array(out)
+}
+
 /// A non-generic immutable string list for nested arrays (`Rows[StringList]`), serialized as a JSON array of strings.
 pub struct StringList {
   pub items : ImmArray[String]

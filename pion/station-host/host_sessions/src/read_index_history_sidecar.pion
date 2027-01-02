@@ -99,6 +99,7 @@ fn ReadIndexBuilder::step_history_sidecar(
   periodic_seal_interval_ms~ : Int64 = HISTORY_SIDECAR_PERIODIC_SEAL_MS,
   periodic_seal_wal_cap_bytes~ : Int64 = HISTORY_SIDECAR_PERIODIC_SEAL_WAL_BYTES,
   env_get~ : (String) -> Option[String] = station_sys::env_get,
+  release_main_db~ : Option[() -> Unit] = None,
 ) -> Result[Bool, builders_core::StepError] {
   let read_now_us = fn() -> Int64 { match now_us { Some(f) => f(); None => clock_monotonic_us() } }
   let read_wall = fn() -> Int64 { match wall_override { Some(f) => f(); None => host_shim::wall_ms() } }
@@ -123,8 +124,7 @@ fn ReadIndexBuilder::step_history_sidecar(
     state.reset_counters()
     state.rebuild_fid = cur_fid
     state.logged_empty_fid = None
-    state.empty_main_dv = -1L
-    state.empty_main_tc = -1L
+    state.empty_main_dv = -1L; state.empty_main_tc = -1L; state.empty_main_conn = 0L; state.empty_main_missing = false
     state.logged_backoff_until = 0L
     state.consecutive_rebuilds = 0
     state.reset_multi_unidx_heal()
@@ -168,11 +168,9 @@ fn ReadIndexBuilder::step_history_sidecar(
   }
   match disk_free_fn(db_path) {
     Some(free) if free < HISTORY_SIDECAR_MIN_FREE_BYTES => {
-      // Allow legacy v2/v1 cleanup to reclaim space before backing off when v3 is already published.
+      run_opt_release(release_main_db)
       if builders_search::has_published_history_v3_manifest(data) {
-        if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) {
-          return Ok(false)
-        }
+        if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) { return Ok(false) }
         let _ = cleanup_orphan_v3_segments(data, main_db_path=db_path)
       }
       state.flush_and_close(db_path, wall_ms=read_wall(), w_opt=w_opt, log_fn=log_fn, reason="low_disk")
@@ -189,22 +187,19 @@ fn ReadIndexBuilder::step_history_sidecar(
     match manifest_st {
       builders_search::HistoryV3ManifestRead::Corrupt(_) => return Ok(true)
       builders_search::HistoryV3ManifestRead::Missing => {
-        if is_startup_seal_check {
-          state.startup_seal_checked = true
-        } else {
+        if is_startup_seal_check { state.startup_seal_checked = true } else {
           let db_changed = match main_db_opt {
-            Some(d) => match d.data_version() {
+            Some(d) => state.empty_main_conn <= 0L || d.conn_token() != state.empty_main_conn || match d.data_version() {
               Ok(dv) => state.empty_main_dv < 0L || dv != state.empty_main_dv || d.total_changes() != state.empty_main_tc
               Err(_) => false
             }
             None => false
           }
-          if db_changed || builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow() {
-            state.reset_scan()
-          }
+          if db_changed || builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow() { state.reset_scan() }
         }
       }
       builders_search::HistoryV3ManifestRead::Ok(m) => {
+        state.empty_main_missing = false
         match builders_search::find_unhealthy_v3_cold_segment_status(data, wall_ms=read_wall(), stop_word=Some(self.stop_word)) {
           builders_search::V3ColdHealth::RetryLater(id, reason) => {
             // Preserve manifest & all healthy segments intact across transient 2s mtime window / busy errors.
@@ -215,7 +210,7 @@ fn ReadIndexBuilder::step_history_sidecar(
             return Ok(true)
           }
           builders_search::V3ColdHealth::Corrupt(bad_id, bad_reason) => {
-            emit_history_sidecar_build_log(w_opt, log_fn, "rotated", bad_reason, bad_id, 0, 0, 0, 0, 0, 0L, 0L)
+            run_opt_release(release_main_db); emit_history_sidecar_build_log(w_opt, log_fn, "rotated", bad_reason, bad_id, 0, 0, 0, 0, 0, 0L, 0L)
             let stop_cb = fn() -> Bool { self.is_history_cancelled() }
             let r_cancel = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
             return Ok(state.handle_corrupt_cold_seg(data, bad_id, bad_reason, now, w_opt, log_fn, false, read_wall(), Some(self.stop_word), is_startup_seal_check, now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=r_cancel, is_stop_cancelled=Some(stop_cb)))
@@ -233,7 +228,7 @@ fn ReadIndexBuilder::step_history_sidecar(
             if state.force_new_gen {
               state.force_new_gen = false
               let rot_id = if m.segments.length() > 0 { m.segments[m.segments.length() - 1].id } else { 0L }
-              emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_corrupt", rot_id, 0, 0, 0, 0, 0, 0L, 0L)
+              run_opt_release(release_main_db); emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_corrupt", rot_id, 0, 0, 0, 0, 0, 0L, 0L)
               let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, "sidecar_corrupt", wall_ms=read_wall(), stop_word=Some(self.stop_word))
               if is_startup_seal_check && state.backoff_until_ms <= now {
                 state.startup_seal_checked = true
@@ -262,14 +257,14 @@ fn ReadIndexBuilder::step_history_sidecar(
               sql_db::FileStatStatus::Missing | sql_db::FileStatStatus::NonRegular => ""
             }
             if !state.force_new_gen && hot.file_id != "" && hfid != hot.file_id {
-              emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_file_replaced", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
+              run_opt_release(release_main_db); emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_file_replaced", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
               match state.apply_replaced_hot_tail(data, Some(hot.id), now, w_opt, log_fn, "sidecar_file_replaced") {
                 Some(backed) => return Ok(backed)
                 None => { let _ = state.enter_backoff(now, w_opt, log_fn, "sql_retryable", abandon=false); return Ok(true) }
               }
             }
             if state.force_new_gen || hfid == "" || builders_search::is_history_sidecar_suspect(hpath, hfid) {
-              state.force_new_gen = false
+              state.force_new_gen = false; run_opt_release(release_main_db)
               emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_corrupt", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
               let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, "sidecar_corrupt", wall_ms=read_wall(), stop_word=Some(self.stop_word))
               if is_startup_seal_check && state.backoff_until_ms <= now {
@@ -286,6 +281,7 @@ fn ReadIndexBuilder::step_history_sidecar(
                   return Ok(true)
                 }
                 builders_search::HistorySealOwner::Foreign => {
+                  run_opt_release(release_main_db)
                   emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "foreign_seal", hot.id, 0, 0, 0, 0, 0, 0L, 0L)
                   let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, "foreign_seal", wall_ms=read_wall(), stop_word=Some(self.stop_word))
                   if is_startup_seal_check && state.backoff_until_ms <= now {
@@ -298,7 +294,7 @@ fn ReadIndexBuilder::step_history_sidecar(
               let mut retry_due = false; for it in state.racy_retry { if it.2 <= now { retry_due = true; break } }
               let urgent_waiting = builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow() || retry_due
               if (is_startup_seal_check || (state.scan_done && !urgent_waiting)) && now >= state.periodic_seal_cooldown_until_ms && now >= state.backoff_until_ms {
-                let t0 = read_now_us()
+                let t0 = read_now_us(); run_opt_release(release_main_db)
                 match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
                   Some(_) => {
                     if is_startup_seal_check && !state.opened_had_seal {
@@ -353,6 +349,7 @@ fn ReadIndexBuilder::step_history_sidecar(
             state.enqueue_racy_retry(fpath, rt, now, force_rebuild=eff_force, attempts=retry_att)
           }
         }
+        run_opt_release(release_main_db)
         let wr = match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn) {
           Ok(Some(x)) => x
           Ok(None) => { requeue(); return Ok(state.backoff_until_ms > now) }
@@ -426,6 +423,7 @@ fn ReadIndexBuilder::step_history_sidecar(
           }
         }
         Err(e) => {
+          if self.is_history_cancelled() { return Ok(false) }
           if is_busy_msg(e) {
             return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
           }
@@ -477,6 +475,7 @@ fn ReadIndexBuilder::step_history_sidecar(
           }
         }
         Err(e) => {
+          if self.is_history_cancelled() { return Ok(false) }
           if is_busy_msg(e) {
             state.scan_sess_idx = state.scan_sess_idx - 1
             return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
@@ -489,6 +488,7 @@ fn ReadIndexBuilder::step_history_sidecar(
       }
     }
     if !state.scan_done && state.scan_path_idx < state.scan_paths.length() {
+      match release_main_db { Some(f) => f(); None => () }
       let wr = match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
         Some(x) => x
         None => return Ok(state.backoff_until_ms > now)
@@ -530,6 +530,7 @@ fn ReadIndexBuilder::step_history_sidecar(
   // `wr` open across steps so timeout window-shrink/rotation state is preserved).
   match state.writer {
     Some(wr) => {
+      match release_main_db { Some(f) => f(); None => () }
       if state.need_prune_on_open {
         match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
           Some(_) => return Ok(false)
@@ -578,9 +579,7 @@ fn ReadIndexBuilder::step_history_sidecar(
       } else {
         state.pending_reseal = false
       }
-      if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) {
-        return Ok(false)
-      }
+      if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) { return Ok(false) }
       let _ = cleanup_orphan_v3_segments(data, main_db_path=db_path)
       if self.history_fg_read_cancel_now(state, now_ms) { state.fg_yield_streak = state.fg_yield_streak + 1; return Ok(false) }
       if !(state.pending_cold_verify_id > 0L && now < state.pending_cold_verify_after_ms) && !self.is_history_cancelled() && self.fg_writes.load() == 0 {
@@ -621,25 +620,27 @@ fn ReadIndexBuilder::step_history_sidecar(
     }
     None => {
       if state.pending_reseal || (state.pending_compact && now >= state.compact_state.backoff_until_ms && now >= state.compact_state.next_due_ms && now >= state.backoff_until_ms) {
-        return Ok(match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? { Some(_) => false; None => state.backoff_until_ms > now })
+        run_opt_release(release_main_db); return Ok(match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? { Some(_) => false; None => state.backoff_until_ms > now })
       }
       if state.pending_cold_verify_id > 0L && now >= state.pending_cold_verify_after_ms {
-        let vid = state.pending_cold_verify_id
+        let vid = state.pending_cold_verify_id; run_opt_release(release_main_db)
         let stop_cb = fn() -> Bool { self.is_history_cancelled() }
         let r_cancel = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
         return Ok(state.handle_corrupt_cold_seg(data, vid, "cold_seg_corrupt:" + vid.to_string(), now, w_opt, log_fn, true, read_wall(), Some(self.stop_word), false, now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=r_cancel, is_stop_cancelled=Some(stop_cb)))
       }
       if !builders_search::has_history_v3_manifest(data) {
+        state.empty_main_missing = true
         match main_db_opt {
-          Some(d) => { state.empty_main_dv = d.data_version().unwrap_or(-1L); state.empty_main_tc = d.total_changes() }
-          None => { state.empty_main_dv = -1L; state.empty_main_tc = -1L }
+          Some(d) => { state.empty_main_conn = d.conn_token(); state.empty_main_dv = d.data_version().unwrap_or(-1L); state.empty_main_tc = d.total_changes() }
+          None => { state.empty_main_conn = 0L; state.empty_main_dv = -1L; state.empty_main_tc = -1L }
         }
+        run_opt_release(release_main_db)
         if state.logged_empty_fid != Some(cur_fid) {
           state.logged_empty_fid = Some(cur_fid)
           emit_history_sidecar_build_log(w_opt, log_fn, "skipped", "empty", 0L, 0, 0, 0, 0, 0, 0L, 0L)
         }
       }
-      if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) {
+      run_opt_release(release_main_db); if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn, main_db_path=db_path, stop_word=Some(self.stop_word)) {
         return Ok(false)
       }
       let _ = cleanup_orphan_v3_segments(data, main_db_path=db_path)

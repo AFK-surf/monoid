@@ -838,8 +838,15 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
     guard settings::vaults_of(core, ws) is Some(vv) else { return None }
     collections::arr_iter(vv.vaults.items.to_array()).find_first(fn(r) { r.id == vault_id })
   }
-  let ws_members = fn() {
-    settings::items((core.topic)("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "members")
+  let ws_members = fn() -> Array[core_bus::BusJson] {
+    match settings::workspace_typed_of(core, here) {
+      Some(wv) =>
+      match wv.members {
+        Some(rs) => rs.items.to_array()
+        None => []
+      }
+      None => []
+    }
   }
   let can_manage = fn() { rv() is Some(r) && vault_can_manage(r) }
   let can_give = fn() { rv() is Some(r) && vault_can_manage(r) && r.keyed }
@@ -851,13 +858,13 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
     let in_vault = joined_subs()
     let asking = req_subs()
     collections::arr_filter(ws_members(), fn(m) {
-      let s = settings::text(Some(m), "sub")
+      let s = core_bus::bus_obj_str(m, "sub")
       s != "" && !in_vault.contains(s) && !asking.contains(s)
     })
   }
   let email_of = fn(sub : String) -> String {
-    match collections::arr_iter(ws_members()).find_first(fn(m) { settings::text(Some(m), "sub") == sub }) {
-      Some(m) => settings::text(Some(m), "email")
+    match collections::arr_iter(ws_members()).find_first(fn(m) { core_bus::bus_obj_str(m, "sub") == sub }) {
+      Some(m) => core_bus::bus_obj_str(m, "email")
       None => ""
     }
   }
@@ -974,12 +981,12 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       |> ignore
       sf::group_node(sec, fn(g) {
-        g.each(unjoined, fn(m) { settings::text(Some(m), "sub") }, fn(row, m) {
-          let mv = fn() { Some(m.get()) }
-          let sub = signals::untracked(fn() { settings::text(mv(), "sub") })
+        g.each(unjoined, fn(m) { core_bus::bus_obj_str(m, "sub") }, fn(row, m) {
+          let mv = fn() { m.get() }
+          let sub = signals::untracked(fn() { core_bus::bus_obj_str(mv(), "sub") })
           let title = fn() {
-            let n = settings::text(mv(), "name")
-            if n != "" { n } else { settings::text(mv(), "email") }
+            let n = core_bus::bus_obj_str(mv(), "name")
+            if n != "" { n } else { core_bus::bus_obj_str(mv(), "email") }
           }
           let busy = fn() { settings::is_doing(core, ["vault.addMember"], [("workspace", ws), ("vault", vault_id), ("sub", sub)]) }
           let press = fn() {
@@ -993,7 +1000,7 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
               )
             })
           }
-          sf::link_row_node(row, title, fn() { }, note=fn() { settings::text(mv(), "email") }, goes=false, chevron=false, control=fn(c) {
+          sf::link_row_node(row, title, fn() { }, note=fn() { core_bus::bus_obj_str(mv(), "email") }, goes=false, chevron=false, control=fn(c) {
             c.show(can_give, fn(btn) {
               sf::row_end_button_node(btn, fn() { sf::t("web-pages.vault.members.invite") }, press, busy=busy, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
             }, loc="src/sfpages/vault_dialogs.pion@stillfail")
