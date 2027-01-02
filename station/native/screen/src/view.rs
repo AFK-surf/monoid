@@ -832,18 +832,24 @@ impl View {
                 }
                 Some(Msg::Keyframe) => {
                     self.force_key = true;
-                    // Pull-based backends (ServiceCapture on Winlogon, FallbackCapture) do not push frames while idle;
-                    // request a fresh capture instead of replaying stale `self.latest`.
-                    if self.service_secure {
-                        if let Some(sc) = self.service_capture.as_ref() {
-                            if !self.service_req_inflight && sc.request_frame(self.options.max.0, self.options.max.1) {
-                                self.service_req_inflight = true;
-                            }
+                    // FallbackCapture is pull-based and honors `force = true` even on a static screen, so always
+                    // wake it (regardless of `fallback_req_inflight`) to deliver a fresh keyframe immediately.
+                    if let Some(fb) = self.fallback.as_ref() {
+                        fb.request(true);
+                        self.fallback_req_inflight = true;
+                    } else if self.service_secure {
+                        // ServiceCapture skips unchanged Winlogon frames, so replay `latest` immediately if we have
+                        // one while also requesting a frame when idle.
+                        if self.latest.is_some() {
+                            self.still = !self.fresh;
+                            self.fresh = true;
                         }
-                    } else if let Some(fb) = self.fallback.as_ref() {
-                        if !self.fallback_req_inflight {
-                            fb.request(true);
-                            self.fallback_req_inflight = true;
+                        if !self.service_req_inflight {
+                            if let Some(sc) = self.service_capture.as_ref() {
+                                if sc.request_frame(self.options.max.0, self.options.max.1) {
+                                    self.service_req_inflight = true;
+                                }
+                            }
                         }
                     } else if self.latest.is_some() {
                         // The same picture again, as a key frame, when the screen does not change.
@@ -909,6 +915,7 @@ impl View {
                 Some(Msg::SecureDesktop(secure, name)) => {
                     if self.options.is_system {
                         self.system_secure = secure;
+                        self.wgc_reopen_since = None;
                         self.force_key = true;
                         out.json(4, json!({ "desktop": name, "secure": secure }));
                         if secure {
@@ -931,6 +938,7 @@ impl View {
                                 self.monitor = mon;
                                 self.capture = Some(c);
                                 self.wgc_started_at = Some(Instant::now());
+                                self.wgc_reopen_since = None;
                                 self.wgc_got_frame = false;
                             } else {
                                 self.wgc_supported = false;
@@ -948,6 +956,7 @@ impl View {
                     } else {
                         self.service_secure = secure;
                         self.service_req_inflight = false;
+                        self.wgc_reopen_since = None;
                         self.force_key = true;
                         out.json(4, json!({ "desktop": name, "secure": secure }));
                         // Drop WGC across Winlogon transitions: a WGC session created on or kept across Winlogon can stall
@@ -956,8 +965,13 @@ impl View {
                         if !secure {
                             let (mon, _) = main_display();
                             if let Ok(c) = Capture::start(&self.gpu, mon, self.tx.clone(), self.options.jpeg, self.options.fps) {
+                                self.fallback = None;
+                                self.fallback_req_inflight = false;
                                 self.monitor = mon;
                                 self.capture = Some(c);
+                                self.wgc_started_at = Some(Instant::now());
+                                self.wgc_reopen_since = None;
+                                self.wgc_got_frame = false;
                             }
                         }
                     }
@@ -985,6 +999,7 @@ impl View {
                                 self.monitor = mon;
                                 self.capture = Some(c);
                                 self.wgc_started_at = Some(Instant::now());
+                                self.wgc_reopen_since = None;
                                 self.wgc_got_frame = false;
                             }
                             Err(e) => {

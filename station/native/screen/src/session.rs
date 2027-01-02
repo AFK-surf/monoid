@@ -386,7 +386,10 @@ fn ensure_service_exec_pipe() -> Result<(Arc<PipeHandle>, PipeReader, PipeWriter
     if std::env::var_os(NO_AUTO_SVC_ENV).is_some() || !is_local_system() {
         return Err(first_err.into_message());
     }
-    let _guard = MutexGuard::lock(INSTALL_MUTEX_NAME, 15_000);
+    let Some(_guard) = MutexGuard::lock(INSTALL_MUTEX_NAME, 15_000) else {
+        // Never run concurrent `install` without holding the mutex; retry connecting once and surface the error.
+        return connect_exec_pipe().map_err(|e| format!("timed out waiting for StillfailScreenService install mutex: {}", e.into_message()));
+    };
     let retry_err = match connect_exec_pipe() {
         Ok(conn) => return Ok(conn),
         Err(e) => e,
