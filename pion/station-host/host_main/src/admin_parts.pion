@@ -280,9 +280,14 @@ fn register_admin_parts(
       Some("0") | Some("false") => Some(false)
       _ => None
     }
+    let subchats : Option[Bool] = match req.params.get("subchats") {
+      Some("1") | Some("true") => Some(true)
+      Some("0") | Some("false") => Some(false)
+      _ => None
+    }
     let home = parts_home_ws(w, data)
     let viewer = host_upkeep::UpkeepViewer::{ workspace: home, home: true, scopes: ["write"], email: "", lang: "", manage: true }
-    let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: "", again: false, typing_seq: 0 }
+    let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, subchats: subchats, typist: "", again: false, typing_seq: 0 }
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
       submit_or_503(pool, AdminTask::Search(sreq, done), done)
     })
@@ -327,9 +332,10 @@ fn register_admin_parts(
       let limit = match base_codec::json_get(opts, "limit") { Some(Num(d, _)) => d.to_int(); _ => 5 }
       let offset = match base_codec::json_get(opts, "offset") { Some(Num(d, _)) => d.to_int(); _ => 0 }
       let archived = station_common::json_bool_field(opts, "archived")
+      let subchats = station_common::json_bool_field(opts, "subchats")
       let viewer = host_upkeep::UpkeepViewer::{ workspace: ws, home: is_home, scopes: scopes.to_imm(), email: "", lang: "", manage: false }
       let typing_seq = host_upkeep::next_db_search_seq()
-      let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, typist: typist, again: again, typing_seq: typing_seq }
+      let sreq = AdminSearchReq::{ query: q, viewer: viewer, kinds: kinds, has_kinds: has_kinds, limit: limit, offset: offset, archived: archived, subchats: subchats, typist: typist, again: again, typing_seq: typing_seq }
       submit_or_503(pool, AdminTask::Search(sreq, done), done)
     })
   }))

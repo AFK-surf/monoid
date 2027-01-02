@@ -121,12 +121,47 @@ fn ClientCore::search_scope(self : ClientCore, topic : protocol::Topic) -> Strin
   topic.param_str("scope").unwrap_or(self.workspace)
 }
 
+/// Exclude led sub-chats from remote search hits using `refs.led` and a local SQLite fallback
+/// for older stations that do not emit `led` yet.
+fn ClientCore::search_subchats_hits(
+  self : ClientCore, station : String, name : String, hits : Array[base_codec::Json],
+) -> Array[base_codec::Json] {
+  if hits.length() == 0 { return hits }
+  let kept : Array[base_codec::Json] = []
+  for hit in hits {
+    if !present::cj_true(hit, "led") { kept.push(hit) }
+  }
+  if kept.length() == 0 { return kept }
+  if name == "chat" {
+    let keys : Array[(String, String)] = []
+    for hit in kept { keys.push((station, search_text(hit, "chat"))) }
+    let rows = store::search_chat_ids_led(self.db, keys)
+    let out : Array[base_codec::Json] = []
+    for i in 0..<kept.length() {
+      if rows.get(i) != Some(true) { out.push(kept[i]) }
+    }
+    return out
+  }
+  if name == "message" {
+    let keys : Array[(String, Int)] = []
+    for hit in kept { keys.push((station, search_n(hit, "thread").to_int())) }
+    let rows = store::search_threads_led(self.db, keys)
+    let out : Array[base_codec::Json] = []
+    for i in 0..<kept.length() {
+      if rows.get(i) != Some(true) { out.push(kept[i]) }
+    }
+    return out
+  }
+  kept
+}
+
 fn search_station_topic_with(
   station : String,
   q : String,
   limit : Int,
   offset : Int,
   kind : Option[String],
+  exclude_subchats : Bool = false,
 ) -> protocol::Topic {
   let params = [
     ("station", base_codec::json_str(station)),
@@ -138,6 +173,9 @@ fn search_station_topic_with(
     Some(k) => params.push(("kind", base_codec::json_str(k)))
     None => ()
   }
+  if exclude_subchats {
+    params.push(("subchats", base_codec::json_bool(false)))
+  }
   protocol::Topic::{ name: "stationSearch", params }
 }
 
@@ -146,13 +184,14 @@ fn search_station_topics(station : String, topic : protocol::Topic) -> Array[pro
   let parsed = words::parse_search_query(views::search_fold(topic_text(topic, "query")))
   let page = search_window(topic)
   let q = if parsed.has_operators { parsed.clean_query } else { present::js_trim(topic_text(topic, "query")) }
-  let limit = if parsed.has_operators && page.offset == 0 { 200 } else if outer_kind.is_some() { page.fetch } else if parsed.has_operators || search_project(topic).is_some() || topic.param_bool("archived") == Some(false) { 50 } else { 6 }
+  let exclude_subchats = topic.param_bool("subchats") == Some(false)
+  let limit = if parsed.has_operators && page.offset == 0 { 200 } else if outer_kind.is_some() { page.fetch } else if parsed.has_operators || search_project(topic).is_some() || topic.param_bool("archived") == Some(false) || exclude_subchats { 50 } else { 6 }
   if outer_kind.is_some() {
-    return [search_station_topic_with(station, q, limit, page.offset, outer_kind)]
+    return [search_station_topic_with(station, q, limit, page.offset, outer_kind, exclude_subchats=exclude_subchats)]
   }
-  let out : Array[protocol::Topic] = [search_station_topic_with(station, q, limit, page.offset, Some(SEARCH_FAST_KINDS))]
+  let out : Array[protocol::Topic] = [search_station_topic_with(station, q, limit, page.offset, Some(SEARCH_FAST_KINDS), exclude_subchats=exclude_subchats)]
   if page.offset == 0 {
-    out.push(search_station_topic_with(station, q, limit, page.offset, Some(SEARCH_FILE_KIND)))
+    out.push(search_station_topic_with(station, q, limit, page.offset, Some(SEARCH_FILE_KIND), exclude_subchats=exclude_subchats))
   }
   out
 }
@@ -557,6 +596,9 @@ fn ClientCore::merge_search(
           let active_hits : Array[base_codec::Json] = []
           for hit in raw { if !present::cj_true(hit, "archived") { active_hits.push(hit) } }
           active_hits
+        } else { raw }
+        let raw = if (name == "chat" || name == "message") && filters.exclude_subchats {
+          self.search_subchats_hits(brief.address, name, raw)
         } else { raw }
         let hits = match search_project(topic) {
           Some(project) if name == "chat" || name == "message" => self.search_project_hits(brief.address, raw, project)
@@ -1029,7 +1071,14 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   let parsed = words::parse_search_query(
     views::search_fold(q), now_ms=self.choose_now(), utc_offset_min=self.utc_offset_min, offset_at=self.utc_offset_at,
   )
-  let filters = SearchFilters::{ query: parsed, exclude_archived: topic.param_bool("archived") == Some(false), me: self.viewer_marks.me, sub: self.viewer_sub }
+  let exclude_subchats = topic.param_bool("subchats") == Some(false)
+  let filters = SearchFilters::{
+    query: parsed,
+    exclude_archived: topic.param_bool("archived") == Some(false),
+    exclude_subchats,
+    me: self.viewer_marks.me,
+    sub: self.viewer_sub,
+  }
   let words = if !parsed.has_operators { present::search_terms(q) } else if parsed.terms.is_empty() { present::search_terms(parsed.in_chat.join(" ")) } else { parsed.terms }
   let kind = search_kind(topic)
   let page = search_window(topic)
@@ -1049,7 +1098,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   let chat_fetch = if parsed.has_operators && local_limit < 100 { 100 } else { local_limit }
   let cached_chats = if page.offset > 0 { Some([]) } else if words.length() > 0 && search_wants(kind, "chat") {
     let _ = self.search_chat_state(topic, ws)
-    match self.search_chat_matches(ws, briefs, words, chat_fetch + 1, project=project, mine_only=mine_only) {
+    match self.search_chat_matches(ws, briefs, words, chat_fetch + 1, project=project, mine_only=mine_only, exclude_subchats=exclude_subchats) {
       sql::SqlResult::Ok(rows) => {
         if self.station_searches.find_partial && self.station_searches.find_defer {
           match self.router.active_sub_view(id) {
@@ -1070,12 +1119,13 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
     if mine_only {
       let stations : Array[String] = []
       for b in briefs { stations.push(b.address) }
-      match store::search_listed_recent(self.db, stations, "", chat_fetch + 1, project=project, mine_only=true) {
+      match store::search_listed_recent(self.db, stations, "", chat_fetch + 1, project=project, mine_only=true, exclude_led=exclude_subchats) {
         sql::SqlResult::Ok(rows) => Some(rows)
         sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       }
     } else {
-      match self.chat_find_recent(briefs, store::CHAT_FIND_PENDING, chat_fetch + 1, fallback_if_incomplete=true, project=project) {
+      let leave_out = store::CHAT_FIND_PENDING + (if exclude_subchats { store::CHAT_FIND_LED } else { 0 })
+      match self.chat_find_recent(briefs, leave_out, chat_fetch + 1, fallback_if_incomplete=true, project=project) {
         Some(sql::SqlResult::Ok(rows)) => Some(rows)
         Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
         None => match project {
@@ -1083,7 +1133,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
           Some(_) => {
             let stations : Array[String] = []
             for b in briefs { stations.push(b.address) }
-            match store::search_listed_recent(self.db, stations, "", chat_fetch + 1, project=project) {
+            match store::search_listed_recent(self.db, stations, "", chat_fetch + 1, project=project, exclude_led=exclude_subchats) {
               sql::SqlResult::Ok(rows) => Some(rows)
               sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
             }
@@ -1101,6 +1151,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   match views::project_search(
     self.db, ws, briefs, if parsed.has_operators { words.join(" ") } else { q }, kind=kind, limit=chat_fetch, include_workspace_doc=(page.offset == 0 && scope_ok && station == ""), include_messages=false,
     lang=self.lang, terms=Some(words), cached_chats=cached_chats, show_chat=Some(self.search_chat_output(active, ctx)),
+    exclude_led=exclude_subchats,
     accept_chat=search_chat_predicate(Some(filters),self.lang), prepare_chats=Some(self.search_chat_prepare(ctx)),
   ) {
     sql::SqlResult::Ok(j) => {

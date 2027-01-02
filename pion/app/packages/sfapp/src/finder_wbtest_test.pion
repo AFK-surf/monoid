@@ -895,6 +895,17 @@ fn finder_clear_filter(t : ui::Tester, name : String) -> Unit {
   t.run_for(ui::move_most_ms)
 }
 
+fn finder_pick_station(t : ui::Tester, name : String) -> Unit {
+  t.click(.Button, has="Station, ")
+  t.run_for(ui::move_most_ms)
+  let hit = match collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0 == name })) {
+    Some(b) => b
+    None => panic("Station option not found: " + name + " in " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  t.tap(hit.1 + hit.3 / 2.0, hit.2 + hit.4 / 2.0)
+  t.run_for(ui::move_most_ms)
+}
+
 test "finder search fixed panel, keyboard scopes, field focus and exit snapshot" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, w=1280.0, h=800.0, platform=0)
@@ -960,8 +971,7 @@ test "finder search scope clicks and workspace and station filters change the vi
   finder_clear_filter(t, "仅当前工作区")
   if t.find("发布节奏复盘") is None { panic("Outside hit not restored") }
   finder_funnel(t)
-  let (x, y, width, height) = collections::opt_unwrap(board_words_at(t, "Maple"))
-  t.tap(x + width / 2.0, y + height / 2.0)
+  finder_pick_station(t, "Maple")
   finder_dismiss(t)
   t.run_for(ui::move_most_ms)
   if t.find("发布节奏复盘") is Some(_) { panic("Maple filter left another workspace visible") }
@@ -1221,9 +1231,7 @@ test "finder search filter anchor is stationary and dismissal restores the field
       settle()
       t.tap_text("不含已归档")
       settle()
-      let station = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "Maple" && w.1 > 580.0 && w.1 < 730.0 }))
-      t.tap(station.1 + station.3 / 2.0, station.2 + station.4 / 2.0)
-      settle()
+      finder_pick_station(t, "Maple")
       if t.find("项目") is Some(_) || t.find("不含已归档") is None { panic("unexpected search filters") }
       finder_dismiss(t)
       t.type_text("签名")
@@ -2123,8 +2131,7 @@ test "finder roadmap broaden a search without closing" {
   t.run_for(ui::move_most_ms)
   if t.find("包含已归档对话") is Some(_) { panic("archive") }
   finder_funnel(t)
-  let (x, y, w, h) = collections::opt_unwrap(board_words_at(t, "Maple"))
-  t.tap(x + w / 2.0, y + h / 2.0)
+  finder_pick_station(t, "Maple")
   finder_dismiss(t)
   t.run_for(ui::move_most_ms)
   if t.find("包含其他工作区") is Some(_) { panic("station") }
@@ -2132,6 +2139,30 @@ test "finder roadmap broaden a search without closing" {
   t.tap_text("清除全部筛选条件")
   t.run_for(ui::move_most_ms)
   if t.find("Station Maple") is Some(_) { panic("station filter") }
+}
+
+test "finder subchats switch, pill, clear, broaden and 24-station pickers" {
+  // 1) Sub-chats toggle, pill, clear, and broaden row
+  let t = finder_tester(1280.0, 0, false, "zz_unmatched_subchats_913")
+  finder_funnel(t)
+  if t.find("不含子会话") is None { panic("Missing hideSubchats switch") }
+  t.tap_text("不含子会话")
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_filters_height() != 76.0 { panic("Missing subchats active pill strip") }
+  if t.find("包含子会话") is None { panic("Missing broadenSubchats line") }
+  t.tap_text("包含子会话")
+  t.run_for(ui::move_most_ms)
+  if t.find("包含子会话") is Some(_) { panic("broadenSubchats did not clear filter") }
+  if sfpages::finder_filters_height() != 40.0 { panic("Pill strip did not collapse") }
+  finder_funnel(t)
+  t.tap_text("不含子会话")
+  finder_dismiss(t)
+  finder_clear_filter(t, "不含子会话")
+  if sfpages::finder_filters_height() != 40.0 { panic("Clearing subchats pill failed") }
+  // Refocus check after closing filter popover
+  t.type_text("z")
+  if sfpages::finder_field().text() != "zz_unmatched_subchats_913z" { panic("Lost focus after subchats filter: " + sfpages::finder_field().text()) }
 }
 
 test "finder roadmap recent searches replay remove and clear" {
@@ -2223,8 +2254,7 @@ test "finder review filtered tabs keep other counts" {
     t.run_for(ui::move_most_ms)
     finder_funnel(t)
     if station {
-      let (x, y, w, h) = collections::opt_unwrap(board_words_at(t, "Maple"))
-      t.tap(x + w / 2.0, y + h / 2.0)
+      finder_pick_station(t, "Maple")
     } else { t.tap_text("不含已归档") }
     finder_dismiss(t)
     t.run_for(ui::move_most_ms)

@@ -656,7 +656,7 @@ fn db_search_kinds_info(ask : upkeep_routes_wire::SearchQuery) -> (Array[String]
   (out, has_file)
 }
 
-fn db_search_scope(typist : String, viewer : UpkeepViewer, archived : Option[Bool], db_kinds : Array[String], has_file : Bool) -> String {
+fn db_search_scope(typist : String, viewer : UpkeepViewer, archived : Option[Bool], db_kinds : Array[String], has_file : Bool, subchats~ : Option[Bool] = None) -> String {
   let kinds_json : Array[base_codec::Json] = []
   for k in db_kinds { kinds_json.push(base_codec::json_str(k)) }
   base_codec::json_stringify(base_codec::json_arr([
@@ -666,6 +666,7 @@ fn db_search_scope(typist : String, viewer : UpkeepViewer, archived : Option[Boo
     match archived { Some(b) => base_codec::json_bool(b); None => base_codec::json_null() },
     base_codec::json_arr(kinds_json),
     base_codec::json_bool(has_file),
+    match subchats { Some(b) => base_codec::json_bool(b); None => base_codec::json_null() },
   ]))
 }
 
@@ -709,6 +710,8 @@ pub fn run_local_search_with(
   let cpu0 = sql_db::thread_cpu_ns()
   let raw_json = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let archived : Option[Bool] = match base_codec::json_get(raw_json, "archived") { Some(Bool(b)) => Some(b); _ => None }
+  let subchats : Option[Bool] = match base_codec::json_get(raw_json, "subchats") { Some(Bool(b)) => Some(b); _ => None }
+  let exclude_subchats = subchats == Some(false)
   let offset = match base_codec::json_get(raw_json, "offset") { Some(Num(d, _)) if d > 0.0 => d.to_int(); _ => 0 }
   let req_typist = match station_common::json_str_field(raw_json, "typist") {
     Some(s) if s != "" => Some(s)
@@ -786,7 +789,7 @@ pub fn run_local_search_with(
   let (db_kinds, has_file) = db_search_kinds_info(ask)
   let typing : Option[(Int, host_runtime::CancelToken)] = match req_typist {
     Some(tp) if db_kinds.length() > 0 && !req_again && offset == 0 && words.length() > 0 => {
-      Some(typing_state.begin_typing(db_search_scope(tp, viewer, archived, db_kinds, has_file), words.join(" "), seq=typing_seq))
+      Some(typing_state.begin_typing(db_search_scope(tp, viewer, archived, db_kinds, has_file, subchats~), words.join(" "), seq=typing_seq))
     }
     _ => None
   }
@@ -842,7 +845,7 @@ pub fn run_local_search_with(
     _ => false
   }
   let can_cache = base_cacheable && fid_ok && ext_matches_fid
-  let cache_key = if can_cache { search_again_key(req_typist_str, viewer, ask.query, archived, limit, offset, origin, id) } else { "" }
+  let cache_key = if can_cache { search_again_key(req_typist_str, viewer, ask.query, archived, exclude_subchats, limit, offset, origin, id) } else { "" }
   let conn0 = if can_cache { db.conn_token() } else { 0L }
   let dv0 = if can_cache && ext0.is_none() { search_db_data_version(db) } else { None }
   let tc0 = if can_cache && ext0.is_none() { db.total_changes() } else { 0L }
@@ -999,6 +1002,7 @@ pub fn run_local_search_with(
     archived=archived,
     offset=offset,
     until_ms=Some(deadline),
+    exclude_subchats~,
     now_ms=clock_ms,
     sidecar_db=active_sidecar,
     jobs_sidecar_db=active_jobs_sidecar,

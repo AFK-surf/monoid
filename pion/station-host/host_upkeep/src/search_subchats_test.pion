@@ -1,0 +1,223 @@
+// Station search sub-chat exclusion tests (real SQLite + ReadingStepper):
+// - `exclude_subchats=true` skips threads whose home session is `led = 1` in `opened_chats` (`child_station = ''`),
+//   without scanning their messages or consuming `limit`.
+// - Default (`exclude_subchats=false`) retains them and sets `led: true` on both `chat` and `message` hits, while
+//   omitting `led` on non-subchat hits.
+// - `db_search_scope` distinguishes `subchats` states so typing cancellation never collides across filter settings.
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_shim"
+import "station_sys"
+
+fn ssc_run_reading(
+  db : sql_db::Db,
+  dir : String,
+  kinds : Option[Array[String]],
+  asker : builders_search::Asker,
+  words : Array[String],
+  limit : Int,
+  exclude_subchats : Bool,
+) -> Array[base_codec::Json] {
+  let client = builders_core::ShellClient::new()
+  let stepper = builders_search::ReadingStepper::new(dir, "/", kinds, asker, false, words, limit, 0, exclude_subchats~)
+  for _ in 0..<2000 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("ReadingStepper failed: " + e)
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for raw in stepper.pages.result_raw() {
+    match base_codec::json_parse(raw) {
+      Ok(j) => out.push(j)
+      Err(e) => panic("parse group: " + e)
+    }
+  }
+  out
+}
+
+fn ssc_hit_led(hit : base_codec::Json) -> Option[Bool] {
+  match base_codec::json_get(hit, "led") {
+    Some(Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn ssc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn ssc_exec(db : sql_db::Db, sql : String, label : String) -> Unit {
+  match db.exec(sql) {
+    Ok(_) => ()
+    Err(e) => panic(label + ": " + e.message)
+  }
+}
+
+test "search_subchats: ReadingStepper skips led threads without eating limit and emits led only on subchats" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let dir = spd_tmp("search-subchats")
+  ssc_check(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  spd_add_session(db, "main-s", Some("W1"), title=Some("alpha main"))
+  spd_add_session(db, "led-s", Some("W1"), title=Some("alpha sub"))
+  spd_add_session(db, "remote-led-s", Some("W1"), title=Some("alpha remote opener"))
+  ssc_exec(
+    db,
+    "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, created_at, led) VALUES" +
+    "('', 'led-s', '', 'main-s', 'k1', 1, 1)," +
+    "('st-other', 'remote-led-s', '', 'main-s', 'k2', 1, 1);" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at,title,home) VALUES" +
+    "(1,'chat','c1','1.0',100,'alpha main','main-s')," +
+    "(2,'chat','c2','2.0',200,'alpha sub','led-s')," +
+    "(3,'chat','c3','3.0',150,'alpha remote opener','remote-led-s');" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+    "(1,'main-s','chat',100),(2,'led-s','chat',200),(3,'remote-led-s','chat',150);" +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES" +
+    "(1,1,'1','message','person','lin@example.com','alpha main msg','[]',100)," +
+    "(2,1,'2','message','person','lin@example.com','alpha led msg','[]',200)," +
+    "(3,1,'3','message','person','lin@example.com','alpha remote msg','[]',150);",
+    "seed threads + opened_chats",
+  )
+
+  let home = builders_search::Asker::{ workspace: "W1", home: true, scopes: ["write"] }
+  let words = builders_search::terms("alpha")
+
+  // Default (exclude_subchats=false): all 3 kept; led=true ONLY on thread 2 (`c:2` / `m:2:1`).
+  let all_groups = ssc_run_reading(db, dir, Some(["chat", "message"]), home, words, 10, false)
+  match bsw_hit(all_groups, "c:2") {
+    Some(h) => ssc_check(ssc_hit_led(h) == Some(true), "led chat has led=true: " + base_codec::json_stringify(h))
+    None => panic("expected led chat c:2 when exclude_subchats=false")
+  }
+  match bsw_hit(all_groups, "m:2:1") {
+    Some(h) => ssc_check(ssc_hit_led(h) == Some(true), "led msg has led=true: " + base_codec::json_stringify(h))
+    None => panic("expected led msg m:2:1 when exclude_subchats=false")
+  }
+  match bsw_hit(all_groups, "c:1") {
+    Some(h) => ssc_check(ssc_hit_led(h).is_none(), "normal chat omits led field")
+    None => panic("expected normal chat c:1")
+  }
+  match bsw_hit(all_groups, "c:3") {
+    Some(h) => ssc_check(ssc_hit_led(h).is_none(), "non-empty child_station omits led field")
+    None => panic("expected remote-led chat c:3")
+  }
+
+  // With exclude_subchats=true and limit=1: newest led thread 2 is skipped WITHOUT eating limit,
+  // so thread 3 (at=150) is returned!
+  let filtered_chat = ssc_run_reading(db, dir, Some(["chat"]), home, words, 1, true)
+  ssc_check(bsw_hit(filtered_chat, "c:2").is_none(), "led chat excluded")
+  ssc_check(bsw_hit(filtered_chat, "c:3").is_some(), "led chat did not eat limit=1")
+
+  let filtered_msg = ssc_run_reading(db, dir, Some(["message"]), home, words, 1, true)
+  ssc_check(bsw_hit(filtered_msg, "m:2:1").is_none(), "led msg excluded")
+  ssc_check(bsw_hit(filtered_msg, "m:3:1").is_some(), "led msg did not eat limit=1")
+
+  // Typing scope key isolates subchats=false from omitted/true.
+  let v_home = UpkeepViewer::{ workspace: "W1", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let s_default = db_search_scope("dev-1", v_home, None, ["chat", "message"], false)
+  let s_no_sub = db_search_scope("dev-1", v_home, None, ["chat", "message"], false, subchats=Some(false))
+  ssc_check(s_default != s_no_sub, "db_search_scope differs when subchats=false")
+
+  db.close()
+
+  // Legacy opened_chats missing `led`/`child_station` must degrade cleanly instead of breaking the window.
+  let leg_db = spd_open_mem()
+  spd_add_session(leg_db, "leg-s", Some("W1"), title=Some("alpha legacy"))
+  ssc_exec(
+    leg_db,
+    "DROP TABLE opened_chats;" +
+    "CREATE TABLE opened_chats(child TEXT, parent TEXT);" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at,title,home) VALUES(1,'chat','c1','1.0',100,'alpha legacy','leg-s');" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'leg-s','chat',100);" +
+    "INSERT INTO opened_chats(child,parent) VALUES('leg-s','parent-s');",
+    "seed legacy schema",
+  )
+  let leg_groups = ssc_run_reading(leg_db, dir, Some(["chat"]), home, words, 10, true)
+  match bsw_hit(leg_groups, "c:1") {
+    Some(h) => ssc_check(ssc_hit_led(h).is_none(), "legacy opened_chats omits led")
+    None => panic("legacy opened_chats broke search window instead of treating table as absent")
+  }
+  leg_db.close()
+
+  // File-backed DB with two in-process connections:
+  // 1) SearchAgainCache isolates default vs subchats=false on again=true.
+  // 2) UPDATE opened_chats SET led = 0 on writer bumps search_threads_write_gen so reader immediately sees the thread.
+  let db_path = dir + "/subchats-cache.db"
+  let seed = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create file db: " + e.message)
+  }
+  ssc_check(station_store::init_schema(seed, 1).is_ok(), "file init_schema")
+  ssc_check(station_store::install_session_list_index(seed).is_ok(), "file install_session_list_index")
+  ssc_exec(
+    seed,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title) VALUES" +
+    "('main-s','chat','t','claude','cc','/w','t1',1,1,'W1','alpha main')," +
+    "('led-s','chat','t','claude','cc','/w','t2',1,1,'W1','alpha sub');" +
+    "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, created_at, led) VALUES('', 'led-s', '', 'main-s', 'k1', 1, 1);" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at,title,home) VALUES" +
+    "(1,'chat','c1','1.0',100,'alpha main','main-s')," +
+    "(2,'chat','c2','2.0',200,'alpha sub','led-s');" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'main-s','chat',100),(2,'led-s','chat',200);",
+    "seed file db",
+  )
+  seed.close()
+
+  let reader = match sql_db::Db::attach(db_path, wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach reader: " + e.message)
+  }
+  ssc_check(reader.set_read_pragmas(query_only=false).is_ok(), "set_read_pragmas")
+  host_native::release_shell()
+  ssc_check(host_native::acquire_shell(dir + "/shell"), "acquire_shell for local_search")
+  let cache = SearchAgainCache::new()
+  let typing = DbSearchTypingState::new()
+  let corpus = SearchCorpusState::new()
+  let stop = host_runtime::CancelToken::new()
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_files = fn(_v : UpkeepViewer, _w : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let now_ms = [host_shim::now_ms()]
+  let clock = fn() -> Int64 { now_ms[0] }
+  let raw_all = "{\"query\":\"alpha\",\"kinds\":[\"chat\"],\"limit\":10,\"typist\":\"dev1\",\"again\":true}"
+  let raw_no_sub = "{\"query\":\"alpha\",\"kinds\":[\"chat\"],\"limit\":10,\"typist\":\"dev1\",\"again\":true,\"subchats\":false}"
+  let run_q = fn(raw : String) -> String {
+    match run_local_search_with(
+      reader, dir, stop, v_home, raw, noop_read, noop_files, noop_log,
+      typing_state=typing, again_cache=cache, source="admin_again", clock_ms=clock, corpus_state=corpus,
+    ) {
+      Ok(s) => s
+      Err(e) => panic("run_local_search_with: " + e)
+    }
+  }
+  // Warm up index if first call returns building=true.
+  let r_warm = run_q(raw_all)
+  let r_all_1 = if r_warm.contains("\"building\":true") { run_q(raw_all) } else { r_warm }
+  ssc_check(r_all_1.contains("\"building\":false") && r_all_1.contains("\"c:2\"") && r_all_1.contains("\"c:1\""), "default again search returns c:2 and c:1: " + r_all_1)
+  let r_no_sub_1 = run_q(raw_no_sub)
+  ssc_check(!r_no_sub_1.contains("\"c:2\"") && r_no_sub_1.contains("\"c:1\""), "subchats=false again search misses cache and excludes c:2: " + r_no_sub_1)
+  let r_all_2 = run_q(raw_all)
+  ssc_check(r_all_2.contains("\"c:2\"") && r_all_2.contains("\"c:1\""), "switching back to default still sees c:2: " + r_all_2)
+
+  // Unbinding led=0 on a second connection bumps search_threads_write_gen and invalidates cache.
+  let gen_before = sql_db::search_threads_write_gen()
+  let writer = match sql_db::Db::attach(db_path, wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach writer: " + e.message)
+  }
+  ssc_check(writer.exec("UPDATE opened_chats SET led = 0 WHERE child_station = '' AND child = 'led-s'").is_ok(), "unbind led=0")
+  writer.close()
+  ssc_check(sql_db::search_threads_write_gen() > gen_before, "UPDATE opened_chats SET led = 0 must bump search_threads_write_gen")
+
+  now_ms[0] = now_ms[0] + 1000L
+  let r_no_sub_2 = run_q(raw_no_sub)
+  ssc_check(r_no_sub_2.contains("\"c:2\"") && r_no_sub_2.contains("\"c:1\""), "after unbinding led=0, subchats=false again search refreshes and includes c:2: " + r_no_sub_2)
+
+  reader.close()
+  host_native::release_shell()
+}

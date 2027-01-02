@@ -98,8 +98,9 @@ pub fn search_query(
   archived : Option[Bool] = None,
   offset : Int = 0,
   until_ms : Option[Int64] = None,
+  exclude_subchats~ : Bool = false,
 ) -> Result[upkeep_routes_wire::SearchResult, String] {
-  let (res, _, _, _, _) = search_query_with_meta(db, data, t, v, ask, source, archived=archived, offset=offset, until_ms=until_ms)?
+  let (res, _, _, _, _) = search_query_with_meta(db, data, t, v, ask, source, archived=archived, offset=offset, until_ms=until_ms, exclude_subchats~)?
   Ok(res)
 }
 
@@ -143,6 +144,7 @@ fn search_query_with_meta(
   archived : Option[Bool] = None,
   offset : Int = 0,
   until_ms : Option[Int64] = None,
+  exclude_subchats~ : Bool = false,
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
@@ -198,6 +200,7 @@ fn search_query_with_meta(
     match ask_val {
       Obj(fs) => {
         match archived { Some(b) => base_codec::json_obj_set(fs, "archived", base_codec::json_bool(b)); None => () }
+        if exclude_subchats { base_codec::json_obj_set(fs, "subchats", base_codec::json_bool(false)) }
         if offset > 0 { base_codec::json_obj_set(fs, "offset", base_codec::json_int(offset)) }
       }
       _ => ()

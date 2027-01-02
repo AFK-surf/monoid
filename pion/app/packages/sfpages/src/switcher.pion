@@ -107,6 +107,7 @@ struct SearchFilterKey {
   query : String
   kind : String
   archived : Bool
+  subchats : Bool
   only_here : Bool
   station : String
 }
@@ -120,13 +121,14 @@ fn groups_none(groups : ImmArray[core_bus::TypedFoundGroup]) -> Bool {
 }
 
 fn finder_default_key() -> SearchFilterKey {
-  SearchFilterKey::{ query: "", kind: "", archived: true, only_here: false, station: "" }
+  SearchFilterKey::{ query: "", kind: "", archived: true, subchats: true, only_here: false, station: "" }
 }
 
 // Keep the choices while switching scope. Only effective constraints enter the
 // topic, reset key, summary and pill strip.
 struct FinderFilters {
   archived : Bool
+  subchats : Bool
   station : Bool
   here : Bool
   implied : Bool
@@ -137,6 +139,7 @@ fn finder_effective_filters(kind : String, multi_ws : Bool) -> FinderFilters {
   let threads = chats || kind == "message"
   FinderFilters::{
     archived: threads,
+    subchats: threads,
     station: kind != "command",
     here: chats && multi_ws && finder.v.station.get() == "",
     implied: chats && multi_ws && finder.v.station.get() != "",
@@ -157,6 +160,7 @@ fn finder_filter_key(query : String) -> SearchFilterKey {
   SearchFilterKey::{
     query, kind,
     archived: !opts.archived || finder.v.archived.get(),
+    subchats: !opts.subchats || finder.v.subchats.get(),
     only_here: opts.here && here,
     station: if opts.station { finder.v.station.get() } else { "" },
   }
@@ -166,12 +170,13 @@ fn finder_filter_key(query : String) -> SearchFilterKey {
 struct FinderCountScope {
   query : String
   archived : Bool
+  subchats : Bool
   only_here : Bool
   station : String
 }
 
 fn finder_default_count_scope() -> FinderCountScope {
-  FinderCountScope::{ query: "", archived: true, only_here: false, station: "" }
+  FinderCountScope::{ query: "", archived: true, subchats: true, only_here: false, station: "" }
 }
 
 struct Finder {
@@ -203,6 +208,7 @@ struct Finder {
   picks : signals::Signal[Array[Int]]
   keyed : signals::Signal[Int]
   archived : signals::Signal[Bool]
+  subchats : signals::Signal[Bool]
   only_here : signals::Signal[Bool]
   station : signals::Signal[String]
   released : signals::Signal[Bool]
@@ -259,6 +265,7 @@ fn finder_new() -> Finder {
     picks: signals::signal([]),
     keyed: signals::signal(0, same=fn(a, b) { a == b }),
     archived: signals::signal(true),
+    subchats: signals::signal(true),
     only_here: signals::signal(false),
     station: signals::signal(""),
     released: signals::signal(false),
@@ -324,6 +331,7 @@ pub fn finder_cleared() -> Unit {
   finder.v.tab_rooms.clear()
   finder.v.released.set(false)
   finder.v.archived.set(true)
+  finder.v.subchats.set(true)
   finder.v.only_here.set(false)
   finder.v.station.set("")
   finder.v.pending_reset = None
@@ -471,6 +479,7 @@ fn search_params(scope_ : String, query : String) -> collections::OrderedMap[Str
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("query", codec::Json::String(query))])
   let key = finder_filter_key(query)
   if !key.archived { params.set("archived", codec::Json::False) }
+  if !key.subchats { params.set("subchats", codec::Json::False) }
   if key.only_here { params.set("elsewhere", codec::Json::False) }
   if key.station != "" { params.set("station", codec::Json::String(key.station)) }
   let kind = key.kind
@@ -726,6 +735,7 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
       match action {
         "all" => finder.v.kind.set("")
         "archived" => finder.v.archived.set(true)
+        "subchats" => finder.v.subchats.set(true)
         "everywhere" => finder.v.only_here.set(false)
         _ => finder_clear_filters()
       }
@@ -1964,6 +1974,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
           match now() {
             .Broaden("all", _) => "arrow-left"
             .Broaden("archived", _) => "archive"
+            .Broaden("subchats", _) => "branch"
             .Broaden("everywhere", _) => "web"
             .Broaden(_, _) => "filter"
             _ => "close"
@@ -2274,6 +2285,7 @@ fn finder_filter_count() -> Int {
   let key = finder_filter_key("")
   let mut n = 0
   if !key.archived { n = n + 1 }
+  if !key.subchats { n = n + 1 }
   if key.only_here { n = n + 1 }
   if key.station != "" { n = n + 1 }
   n
@@ -2372,36 +2384,345 @@ fn finder_station_mark(b : view::View, station : () -> Option[sfbase::Station], 
   }, loc="src/sfpages/switcher.pion@stillfail")
 }
 
-fn finder_station_rows(parent : view::View, stations : () -> Array[sfbase::Station], lookup : (String) -> Option[sfbase::Station]) -> Unit {
+fn finder_switch_row(
+  parent : view::View,
+  body_px : Double,
+  label : () -> String,
+  on : () -> Bool,
+  set : (Bool) -> Unit,
+  disabled? : () -> Bool,
+  note? : () -> String,
+) -> Unit {
+  let disabled = disabled.unwrap_or(fn() { false })
+  let note = note.unwrap_or(fn() { "" })
+  let has_note = fn() { note() != "" }
+  parent.box(fn(srow) {
+    srow
+    .row(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail")
+    .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/switcher.pion@stillfail")
+    .padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/switcher.pion@stillfail")
+    .gap(.Is(8.0), loc="src/sfpages/switcher.pion@stillfail")
+    .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+    .on_press(fn() {
+      if !signals::untracked(disabled) {
+        set(!signals::untracked(on))
+      }
+    })
+    |> ignore
+    srow.box(fn(words_col) {
+      words_col
+      .row(.Is(false), loc="src/sfpages/switcher.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+      .gap(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+      |> ignore
+      sf::words_node(words_col, label, fn() { filter_panel_nav_words() }, loc="src/sfpages/switcher.pion@stillfail")
+      .cuts(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+      |> ignore
+      words_col.show(at_once=true, has_note, fn(ns) {
+        sf::words_node(ns, note, fn() { ui::text_style(size=.Meta, color=.Subtle, wrap=true) }, loc="src/sfpages/switcher.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/switcher.pion@stillfail")
+    }, loc="src/sfpages/switcher.pion@stillfail")
+    |> ignore
+    sf::switch_node(srow, on, set, label, disabled=disabled, loc="src/sfpages/switcher.pion@stillfail")
+  }, loc="src/sfpages/switcher.pion@stillfail")
+  |> ignore
+}
+
+fn finder_station_choice_row(
+  slot : view::View,
+  key : String,
+  label : () -> String,
+  station : () -> Option[sfbase::Station],
+  selected : () -> Bool,
+  lit : () -> Bool,
+  point : () -> Unit,
+  press : () -> Unit,
+  row_h : Double,
+  pad_x : Double,
+  outer_px : Double,
+) -> Unit {
+  slot.padding(.Is((outer_px, 0.0, outer_px, 0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  sf::action_box_node(slot, label, fn(_) { press() }, fn(row) {
+    row
+    .row(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail")
+    .min_height(.Is(Some(row_h)), loc="src/sfpages/switcher.pion@stillfail")
+    .padding(.Is((pad_x, 0.0, pad_x, 0.0)), loc="src/sfpages/switcher.pion@stillfail")
+    .gap(.Is(8.0), loc="src/sfpages/switcher.pion@stillfail")
+    .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+    .ground(.By(fn() { if lit() { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/switcher.pion@stillfail")
+    .on_pointer_moved(point)
+    |> ignore
+    sf::concentric_radius_node(row, fn() { if sf::comma_look_now() { sf::comma_menu_row_corner } else if sf::in_small_panel_node(row) { sf::row_corner } else { sf::quiet_row_corner } }, loc="src/sfpages/switcher.pion@stillfail")
+    row.box(fn(lead) {
+      lead
+      .row(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+      .width(.Is(Some(18.0)), loc="src/sfpages/switcher.pion@stillfail")
+      .height(.Is(Some(18.0)), loc="src/sfpages/switcher.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/switcher.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail")
+      |> ignore
+      if key == "" {
+        sf::icon_node(lead, "server", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      } else {
+        finder_station_mark(lead, station, 15.0)
+      }
+    }, loc="src/sfpages/switcher.pion@stillfail")
+    |> ignore
+    sf::words_node(row, label, fn() { filter_panel_nav_words() }, loc="src/sfpages/switcher.pion@stillfail")
+    .grow(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+    .cuts(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+    .allow_ellipsis(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+    |> ignore
+    row.show(at_once=true, selected, fn(ck) {
+      ck.shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.accent }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    }, loc="src/sfpages/switcher.pion@stillfail")
+  }, loc="src/sfpages/switcher.pion@stillfail")
+  |> ignore
+}
+
+fn finder_station_picker_view(
+  parent : view::View,
+  title : () -> String,
+  stations : () -> Array[sfbase::Station],
+  options : () -> Array[(String, String)],
+  lookup : (String) -> Option[sfbase::Station],
+  current : () -> String,
+  select : (String) -> Unit,
+  back : Option[() -> Unit],
+  row_h : Double,
+  max_h : Double,
+  pad_x : Double,
+  outer_px : Double,
+  auto_focus : Bool,
+) -> Unit {
   let query = signals::signal("")
+  let field = ui::Field::new()
+  let no_active = "__none__"
+  let active : signals::Signal[String] = signals::signal(no_active, same=fn(a, b) { a == b })
   let many = fn() { stations().length() > 6 }
-  parent.show(at_once=true, many, fn(slot) {
-    sf::input_node(slot, ui::Field::new(), placeholder_by=fn() { sf::t("web-main.switcher.search") }, small=true, edited=fn(s) { query.set(utf16::to_lower(s.trim())) }) |> ignore
-    slot.owns(fn() { query.set("") }) |> ignore
-  }, loc="src/sfpages/switcher.pion@stillfail")
-  let keys = fn() {
-    let all = stations()
-    let selected = finder.v.station.get()
-    let out : Array[String] = []
-    if selected != "" && !collections::arr_iter(all).any(fn(st) { st.address == selected }) { out.push(selected) }
-    for st in all {
-      if all.length() <= 6 || query.get() == "" || utf16::to_lower(finder_station_name(lookup(st.address))).contains(query.get()) { out.push(st.address) }
-    }
-    out
+  let opts_c = signals::computed(fn(_) {
+    let q = query.get()
+    let all = options()
+    if !many() || q == "" { return all }
+    collections::arr_filter(all, fn(o) { utf16::to_lower(o.1).contains(q) })
+  })
+  let clear_query = fn() {
+    field.set("")
+    query.set("")
+    active.set(no_active)
   }
-  parent.show(at_once=true, fn() { many() && keys().is_empty() }, fn(slot) {
-    sf::panel_note_node(slot, fn() { sf::t("web-main.switcher.noMatch") }, loc="src/sfpages/switcher.pion@stillfail")
+  let choose_key = fn(key : String) {
+    if !collections::arr_iter(signals::untracked(options)).any(fn(o) { o.0 == key }) { return }
+    clear_query()
+    select(key)
+  }
+  let move_active = fn(delta : Int) {
+    let list = opts_c.untracked()
+    if list.is_empty() { return }
+    let cur = active.untracked()
+    let mut idx = -1
+    for i in 0..<list.length() {
+      if list[i].0 == cur {
+        idx = i
+        break
+      }
+    }
+    let next = if idx < 0 {
+      if delta >= 0 { 0 } else { list.length() - 1 }
+    } else {
+      let n = list.length()
+      (idx + delta + n) % n
+    }
+    active.set(list[next].0)
+  }
+  let go_back = fn() {
+    clear_query()
+    match back {
+      Some(f) => f()
+      None => ()
+    }
+  }
+  let scroll = view::Scroll::new()
+  parent.box(fn(root) {
+    root
+    .row(.Is(false), loc="src/sfpages/switcher.pion@stillfail")
+    .gap(.Is(6.0), loc="src/sfpages/switcher.pion@stillfail")
+    .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+    .on_key(fn(k) {
+      if k.code == ui::key_escape {
+        if query.untracked() != "" {
+          clear_query()
+          true
+        } else if back is Some(_) {
+          go_back()
+          true
+        } else {
+          false
+        }
+      } else if k.code == ui::key_code_down {
+        move_active(1)
+        true
+      } else if k.code == ui::key_code_up {
+        move_active(-1)
+        true
+      } else if k.code == ui::key_code_enter || k.code == ui::key_enter {
+        let k_act = active.untracked()
+        if collections::arr_iter(opts_c.untracked()).any(fn(o) { o.0 == k_act }) {
+          choose_key(k_act)
+          true
+        } else {
+          false
+        }
+      } else {
+        false
+      }
+    })
+    |> ignore
+    root.owns(fn() { clear_query() }) |> ignore
+    match back {
+      Some(_) => {
+        root.box(fn(hd) {
+          hd
+          .row(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail")
+          .min_height(.Is(Some(32.0)), loc="src/sfpages/switcher.pion@stillfail")
+          .gap(.Is(4.0), loc="src/sfpages/switcher.pion@stillfail")
+          .padding(.Is((if outer_px + pad_x >= 3.0 { outer_px + pad_x - 3.0 } else { 0.0 }, 0.0, outer_px + pad_x, 0.0)), loc="src/sfpages/switcher.pion@stillfail")
+          .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+          |> ignore
+          sf::action_box_node(hd, fn() { sf::t("common.back") }, fn(_) { go_back() }, fn(btn) {
+            btn
+            .row(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+            .width(.Is(Some(24.0)), loc="src/sfpages/switcher.pion@stillfail")
+            .height(.Is(Some(24.0)), loc="src/sfpages/switcher.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail")
+            .lies_along(.Is(.Middle), loc="src/sfpages/switcher.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail")
+            |> ignore
+            btn.radius(.By(fn() { if sf::comma_look_now() { sf::comma_menu_row_corner } else { 12.0 } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            sf::hover_ground_node(btn)
+            sf::icon_node(btn, "chevron-left", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          }, loc="src/sfpages/switcher.pion@stillfail")
+          |> ignore
+          sf::words_node(hd, title, fn() { ui::text_style(size=.Ui, weight=.Medium, wrap=false) }, loc="src/sfpages/switcher.pion@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+          .cuts(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/switcher.pion@stillfail")
+        |> ignore
+      }
+      None => ()
+    }
+    root.show(at_once=true, many, fn(slot) {
+      slot.padding(.Is((outer_px + pad_x, 0.0, outer_px + pad_x, 0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      let inp = sf::input_node(
+        slot,
+        field,
+        placeholder_by=fn() { sf::t("common.search") },
+        small=true,
+        leaves=[ui::key_code_down, ui::key_code_up, ui::key_escape],
+        edited=fn(s) {
+          let q = utf16::to_lower(s.trim())
+          query.set(q)
+          let list = opts_c.untracked()
+          if q == "" {
+            active.set(no_active)
+          } else if !list.is_empty() && !collections::arr_iter(list).any(fn(o) { o.0 == active.untracked() }) {
+            active.set(list[0].0)
+          }
+        },
+        submitted=fn(_) {
+          let k_act = active.untracked()
+          if collections::arr_iter(opts_c.untracked()).any(fn(o) { o.0 == k_act }) {
+            choose_key(k_act)
+          }
+        },
+      )
+      inp.radius(.By(fn() { if sf::comma_look_now() { sf::comma_menu_row_corner } else { sf::row_corner } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      if auto_focus {
+        signals::after_flush(fn() { field.focus() })
+      }
+    }, loc="src/sfpages/switcher.pion@stillfail")
+    root.show(at_once=true, fn() { many() && opts_c.get().is_empty() }, fn(slot) {
+      slot.padding(.Is((outer_px + pad_x, 2.0, outer_px + pad_x, 2.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      sf::panel_note_node(slot, fn() { sf::t("web-main.switcher.noMatch") }, loc="src/sfpages/switcher.pion@stillfail")
+    }, loc="src/sfpages/switcher.pion@stillfail")
+    root.box(fn(wrap) {
+      wrap
+      .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+      .max_height(.Is(Some(max_h)), loc="src/sfpages/switcher.pion@stillfail")
+      .clips(.By(fn() { scroll.goes() }), loc="src/sfpages/switcher.pion@stillfail")
+      .bounds_input(.By(fn() { scroll.goes() }), loc="src/sfpages/switcher.pion@stillfail")
+      |> ignore
+      wrap.leaves_typing() |> ignore
+      wrap.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(list) {
+        list.row(.Is(false), loc="src/sfpages/switcher.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        list.each(fn() { opts_c.get() }, fn(o) { o.0 }, at_once=true, fn(slot, opt) {
+          let key = signals::untracked(fn() { opt.get().0 })
+          finder_station_choice_row(
+            slot,
+            key,
+            fn() { opt.get().1 },
+            fn() { lookup(key) },
+            fn() { current() == key },
+            fn() { active.get() == key },
+            fn() { active.set(key) },
+            fn() { choose_key(key) },
+            row_h,
+            pad_x,
+            outer_px,
+          )
+        })
+      }) |> ignore
+    }, loc="src/sfpages/switcher.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/switcher.pion@stillfail")
-  parent.each(keys, fn(k) { k }, at_once=true, fn(slot, sig) {
-    let address = sig.untracked()
-    let name = fn() { finder_station_name(lookup(address)) }
-    let selected = fn() { finder.v.station.get() == address }
-    sf::panel_said_row_node(slot, fn() { [text::span(name())] }, fn() {
-      finder_reset_page(); finder.v.station.set(if finder.v.station.untracked() == address { "" } else { address })
-    }, name, chosen=selected, lead=fn(row, size) {
-      finder_station_mark(row, fn() { lookup(address) }, size)
-    }, end=fn() { if selected() { "✓" } else { "" } }, loc="src/sfpages/switcher.pion@stillfail")
-  }, loc="src/sfpages/switcher.pion@stillfail")
+  |> ignore
+}
+
+fn finder_station_sheet(
+  from : sf::Anchor,
+  along : view::Along,
+  title : String,
+  stations : () -> Array[sfbase::Station],
+  options : () -> Array[(String, String)],
+  lookup : (String) -> Option[sfbase::Station],
+  current : () -> String,
+  select : (String) -> Unit,
+) -> Unit {
+  sf::panel_nodes(title, fn(pv, close) {
+    finder_station_picker_view(
+      pv,
+      fn() { title },
+      stations,
+      options,
+      lookup,
+      current,
+      fn(key) {
+        select(key)
+        if sf::panel_depth() > 1 { sf::panel_back() |> ignore } else { close() }
+      },
+      None,
+      42.0,
+      308.0,
+      0.0,
+      0.0,
+      false,
+    )
+  }, from=from, w=filter_panel_w(), along=along, hugs=true)
 }
 
 fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], offered : () -> Array[Offered], at : sf::ListAt, refocus : () -> Unit, panel : Bool) -> Unit {
@@ -2419,15 +2740,38 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
     let rows = named.get()
     match collections::ordered_map_get_mapkey(index, address) { Some(i) => collections::arr_get(rows, i); None => None }
   }
-  let station_name = fn() { finder_station_name(lookup(finder.v.station.get())) }
+  let all_stations_label = fn() { sf::t("web-main.newChat.allStationsShort") }
+  let station_name = fn() {
+    let cur = finder.v.station.get()
+    if cur == "" { all_stations_label() } else { finder_station_name(lookup(cur)) }
+  }
+  let station_options = fn() -> Array[(String, String)] {
+    let out : Array[(String, String)] = [("", all_stations_label())]
+    let all = stations()
+    let selected = finder.v.station.get()
+    if selected != "" && !collections::arr_iter(all).any(fn(st) { st.address == selected }) {
+      out.push((selected, finder_station_name(None)))
+    }
+    for st in all {
+      out.push((st.address, finder_station_name(lookup(st.address))))
+    }
+    out
+  }
+  let pick_station = fn(address : String) {
+    if address != "" && !collections::arr_iter(signals::untracked(stations)).any(fn(st) { st.address == address }) { return }
+    finder_reset_page()
+    finder.v.station.set(address)
+  }
   let opener = sf::Opener::new()
   let archived = fn() { sf::t("web-main.switcher.hideArchived") }
+  let subchats = fn() { sf::t("web-main.switcher.hideSubchats") }
   let here = fn() { sf::t("web-main.switcher.onlyHere") }
   let station_title = fn() { finder_tab_name("station") }
   let label = fn() {
     let key = effective()
     let names : Array[String] = []
     if !key.archived { names.push(archived()) }
+    if !key.subchats { names.push(subchats()) }
     if key.only_here { names.push(here()) }
     if key.station != "" { names.push(station_title() + " " + station_name()) }
     if names.is_empty() { sf::t("web-main.attention.filter") }
@@ -2443,9 +2787,12 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
     finder_effective_filters(finder.v.kind.get(), multi())
   }
   let station_visible = fn() { options().station && (stations().length() > 1 || finder.v.station.get() != "") }
-  let has_options = fn() {
+  let toggles_visible = fn() {
     let o = options()
-    o.archived || o.here || o.implied || station_visible()
+    o.archived || o.subchats || o.here || o.implied
+  }
+  let has_options = fn() {
+    toggles_visible() || station_visible()
   }
   let filters = fn(anchor : view::View) {
     if sf::presented_from(.Node(anchor)) {
@@ -2455,31 +2802,139 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
     sf::panel_nodes(sf::t("web-main.attention.filter"), fn(pv, close) {
       // Returning from a project picker presents the parent with a fresh serial.
       opener.mark()
+      let picking_station = signals::signal(false)
+      pv.owns(fn() { picking_station.set(false) }) |> ignore
       pv.reacts(has_options, fn(any) {
         if !any && sf::presented_from(.Node(anchor)) { sf::close_presented() }
       }, at_start=false)
       pv.box(fn(col) {
-        sf::style_node(col, fn() { ui::style(w=.Full, gap=.S1) }, loc="src/sfpages/switcher.pion@stillfail")
-        col.show(at_once=true, fn() { options().archived }, fn(slot) {
-          slot.on_press(fn() { finder_reset_page(); finder.v.archived.set(!finder.v.archived.untracked()) }) |> ignore
-          sf::panel_switch_row_node(slot, archived, fn() { !finder.v.archived.get() }, fn(on) { finder_reset_page(); finder.v.archived.set(!on) }, loc="src/sfpages/switcher.pion@stillfail")
+        let fit = filter_panel_fit(pv, col)
+        let in_pop = fit.in_pop
+        let body_px = fit.body_px
+        let row_outer_px = if in_pop && !fit.comma { body_px } else { 0.0 }
+        let row_inner_px = if in_pop && fit.comma { body_px } else { 0.0 }
+        let show_main = fn() { !in_pop || !picking_station.get() }
+        let show_picker = fn() { in_pop && picking_station.get() }
+        col.show(at_once=true, show_main, fn(main) {
+          main
+          .row(.Is(false), loc="src/sfpages/switcher.pion@stillfail")
+          .gap(.Is(if fit.comma { 8.0 } else { 10.0 }), loc="src/sfpages/switcher.pion@stillfail")
+          .padding(.By(fn() { (0.0, if in_pop && !fit.comma && !toggles_visible() { cvp_pad_x } else { 0.0 }, 0.0, 0.0) }), loc="src/sfpages/switcher.pion@stillfail")
+          .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+          |> ignore
+          main.show(at_once=true, toggles_visible, fn(sec) {
+            sec.row(.Is(false), loc="src/sfpages/switcher.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            sec.show(at_once=true, fn() { options().archived }, fn(slot) {
+              finder_switch_row(slot, body_px, archived, fn() { !finder.v.archived.get() }, fn(on) { finder_reset_page(); finder.v.archived.set(!on) })
+            }, loc="src/sfpages/switcher.pion@stillfail")
+            sec.show(at_once=true, fn() { options().subchats }, fn(slot) {
+              finder_switch_row(slot, body_px, subchats, fn() { !finder.v.subchats.get() }, fn(on) { finder_reset_page(); finder.v.subchats.set(!on) })
+            }, loc="src/sfpages/switcher.pion@stillfail")
+            sec.show(at_once=true, fn() { options().here || options().implied }, fn(slot) {
+              let implied = fn() { options().implied }
+              finder_switch_row(slot, body_px, here, fn() { implied() || finder.v.only_here.get() }, fn(on) {
+                if !implied() { finder_reset_page(); finder.v.only_here.set(on) }
+              }, disabled=implied, note=fn() { if implied() { sf::t("web-main.switcher.stationScope") } else { "" } })
+            }, loc="src/sfpages/switcher.pion@stillfail")
+          }, loc="src/sfpages/switcher.pion@stillfail")
+          main.show(at_once=true, station_visible, fn(sp) {
+            sp.row(.Is(false), loc="src/sfpages/switcher.pion@stillfail").gap(.Is(if fit.comma { 8.0 } else { 10.0 }), loc="src/sfpages/switcher.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            sp.show(at_once=true, toggles_visible, fn(rs) {
+              rs.width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+              filter_panel_rule_node(rs, bleed?=fit.rule_bleed)
+            }, loc="src/sfpages/switcher.pion@stillfail")
+            sp.box(fn(sec) {
+              sec
+              .row(.Is(false), loc="src/sfpages/switcher.pion@stillfail")
+              .padding(.Is((row_outer_px, 0.0, row_outer_px, 0.0)), loc="src/sfpages/switcher.pion@stillfail")
+              .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+              |> ignore
+              sf::action_box_node(sec, fn() { station_title() + ", " + station_name() }, fn(_) {
+                if in_pop {
+                  picking_station.set(true)
+                } else {
+                  close()
+                  finder_station_sheet(.Node(anchor), .End, station_title(), stations, station_options, lookup, fn() { finder.v.station.get() }, pick_station)
+                }
+              }, fn(row) {
+                row
+                .row(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+                .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+                .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/switcher.pion@stillfail")
+                .padding(.Is((row_inner_px, 0.0, row_inner_px, 0.0)), loc="src/sfpages/switcher.pion@stillfail")
+                .gap(.Is(8.0), loc="src/sfpages/switcher.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail")
+                |> ignore
+                sf::concentric_radius_node(row, fn() { if sf::comma_look_now() { sf::comma_menu_row_corner } else if sf::in_small_panel_node(row) { sf::row_corner } else { sf::quiet_row_corner } }, loc="src/sfpages/switcher.pion@stillfail")
+                sf::hover_ground_node(row)
+                sf::words_node(row, station_title, fn() { filter_panel_nav_words() }, loc="src/sfpages/switcher.pion@stillfail")
+                .grow(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+                .shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+                .basis(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+                .min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+                .cuts(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+                .allow_ellipsis(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+                |> ignore
+                row.box(fn(tail) {
+                  tail
+                  .row(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/switcher.pion@stillfail")
+                  .gap(.Is(4.0), loc="src/sfpages/switcher.pion@stillfail")
+                  .shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+                  .min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+                  |> ignore
+                  tail.show(at_once=true, fn() { finder.v.station.get() != "" }, fn(mk) {
+                    mk.shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+                    finder_station_mark(mk, fn() { lookup(finder.v.station.get()) }, 14.0)
+                  }, loc="src/sfpages/switcher.pion@stillfail")
+                  sf::words_node(tail, station_name, fn() { filter_panel_head_look() }, loc="src/sfpages/switcher.pion@stillfail")
+                  .shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+                  .min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+                  .cuts(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+                  .allow_ellipsis(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+                  |> ignore
+                  sf::icon_node(tail, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+                }, loc="src/sfpages/switcher.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/switcher.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/switcher.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/switcher.pion@stillfail")
         }, loc="src/sfpages/switcher.pion@stillfail")
-        col.show(at_once=true, fn() { options().here || options().implied }, fn(slot) {
-          let implied = fn() { options().implied }
-          slot.on_press(fn() { if !implied() { finder_reset_page(); finder.v.only_here.set(!finder.v.only_here.untracked()) } }) |> ignore
-          sf::panel_switch_row_node(slot, here, fn() { implied() || finder.v.only_here.get() }, fn(on) {
-            if !implied() { finder_reset_page(); finder.v.only_here.set(on) }
-          }, disabled=implied, note=fn() { if implied() { sf::t("web-main.switcher.stationScope") } else { "" } }, loc="src/sfpages/switcher.pion@stillfail")
-        }, loc="src/sfpages/switcher.pion@stillfail")
-        col.show(at_once=true, station_visible, fn(group) {
-          sf::panel_heading_node(group, station_title, loc="src/sfpages/switcher.pion@stillfail")
-          group.box(fn(rows) {
-            rows.gap(.Is(4.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-            finder_station_rows(rows, stations, lookup)
-          }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        col.show(at_once=true, show_picker, fn(pick_host) {
+          pick_host
+          .padding(.Is((0.0, if in_pop && !fit.comma { cvp_pad_x } else { 0.0 }, 0.0, 0.0)), loc="src/sfpages/switcher.pion@stillfail")
+          .width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail")
+          |> ignore
+          finder_station_picker_view(
+            pick_host,
+            station_title,
+            stations,
+            station_options,
+            lookup,
+            fn() { finder.v.station.get() },
+            fn(key) {
+              pick_station(key)
+              picking_station.set(false)
+            },
+            Some(fn() { picking_station.set(false) }),
+            32.0,
+            224.0,
+            row_inner_px,
+            row_outer_px,
+            true,
+          )
         }, loc="src/sfpages/switcher.pion@stillfail")
       }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
-    }, from=.Node(anchor), w=cvp_panel_w, along=.End, hugs=true)
+    }, from=.Node(anchor), w=filter_panel_w(), heads_itself=true, hugs=true, along=.End, head_end=fn(h) {
+      h.min_height(.Is(Some(44.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      h.show(at_once=true, finder_filters_active, fn(cl) {
+        sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
+          finder_clear_filters()
+        }, tone=.Accent, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      }, loc="src/sfpages/switcher.pion@stillfail")
+    })
     opener.mark()
   }
   // Refocus after the presenter has restored the opener, including a project step.
@@ -2596,8 +3051,10 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           let plain = fn() { "" }
           let no_mark = fn(_ : view::View) { }
           let restore = fn() { finder_reset_page(); finder.v.archived.set(true) }
+          let restore_subchats = fn() { finder_reset_page(); finder.v.subchats.set(true) }
           let everywhere = fn() { finder_reset_page(); finder.v.only_here.set(false) }
           active(fn() { !effective().archived }, archived, plain, no_mark, fn(_) { restore(); refocus() }, restore)
+          active(fn() { !effective().subchats }, subchats, plain, no_mark, fn(_) { restore_subchats(); refocus() }, restore_subchats)
           active(fn() { effective().only_here }, here, plain, no_mark, fn(_) { everywhere(); refocus() }, everywhere)
           active(fn() { effective().station != "" }, station_name, station_title, fn(b) {
             finder_station_mark(b, fn() { lookup(finder.v.station.get()) }, 13.0, pill=true)
@@ -2780,6 +3237,7 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
   let scope_key = FinderCountScope::{
     query: key.query,
     archived: finder.v.archived.untracked(),
+    subchats: finder.v.subchats.untracked(),
     only_here: finder.v.only_here.untracked(),
     station: finder.v.station.untracked(),
   }
@@ -2831,6 +3289,7 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
 fn finder_clear_filters() -> Unit {
   finder_reset_page()
   finder.v.archived.set(true)
+  finder.v.subchats.set(true)
   finder.v.only_here.set(false)
   finder.v.station.set("")
 }
@@ -2840,8 +3299,9 @@ fn finder_broaden_lines(lines : Array[FindLine]) -> Unit {
   let key = finder_filter_key(finder.v.query)
   if key.kind != "" { lines.push(.Broaden("all", sf::t("web-main.switcher.broadenAll"))) }
   if !key.archived { lines.push(.Broaden("archived", sf::t("web-main.switcher.broadenArchived"))) }
+  if !key.subchats { lines.push(.Broaden("subchats", sf::t("web-main.switcher.broadenSubchats"))) }
   if key.only_here { lines.push(.Broaden("everywhere", sf::t("web-main.switcher.broadenEverywhere"))) }
-  if key.station != "" || (!key.archived && key.only_here) {
+  if key.station != "" || finder_filter_count() > 1 {
     lines.push(.Broaden("clear_filters", sf::t("web-main.switcher.broadenClearFilters")))
   }
 }
