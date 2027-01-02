@@ -1377,14 +1377,66 @@ test "connect wizard: plugin policy already off on first frame closes pluginCred
     }),
   }
   let before_replace = sf::last_presented()
+  let mut replace_serial = 0
+  signals::start_batch()
   cd_plugin_secret_dialog(core, here, "ws1/st1", Some(cv))
-  let replace_serial = sf::last_presented()
-  if replace_serial <= before_replace { panic("replace dialog must allocate a new serial") }
-  if !sf::presented_open_now(replace_serial) { panic("replace dialog must be open before policy flip") }
+  replace_serial = sf::last_presented()
+  if replace_serial <= before_replace {
+    signals::end_batch()
+    panic("replace dialog must allocate a new serial")
+  }
+  if !sf::presented_open_now(replace_serial) {
+    signals::end_batch()
+    panic("replace dialog must be open before policy flip")
+  }
   sfbase::plugins_feature.set(false)
+  signals::end_batch()
   td.run_for(ui::move_most_ms)
   if sf::presented_open_now(replace_serial) { panic("replace dialog must close immediately on first frame when plugins is off") }
   if sf::presenting() { panic("replace dialog must leave no open overlay after closing on first frame") }
+  sfbase::reset()
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
+test "connect wizard: late empty plugins after cancel does not reopen station wizard" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let make_empty = fn(st : String) {
+    settings::obj([
+      ("station", settings::str(st)),
+      ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::True),
+      ("canWrite", codec::Json::True),
+      ("canSign", codec::Json::True),
+      ("headOk", codec::Json::True),
+      ("total", codec::Json::Number(0.0, Option::None)),
+      ("page", codec::Json::Number(0.0, Option::None)),
+      ("pageSize", codec::Json::Number(64.0, Option::None)),
+      ("plugins", codec::Json::Array([])),
+    ])
+  }
+  let st1_state : signals::Signal[Int] = signals::signal(0)
+  let c_calls : Array[(String, codec::Json)] = []
+  let c_t = cw_tester(1280.0, ["ws1/st1"], false, [], c_calls, topics=fn(name, params, got) {
+    if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+      if st1_state.get() == 0 {
+        sfbase::Topic::{ ..got, value: Option::None, error: Option::None }
+      } else {
+        sfbase::Topic::{ ..got, value: Some(make_empty("st1")) }
+      }
+    } else { got }
+  })
+  sfbase::plugins_feature.set(true)
+  cw_add(c_t)
+  let old_serial = sf::last_presented()
+  if !sf::presented_open_now(old_serial) { panic("wizard should be open while plugins loads") }
+  // Dismiss before empty plugins arrive, without waiting for the exit animation to finish.
+  sf::close_presented_of(old_serial)
+  if sf::presented_open_of(old_serial) { panic("wizard serial should be closed immediately after cancel") }
+  st1_state.set(1)
+  c_t.run_for(ui::move_most_ms)
+  if sf::last_presented() != old_serial { panic("late empty plugins must not open a new wizard serial") }
+  if sf::presenting() { panic("no ghost wizard overlay should remain open") }
+  if cw_calls(c_calls, "connect.flow.open").length() != 0 { panic("late empty plugins must not call connect.flow.open") }
   sfbase::reset()
   sfbase::plugins_feature.set(prev_plugins)
 }

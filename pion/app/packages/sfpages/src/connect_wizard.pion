@@ -304,6 +304,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
     flow.v = None
   }
   let gone = fn() {
+    moved.v = true
     drop()
     match hub_draft.v {
       Some(d) => hub_draft_close(d)
@@ -320,6 +321,12 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
   // (this wizard dialog's presented serial, so closing never pops an overlay stacked above it)
   let dialog_serial : signals::Ref[Int] = signals::ref_new(0)
   let pending_fallthrough : signals::Ref[Bool] = signals::ref_new(false)
+  let fallthrough = fn() {
+    // Never reopen a ghost wizard if the user already dismissed this dialog (even while its exit animation runs).
+    guard dialog_serial.v > 0 && sf::presented_open_of(dialog_serial.v) else { return }
+    sf::close_presented_of(dialog_serial.v)
+    new_connect_dialog(src, core, here, targets[0].station)
+  }
   // (where it runs chosen: the Hub's steps, or the station's wizard on the platform's own first step)
   let enter = fn(place : String, p : String, plugin_meta : Option[codec::Json]) {
     if place == "hub" {
@@ -415,8 +422,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
           moved.v = true
           // Close by serial without setting `chosen=true`, so the replacement wizard is not mounted under the old one.
           if dialog_serial.v > 0 {
-            sf::close_presented_of(dialog_serial.v)
-            new_connect_dialog(src, core, here, targets[0].station)
+            fallthrough()
           } else {
             pending_fallthrough.v = true
           }
@@ -443,8 +449,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
   dialog_serial.v = sf::last_presented()
   if pending_fallthrough.v && dialog_serial.v > 0 {
     pending_fallthrough.v = false
-    sf::close_presented_of(dialog_serial.v)
-    new_connect_dialog(src, core, here, targets[0].station)
+    fallthrough()
   }
 }
 
