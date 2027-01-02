@@ -291,10 +291,10 @@ test("an account's own settings are answered on its Account object, its Director
     personalLockChanged: async (...args: unknown[]) => void told.push(`lock ${JSON.stringify(args)}`),
     userClassicChanged: async (...args: unknown[]) => void told.push(`classic ${JSON.stringify(args)}`),
   };
-  const env = { DIRECTORY_SOCKETS: "primary", ACCOUNTS: { getByName: (sub: string) => (assert.equal(sub, "u_a"), account) }, DIRECTORY: { getByName: () => directory } } as unknown as Parameters<typeof accountSettings>[0];
+  const env = { DIRECTORY_SOCKETS: "primary", ACCOUNTS: { getByName: (sub: string) => (assert.equal(sub, "u_a"), account) } } as unknown as Parameters<typeof accountSettings>[0];
   const url = new URL("https://app.example.test/v1/me/personal-lock?root=r1");
   const answer = async (method: string, path: string, input: Record<string, unknown> = {}) => {
-    const res = await accountSettings(env, method, url, path, "u_a", input);
+    const res = await accountSettings(env, directory, method, url, path, "u_a", input);
     return res && [res.status, await res.json()];
   };
   assert.deepEqual(await answer("GET", "/v1/me/personal-lock"), [200, { head: "r1", entries: [], serves: ["person-retire"] }]);
@@ -325,17 +325,22 @@ test("an account's own settings are answered on its Account object, its Director
   assert.deepEqual(await answer("PATCH", "/v1/me/experimental", { experimental: {} }), [200, { experimental: { b: true }, rev: 1 }]);
   assert.deepEqual(told, []);
   for (const [method, path] of [["DELETE", "/v1/me/personal-lock"], ["POST", "/v1/me/classic"], ["PUT", "/v1/me/experimental"], ["GET", "/v1/me/picture"]] as const) {
-    assert.equal(await accountSettings(env, method, url, path, "u_a", {}), null, `${method} ${path}`);
+    assert.equal(await accountSettings(env, directory, method, url, path, "u_a", {}), null, `${method} ${path}`);
   }
 });
 
-test("a view's change hides from anyone but its managers the keys a cloud names for them alone", () => {
-  const before = { id: "w1", name: "W", members: [], stations: [], rigs: [], invitations: [], added: [] } as unknown as AlikeView;
-  const now = { ...before, name: "W2", seats_note: "ten left" } as unknown as AlikeView;
-  const only = new Set(["seats_note"]);
-  assert.deepEqual(viewTold(before, now, false).set, { name: "W2", seats_note: "ten left" });
-  assert.deepEqual(viewTold(before, now, false, undefined, only).set, { name: "W2" });
-  assert.deepEqual(viewTold(before, now, true, undefined, only).set, { name: "W2", seats_note: "ten left" });
-  assert.deepEqual(viewTold(now, before, false, undefined, only), { set: { name: "W" } });
-  assert.deepEqual(viewTold(now, before, true, undefined, only).unset, ["seats_note"]);
+test("a view's change hides from anyone but its managers the fields, lists and ui_config a cloud names for them alone", () => {
+  const before = { id: "w1", name: "W", members: [], stations: [{ id: "s1", name: "S1" }], rigs: [], invitations: [], added: [] } as unknown as AlikeView;
+  const now = { ...before, name: "W2", seats_note: "ten left", stations: [{ id: "s2", name: "S2" }] } as unknown as AlikeView;
+  const only = new Set(["seats_note", "stations", "ui_config"]);
+  const ui = { prev: null, next: { hidden: ["vault" as ClientFeatureKey] } };
+  const back = { prev: ui.next, next: null };
+  // Without them, everyone is told every change.
+  assert.deepEqual(viewTold(before, now, false, ui), { set: { ui_config: ui.next, name: "W2", seats_note: "ten left" }, put: { stations: [{ id: "s2", name: "S2" }] }, gone: { stations: ["s1"] } });
+  // Anyone but a manager is told none of them, set or unset, put or gone.
+  assert.deepEqual(viewTold(before, now, false, ui, only), { set: { name: "W2" } });
+  assert.deepEqual(viewTold(now, before, false, back, only), { set: { name: "W" } });
+  // A manager is told them all, both ways.
+  assert.deepEqual(viewTold(before, now, true, ui, only), { set: { ui_config: ui.next, name: "W2", seats_note: "ten left" }, put: { stations: [{ id: "s2", name: "S2" }] }, gone: { stations: ["s1"] } });
+  assert.deepEqual(viewTold(now, before, true, back, only), { set: { name: "W" }, unset: ["ui_config", "seats_note"], put: { stations: [{ id: "s1", name: "S1" }] }, gone: { stations: ["s2"] } });
 });

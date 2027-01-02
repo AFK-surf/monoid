@@ -235,24 +235,27 @@ const KEYED = { members: "sub", stations: "id", rigs: "id", invitations: "id", a
 
 /** What changed from `before` to `now`, told so (AccountEvent `workspace`): a manager's with the invitations and
  * added, anyone else's without, as their views are (`station_memberships` is never pushed), nor any of
- * `managerOnlyKeys`, fields a cloud keeps in a view for its managers alone. */
+ * `managerOnlyKeys`, fields, lists or `ui_config` a cloud keeps in a view for its managers alone. */
 export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui?: { prev: WorkspaceUiConfig | null; next: WorkspaceUiConfig | null }, managerOnlyKeys?: ReadonlySet<string>): ViewTold {
   const told: Required<ViewTold> = { set: {}, unset: [], put: {}, gone: {} };
+  const hidden = (key: string) => !manager && managerOnlyKeys?.has(key) === true;
   // (`ui_config` as the one told reads it: their role's, else what the caller worked out for them; the policy never)
   const prev = ui ? ui.prev : uiConfigForRole(policyOfView(before), manager);
   const next = ui ? ui.next : uiConfigForRole(policyOfView(now), manager);
-  if (prev && !next) told.unset.push("ui_config");
-  else if (next && JSON.stringify(prev) !== JSON.stringify(next)) told.set.ui_config = next;
+  if (!hidden("ui_config")) {
+    if (prev && !next) told.unset.push("ui_config");
+    else if (next && JSON.stringify(prev) !== JSON.stringify(next)) told.set.ui_config = next;
+  }
   const was = before as unknown as Record<string, unknown>;
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
-    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "l4es_allowed" || key === "cloud_station" || key === "platform_hub_opt_in" || key === "provision_keys" || key === "operator_provision" || managerOnlyKeys?.has(key) === true)) || key in KEYED) continue;
+    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "l4es_allowed" || key === "cloud_station" || key === "platform_hub_opt_in" || key === "provision_keys" || key === "operator_provision")) || hidden(key) || key in KEYED) continue;
     if (key === "ui_config" || key === "ui_policy") continue;
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];
   }
   for (const [list, key] of Object.entries(KEYED)) {
-    if (!manager && (list === "invitations" || list === "added")) continue;
+    if ((!manager && (list === "invitations" || list === "added")) || hidden(list)) continue;
     const entries = (v: unknown) => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
     const held = new Map(entries(was[list]).map((e) => [e[key], JSON.stringify(e)]));
     const put = entries(is[list]).filter((e) => held.get(e[key]) !== JSON.stringify(e));

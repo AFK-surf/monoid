@@ -312,10 +312,11 @@ const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
 /**
  * An account's own settings, each kept on its Account object, for `sub` whose request the caller let in and whose body
- * it read (`input`): its lock (personal-lock.ts: read, or appended to by linear CAS, waking its workspaces' stations),
- * and its Classic and Experimental switches. Null for any other path or method.
+ * it read (`input`), what changed told to the caller's Directory (`dir`): its lock (personal-lock.ts: read, or appended
+ * to by linear CAS, waking its workspaces' stations), and its Classic and Experimental switches. Null for any other
+ * path or method.
  */
-export async function accountSettings(env: Pick<EnvBase, "ACCOUNTS" | "DIRECTORY_SOCKETS"> & { DIRECTORY: DirectoryCalls<"personalLockChanged" | "userClassicChanged"> }, method: string, url: URL, path: string, sub: string, input: Record<string, unknown>): Promise<Response | null> {
+export async function accountSettings(env: Pick<EnvBase, "ACCOUNTS" | "DIRECTORY_SOCKETS">, dir: ReturnType<DirectoryCalls<"personalLockChanged" | "userClassicChanged">["getByName"]>, method: string, url: URL, path: string, sub: string, input: Record<string, unknown>): Promise<Response | null> {
   // The account's own lock (personal-lock.ts): read it, or append to it by linear CAS, waking its workspaces' stations.
   if (path === "/v1/me/personal-lock") {
     if (method === "GET") {
@@ -336,7 +337,7 @@ export async function accountSettings(env: Pick<EnvBase, "ACCOUNTS" | "DIRECTORY
       // Both locks always enforce linear CAS. Only foreground personal writes set cas: true to heal a
       // missed station wakeup on an idempotent retry. Routine mirrors wake stations only on change.
       if (said.head !== null && (said.changed || input.cas === true)) {
-        await env.DIRECTORY.getByName("primary").personalLockChanged(sub, said.head, said.changed);
+        await dir.personalLockChanged(sub, said.head, said.changed);
       }
       return reply({ head: said.head, entries: said.entries });
     }
@@ -351,7 +352,7 @@ export async function accountSettings(env: Pick<EnvBase, "ACCOUNTS" | "DIRECTORY
       if (!res.ok) return reply({ error: res.error }, 400);
       const notifyPrimary = res.changed && sockets.where(env) === "primary";
       if (res.changed || res.rev > 0) {
-        await onceMore(() => env.DIRECTORY.getByName("primary").userClassicChanged(sub, res.classic, res.rev, notifyPrimary)).catch(() => undefined);
+        await onceMore(() => dir.userClassicChanged(sub, res.classic, res.rev, notifyPrimary)).catch(() => undefined);
       }
       return reply({ classic: res.classic, rev: res.rev });
     }
@@ -618,7 +619,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       };
     });
   }
-  const settings = await accountSettings(env, method, url, path, sub, input);
+  const settings = await accountSettings(env, dir, method, url, path, sub, input);
   if (settings) return settings;
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or
   // taken away (its sign-in's shown again).
