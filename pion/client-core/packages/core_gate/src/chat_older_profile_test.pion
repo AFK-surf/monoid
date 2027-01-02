@@ -15,6 +15,7 @@ struct SqlLogEntry {
   op : String
   sql_kind : String
   sql : String
+  full_sql : String
   steps : Int64
   read_ops : Int64
   read_bytes : Int64
@@ -62,6 +63,7 @@ fn TracePhys::answer(self : TracePhys, op : String, args : base_codec::Json) -> 
     op,
     sql_kind,
     sql: short_sql,
+    full_sql: sql,
     steps: self.ps.vm_steps - s0,
     read_ops: self.ps.read_ops() - o0,
     read_bytes: self.ps.read_bytes() - b0,

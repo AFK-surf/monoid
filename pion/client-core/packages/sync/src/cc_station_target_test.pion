@@ -887,3 +887,64 @@ test "station target: confirmed workspace with unreadable doc refuses restricted
   let _ = ch_refused(core, 10, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:unr-m\"}")
   ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0 && st1.count("POST", "/scheduling/place") == 0 && st2.count("POST", "/scheduling/place") == 0, "unreadable workspace doc produces 0 pending ops and 0 RPCs")
 }
+
+test "station target: tasks-only enforcing station does not flip unset default to All across online_override and reopen" {
+  let (core, _dbs) = pool_open(2)
+  let st1 = pcs_address(1)
+  let st2 = pcs_address(2)
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Alpha"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("TasksB")), ("mode", base_codec::json_str("tasks"))]),
+  ])
+  let ov = fn(enforcing : Bool) -> String {
+    "{\"viewer\":{\"via\":\"m\"},\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":false},\"schedulingEnforced\":" +
+    (if enforcing { "true" } else { "false" }) +
+    ",\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}"
+  }
+  ce_send(core, st1, "overview", ov(false))
+  ce_send(core, st2, "overview", ov(true))
+  core.db.invalidate_caches()
+  core.station_searches.workspace_docs.clear()
+  core.overview_cache.stations_answers.clear()
+  let up = match core.choose_online(OPS_WS) { Ok((rows, _)) => rows; Err(_) => panic("choose_online") }
+  let with_ov = core.choose_unset_default_target(OPS_WS, online_override=Some(up))
+  let without_ov = core.choose_unset_default_target(OPS_WS)
+  ch_must(with_ov is present::StationTarget::Stations(ids) && ids.length() == 1 && ids[0] == "", "online_override skips tasks-only enforcing station")
+  ch_must(without_ov is present::StationTarget::Stations(ids2) && ids2.length() == 1 && ids2[0] == "", "lightweight path skips tasks-only enforcing station")
+  let sub1 = ch_wire(core, "{\"id\":201,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + OPS_WS + "\"}}")
+  let v1 = match sub1 { Some(j) => present::cj_at(j, "value"); None => panic("newChat sub1") }
+  ch_must(!present::cj_true(v1, "autoStation") && ch_s(v1, "kept") == "", "newChat stays single-station default: " + base_codec::json_stringify(v1))
+  let _ = ch_wire(core, "{\"id\":201,\"unsubscribe\":true}")
+  let sub2 = ch_wire(core, "{\"id\":202,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + OPS_WS + "\"}}")
+  let v2 = match sub2 { Some(j) => present::cj_at(j, "value"); None => panic("newChat sub2") }
+  ch_must(base_codec::json_stringify(v1) == base_codec::json_stringify(v2), "reopen matches initial newChat value")
+  let _ = ch_wire(core, "{\"id\":202,\"unsubscribe\":true}")
+  _dbs.dispose()
+}
+
+test "station target: opening newChat does not preload or read large choice:liked" {
+  let (core, dbs) = pool_open(2)
+  let db = core.db
+  let st1 = pcs_address(1)
+  let st2 = pcs_address(2)
+  let ov = "{\"viewer\":{\"via\":\"m\"},\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}"
+  ce_send(core, st1, "overview", ov)
+  ce_send(core, st2, "overview", ov)
+  let mut pad = ""
+  for _ in 0..<256 { pad += "0123456789abcdef" }
+  let big_liked = "{\"combo:claude-opus-5-5|claude||||\":{\"on\":true,\"rev\":1,\"at\":1,\"note\":\"" + pad + "\"}}"
+  ch_must(store::put_workspace_pref(db, OPS_WS, "choice:liked", big_liked) is sql::SqlResult::Ok(_), "seed big choice:liked")
+  ch_must(store::put_workspace_pref(db, OPS_WS, "choice:last", "\"st1\"") is sql::SqlResult::Ok(_), "seed choice:last")
+  let _ = db.flush_soon()
+  ch_must(store::row_cache_trusted(db), "row cache must be trusted")
+  db.invalidate_caches()
+  let _ = ch_wire(core, "{\"id\":301,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + OPS_WS + "\"}}")
+  let s_last = dbs.ran.length()
+  ch_must(store::get_workspace_pref(db, OPS_WS, "choice:last") is sql::SqlResult::Ok(Some("\"st1\"")), "choice:last present")
+  ch_must(pcs_asked(dbs, s_last, dbs.ran.length(), "SELECT") == 0, "choice:last must already be warm from 7-key preload")
+  let s_liked = dbs.ran.length()
+  ch_must(store::get_workspace_pref(db, OPS_WS, "choice:liked") is sql::SqlResult::Ok(Some(v)) && v == big_liked, "choice:liked intact")
+  ch_must(pcs_asked(dbs, s_liked, dbs.ran.length(), "SELECT") == 1, "newChat must NOT preload or read choice:liked")
+  let _ = ch_wire(core, "{\"id\":301,\"unsubscribe\":true}")
+  dbs.dispose()
+}

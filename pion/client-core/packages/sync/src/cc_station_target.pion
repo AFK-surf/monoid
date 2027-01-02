@@ -149,13 +149,33 @@ fn ClientCore::choose_unset_default_target(
 ) -> present::StationTarget {
   match online_override {
     Some(Some(online)) => {
+      let tasks_ids : Map[String, Bool] = Map::new()
+      for ws_row in self.choose_ws_stations(scope_ws) {
+        if cj_string(ws_row, "mode") == Some("tasks") {
+          match cj_string(ws_row, "id") {
+            Some(id) if id.length() > 0 => tasks_ids.set(id, true)
+            _ => ()
+          }
+        }
+      }
+      let is_tasks = fn(s : base_codec::Json) -> Bool {
+        if cj_string(s, "mode") == Some("tasks") { return true }
+        let sid = match cj_string(s, "id") {
+          Some(id) if id.length() > 0 => id
+          _ => match cj_string(s, "station") {
+            Some(addr) => present::choose_station_id(addr)
+            None => ""
+          }
+        }
+        sid.length() > 0 && tasks_ids.contains(sid)
+      }
       for s in online {
-        if cj_string(s, "mode") != Some("tasks") && present::station_labels_match_row(present::whitelist_labels(), s) {
+        if !is_tasks(s) && present::station_labels_match_row(present::whitelist_labels(), s) {
           return present::StationTarget::Labels(present::whitelist_labels())
         }
       }
       for s in online {
-        if choose_chat_station(s) && self.choose_enforcing(s) {
+        if !is_tasks(s) && choose_chat_station(s) && self.choose_enforcing(s) {
           return present::StationTarget::All
         }
       }
