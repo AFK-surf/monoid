@@ -131,13 +131,14 @@ fn builtin_tg_rem_ms(deadline_ms : Int64, fallback_ms : Int64) -> Result[Int64, 
   }
 }
 
-fn builtin_tg_wait_retry(stop : host_runtime::CancelToken, req_cancelled : Option[AtomicInt], ms : Int64, deadline_ms~ : Int64 = 0L) -> Unit {
+fn builtin_tg_wait_retry(stop : host_runtime::CancelToken, req_cancelled : Option[AtomicInt], ms : Int64, deadline_ms~ : Int64 = 0L, on_slice~ : Option[() -> Unit] = None) -> Unit {
   let mut rem = ms
   let has_req = req_cancelled.is_some()
   while rem > 0L {
     if builtin_tg_cancelled(stop, req_cancelled) { return }
     if deadline_ms > 0L && clock_monotonic_us() / 1000L >= deadline_ms { return }
     let slice = if has_req && rem > 100L { 100L } else { rem }
+    if let Some(cb) = on_slice { cb() }
     // timer: Telegram's retry_after; woken immediately by `stop` (or sliced when `req_cancelled` is attached)
     let _ = stop.wait_ms(slice)
     rem = rem - slice
@@ -344,6 +345,14 @@ fn builtin_tg_working(
   )
 }
 
+fn builtin_tg_card_begin_gate(connect_id : String) -> (host_plugins::ConnectCardReq) -> Bool {
+  fn(req : host_plugins::ConnectCardReq) -> Bool {
+    if req.action != "ended" { return true }
+    let chat_s = if req.channel.starts_with("tg_") { req.channel.slice(3, req.channel.length()) } else { req.channel }
+    host_connects::telegram_claim_answered(connect_id, chat_s, req.message_id)
+  }
+}
+
 fn builtin_tg_card_ended(
   run : BuiltinConnectRun,
   inbox : host_plugins::ConnectInbox,
@@ -376,7 +385,7 @@ fn builtin_tg_card_ended(
   } else {
     ("", false)
   }
-  match host_plugins::card_v2_owned(
+  host_plugins::card_v2_owned(
     inbox,
     host_plugins::ConnectCardReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id: ts, action: "ended", card: base_codec::json_stringify(card), choice: "", reason: ended_words, by_name, body_text, body_v2 },
     wait_ms,
@@ -385,12 +394,5 @@ fn builtin_tg_card_ended(
     deadline_ms=deadline_ms,
     stopped_msg="Telegram connect stopped; cannot send",
     timeout_msg="Telegram connect did not answer in time",
-  ) {
-    Ok(()) => {
-      // Claim answered (and drop cached picks) only after the card edit succeeds so queued expiry/cancel keeps picks intact for retry.
-      let _ = host_connects::telegram_claim_answered(run.connect_id, chat_s, ts)
-      Ok(())
-    }
-    Err(e) => Err(e)
-  }
+  )
 }

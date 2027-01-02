@@ -454,6 +454,12 @@ fn ConnectDriver::start_outbound_item(self : ConnectDriver, it : InboxItem, bg :
       if !slot.begin() {
         return true
       }
+      if let Some(gate) = self.on_card_begin {
+        if !gate(req) {
+          slot.deliver(Ok(()))
+          return true
+        }
+      }
       (proto::OP_CONNECT_CARD, self.build_card_v2_req(req), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::UnitOwned(slot))
     }
     InboxItem::MediaDownload(file_json, max_bytes_text, ch) =>

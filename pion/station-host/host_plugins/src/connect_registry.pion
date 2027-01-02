@@ -73,6 +73,12 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     }
     InboxItem::CardV2Owned(req, slot) => {
       if slot.begin() {
+        if let Some(gate) = self.on_card_begin {
+          if !gate(req) {
+            slot.deliver(Ok(()))
+            return
+          }
+        }
         slot.deliver(self.card_v2(req, bg=bg))
       }
     }

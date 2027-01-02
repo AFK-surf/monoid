@@ -646,6 +646,29 @@ pub fn PostSlot::recv_timeout(
   self.slot.recv_timeout(timeout_ms, stop=stop, stopped_msg=stopped_msg, timeout_msg=timeout_msg)
 }
 
+/// Enqueues `post_v2` with abandoned-before-start protection and returns its `PostSlot` for waiting.
+pub fn enqueue_post_v2_owned(
+  inbox : ConnectInbox,
+  req : ConnectPostReq,
+  media_dir : String,
+  handles : ImmArray[String],
+  timeout_ms : Int64,
+  resume~ : Option[(Int, Int, String)] = None,
+  markdown_filtered~ : Bool = false,
+  stop~ : Option[host_runtime::CancelToken] = None,
+  req_cancelled~ : Option[AtomicInt] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[PostSlot, String] {
+  let local_until = clock_monotonic_us() / 1000L + timeout_ms
+  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
+  let slot = PostSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
+  if !inbox.put(InboxItem::PostV2Owned(req, media_dir, handles, resume, markdown_filtered, slot)) {
+    release_staged_media(media_dir, handles)
+    return Err("the plugin's connect is not running here")
+  }
+  Ok(slot)
+}
+
 /// Runs `post_v2` with abandoned-before-start protection and optional 429 retry `resume` progress.
 pub fn post_v2_owned(
   inbox : ConnectInbox,
@@ -661,13 +684,7 @@ pub fn post_v2_owned(
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[ConnectPostResult, String] {
-  let local_until = clock_monotonic_us() / 1000L + timeout_ms
-  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
-  let slot = PostSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
-  if !inbox.put(InboxItem::PostV2Owned(req, media_dir, handles, resume, markdown_filtered, slot)) {
-    release_staged_media(media_dir, handles)
-    return Err("the plugin's connect is not running here")
-  }
+  let slot = enqueue_post_v2_owned(inbox, req, media_dir, handles, timeout_ms, resume~, markdown_filtered~, stop~, req_cancelled~, deadline_ms~)?
   slot.recv_timeout(timeout_ms, stop=stop, stopped_msg=stopped_msg, timeout_msg=timeout_msg)
 }
 
@@ -757,6 +774,24 @@ pub fn typing_owned(
   slot.recv_timeout(timeout_ms, stop=stop, stopped_msg=stopped_msg, timeout_msg=timeout_msg)
 }
 
+/// Enqueues `card_v2` with abandoned-before-start protection and returns its slot for waiting.
+pub fn enqueue_card_v2_owned(
+  inbox : ConnectInbox,
+  req : ConnectCardReq,
+  timeout_ms : Int64,
+  stop~ : Option[host_runtime::CancelToken] = None,
+  req_cancelled~ : Option[AtomicInt] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[OutboundSlot[Unit], String] {
+  let local_until = clock_monotonic_us() / 1000L + timeout_ms
+  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
+  let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
+  if !inbox.put(InboxItem::CardV2Owned(req, slot)) {
+    return Err("the plugin's connect is not running here")
+  }
+  Ok(slot)
+}
+
 pub fn card_v2_owned(
   inbox : ConnectInbox,
   req : ConnectCardReq,
@@ -767,12 +802,7 @@ pub fn card_v2_owned(
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let local_until = clock_monotonic_us() / 1000L + timeout_ms
-  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
-  let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
-  if !inbox.put(InboxItem::CardV2Owned(req, slot)) {
-    return Err("the plugin's connect is not running here")
-  }
+  let slot = enqueue_card_v2_owned(inbox, req, timeout_ms, stop~, req_cancelled~, deadline_ms~)?
   slot.recv_timeout(timeout_ms, stop=stop, stopped_msg=stopped_msg, timeout_msg=timeout_msg)
 }
 

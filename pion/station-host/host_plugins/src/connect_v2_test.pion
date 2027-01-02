@@ -2821,3 +2821,89 @@ test "connect v2 (17): #19336 abandon-before-start, wait-after-start, and stop f
   run_exit_case("run-stop", false, "stage-stop-q.bin")
   inbox.close()
 }
+
+test "connect v2: CardV2Owned on_begin gates claim atomically after slot.begin" (w : World) {
+  station_sys::set_world(w)
+  let ok_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  let http_eff = fn(tag : String) -> String {
+    "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/" + tag + "\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":5000}],\"state\":\"s-" + tag + "\"}"
+  }
+  let wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_POST, http_eff("post")),
+    (proto::OP_CONNECT_CARD, http_eff("card")),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"m-ok\"}}"),
+  ])
+  let sha = crypto::sha256_hex(wasm)
+  let m = cv2_parse_manifest(cv2_manifest_json(sha))
+  let mdir = temp_data("cv2-card-gate")
+  let ch : Channel[AsyncHttpJob] = Channel::new(8)
+  let inbox = ConnectInbox::new()
+  let claimed = AtomicInt::new(0)
+  let gate_hits = AtomicInt::new(0)
+  let exp_calls = AtomicInt::new(0)
+  let is_exp_phase = AtomicInt::new(1)
+  let d = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-card-gate-drv"), SyncBox::new()),
+    WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(),
+    cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    on_card_begin=Some(fn(_req) -> Bool {
+      if is_exp_phase.load() != 0 { let _ = exp_calls.fetch_add(1) }
+      let _ = gate_hits.fetch_add(1)
+      claimed.fetch_add(1) == 0
+    }),
+    async_transport=Some(ch),
+    media_dir=mdir,
+  )
+  d.async_inbox = Some(inbox)
+  ck(d.start() is Ok(_), "driver started")
+
+  let req = ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "done", by_name: "", body_text: "", body_v2: false }
+
+  // Block active_outbound so queued CardV2Owned items wait in FIFO.
+  let blk1 = PostSlot::new()
+  d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "blk", card: "", attachments: [].to_imm() }, mdir, [].to_imm(), None, false, blk1), None)
+  let j_blk1 = match ch.try_recv() { Ok(Some(j)) => j; _ => panic("missing blocker1 job") }
+
+  // 1. Expired queued CardV2Owned never invokes on_card_begin.
+  let s_exp : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=clock_monotonic_us() / 1000L - 10L)
+  d.take_with_bg(InboxItem::CardV2Owned(req, s_exp), None)
+
+  // 2. Two concurrent CardV2Owned sharing an atomic claim flag: only first dispatches HTTP, second returns Ok(()).
+  let s_c1 : OutboundSlot[Unit] = OutboundSlot::new()
+  let s_c2 : OutboundSlot[Unit] = OutboundSlot::new()
+  d.take_with_bg(InboxItem::CardV2Owned(req, s_c1), None)
+  d.take_with_bg(InboxItem::CardV2Owned(req, s_c2), None)
+
+  is_exp_phase.store(0)
+  finish_async_http_job(j_blk1, [proto::AsyncResult::HttpResponse(j_blk1.requests[0].id, 200, [], "{}")], [].to_imm())
+  for it in inbox.waiting() { d.take_with_bg(it, None) }
+  ck(exp_calls.load() == 0 && gate_hits.load() == 1, "expired CardV2Owned skipped on_card_begin; first live ran it")
+  let j_c1 = match ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected single HTTP job for first CardV2Owned") }
+  ck(ch.try_recv() is Err(_), "only one HTTP job dispatched while first CardV2Owned is active")
+
+  finish_async_http_job(j_c1, [proto::AsyncResult::HttpResponse(j_c1.requests[0].id, 200, [], "{}")], [].to_imm())
+  for it in inbox.waiting() { d.take_with_bg(it, None) }
+  ck(gate_hits.load() == 2, "both live CardV2Owned evaluated on_card_begin in FIFO order")
+  ck(s_c1.recv_timeout(0L) is Ok(()), "first CardV2Owned succeeded")
+  ck(s_c2.recv_timeout(0L) is Ok(()), "second CardV2Owned returned Ok(()) without editing")
+  ck(ch.try_recv() is Err(_), "second CardV2Owned emitted 0 HTTP jobs")
+
+  // 3. External claim wins while CardV2Owned is queued -> 0 HTTP jobs and Ok(()).
+  let blk2 = PostSlot::new()
+  d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "blk2", card: "", attachments: [].to_imm() }, mdir, [].to_imm(), None, false, blk2), None)
+  let j_blk2 = match ch.try_recv() { Ok(Some(j)) => j; _ => panic("missing blocker2 job") }
+  let s_btn : OutboundSlot[Unit] = OutboundSlot::new()
+  d.take_with_bg(InboxItem::CardV2Owned(req, s_btn), None)
+  // Already claimed by button before dequeue (claimed > 0).
+  finish_async_http_job(j_blk2, [proto::AsyncResult::HttpResponse(j_blk2.requests[0].id, 200, [], "{}")], [].to_imm())
+  for it in inbox.waiting() { d.take_with_bg(it, None) }
+  ck(s_btn.recv_timeout(0L) is Ok(()), "button-lost CardV2Owned returned Ok(())")
+  ck(ch.try_recv() is Err(_), "button-lost CardV2Owned emitted 0 HTTP jobs")
+  inbox.close()
+}

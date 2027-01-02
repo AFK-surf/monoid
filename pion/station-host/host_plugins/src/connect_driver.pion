@@ -119,6 +119,9 @@ pub struct ConnectDriver {
   on_event : Option[(ConnectEvent) -> Result[Unit, (String, String)]]
   /// Optional callback invoked at the single exit of `frame_with_bg` for every frame (even on reject/trap).
   on_frame_done : Option[(Int64, String, Bool) -> Unit]
+  /// Optional atomic gate invoked on the driver thread right after `OutboundSlot::begin()` succeeds for `CardV2Owned`.
+  /// Returning `false` skips the card RPC and completes the slot with `Ok(())` without mutating state on expired/cancelled slots.
+  on_card_begin : Option[(ConnectCardReq) -> Bool]
   /// Optional zero-copy host media hooks (`v1alpha2`).
   media : Option[ConnectMediaHooks]
   // (resident Wasm instance for `v1alpha2` connects, owned strictly by the driver thread)
@@ -170,6 +173,7 @@ pub fn ConnectDriver::new(
   config~ : proto::Json = proto::obj([]),
   on_event~ : Option[(ConnectEvent) -> Result[Unit, (String, String)]] = None,
   on_frame_done~ : Option[(Int64, String, Bool) -> Unit] = None,
+  on_card_begin~ : Option[(ConnectCardReq) -> Bool] = None,
   media~ : Option[ConnectMediaHooks] = None,
   async_transport~ : Option[Channel[AsyncHttpJob]] = None,
   async_wake~ : Int = -1,
@@ -189,6 +193,7 @@ pub fn ConnectDriver::new(
     config,
     on_event,
     on_frame_done,
+    on_card_begin,
     media,
     inst: None,
     compile_count: 0,
