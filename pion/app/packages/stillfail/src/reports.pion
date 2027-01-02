@@ -1534,6 +1534,12 @@ fn reports_start() -> Unit {
       let waited = if sent >= 0.0 && recv >= sent { recv - sent } else { -1.0 }
       for p in [("mount_lag_ms", o.mount_lag_ms), ("recv_lag_ms", o.recv_lag_ms), ("sub_to_recv_ms", waited)] { if p.1 >= 0.0 { attrs.set(p.0, ms(p.1)) } }
       if waited >= 0.0 { attrs.set("via_frame", flag(via)) }
+      if !o.cancelled {
+        match o.first_frame_ms {
+          Some(ff) if ff == ff && ff >= 0.0 && ff <= 86400000.0 => attrs.set("first_frame_ms", ms(ff))
+          _ => ()
+        }
+      }
       let kind = active_core_kind()
       if kind != "" {
         attrs.set("core_kind", codec::Json::String(kind))
@@ -1548,7 +1554,7 @@ fn reports_start() -> Unit {
       let ms_ok = fn(d : Double) -> Option[Double] {
         if d >= 0.0 && d <= 86400000.0 { Some(dmath::round_half_up(d)) } else { Option::None }
       }
-      let is_prof = sfbase::is_profiles_page_kind(t.page)
+      let has_first_frame = sfbase::is_profiles_page_kind(t.page) || (t.via == "back" && sfbase::is_chat_back_page_kind(t.page)) || (t.page == "Chat" && t.via == "older")
       let attrs = collections::ordered_map_from_array([
         ("page", codec::Json::String(t.page)),
         ("via", codec::Json::String(t.via)),
@@ -1558,7 +1564,7 @@ fn reports_start() -> Unit {
       if t.untold != "" {
         attrs.set("untold", codec::Json::String(t.untold))
       }
-      if is_prof {
+      if has_first_frame {
         match t.warm {
           Some(w) => attrs.set("warm", flag(w))
           Option::None => ()

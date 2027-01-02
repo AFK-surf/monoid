@@ -186,19 +186,27 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   // (how its opening goes, told once it shows its words or is left before: chat_open_timing; nothing kept where none
   // is told it, as under a Tester)
   let opening : Option[ChatOpening] = match chat_open_timing.v {
-    Some(_) => Some(ChatOpening::{ from: v.cause_at(), mount_at: hostapi::now(), core_at: -1.0, recv_at: -1.0, ws_at: -1.0, open_id: 0, bones: false, told: false, press: chat_press_taken(r, v.cause_at()) })
+    Some(_) => Some(ChatOpening::{ from: v.cause_at(), mount_at: hostapi::now(), core_at: -1.0, recv_at: -1.0, ws_at: -1.0, ready_at: -1.0, ready_mono: -1.0, ready_pending: false, wait_gen: 0, open_id: 0, reset_gen: sfbase::interaction_reset_gen(), bones: false, told: false, press: chat_press_taken(r, v.cause_at()) })
     Option::None => Option::None
   }
   match opening {
-    Some(o) => v.on_leaving(fn() { o.tell(v.cause_at(), true, r) }) |> ignore
+    Some(o) => {
+      v.on_leaving(fn() { o.flush_cancelled(v.cause_at(), r) }) |> ignore
+      v.owns(fn() { o.flush_cancelled(v.cause_at(), r) }) |> ignore
+      v.reacts(on_stack, fn(on) {
+        if !on {
+          o.flush_cancelled(v.cause_at(), r)
+        }
+      })
+    }
     Option::None => ()
   }
   v.on_rest(fn() {
     at_rest.v = true
     leave_tag_visit()
-    // (put by before it showed, as left: its opening told cancelled now, not as the kept page goes for good)
+    // (put by before it showed or presented, as left: its opening told cancelled now, not as the kept page goes for good)
     match opening {
-      Some(o) => o.tell(v.cause_at(), true, r)
+      Some(o) => o.flush_cancelled(v.cause_at(), r)
       Option::None => ()
     }
     read_rest()
@@ -295,6 +303,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       let cover = lowered(bar_cover)
       let cover_to = collections::opt_map(bar_cover_to, lowered)
       guard picked.0 else {
+        match opening {
+          Some(op) if op.ready_pending => op.flush_cancelled(o.cause_at(), r)
+          _ => ()
+        }
         let joined = signals::untracked(fn() { sfbase::workspace_joined(src, ws) })
         // (not in its workspace: why and what to do in the middle of the room, nothing waited for, nothing to write)
         if !joined {
@@ -370,7 +382,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         }
         return
       }
-      // (its words shown: its opening told)
+      // (its words ready: duration_ms stays ready_at - from; first_frame_ms awaits the first presented frame after chat_body_node mounts)
       match opening {
         Some(op) => {
           // (shown here before the reactions above ran: both had come by now)
@@ -382,7 +394,11 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           if op.ws_at < 0.0 {
             op.ws_at = o.cause_at()
           }
-          op.tell(o.cause_at(), false, r)
+          if !signals::untracked(on_stack) {
+            op.flush_cancelled(o.cause_at(), r)
+          } else {
+            op.mark_ready(o.cause_at())
+          }
         }
         Option::None => ()
       }
@@ -440,6 +456,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       })
       |> ignore
       if picked.1 { view_only_note_node(o, bar_cover, width) }
+      match opening {
+        Some(op) => op.wait_first_frame(o, r, on_stack)
+        Option::None => ()
+      }
     }, loc="src/sfpages/chat_page_node.pion@stillfail")
   }, loc="src/sfpages/chat_page_node.pion@stillfail")
   .grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail")
@@ -508,6 +528,8 @@ pub struct ChatOpenTiming {
   open_id : Int
   mount_lag_ms : Double
   recv_lag_ms : Double
+  /// Activation to first presented frame after `chat_body_node` mounts (`None` when cancelled or unpresented).
+  first_frame_ms : Option[Double]
   /// The press that opened it (ChatPress), none where no press of a row did.
   press : Option[ChatPress]
 }
@@ -549,7 +571,12 @@ struct ChatOpening {
   mut core_at : Double
   mut recv_at : Double
   mut ws_at : Double
+  mut ready_at : Double
+  mut ready_mono : Double
+  mut ready_pending : Bool
+  mut wait_gen : Int
   mut open_id : Int
+  reset_gen : Int
   mut bones : Bool
   mut told : Bool
   press : Option[ChatPress]
@@ -572,12 +599,70 @@ fn ChatOpening::capture_open_id(self : ChatOpening, r : sfbase::ChatRef) -> Unit
 }
 
 ///|
-/// The opening told at `at` (chat_open_timing), once: shown, or `cancelled` (left before it showed).
-fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool, r : sfbase::ChatRef) -> Unit {
+fn ChatOpening::mark_ready(self : ChatOpening, ready_at : Double) -> Unit {
+  if self.told || self.ready_pending {
+    return
+  }
+  self.ready_at = ready_at
+  self.ready_mono = sfbase::telemetry_now_ms()
+  self.ready_pending = true
+}
+
+///|
+fn ChatOpening::flush_cancelled(self : ChatOpening, at : Double, r : sfbase::ChatRef) -> Unit {
+  if self.ready_pending {
+    self.tell_with_first_frame(self.ready_at, true, r, Option::None)
+  } else {
+    self.tell_with_first_frame(at, true, r, Option::None)
+  }
+}
+
+///|
+fn ChatOpening::wait_first_frame(self : ChatOpening, o : view::View, r : sfbase::ChatRef, on_stack : () -> Bool) -> Unit {
+  if self.told || !self.ready_pending {
+    return
+  }
+  self.wait_gen += 1
+  let my_gen = self.wait_gen
+  let reset_g = self.reset_gen
+  ui::after_drawn_frame(fn() {
+    if self.told {
+      return
+    }
+    if reset_g != sfbase::interaction_reset_gen() {
+      self.ready_pending = false
+      return
+    }
+    if self.wait_gen != my_gen || !o.alive() {
+      return
+    }
+    if !signals::untracked(on_stack) {
+      self.flush_cancelled(self.ready_at, r)
+      return
+    }
+    if hostapi::frame_unpresented() {
+      self.tell_with_first_frame(self.ready_at, false, r, Option::None)
+      return
+    }
+    let drawn = sfbase::telemetry_now_ms()
+    let after = sf::dmax(0.0, drawn - self.ready_mono)
+    if after > 30000.0 {
+      self.tell_with_first_frame(self.ready_at, false, r, Option::None)
+      return
+    }
+    let ff = (self.ready_at - self.from) + after
+    self.tell_with_first_frame(self.ready_at, false, r, Some(ff))
+  })
+}
+
+///|
+/// The opening told at `at` (chat_open_timing), once: shown (with `first_frame_ms` omitted when unpresented or over 30s), or `cancelled` (left before it showed or presented).
+fn ChatOpening::tell_with_first_frame(self : ChatOpening, at : Double, cancelled : Bool, r : sfbase::ChatRef, first_frame_ms : Option[Double]) -> Unit {
   if self.told {
     return
   }
   self.told = true
+  self.ready_pending = false
   let first = chat_opens_told.v == 0
   chat_opens_told.v = chat_opens_told.v + 1
   let since = fn(t : Double) { if t >= 0.0 { t - self.from } else { -1.0 } }
@@ -596,6 +681,7 @@ fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool, r : sfba
       open_id: open_id,
       mount_lag_ms: lag(self.from, self.mount_at),
       recv_lag_ms: lag(self.core_at, self.recv_at),
+      first_frame_ms: if cancelled { Option::None } else { first_frame_ms },
       press: self.press,
     })
     Option::None => ()
