@@ -12,7 +12,6 @@ async function loadStationBundle(): Promise<{
   stationCaps: (input: unknown) => string;
   Station: new (ctx: unknown, env: unknown) => {
     request: (station: string, payload: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
-    rpc: (station: string, req: { method: string; params?: Record<string, unknown>; actor?: { email?: string; sub?: string; readOnly?: boolean } }, timeoutMs?: number) => Promise<unknown>;
     webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
     webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
     alarm: () => Promise<void>;
@@ -458,21 +457,17 @@ test("Station.ask sends its own id even when the frame carries one, and matches 
   assert.deepEqual(await pending, { ok: true, status: 200, data: { ok: 1 } });
 });
 
-test("Station.rpc still sends org_rpc through ask and takes its org_rpc_reply", async () => {
-  const { CAP_ORG_RPC } = await loadStationBundle();
-  const ws = new FakeSocket({ station: STATION_ID, caps: CAP_ORG_RPC, at: Date.now(), gen: 1 });
+test("Station takes a frame as a reply only by a type its replies name, and has no request of its own", async () => {
+  const { Station } = await loadStationBundle();
+  assert.equal("rpc" in Station.prototype, false);
+  const ws = new FakeSocket({ station: STATION_ID, caps: "test-ask", at: Date.now(), gen: 1 });
   const obj = await makeStationObject([ws]);
-  assert.deepEqual(await obj.rpc(STATION_ID, { method: "" }), { ok: false, status: 400, error: "invalid_rpc_method" });
-  const pending = obj.rpc(STATION_ID, { method: "accounts.list", params: { lang: "zh" }, actor: { email: "lin@example.com", sub: "u1", readOnly: true } });
+  const pending = obj.request(STATION_ID, { method: "list" });
   const sent = JSON.parse(ws.sent[0]!);
-  assert.deepEqual(Object.keys(sent), ["type", "id", "method", "params", "actor"]);
-  assert.deepEqual([sent.type, sent.method, sent.params, sent.actor], ["org_rpc", "accounts.list", { lang: "zh" }, { email: "lin@example.com", sub: "u1", readOnly: true }]);
-  await obj.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "org_rpc_reply", id: sent.id, status: 200, body: { accounts: [] } }));
-  assert.deepEqual(await pending, { ok: true, status: 200, data: { accounts: [] } });
-  // A late reply is taken in place, never passed on as the station's own words (stationSaid throws).
-  await obj.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "org_rpc_reply", id: sent.id, status: 200, body: {} }));
-  const noCap = await makeStationObject([new FakeSocket({ station: STATION_ID, caps: "test-ask", at: Date.now(), gen: 1 })]);
-  assert.deepEqual(await noCap.rpc(STATION_ID, { method: "accounts.list" }), { ok: false, status: 501, error: "station_upgrade_required" });
+  // Another type with the request's id is the station's own words (the fake Directory refuses them), not its reply.
+  await obj.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "org_rpc_reply", id: sent.id, status: 200, body: { wrong: true } })).catch(() => {});
+  await obj.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "test_reply", id: sent.id, status: 200, body: { ok: 1 } }));
+  assert.deepEqual(await pending, { ok: true, status: 200, data: { ok: 1 } });
 });
 
 test("pool ownership fences late reports and the same deadline starts fresh for the new owner", async () => {

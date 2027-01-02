@@ -11,7 +11,7 @@ export type LimiterEnv = Pick<EnvBase, "LOGIN_LIMIT_TIMES">;
 /** What the functions that reach a limiter read. */
 type LimitsEnv = Pick<EnvBase, "LOGIN_LIMITS" | "AUTH_SIGNING_KEY">;
 
-/** Only login creation reaches this object, keyed by a salted address hash. */
+/** One address's or email's limiter (its salted hash names it): its counters, each in a bucket of its own. */
 export class LoginLimiter extends DurableObject<LimiterEnv> {
   /** One sign-in started from an address: 10 a minute, 100 a day. */
   async consume(): Promise<boolean> {

@@ -24,24 +24,20 @@ export const mailConfigured = (env: Pick<Env, "EMAIL" | "EMAIL_FROM">) => Boolea
 export type CodeWords = { subject: string; lead: string };
 
 /** Sends `code` to `to`, in `lang`; `device`, what is signing in when it is a device's sign-in (the name it gave), else "".
- * `purpose` says what the code is for: a sign-in, linking an Apple account, or the caller's own words. `org_sso_link`
- * with `orgName` is kept for a downstream cloud that still passes it until it passes its own words; it goes after. */
+ * `purpose` says what the code is for: a sign-in, linking an Apple account, or the caller's own words. */
 export async function sendCode(
   env: MailEnv,
   lang: Lang,
   to: string,
   code: string,
   device: string,
-  purpose: "login" | "apple_link" | "org_sso_link" | CodeWords = "login",
-  orgName?: string,
+  purpose: "login" | "apple_link" | CodeWords = "login",
 ): Promise<void> {
   const { subject, lead } = typeof purpose === "object"
     ? purpose
     : purpose === "apple_link"
       ? { subject: tr(lang, "cloud.mail.appleLink.subject"), lead: tr(lang, "cloud.mail.appleLink.lead") }
-      : purpose === "org_sso_link"
-        ? { subject: tr(lang, "cloud.mail.orgSsoLink.subject", { org: orgName || "" }), lead: tr(lang, "cloud.mail.orgSsoLink.lead", { org: orgName || "" }) }
-        : { subject: tr(lang, "cloud.mail.code.subject"), lead: tr(lang, "cloud.mail.code.lead") };
+      : { subject: tr(lang, "cloud.mail.code.subject"), lead: tr(lang, "cloud.mail.code.lead") };
   const more = [...(device ? [tr(lang, "cloud.mail.code.for", { name: device })] : []), tr(lang, "cloud.mail.code.notYou")];
   // The code on a line of its own, big, to read off or copy; not in the subject, which lock screens and mail lists show.
   // Six digits read as two groups of three, as the app's code boxes group them (the sign-in page takes it with the space).
