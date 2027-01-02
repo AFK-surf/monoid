@@ -11,6 +11,7 @@ import "codec"
 import "collections"
 import "settings"
 import "signals"
+import "ui"
 import "utf16"
 
 #derive(Eq)
@@ -106,12 +107,20 @@ struct VoiceCallRuntime {
   mut capture_gen : Int64
   mut capture_stopping_pending : Int
   mut audio_seq : Int64
-  mut stop_seq_seen : Int64
-  mut pending_stop_seq : Int64
-  mut pending_stop_sid : String
-  mut pending_stop_in_flight : Int
-  mut pending_stop_retry_count : Int
-  mut pending_stop_had_err : Bool
+  mut stop_completed_seq : Int64
+  mut stop_requested_seq : Int64
+  mut stop_pending_sid : String
+  mut stop_next_batch_id : Int64
+  mut stop_active_batch_id : Int64
+  mut stop_active_seq : Int64
+  mut stop_pending_targets : Array[(String, String)]
+  mut stop_in_flight_count : Int
+  mut stop_wave_failed : Array[(String, String)]
+  mut stop_retry_count : Int
+  mut stop_cancel_del_id : String
+  mut stop_cancel_awaiting_send : Bool
+  mut stop_cancel_client_key : String
+  mut stop_cancel_timer : Option[() -> Unit]
   mut delegation_seen : String
   mut delegation_dispatched : String
   mut delegation_send_ack : Bool
@@ -126,6 +135,8 @@ struct VoiceCallRuntime {
   mut delegation_pending_id : String
   mut delegation_pending_output : String
   mut delegation_retry_count : Int
+  mut delegation_delivery_timer : Option[() -> Unit]
+  mut delegation_idle_timer : Option[() -> Unit]
   mut start_gen : Int64
   mut bound_src : Option[Source]
   mut skydive_paused_calls : Int
@@ -160,12 +171,20 @@ let voice_rt : VoiceCallRuntime = VoiceCallRuntime::{
   capture_gen: 0L,
   capture_stopping_pending: 0,
   audio_seq: 0L,
-  stop_seq_seen: 0L,
-  pending_stop_seq: 0L,
-  pending_stop_sid: "",
-  pending_stop_in_flight: 0,
-  pending_stop_retry_count: 0,
-  pending_stop_had_err: false,
+  stop_completed_seq: 0L,
+  stop_requested_seq: 0L,
+  stop_pending_sid: "",
+  stop_next_batch_id: 0L,
+  stop_active_batch_id: 0L,
+  stop_active_seq: 0L,
+  stop_pending_targets: [],
+  stop_in_flight_count: 0,
+  stop_wave_failed: [],
+  stop_retry_count: 0,
+  stop_cancel_del_id: "",
+  stop_cancel_awaiting_send: false,
+  stop_cancel_client_key: "",
+  stop_cancel_timer: Option::None,
   delegation_seen: "",
   delegation_dispatched: "",
   delegation_send_ack: false,
@@ -180,6 +199,8 @@ let voice_rt : VoiceCallRuntime = VoiceCallRuntime::{
   delegation_pending_id: "",
   delegation_pending_output: "",
   delegation_retry_count: 0,
+  delegation_delivery_timer: Option::None,
+  delegation_idle_timer: Option::None,
   start_gen: 0L,
   bound_src: Option::None,
   skydive_paused_calls: 0,
@@ -312,7 +333,44 @@ fn voice_clear_delegation_payload() -> Unit {
   voice_rt.delegation_retry_count = 0
 }
 
+fn voice_cancel_timer(slot : Option[() -> Unit]) -> Unit {
+  match slot {
+    Some(stop) => stop()
+    Option::None => ()
+  }
+}
+
+fn voice_cancel_stop_timer() -> Unit {
+  let t = voice_rt.stop_cancel_timer
+  voice_rt.stop_cancel_timer = Option::None
+  voice_cancel_timer(t)
+}
+
+fn voice_cancel_delivery_timer() -> Unit {
+  let t = voice_rt.delegation_delivery_timer
+  voice_rt.delegation_delivery_timer = Option::None
+  voice_cancel_timer(t)
+}
+
+fn voice_cancel_idle_timer() -> Unit {
+  let t = voice_rt.delegation_idle_timer
+  voice_rt.delegation_idle_timer = Option::None
+  voice_cancel_timer(t)
+}
+
+fn voice_schedule_after(src : Source, delay_ms : Double, cb : () -> Unit) -> Option[() -> Unit] {
+  match ui::view_tree() {
+    Some(tree) => {
+      let now = signals::untracked(src.now)
+      Some(tree.root().at_moment(now + delay_ms, later=true, cb, loc="src/sfbase/voice_call.pion@stillfail")) // det-ok(page-at-moment): bounded voice call delegation/stop cancel timeout
+    }
+    Option::None => Option::None
+  }
+}
+
 fn voice_clear_delegation_tracking() -> Unit {
+  voice_cancel_delivery_timer()
+  voice_cancel_idle_timer()
   voice_rt.delegation_seen = ""
   voice_rt.delegation_dispatched = ""
   voice_rt.delegation_send_ack = false
@@ -325,18 +383,48 @@ fn voice_clear_delegation_tracking() -> Unit {
   voice_set_delegation_awaiting(false)
 }
 
-fn voice_set_pending_stop(seq : Int64) -> Unit {
-  voice_rt.pending_stop_seq = seq
-  if seq <= voice_rt.stop_seq_seen {
-    voice_rt.pending_stop_sid = ""
-    voice_rt.pending_stop_in_flight = 0
-    voice_rt.pending_stop_retry_count = 0
-    voice_rt.pending_stop_had_err = false
-  }
-  let on = seq > voice_rt.stop_seq_seen
+fn voice_sync_stop_sig() -> Unit {
+  let on = voice_rt.stop_requested_seq > voice_rt.stop_completed_seq
   if voice_pending_stop_sig.untracked() != on {
     voice_pending_stop_sig.set(on)
   }
+}
+
+fn voice_clear_stop_cancel() -> Unit {
+  voice_cancel_stop_timer()
+  voice_rt.stop_cancel_del_id = ""
+  voice_rt.stop_cancel_awaiting_send = false
+  voice_rt.stop_cancel_client_key = ""
+}
+
+fn voice_clear_stop_batch() -> Unit {
+  voice_rt.stop_active_batch_id = 0L
+  voice_rt.stop_active_seq = 0L
+  voice_rt.stop_pending_targets = []
+  voice_rt.stop_in_flight_count = 0
+  voice_rt.stop_wave_failed = []
+  voice_rt.stop_retry_count = 0
+}
+
+fn voice_reset_stop_state() -> Unit {
+  voice_rt.stop_completed_seq = 0L
+  voice_rt.stop_requested_seq = 0L
+  voice_rt.stop_pending_sid = ""
+  voice_clear_stop_batch()
+  voice_clear_stop_cancel()
+  voice_sync_stop_sig()
+}
+
+fn voice_finish_stop_seq(done_seq : Int64) -> Unit {
+  if done_seq > voice_rt.stop_completed_seq {
+    voice_rt.stop_completed_seq = done_seq
+  }
+  voice_clear_stop_batch()
+  if voice_rt.stop_requested_seq <= voice_rt.stop_completed_seq {
+    voice_rt.stop_pending_sid = ""
+    voice_clear_stop_cancel()
+  }
+  voice_sync_stop_sig()
 }
 
 /// Clear cached Gemini secret status (call when switching account/workspace).
@@ -354,8 +442,7 @@ pub fn voice_call_reset() -> Unit {
   voice_rt.capture_gen += 1L
   voice_rt.capture_stopping_pending = 0
   voice_rt.audio_seq = 0L
-  voice_rt.stop_seq_seen = 0L
-  voice_set_pending_stop(0L)
+  voice_reset_stop_state()
   voice_clear_delegation_tracking()
   voice_rt.mic = mic_arbiter_initial()
   voice_rt.bound_src = Option::None
@@ -435,6 +522,18 @@ pub fn voice_persist_codex_profile(
       Err(e) => on_error(settings::error_text(e))
     }
   })
+}
+
+/// Restore desktop Skydive QCC prefs first (so dryRun/keys/reasoning are never overwritten by defaults),
+/// then backfill only a missing Codex account source from `prefs.voiceCodexProfile` (Astra R5 P1-5).
+pub fn voice_restore_prefs_in_order(
+  prefs : Option[codec::Json],
+  call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
+) -> Unit {
+  if settings::skydive_desktop_here() {
+    settings::skydive_keep(settings::field(prefs, "qcc"), call)
+  }
+  voice_restore_codex_selection(prefs)
 }
 
 /// Restore persisted `prefs.voiceCodexProfile` once if no Skydive profile is selected yet.
@@ -679,7 +778,7 @@ pub fn voice_on_audio_error(src : Source, expected_gen : Int64, expected_sid : S
   voice_apply_arbiter_actions(src, acts)
   voice_audio_reset()
   voice_out_level.set(0.0)
-  voice_set_pending_stop(0L)
+  voice_reset_stop_state()
   voice_clear_delegation_tracking()
   voice_call_state.set(VoiceCallState::{
     ..cur,
@@ -1109,8 +1208,7 @@ fn voice_init_call_slot(
   let gen = voice_rt.start_gen
   voice_rt.bound_src = Some(src)
   voice_rt.audio_seq = 0L
-  voice_rt.stop_seq_seen = 0L
-  voice_set_pending_stop(0L)
+  voice_reset_stop_state()
   voice_mic_level.set(0.0)
   voice_out_level.set(0.0)
   voice_clear_delegation_tracking()
@@ -1254,7 +1352,7 @@ pub fn voice_call_stop(src : Source) -> Unit {
   voice_audio_reset()
   voice_mic_level.set(0.0)
   voice_out_level.set(0.0)
-  voice_set_pending_stop(0L)
+  voice_reset_stop_state()
   voice_clear_delegation_tracking()
   voice_stop_remote(src, cur.ws, cur.session_id)
   voice_call_state.set(VoiceCallState::{
@@ -1310,7 +1408,7 @@ pub fn voice_on_owner_revoked(sub : String, ws : String) -> Unit {
       voice_audio_reset()
       voice_mic_level.set(0.0)
       voice_out_level.set(0.0)
-      voice_set_pending_stop(0L)
+      voice_reset_stop_state()
       voice_clear_delegation_tracking()
       voice_call_state.set(VoiceCallState::{
         ..cur,
@@ -1426,11 +1524,46 @@ pub fn voice_latest_agent_reply(src : Source, r : ChatRef) -> (Int64, String) {
   (seq, text)
 }
 
-/// Observe live (never cached `page_chat_view_kept`) chat readiness, agent running state, matched user seq, and latest reply.
-pub fn voice_chat_observe(src : Source, r : ChatRef) -> (Bool, Bool, Int64, Int64, String) {
+/// Snapshot of live chat state used by voice call delegation & stop coordination.
+#derive(Eq)
+pub struct VoiceChatObs {
+  pub loaded : Bool
+  pub running : Bool
+  pub matched_user_seq : Int64
+  pub reply_seq : Int64
+  pub reply_text : String
+  pub outbox_state : String
+  pub outbox_unsure : Bool
+  pub outbox_error : String
+  pub last_entry_seq : Int64
+}
+
+fn voice_outbox_of(cv : ChatView, key : String) -> (String, Bool, String) {
+  if key == "" {
+    return ("", false, "")
+  }
+  for o in cv.outbox {
+    if o.id == key {
+      return (o.state, o.unsure, o.error)
+    }
+  }
+  ("", false, "")
+}
+
+/// Observe live (never cached `page_chat_view_kept`) chat readiness, agent running state, matched user seq,
+/// latest agent reply, same-key outbox state, and `last_entry_i64`.
+pub fn voice_chat_observe(src : Source, r : ChatRef) -> VoiceChatObs {
   let mut head_loaded = false
   let mut running = false
-  match chat_head(src, r).0 {
+  let mut outbox_state = ""
+  let mut outbox_unsure = false
+  let mut outbox_error = ""
+  let mut last_entry_seq = 0L
+  let obs_cv = match chat_head(src, r).0 {
+    Some(cv) => Some(cv)
+    Option::None => view_of_chat(src, r).0
+  }
+  match obs_cv {
     Some(cv) => {
       head_loaded = true
       for a in cv.agents {
@@ -1438,25 +1571,33 @@ pub fn voice_chat_observe(src : Source, r : ChatRef) -> (Bool, Bool, Int64, Int6
           running = true
         }
       }
+      let (os, ou, oe) = voice_outbox_of(cv, voice_rt.delegation_client_key)
+      outbox_state = os
+      outbox_unsure = ou
+      outbox_error = oe
+      last_entry_seq = cv.last_entry_i64.unwrap_or(0L)
     }
-    Option::None =>
-    match view_of_chat(src, r).0 {
-      Some(cv) => {
-        head_loaded = true
-        for a in cv.agents {
-          if a.status == "running" || a.status == "queued" {
-            running = true
-          }
-        }
-      }
-      Option::None => ()
-    }
+    Option::None => ()
   }
   let (msgs_loaded, matched_user_seq, reply_seq, reply_text) = voice_latest_agent_reply_ex(src, r, client_key=voice_rt.delegation_client_key)
-  (head_loaded && msgs_loaded, running, matched_user_seq, reply_seq, reply_text)
+  VoiceChatObs::{
+    loaded: head_loaded && msgs_loaded,
+    running: running,
+    matched_user_seq: matched_user_seq,
+    reply_seq: reply_seq,
+    reply_text: reply_text,
+    outbox_state: outbox_state,
+    outbox_unsure: outbox_unsure,
+    outbox_error: outbox_error,
+    last_entry_seq: last_entry_seq,
+  }
 }
 
 let voice_stop_max_retries : Int = 2
+let voice_stop_cancel_timeout_ms : Double = 10000.0
+let voice_delegation_delivery_timeout_ms : Double = 15000.0
+let voice_delegation_idle_grace_ms : Double = 2000.0
+let voice_delegation_idle_entry_grace_ms : Double = 8000.0
 
 fn voice_live_chat_view(src : Source, r : ChatRef) -> Option[ChatView] {
   signals::untracked(fn() {
@@ -1477,74 +1618,148 @@ fn voice_live_chat_view(src : Source, r : ChatRef) -> Option[ChatView] {
   })
 }
 
-/// Flush pending `stopAgentSeq` bound to `(start_gen, pending_stop_sid)`:
-/// - stays pending while the live chat view is unloaded;
-/// - only advances `stop_seq_seen` once all `session.stop` calls succeed (bounded retries on failure) or no running agent exists.
-pub fn voice_try_flush_pending_stop(src : Source) -> Unit {
-  let req_seq = voice_rt.pending_stop_seq
-  if req_seq <= voice_rt.stop_seq_seen {
-    voice_set_pending_stop(0L)
+fn voice_send_stop_wave(
+  src : Source,
+  req_gen : Int64,
+  req_sid : String,
+  req_seq : Int64,
+  targets : Array[(String, String)],
+) -> Unit {
+  voice_rt.stop_next_batch_id += 1L
+  let batch_id = voice_rt.stop_next_batch_id
+  voice_rt.stop_active_batch_id = batch_id
+  voice_rt.stop_active_seq = req_seq
+  voice_rt.stop_pending_targets = targets.copy()
+  voice_rt.stop_in_flight_count = targets.length()
+  voice_rt.stop_wave_failed = []
+  for target in targets {
+    let target_st = target.0
+    let key = target.1
+    let params = settings::obj([
+      ("station", settings::str(target_st)),
+      ("key", settings::str(key)),
+    ])
+    (src.call)("session.stop", params, fn(res) {
+      // Strictly validate by `(req_gen, req_sid, batch_id)` — NEVER against `stop_requested_seq`,
+      // so overlapping higher `stopAgentSeq` values drain cleanly after this wave settles.
+      if req_gen != voice_rt.start_gen || voice_call_state.untracked().session_id != req_sid || batch_id != voice_rt.stop_active_batch_id {
+        return
+      }
+      if res is Err(_) {
+        voice_rt.stop_wave_failed.push((target_st, key))
+      }
+      if voice_rt.stop_in_flight_count > 0 {
+        voice_rt.stop_in_flight_count -= 1
+      }
+      if voice_rt.stop_in_flight_count == 0 {
+        let failed = voice_rt.stop_wave_failed.copy()
+        let done_seq = voice_rt.stop_active_seq
+        if failed.is_empty() {
+          voice_finish_stop_seq(done_seq)
+          if voice_rt.stop_requested_seq > voice_rt.stop_completed_seq {
+            voice_try_flush_pending_stop(src)
+          }
+        } else if voice_rt.stop_retry_count < voice_stop_max_retries {
+          // Retry ONLY the failed original `(station, key)` targets; never re-enumerate `cv.agents`.
+          voice_rt.stop_retry_count += 1
+          voice_send_stop_wave(src, req_gen, req_sid, done_seq, failed)
+        } else {
+          // Bounded retries exhausted for this batch: advance completed_seq and flush any newer seq.
+          voice_finish_stop_seq(done_seq)
+          if voice_rt.stop_requested_seq > voice_rt.stop_completed_seq {
+            voice_try_flush_pending_stop(src)
+          }
+        }
+      }
+    })
+  }
+}
+
+/// Bounded timeout收口 when a canceled delegation never surfaces a running/queued agent.
+pub fn voice_on_stop_cancel_timeout(src : Source, gen : Int64, seq : Int64) -> Unit {
+  if gen != voice_rt.start_gen || seq != voice_rt.stop_requested_seq || seq <= voice_rt.stop_completed_seq {
     return
   }
-  if voice_rt.pending_stop_in_flight > 0 {
+  voice_cancel_stop_timer()
+  if voice_rt.stop_active_batch_id != 0L {
+    return
+  }
+  let cur = voice_call_state.untracked()
+  if voice_call_is_active(cur) && cur.station != "" && (cur.session != "" || cur.thread > 0.0) {
+    let r = voice_call_chat_ref(cur)
+    if voice_live_chat_view(src, r) is Some(cv) {
+      for a in cv.agents {
+        if a.key != "" && (a.status == "running" || a.status == "queued") {
+          voice_try_flush_pending_stop(src)
+          return
+        }
+      }
+    }
+  }
+  voice_finish_stop_seq(seq)
+}
+
+/// Flush pending `stopAgentSeq` separating highest `stop_requested_seq` from active batch `stop_active_batch_id`.
+/// - Stays pending while the live chat view is unloaded, OR when a correlated canceled delegation is still
+///   in-flight / queued / un-echoed (bounded by `voice_stop_cancel_timeout_ms`).
+/// - Locks original `(station, key)` targets and retries only failed entries without re-enumerating `cv.agents`.
+pub fn voice_try_flush_pending_stop(src : Source) -> Unit {
+  let req_seq = voice_rt.stop_requested_seq
+  if req_seq <= voice_rt.stop_completed_seq {
+    voice_clear_stop_batch()
+    voice_clear_stop_cancel()
+    voice_sync_stop_sig()
+    return
+  }
+  if voice_rt.stop_active_batch_id != 0L {
     return
   }
   let cur = voice_call_state.untracked()
   if !voice_call_is_active(cur) || cur.station == "" || (cur.session == "" && cur.thread <= 0.0) {
     return
   }
-  if voice_rt.pending_stop_sid != "" && cur.session_id != voice_rt.pending_stop_sid {
-    voice_set_pending_stop(0L)
+  if voice_rt.stop_pending_sid != "" && cur.session_id != voice_rt.stop_pending_sid {
+    voice_reset_stop_state()
     return
   }
   let r = voice_call_chat_ref(cur)
   guard voice_live_chat_view(src, r) is Some(cv) else { return }
   let target_st = chat_thread_station(r, cv)
-  let targets : Array[String] = []
+  let targets : Array[(String, String)] = []
   for a in cv.agents {
     if a.key != "" && (a.status == "running" || a.status == "queued") {
-      targets.push(a.key)
+      targets.push((target_st, a.key))
     }
   }
-  if targets.is_empty() {
-    voice_rt.stop_seq_seen = req_seq
-    voice_set_pending_stop(0L)
+  if !targets.is_empty() {
+    voice_cancel_stop_timer()
+    voice_rt.stop_retry_count = 0
+    voice_send_stop_wave(src, voice_rt.start_gen, cur.session_id, req_seq, targets)
     return
   }
-  let req_gen = voice_rt.start_gen
-  let req_sid = cur.session_id
-  voice_rt.pending_stop_in_flight = targets.length()
-  voice_rt.pending_stop_had_err = false
-  for key in targets {
-    let params = settings::obj([
-      ("station", settings::str(target_st)),
-      ("key", settings::str(key)),
-    ])
-    (src.call)("session.stop", params, fn(res) {
-      if req_gen != voice_rt.start_gen || voice_call_state.untracked().session_id != req_sid || voice_rt.pending_stop_seq != req_seq {
+  if voice_rt.stop_cancel_del_id != "" {
+    let ck = voice_rt.stop_cancel_client_key
+    let (os, ou, _) = voice_outbox_of(cv, ck)
+    if os == "failed" && !ou {
+      voice_finish_stop_seq(req_seq)
+      return
+    }
+    if !voice_rt.stop_cancel_awaiting_send && ck != "" {
+      let (_, matched_seq, reply_seq, _) = signals::untracked(fn() { voice_latest_agent_reply_ex(src, r, client_key=ck) })
+      if matched_seq > 0L && reply_seq > matched_seq {
+        voice_finish_stop_seq(req_seq)
         return
       }
-      if res is Err(_) {
-        voice_rt.pending_stop_had_err = true
-      }
-      if voice_rt.pending_stop_in_flight > 0 {
-        voice_rt.pending_stop_in_flight -= 1
-      }
-      if voice_rt.pending_stop_in_flight == 0 {
-        if !voice_rt.pending_stop_had_err {
-          voice_rt.stop_seq_seen = req_seq
-          voice_set_pending_stop(0L)
-        } else if voice_rt.pending_stop_retry_count < voice_stop_max_retries {
-          voice_rt.pending_stop_retry_count += 1
-          voice_try_flush_pending_stop(src)
-        } else {
-          // Bounded retry exhausted: consume sequence so we do not loop indefinitely.
-          voice_rt.stop_seq_seen = req_seq
-          voice_set_pending_stop(0L)
-        }
-      }
-    })
+    }
+    if voice_rt.stop_cancel_timer is Option::None {
+      let req_gen = voice_rt.start_gen
+      voice_rt.stop_cancel_timer = voice_schedule_after(src, voice_stop_cancel_timeout_ms, fn() {
+        voice_on_stop_cancel_timeout(src, req_gen, req_seq)
+      })
+    }
+    return
   }
+  voice_finish_stop_seq(req_seq)
 }
 
 /// Dispatch a delegated prompt to the call's chat (works for Claude / Codex / agy / any runtime).
@@ -1580,6 +1795,15 @@ fn voice_dispatch_delegation(src : Source, cur : VoiceCallState, del_id : String
       base_pairs.push(("thread", codec::Json::Number(cur.thread, Option::None)))
     }
   }
+  // Anti-leak: a brand-new delegation supersedes any stale cancel intent from a previous stop.
+  if voice_rt.stop_cancel_del_id != "" && del_id != voice_rt.stop_cancel_del_id {
+    voice_clear_stop_cancel()
+    if voice_rt.stop_active_batch_id == 0L && voice_rt.stop_requested_seq > voice_rt.stop_completed_seq {
+      voice_finish_stop_seq(voice_rt.stop_requested_seq)
+    }
+  }
+  voice_cancel_delivery_timer()
+  voice_cancel_idle_timer()
   voice_rt.delegation_dispatched = del_id
   voice_rt.delegation_send_ack = false
   voice_rt.delegation_client_key = ""
@@ -1591,7 +1815,29 @@ fn voice_dispatch_delegation(src : Source, cur : VoiceCallState, del_id : String
   let req_gen = voice_rt.start_gen
   let params = settings::obj(base_pairs)
   (src.call)("chat.send", params, fn(res) {
-    if req_gen != voice_rt.start_gen || del_id != voice_rt.delegation_dispatched {
+    if req_gen != voice_rt.start_gen {
+      return
+    }
+    // Reconcile correlated canceled delegation even if Core cleared `pendingDelegation` before ACK.
+    if del_id != "" && del_id == voice_rt.stop_cancel_del_id {
+      match res {
+        Ok(j) => {
+          voice_rt.stop_cancel_awaiting_send = false
+          let ck = settings::text(Some(j), "clientKey")
+          let fallback_id = settings::text(Some(j), "id")
+          let chosen = if ck != "" { ck } else { fallback_id }
+          if chosen != "" {
+            voice_rt.stop_cancel_client_key = chosen
+          }
+          voice_try_flush_pending_stop(src)
+        }
+        Err(_) => {
+          voice_clear_stop_cancel()
+          voice_try_flush_pending_stop(src)
+        }
+      }
+    }
+    if del_id != voice_rt.delegation_dispatched {
       return
     }
     match res {
@@ -1603,6 +1849,7 @@ fn voice_dispatch_delegation(src : Source, cur : VoiceCallState, del_id : String
         if chosen != "" {
           voice_rt.delegation_client_key = chosen
         }
+        voice_recheck_delegation(src)
       }
       Err(e) => {
         let msg = settings::text(Some(e), "message")
@@ -1610,6 +1857,30 @@ fn voice_dispatch_delegation(src : Source, cur : VoiceCallState, del_id : String
       }
     }
   })
+}
+
+fn voice_recheck_delegation(src : Source) -> Unit {
+  let cur = voice_call_state.untracked()
+  if !voice_rt.delegation_awaiting_reply || !voice_call_is_active(cur) || cur.delegation_id == "" || cur.station == "" || (cur.session == "" && cur.thread <= 0.0) {
+    return
+  }
+  let r = voice_call_chat_ref(cur)
+  let obs = signals::untracked(fn() { voice_chat_observe(src, r) })
+  voice_on_agent_state(
+    src,
+    cur.chat_key,
+    obs.running,
+    obs.reply_seq,
+    obs.reply_text,
+    loaded=obs.loaded,
+    matched_user_seq=obs.matched_user_seq,
+    expected_gen=voice_rt.start_gen,
+    observed_del_id=cur.delegation_id,
+    outbox_state=obs.outbox_state,
+    outbox_unsure=obs.outbox_unsure,
+    outbox_error=obs.outbox_error,
+    last_entry_seq=obs.last_entry_seq,
+  )
 }
 
 let voice_delegation_max_retries : Int = 2
@@ -1665,7 +1936,7 @@ fn voice_send_delegation_result(
         voice_audio_reset()
         voice_mic_level.set(0.0)
         voice_out_level.set(0.0)
-        voice_set_pending_stop(0L)
+        voice_reset_stop_state()
         voice_clear_delegation_tracking()
         voice_stop_remote(src, now.ws, req_sid)
         voice_call_state.set(VoiceCallState::{
@@ -1702,10 +1973,80 @@ pub fn voice_complete_delegation(src : Source, del_id : String, output : String)
   voice_send_delegation_result(src, req_gen, req_sid, del_id, safe_out, 0)
 }
 
-/// Observe chat agent running state, echoed user message sequence, and latest agent reply.
-/// - Ignores unloaded views AND never falls back to historical replies before `client_key` echoes (P1-2).
-/// - Handles fast tasks (`idle -> idle` when `reply_seq > effective_min`).
-/// - Handles already-running tasks (`running -> idle` when `reply_seq > effective_min`).
+/// Delivery timeout callback for queued/sending/`unsure` outbox entries that never echo.
+pub fn voice_on_delegation_delivery_timeout(src : Source, gen : Int64, del_id : String) -> Unit {
+  let cur = voice_call_state.untracked()
+  if gen != voice_rt.start_gen || !voice_rt.delegation_awaiting_reply || del_id == "" || cur.delegation_id != del_id {
+    return
+  }
+  voice_cancel_delivery_timer()
+  if cur.station != "" && (cur.session != "" || cur.thread > 0.0) {
+    let r = voice_call_chat_ref(cur)
+    let obs = signals::untracked(fn() { voice_chat_observe(src, r) })
+    if obs.loaded && obs.matched_user_seq > 0L {
+      voice_on_agent_state(
+        src,
+        cur.chat_key,
+        obs.running,
+        obs.reply_seq,
+        obs.reply_text,
+        loaded=obs.loaded,
+        matched_user_seq=obs.matched_user_seq,
+        expected_gen=gen,
+        observed_del_id=del_id,
+        outbox_state=obs.outbox_state,
+        outbox_unsure=obs.outbox_unsure,
+        outbox_error=obs.outbox_error,
+        last_entry_seq=obs.last_entry_seq,
+      )
+      return
+    }
+  }
+  voice_complete_delegation(src, del_id, "Message could not be delivered (station offline or timed out).")
+}
+
+/// Idle grace timeout callback: re-reads live chat before reporting timeout / no-output.
+pub fn voice_on_delegation_idle_timeout(src : Source, gen : Int64, del_id : String) -> Unit {
+  let cur = voice_call_state.untracked()
+  if gen != voice_rt.start_gen || !voice_rt.delegation_awaiting_reply || del_id == "" || cur.delegation_id != del_id {
+    return
+  }
+  voice_cancel_idle_timer()
+  if cur.station != "" && (cur.session != "" || cur.thread > 0.0) {
+    let r = voice_call_chat_ref(cur)
+    let obs = signals::untracked(fn() { voice_chat_observe(src, r) })
+    if !obs.loaded {
+      return
+    }
+    if obs.running {
+      voice_rt.delegation_seen_running = true
+      return
+    }
+    let effective_min = if voice_rt.delegation_client_key != "" {
+      if obs.matched_user_seq > voice_rt.delegation_matched_user_seq {
+        voice_rt.delegation_matched_user_seq = obs.matched_user_seq
+      }
+      voice_rt.delegation_matched_user_seq
+    } else {
+      voice_rt.delegation_baseline_seq
+    }
+    if obs.reply_seq > effective_min && obs.reply_text.trim() != "" {
+      voice_complete_delegation(src, del_id, obs.reply_text)
+      return
+    }
+    if obs.last_entry_seq > effective_min {
+      voice_complete_delegation(src, del_id, "Timed out waiting for agent reply.")
+      return
+    }
+  }
+  voice_complete_delegation(src, del_id, "Agent finished with no new message.")
+}
+
+/// Observe chat agent running state, echoed user message sequence, outbox state, and latest agent reply.
+/// - Unconditionally ignores events before `chat.send` ACK (`delegation_send_ack == false`).
+/// - Rejects mismatched `(expected_gen, observed_del_id, delegation_dispatched)`.
+/// - Reports terminal station rejections (`outbox_state == "failed" && !outbox_unsure`) once immediately.
+/// - Never reports "no new message" on the first `running -> idle` snapshot; uses a bounded idle grace timer.
 pub fn voice_on_agent_state(
   src : Source,
   chat_key : String,
@@ -1714,27 +2055,52 @@ pub fn voice_on_agent_state(
   reply_text : String,
   loaded~ : Bool = true,
   matched_user_seq~ : Int64 = -1L,
+  expected_gen~ : Int64 = -1L,
+  observed_del_id~ : String = "",
+  outbox_state~ : String = "",
+  outbox_unsure~ : Bool = false,
+  outbox_error~ : String = "",
+  last_entry_seq~ : Int64 = 0L,
 ) -> Unit {
   let cur = voice_call_state.untracked()
-  if !voice_rt.delegation_awaiting_reply || cur.delegation_id == "" || cur.chat_key != chat_key {
+  if (expected_gen >= 0L && expected_gen != voice_rt.start_gen) || !voice_rt.delegation_awaiting_reply || cur.delegation_id == "" || cur.chat_key != chat_key {
     return
   }
-  if !loaded {
+  if observed_del_id != "" && observed_del_id != cur.delegation_id {
     return
   }
+  if cur.delegation_id != voice_rt.delegation_dispatched {
+    return
+  }
+  if !loaded || !voice_rt.delegation_send_ack {
+    return
+  }
+  let req_gen = voice_rt.start_gen
   if voice_rt.delegation_client_key != "" {
-    if matched_user_seq == 0L || (matched_user_seq < 0L && voice_rt.delegation_matched_user_seq == 0L) {
+    let matched = if matched_user_seq > voice_rt.delegation_matched_user_seq {
+      matched_user_seq
+    } else {
+      voice_rt.delegation_matched_user_seq
+    }
+    if matched == 0L {
+      if outbox_state == "failed" && !outbox_unsure {
+        voice_cancel_delivery_timer()
+        let reason = if outbox_error != "" { outbox_error } else { "station rejected request" }
+        voice_complete_delegation(src, cur.delegation_id, "Failed to send message to chat: " + reason)
+        return
+      }
+      if outbox_state == "queued" || outbox_state == "sending" || (outbox_state == "failed" && outbox_unsure) {
+        if voice_rt.delegation_delivery_timer is Option::None {
+          let del_id = cur.delegation_id
+          voice_rt.delegation_delivery_timer = voice_schedule_after(src, voice_delegation_delivery_timeout_ms, fn() {
+            voice_on_delegation_delivery_timeout(src, req_gen, del_id)
+          })
+        }
+      }
       return
     }
-    if matched_user_seq > voice_rt.delegation_matched_user_seq {
-      voice_rt.delegation_matched_user_seq = matched_user_seq
-    }
-  } else if !voice_rt.delegation_send_ack && voice_rt.delegation_baseline_seq == 0L {
-    return
-  }
-  if running {
-    voice_rt.delegation_seen_running = true
-    return
+    voice_rt.delegation_matched_user_seq = matched
+    voice_cancel_delivery_timer()
   }
   let effective_min = if voice_rt.delegation_client_key != "" {
     voice_rt.delegation_matched_user_seq
@@ -1743,13 +2109,30 @@ pub fn voice_on_agent_state(
   }
   let has_new_reply = reply_seq > effective_min && reply_text.trim() != ""
   if has_new_reply {
+    voice_cancel_delivery_timer()
+    voice_cancel_idle_timer()
     voice_complete_delegation(src, cur.delegation_id, reply_text)
+    return
+  }
+  if running {
+    voice_rt.delegation_seen_running = true
+    voice_cancel_idle_timer()
     return
   }
   if !voice_rt.delegation_seen_running {
     return
   }
-  voice_complete_delegation(src, cur.delegation_id, "Agent finished with no new message.")
+  if voice_rt.delegation_idle_timer is Option::None {
+    let grace_ms = if last_entry_seq > effective_min {
+      voice_delegation_idle_entry_grace_ms
+    } else {
+      voice_delegation_idle_grace_ms
+    }
+    let del_id = cur.delegation_id
+    voice_rt.delegation_idle_timer = voice_schedule_after(src, grace_ms, fn() {
+      voice_on_delegation_idle_timeout(src, req_gen, del_id)
+    })
+  }
 }
 
 /// Reconcile a `voiceSession` topic snapshot from core (reads native mark or wire JSON via `voice_session_of`).
@@ -1823,17 +2206,24 @@ pub fn voice_sync_session(src : Source, raw : Option[codec::Json], expected_gen~
     voice_audio_reset()
     voice_mic_level.set(0.0)
     voice_out_level.set(0.0)
-    voice_set_pending_stop(0L)
+    voice_reset_stop_state()
     voice_clear_delegation_tracking()
     return
   }
   if sid != "" {
     voice_audio_bind_session(sid)
   }
-  if stop_seq > voice_rt.stop_seq_seen {
-    voice_rt.pending_stop_sid = sid
-    voice_rt.pending_stop_retry_count = 0
-    voice_set_pending_stop(stop_seq)
+  // Only a strictly newer `stop_agent_seq` records cancel intent & updates `stop_requested_seq`.
+  // Repeated snapshots carrying the same seq NEVER reset `stop_retry_count` or disturb in-flight waves.
+  if stop_seq > voice_rt.stop_requested_seq {
+    voice_rt.stop_requested_seq = stop_seq
+    voice_rt.stop_pending_sid = sid
+    if voice_rt.delegation_dispatched != "" && voice_rt.delegation_awaiting_reply && !voice_rt.delegation_reported {
+      voice_rt.stop_cancel_del_id = voice_rt.delegation_dispatched
+      voice_rt.stop_cancel_awaiting_send = !voice_rt.delegation_send_ack
+      voice_rt.stop_cancel_client_key = voice_rt.delegation_client_key
+    }
+    voice_sync_stop_sig()
     voice_try_flush_pending_stop(src)
   }
   // If the snapshot removed the pending delegation ID, clear awaiting/retry state cleanly.
