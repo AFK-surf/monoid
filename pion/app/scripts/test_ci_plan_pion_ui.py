@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 from datetime import datetime, timezone
 import functools
+import hashlib
 import io
 import json
 import os
@@ -730,6 +731,12 @@ class PlanPionUiTest(unittest.TestCase):
                     self.assertEqual(kv["toolchain_dir"], want_dir)
                     self.assertFalse(kv["toolchain_dir"].endswith("/"))
                     self.assertEqual(kv["toolchain_key"], want_key)
+                    want_sqlite_hash = hashlib.sha256(b"sqlite-key-1").hexdigest()
+                    want_prefix = f"pion-ui-core-prep-linux-{arch}-v2-{want_sqlite_hash}-"
+                    self.assertEqual(kv["prep_prefix"], want_prefix)
+                    self.assertTrue(kv["prep_key"].startswith(want_prefix))
+                    tail = kv["prep_key"][len(want_prefix):]
+                    self.assertRegex(tail, r"^[0-9a-f]{64}$")
                     self.assertTrue(kv["prep_key"].startswith(f"pion-ui-core-prep-linux-{arch}-v2-"))
                     self.assertEqual(len(kv["prep_key"].rsplit("-", 1)[1]), 64)
 
@@ -6747,17 +6754,112 @@ class PlanLaneGatesTest(unittest.TestCase):
         The tests' step waits for it, and main alone saves it, by itself and in the bundle. One not begun, or that
         fails, fails the tests' step instead of falling back to the runner's."""
         job = _job_blocks(self.workflow)["pion-client-core-test"]
+        prep_step = "Restore the apps' SQLite, pinned pionc and mold at once"
+        sqlite_check = "Check whether prep cache already restored the apps' SQLite"
+        sqlite_restore = "Restore the apps' SQLite"
         building, checking = ("Start building the apps' SQLite (in no cache)",
                               "Check the SQLite, pionc and mold bundle's save (main / workflow_dispatch)")
         on_main = ("github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' "
                    "|| github.event_name == 'schedule')")
         conditions = {s["name"]: s["if"] for s in _steps(job)}
+        self.assertEqual(conditions[sqlite_check], "steps.prep-cache.outputs.cache-hit != 'true'")
+        self.assertEqual(conditions[sqlite_restore],
+                         "steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true'")
         self.assertEqual(conditions[building],
-                         "steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-cache.outputs.cache-hit != 'true'")
+                         "steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true' "
+                         "&& steps.sqlite-cache.outputs.cache-hit != 'true'")
         self.assertEqual(conditions["Save the apps' SQLite (main / workflow_dispatch)"],
                          f"always() && !cancelled() && {on_main} && steps.prep-budget.outputs.sqlite == 'true'")
         self.assertEqual(conditions[checking], f"always() && !cancelled() && {on_main} && steps.prep-cache.outcome == 'success' "
                                                "&& steps.prep-cache.outputs.cache-hit != 'true'")
+        prep_m = re.search(
+            rf"^      - name: {re.escape(prep_step)}\n(.*?)(?=^      - |\Z)",
+            job,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(prep_m)
+        self.assertIn("restore-keys: |\n            ${{ steps.pin.outputs.prep_prefix }}\n", prep_m.group(1))
+        check_m = re.search(
+            rf"^      - name: {re.escape(sqlite_check)}\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            job,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(check_m)
+        check_script = textwrap.dedent(check_m.group(1))
+        with tempfile.TemporaryDirectory() as check_tmp:
+            for case, contents, want_present in (
+                ("prefix-hit-nonempty", b"sqlite", True),
+                ("prefix-hit-empty", b"", False),
+                ("miss-absent", None, False),
+            ):
+                with self.subTest(sqlite_check=case):
+                    home = os.path.join(check_tmp, case)
+                    os.makedirs(home)
+                    if contents is not None:
+                        lib = os.path.join(home, ".cache", "pion-core-sqlite", "libsqlite3.so.0")
+                        os.makedirs(os.path.dirname(lib))
+                        with open(lib, "wb") as fh:
+                            fh.write(contents)
+                    out_file = os.path.join(home, "out")
+                    open(out_file, "w", encoding="utf-8").close()
+                    subprocess.run(
+                        ["bash", "-eu", "-c", check_script],
+                        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "GITHUB_OUTPUT": out_file},
+                        check=True,
+                    )
+                    with open(out_file, encoding="utf-8") as fh:
+                        self.assertEqual(fh.read().strip(), "present=true" if want_present else "")
+        cold = _job_blocks(self.workflow)["pion-client-core-cold-cas"]
+        cold_names = [s["name"] for s in _steps(cold)]
+        cold_conditions = {s["name"]: s["if"] for s in _steps(cold)}
+        for earlier, later in (
+            ("Key the apps' SQLite", "Read the pinned Pion toolchain from pion/app/TOOLCHAIN"),
+            ("Read the pinned Pion toolchain from pion/app/TOOLCHAIN", prep_step),
+            (prep_step, sqlite_check),
+            (sqlite_check, sqlite_restore),
+            (sqlite_restore, "Restore pinned Pion toolchain"),
+        ):
+            self.assertLess(cold_names.index(earlier), cold_names.index(later), (earlier, later))
+        self.assertEqual(cold_conditions[sqlite_check], "steps.prep-cache.outputs.cache-hit != 'true'")
+        self.assertEqual(cold_conditions[sqlite_restore],
+                         "steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true'")
+        self.assertEqual(cold_conditions["Restore pinned Pion toolchain"], "steps.prep-cache.outputs.cache-hit != 'true'")
+        cold_prep_m = re.search(
+            rf"^      - name: {re.escape(prep_step)}\n(.*?)(?=^      - |\Z)",
+            cold,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(cold_prep_m)
+        self.assertIn("restore-keys: |\n            ${{ steps.pin.outputs.prep_prefix }}\n", cold_prep_m.group(1))
+        self.assertIn("~/.cache/pion-core-sqlite", cold_prep_m.group(1))
+        self.assertIn("~/.cache/pion-ui-toolchain-linux-arm64/${{ steps.pin.outputs.pion_sha }}", cold_prep_m.group(1))
+        self.assertIn("~/.cache/pion-linux-linker/mold-v2.42.1", cold_prep_m.group(1))
+        self.assertIn("- uses: ./.github/actions/linux-linker\n        with:\n          restored: ${{ steps.prep-cache.outputs.cache-hit == 'true' }}", cold)
+        cold_pin_m = re.search(
+            r"^      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            cold,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(cold_pin_m)
+        cold_pin_script = textwrap.dedent(cold_pin_m.group(1)).replace("${{ steps.sqlite-key.outputs.key }}", "sqlite-key-arm64")
+        with tempfile.TemporaryDirectory() as pin_tmp:
+            fake_pin = "ea02ee82bb5462ea00702019157d7ef0f2bf3d97"
+            shim = os.path.join(pin_tmp, "pion/app/scripts")
+            os.makedirs(shim)
+            with open(os.path.join(shim, "check-toolchain.sh"), "w", encoding="utf-8") as fh:
+                fh.write(f'#!/bin/sh\nif [ "$1" = --read ]; then echo {fake_pin}; else echo pion_sha={fake_pin} >> "$GITHUB_OUTPUT"; fi\n')
+            out_file = os.path.join(pin_tmp, "out")
+            open(out_file, "w", encoding="utf-8").close()
+            subprocess.run(["bash", "-eu", "-c", cold_pin_script], cwd=pin_tmp,
+                           env={**os.environ, "GITHUB_OUTPUT": out_file}, check=True)
+            with open(out_file, encoding="utf-8") as fh:
+                kv = dict(line.split("=", 1) for line in fh.read().splitlines())
+            want_sqlite_hash = hashlib.sha256(b"sqlite-key-arm64").hexdigest()
+            want_prefix = f"pion-ui-core-prep-linux-arm64-v2-{want_sqlite_hash}-"
+            self.assertEqual(kv["pion_sha"], fake_pin)
+            self.assertEqual(kv["prep_prefix"], want_prefix)
+            self.assertTrue(kv["prep_key"].startswith(want_prefix))
+            self.assertRegex(kv["prep_key"][len(want_prefix):], r"^[0-9a-f]{64}$")
 
         def body(name: str) -> str:
             step = re.search(rf"^      - name: {re.escape(name)}\n.*?^        run: \|\n(.*?)(?=^      \S|\Z)", job, re.DOTALL | re.MULTILINE)

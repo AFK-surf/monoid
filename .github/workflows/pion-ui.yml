@@ -7189,7 +7189,42 @@ jobs:
         id: sqlite-key
         run: echo "key=pion-ui-core-sqlite-linux-arm64-v1-$(bash pion/client-core/test/ci-sqlite.sh key)" >> "$GITHUB_OUTPUT"
 
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        run: |
+          sh pion/app/scripts/check-toolchain.sh --github-output pion/app/TOOLCHAIN
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          test "${#sha}" -eq 40
+          sqlite_hash="$(printf '%s' "${{ steps.sqlite-key.outputs.key }}" | sha256sum | cut -c1-64)"
+          prep_prefix="pion-ui-core-prep-linux-arm64-v2-$sqlite_hash-"
+          echo "prep_prefix=$prep_prefix" >> "$GITHUB_OUTPUT"
+          echo "prep_key=${prep_prefix}$(printf '%s\n%s\n%s\n' "$sha" "${{ steps.sqlite-key.outputs.key }}" mold-2.42.1 | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the apps' SQLite, pinned pionc and mold at once
+        id: prep-cache
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cache/pion-core-sqlite
+            ~/.cache/pion-ui-toolchain-linux-arm64/${{ steps.pin.outputs.pion_sha }}
+            ~/.cache/pion-linux-linker/mold-v2.42.1
+          key: ${{ steps.pin.outputs.prep_key }}
+          restore-keys: |
+            ${{ steps.pin.outputs.prep_prefix }}
+
+      - name: Check whether prep cache already restored the apps' SQLite
+        id: sqlite-check
+        if: steps.prep-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -s "$HOME/.cache/pion-core-sqlite/libsqlite3.so.0" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Restore the apps' SQLite
+        id: sqlite-cache
+        if: steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true'
         uses: actions/cache/restore@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -7197,18 +7232,17 @@ jobs:
           path: ~/.cache/pion-core-sqlite
           key: ${{ steps.sqlite-key.outputs.key }}
 
-      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
-        id: pin
-        run: sh pion/app/scripts/check-toolchain.sh --github-output pion/app/TOOLCHAIN
-
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.prep-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain-linux-arm64/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-arm64-v3-${{ steps.pin.outputs.pion_sha }}
 
       - uses: ./.github/actions/linux-linker
+        with:
+          restored: ${{ steps.prep-cache.outputs.cache-hit == 'true' }}
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -7542,9 +7576,13 @@ jobs:
           echo "toolchain_dir=$dir" >> "$GITHUB_OUTPUT"
           echo "toolchain_key=$key" >> "$GITHUB_OUTPUT"
           # (the apps' SQLite, the pinned pionc and mold in one cache: each restore costs 1-2 s however small, and
-          # these three are 9 MB together. Keyed by all three, so it holds what their own caches would; main saves it
-          # below. A miss restores each from its own cache, whose keys other jobs share)
-          echo "prep_key=pion-ui-core-prep-linux-$CORE_ARCH-v2-$(printf '%s\n%s\n%s\n' "$sha" "${{ steps.sqlite-key.outputs.key }}" mold-2.42.1 | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          # these three are 9 MB together. Keyed by all three with the SQLite key's SHA-256 as the prefix segment so a
+          # pionc pin bump can prefix-restore the warm SQLite without risking a stale SQLite binary. Main saves it below;
+          # a miss restores each missing piece from its own cache, whose keys other jobs share)
+          sqlite_hash="$(printf '%s' "${{ steps.sqlite-key.outputs.key }}" | sha256sum | cut -c1-64)"
+          prep_prefix="pion-ui-core-prep-linux-$CORE_ARCH-v2-$sqlite_hash-"
+          echo "prep_prefix=$prep_prefix" >> "$GITHUB_OUTPUT"
+          echo "prep_key=${prep_prefix}$(printf '%s\n%s\n%s\n' "$sha" "${{ steps.sqlite-key.outputs.key }}" mold-2.42.1 | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the apps' SQLite, pinned pionc and mold at once
         id: prep-cache
@@ -7557,10 +7595,20 @@ jobs:
             ~/.cache/${{ steps.pin.outputs.toolchain_dir }}
             ~/.cache/pion-linux-linker/mold-v2.42.1
           key: ${{ steps.pin.outputs.prep_key }}
+          restore-keys: |
+            ${{ steps.pin.outputs.prep_prefix }}
+
+      - name: Check whether prep cache already restored the apps' SQLite
+        id: sqlite-check
+        if: steps.prep-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -s "$HOME/.cache/pion-core-sqlite/libsqlite3.so.0" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Restore the apps' SQLite
         id: sqlite-cache
-        if: steps.prep-cache.outputs.cache-hit != 'true'
+        if: steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true'
         uses: actions/cache/restore@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -7571,7 +7619,7 @@ jobs:
       # In the background, beside the restores that follow and the tests' compile: the test step waits for it.
       - name: Start building the apps' SQLite (in no cache)
         id: sqlite-build
-        if: steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-cache.outputs.cache-hit != 'true'
+        if: steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true' && steps.sqlite-cache.outputs.cache-hit != 'true'
         run: |
           # (stopped at most 150 s into the job, and always >= 30 s before JOB_END so main keeps time to save what it
           # built and compiled; unstarved by compile-ahead below, cc -O3 sqlite3.c takes ~45 s on one CPU)
