@@ -119,3 +119,28 @@ test "cold stop keeps exports and exporter alive until S3 close settles while ha
   adb_check(!should_signal_exporter_in_service_loop(false), "cold stop defers exporter stop past S3 close")
   adb_check(should_signal_exporter_in_service_loop(true), "handover signals exporter stop in service_loop")
 }
+
+test "on_stop_began anchored at stop arrival preserves t=0 across a 12s health_writes stall" (_w : World) {
+  let word = sql_db::stop_word()
+  let word_id = unsafe { sql_db::stop_word_id(word) }
+  let stop_at : Array[Int64] = [0L, 0L]
+  let shutdown_started = host_runtime::CancelToken::new()
+  let marked : Array[Int64] = []
+  let t0 = 10_000_000L
+  let t_after_writes = 22_000_000L
+  // Control frame "stop" arrives at t0 and triggers on_stop_began before health_writes teardown.
+  let b0 = ensure_stop_began_with(word_id, stop_at, fn(at : Int64) -> Unit {
+    marked.push(at)
+    host_runtime::cancel(shutdown_started)
+  }, now_fn=fn() -> Int64 { t0 })
+  adb_check(b0 == t0 && stop_at[0] == t0, "on_stop_began anchors stop_at[0] at t0")
+  adb_check(stop_started_mono_ms_from_word(word_id) == 10_000L, "stop_word holds t0 in ms")
+  adb_check(host_runtime::cancelled(shutdown_started), "shutdown_started cancelled on stop arrival")
+  // health_writes blocks 12 s before supervise returns; begin_stop must keep t0 instead of resetting to t0+12s.
+  let b1 = ensure_stop_began_with(word_id, stop_at, fn(at : Int64) -> Unit {
+    marked.push(at)
+  }, now_fn=fn() -> Int64 { t_after_writes })
+  adb_check(b1 == t0 && stop_at[0] == t0, "begin_stop keeps t0 across 12 s health_writes delay")
+  adb_check(stop_started_mono_ms_from_word(word_id) == 10_000L, "stop_word remains t0")
+  adb_check(marked.length() == 2 && marked[0] == t0 && marked[1] == t0, "both calls report t0")
+}
