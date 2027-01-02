@@ -10,6 +10,10 @@ async function loadStationBundle(): Promise<{
   CAP_ORG_NO_CLAUDE_SUBAGENTS: string;
   hasCap: (caps: string | null | undefined, cap: string) => boolean;
   stationCaps: (input: unknown) => string;
+  /** The public Station as it is: no reply type of its own. */
+  BaseStation: new (ctx: unknown, env: unknown) => {
+    webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
+  };
   Station: new (ctx: unknown, env: unknown) => {
     request: (station: string, payload: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
     webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
@@ -61,6 +65,7 @@ async function loadStationBundle(): Promise<{
       contents: `
         export { CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_NO_CLAUDE_SUBAGENTS, hasCap, stationCaps } from "./station-caps.ts";
         import { Station as PublicStation } from "./station.ts";
+        export { PublicStation as BaseStation };
         // A station object asking its station something (Station \`ask\`), as a subclass does: "test_ask" frames to a
         // station saying it has "test-ask", answered by "test_reply" ones.
         export class Station extends PublicStation {
@@ -125,9 +130,16 @@ class FakeSocket {
   }
 }
 
-async function makeStationObject(sockets: FakeSocket[]) {
+/** What the fake Directory was told by a station (`stationSaid`), in order. */
+type Said = { station: string; message: string }[];
+
+async function makeStationObject(sockets: FakeSocket[], said?: Said) {
   const { Station } = await loadStationBundle();
-  const ctx = {
+  return new Station(stationCtx(sockets), stationEnv(said));
+}
+
+function stationCtx(sockets: FakeSocket[]) {
+  return {
     setWebSocketAutoResponse() {},
     getWebSockets: () => sockets,
     storage: {
@@ -140,18 +152,23 @@ async function makeStationObject(sockets: FakeSocket[]) {
       setAlarm: async () => {},
     },
   };
-  const env = {
+}
+
+/** A Directory that records what it is told in `said`, or refuses it when there is none (a reply must never reach it). */
+function stationEnv(said?: Said) {
+  return {
     DIRECTORY: {
       getByName: () => ({
         stationLeft: async () => {},
-        stationSaid: async () => {
-          throw new Error("stationSaid must not be called for a reply");
+        stationSaid: async (station: string, message: string) => {
+          if (!said) throw new Error("stationSaid must not be called for a reply");
+          said.push({ station, message });
+          return [];
         },
         stationPersonLockAsks: async () => [],
       }),
     },
   };
-  return new Station(ctx, env);
 }
 
 const STATION_ID = "a".repeat(64);
@@ -458,16 +475,30 @@ test("Station.ask sends its own id even when the frame carries one, and matches 
 });
 
 test("Station takes a frame as a reply only by a type its replies name, and has no request of its own", async () => {
-  const { Station } = await loadStationBundle();
+  const { BaseStation, Station } = await loadStationBundle();
+  assert.equal("rpc" in BaseStation.prototype, false);
   assert.equal("rpc" in Station.prototype, false);
+  const orgReply = JSON.stringify({ type: "org_rpc_reply", id: "r1", status: 200, body: { accounts: [] } });
+
+  // The public Station names no reply type: such a frame is the station's own words, told to the Directory as they are.
+  const baseSaid: Said = [];
+  const baseWs = new FakeSocket({ station: STATION_ID, caps: "org-rpc", at: Date.now(), gen: 1 });
+  const base = new BaseStation(stationCtx([baseWs]), stationEnv(baseSaid));
+  await base.webSocketMessage(baseWs as unknown as WebSocket, orgReply);
+  assert.deepEqual(baseSaid, [{ station: STATION_ID, message: orgReply }]);
+
+  // A subclass takes only its own reply type as replies; another type with a pending request's id is still words.
+  const said: Said = [];
   const ws = new FakeSocket({ station: STATION_ID, caps: "test-ask", at: Date.now(), gen: 1 });
-  const obj = await makeStationObject([ws]);
+  const obj = await makeStationObject([ws], said);
   const pending = obj.request(STATION_ID, { method: "list" });
   const sent = JSON.parse(ws.sent[0]!);
-  // Another type with the request's id is the station's own words (the fake Directory refuses them), not its reply.
-  await obj.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "org_rpc_reply", id: sent.id, status: 200, body: { wrong: true } })).catch(() => {});
+  const stray = JSON.stringify({ type: "org_rpc_reply", id: sent.id, status: 200, body: { wrong: true } });
+  await obj.webSocketMessage(ws as unknown as WebSocket, stray);
+  assert.deepEqual(said, [{ station: STATION_ID, message: stray }]);
   await obj.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "test_reply", id: sent.id, status: 200, body: { ok: 1 } }));
   assert.deepEqual(await pending, { ok: true, status: 200, data: { ok: 1 } });
+  assert.equal(said.length, 1);
 });
 
 test("pool ownership fences late reports and the same deadline starts fresh for the new owner", async () => {
