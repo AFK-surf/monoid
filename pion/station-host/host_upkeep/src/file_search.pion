@@ -1934,7 +1934,7 @@ fn file_search_query(
         let mut eff_csu = content_skip_unverified
         let mut eff_canons = saved_canons
         let mut final_hits = file_search_group_hit_count(eff_group)
-        if !combined_cancelled() && sidecar_used && left && final_hits == 0 && walk_left() > 0L {
+        if !combined_cancelled() && sidecar_used && left && final_hits == 0 && (raw_paths.length() > 0 || !sidecar_source_incomplete) && walk_left() > 0L {
           sidecar_used = false
           sidecar_fallback = "empty_ranked"
           let walked = file_search_walk_fallback(home, protect, pinned, words, limit, writer, listable, walk_left, now, eff_tok, mode, spot_deps, world=world)
