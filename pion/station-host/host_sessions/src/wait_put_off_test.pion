@@ -622,6 +622,18 @@ test "what its computer slept through is time gone by for what waits, not for wh
   }
 }
 
+test "what its computer slept through is time gone by for a wait beside what its chat asks too" (w : World) {
+  wpo_run(w, "wpo-slept-beside", ["s1"], fn(s, r) {
+    wpo_waits(r, ["s1"], 60L, detail="")
+    jno_must_run(r.db, "UPDATE turns SET outcome='completed',detail=NULL,declared='need_help',wait_seconds=NULL,put_off='{\"wait_seconds\":60}' WHERE id='t-s1'", [])
+    r.owner.failover.turn_ends.kept_waits.set("s1", "t-s1")
+    wpo_is((r.after)(s, 10_000L), "", "awake")
+    wpo_sleeps(r, 45_000L)
+    wpo_is((r.after)(s, 4_000L), "", "a second left")
+    wpo_is((r.after)(s, 1_000L), "s1", "at the time it was told")
+  })
+}
+
 test "a wait that begins as its computer woke is as long as told; one a start took up before its computer slept is not" (w : World) {
   wpo_run(w, "wpo-woke", ["s1"], fn(s, r) {
     wpo_begins(r, "s1", "lost")

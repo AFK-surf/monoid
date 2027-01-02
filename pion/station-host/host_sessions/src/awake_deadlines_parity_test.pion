@@ -671,6 +671,10 @@ test "store_needs_hold: a turn, a live wait or a job with no port holds the stor
   ad_seed_turn(db, "t1", "s", 0L, Some(1L), "completed", "waiting", Some(600L))
   debug_assert(store_needs_hold(data, 100000L), "a live wait let go")
   debug_assert(!store_needs_hold(data, 5000000L), "a wait long over held")
+  // (one beside what its chat asks is no state of its turn: kept_ask.pion)
+  debug_assert(db.run("UPDATE turns SET declared='need_help',wait_seconds=NULL,put_off='{\"wait_seconds\":600}'", []).is_ok(), "it asks")
+  debug_assert(store_needs_hold(data, 100000L), "a live wait beside an ask let go")
+  debug_assert(!store_needs_hold(data, 5000000L), "a wait beside an ask, long over, held")
   debug_assert(
     db.run("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES('j','s','build','make','/w',NULL,'tok-j','running',4000000,'/w/log')", []).is_ok(),
     "seed job",
@@ -702,6 +706,12 @@ test "awake check on the caller's connection reads that store alone, never still
   // 1000 + 60000 waited + 60000 linger = 121000, exclusive.
   debug_assert(awake_check_needs_hold(jobs, owner, 120999L, on_err, db=Some(conn)), "the caller's wait holds")
   debug_assert(!awake_check_needs_hold(jobs, owner, 121000L, on_err, db=Some(conn)), "the caller's wait is over")
+  // (a wait beside what its chat asks is known by its timer)
+  owner.failover.turn_ends.kept_waits.set("w1", "tw1")
+  arm_kept_wait(owner, "w1", 60L, 0L)
+  debug_assert(awake_check_needs_hold(jobs, owner, 121000L, on_err, db=Some(conn)), "a wait beside an ask holds")
+  disarm_waiting(owner, "w1")
+  debug_assert(!awake_check_needs_hold(jobs, owner, 121000L, on_err, db=Some(conn)), "one that was taken up does not")
   debug_assert(!awake_check_needs_hold(jobs, owner, 120999L, on_err), "with no connection given, no store: nothing holds")
   debug_assert(station_sys::stat_raw(file).is_none(), "no store made on disk")
   // A file no connection can read as a store: the caller's is read all the same, and left open.

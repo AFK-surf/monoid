@@ -22,7 +22,6 @@ fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now
   }
   if run.queue.said || run.unread { return None }
   let k = base_codec::json_str(key)
-  let id = base_codec::json_str(run.turn)
   let turns = match db.all("SELECT * FROM turns WHERE session_key=?1 AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC, rowid DESC LIMIT ?2", [k, base_codec::json_int(KEPT_ASK_TURNS)]) { Ok(rs) => rs; Err(_) => return None }
   if turns.length() < 2 || text_column(turns[0], "id") != run.turn { return None }
   let mut woken = 0
@@ -31,6 +30,7 @@ fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now
     if heard_somebody(db, key, turns[woken]) { return None }
   }
   let (turn, before) = (turns[0], turns[woken + 1])
+  let _ = refused_of(owner, key, run.turn, turn, now_ms)
   if text_column(turns[woken], "kind") != "job" || text_column(turn, "declared") != "waiting" || asks_for(turn) != "" { return None }
   if text_column(before, "declared") != "need_help" { return None }
   let ended = sql_db::row_val(before, "ended_at")
@@ -60,24 +60,19 @@ fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now
       }
     }
   }
-  match db.run_outflow_session(
-    "UPDATE turns SET declared='need_help',need=COALESCE(?1,need),wait_seconds=NULL,about_thread=?2,about_n=?3,about_ts=?4,put_off=json_insert(COALESCE(put_off,'{}'),'$.wait_seconds',?7) WHERE id=?5 AND session_key=?6 AND ended_at IS NULL",
-    [sql_db::row_val(before, "need"), about.0, about.1, about.2, id, k, sql_db::int64_to_json(seconds)],
-    key,
-  ) {
-    Ok(n) if n > 0 => {
-      owner.failover.turn_ends.kept_waits.set(key, run.turn)
-      Some(seconds)
-    }
-    _ => None
-  }
+  // (as it waits, what it asks as before, with that wait beside it)
+  turn.set("declared", base_codec::json_str("need_help"))
+  if !matches_null(sql_db::row_val(before, "need")) { turn.set("need", sql_db::row_val(before, "need")) }
+  for its in [("about_thread", about.0), ("about_n", about.1), ("about_ts", about.2), ("wait_seconds", sql_db::int64_to_json(seconds))] { turn.set(its.0, its.1) }
+  if !ends_as(db, owner, key, run.turn, turn, now_ms) { return None }
+  owner.failover.turn_ends.kept_waits.set(key, run.turn)
+  Some(seconds)
 }
 
 // Whether `turn` goes on with the turn `before`, whose wait was put off.
 fn goes_on_with_wait(turn : Map[String, base_codec::Json], before : Map[String, base_codec::Json]) -> Bool {
-  match text_column(turn, "kind") { "nudge" | "resume" | "auth_retry" => (); _ => return false }
   let none = match text_column(before, "declared") { "" => true; "waiting" => text_column(before, "wait_for") == ""; _ => false }
-  none && (match base_codec::json_parse(text_column(before, "put_off")) { Ok(said) => field(said, "declared") == "waiting"; Err(_) => false })
+  follows_on(text_column(turn, "kind")) && none && (match base_codec::json_parse(text_column(before, "put_off")) { Ok(said) => field(said, "declared") == "waiting"; Err(_) => false })
 }
 
 // Whether the agent of `key` was given in `turn` what somebody said. (A store that lacks the column has noted of none which turn it was given to.)
@@ -98,24 +93,34 @@ fn has_wait_beside(said : Map[String, base_codec::Json]) -> Bool {
   text_column(said, "declared") != "waiting" && !matches_null(sql_db::row_val(said, "wait_seconds"))
 }
 
-// Whether turn `last` asks with a wait beside that, by what it keeps (`turns.put_off`). A station from before kept that nowhere: then it is one that
-// its background work woke and that asks.
-fn keeps_wait_beside(last : Map[String, base_codec::Json]) -> Bool {
-  match text_column(last, "declared") {
-    "" | "waiting" => false
-    "need_help" if text_column(last, "kind") == "job" => true
-    _ => match base_codec::json_parse(text_column(last, "put_off")) { Ok(said) => !matches_null(prop(said, "wait_seconds")); Err(_) => false }
-  }
-}
-
 // What is left of the wait beside what turn `turn` stands by, where that is what its chat stood by before it.
 fn wait_beside(db : sql_db::Db, key : String, turn : String, now_ms : Int64) -> Option[Int64] {
   // (not one whose state is asked later: nudge.pion `ask_later`)
   if !(db.first("SELECT 1 FROM turns WHERE id=?1 AND declared IS NOT 'waiting'", [base_codec::json_str(turn)]) is Ok(Some(_))) { return None }
-  match put_off_of(db, key, turn) {
+  match ends_with(db, key, turn).said {
     Some(said) if has_wait_beside(said) => Some(seconds_left(said, now_ms))
     _ => None
   }
+}
+
+// The waits beside what chats here ask that the store has, as `waits_in_store`: each as a turn that ended by it, and which did (`beside`).
+let BESIDE_SQL : String = "SELECT s.key,t.id AS beside,t.outcome,'waiting' AS declared,json_extract(t.put_off,'$.wait_seconds') AS wait_seconds,COALESCE(json_extract(t.put_off,'$.ended_at'),t.ended_at) AS ended_at,t.wait_watch" +
+" FROM sessions s CROSS JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_key=s.key AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1)" +
+" WHERE COALESCE(s.running,0)=0 AND " + INBOX_SESSION_LIVE + " AND t.outcome='completed' AND t.declared!='waiting' AND json_extract(t.put_off,'$.wait_seconds') IS NOT NULL"
+
+// (A store that lacks the column has none.)
+fn waits_beside(db : sql_db::Db) -> Array[Map[String, base_codec::Json]] { db.all(BESIDE_SQL, []).unwrap_or([]) }
+
+// The one of `key`.
+fn wait_kept_by(db : sql_db::Db, key : String) -> Option[Map[String, base_codec::Json]] {
+  db.first(BESIDE_SQL + " AND s.key=?1", [base_codec::json_str(key)]).unwrap_or(None)
+}
+
+// The wait beside what chat `key` asks is stopped: no process takes it up again (`wait_kept_by`), nor does a turn that word of a pick begins.
+fn wait_beside_stopped(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_column("turns", "put_off")? { return Ok(()) }
+  let _ = t.run("UPDATE turns SET put_off=json_remove(put_off,'$.wait_seconds') WHERE id=(SELECT id FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) AND json_extract(put_off,'$.wait_seconds') IS NOT NULL", [base_codec::json_str(key)])?
+  Ok(())
 }
 
 // The wait a turn that ended so had said, running beside what it asks (sessions_actors `kept_wait`).

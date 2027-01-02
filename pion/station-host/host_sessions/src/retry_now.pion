@@ -375,8 +375,11 @@ fn restore_wait_of(db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms
       }
       restore_wait_row(owner, row, now_wall_ms, now_mono_ms, db=Some(db))
     }
-    // (for room on its account, maybe: there already, nobody would tell of it. Or cut off, and not gone on with yet)
-    _ => if !cap_place_back(db, owner, key, now_wall_ms, now_mono_ms) { goes_on_later(db, owner, key) }
+    _ => match wait_kept_by(db, key) {
+      Some(row) => restore_wait_row(owner, row, now_wall_ms, now_mono_ms)
+      // (for room on its account, maybe: there already, nobody would tell of it. Or cut off, and not gone on with yet)
+      None => if !cap_place_back(db, owner, key, now_wall_ms, now_mono_ms) { goes_on_later(db, owner, key) }
+    }
   }
   net_waits_taken(db, owner, [key])
 }

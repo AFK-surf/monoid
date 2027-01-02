@@ -60,7 +60,7 @@ fn SteerQueue::read_at(self : SteerQueue, seq : Int) -> Int64 { self.echoes.get(
 /// only puts a state off (open_choice.pion). None: not known.
 fn read_in_tx(t : sql_db::Db, key : String, turn : String, at : Int64, picks~ : Option[Bool] = None) -> Result[Unit, sql_db::SqlError] {
   if turn == "" || at <= 0L { return Ok(()) }
-  if !t.has_column("turns", "put_off")? { station_store::ensure_turn_seq_columns(t)? }
+  can_put_off(t)?
   let args = [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(at)]
   let _ = t.run("UPDATE turns SET read_seq=MAX(COALESCE(read_seq,0),?3) WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", args)?
   match picks {

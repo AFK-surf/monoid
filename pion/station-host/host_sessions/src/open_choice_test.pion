@@ -276,6 +276,7 @@ test "open choice: an answer that another station passes on, of a Comma connect 
   // (the chat, the connect it began by and where that has it, and what is passed on)
   for row in [
     (1L, "ember", "web", "CHAT", "{\"method\":\"comma.say\",\"say\":{\"thread\":1,\"text\":\"stop \\\"here\\\"\",\"key\":\"cm:k1\",\"connect\":\"cm\",\"closeCard\":true,\"expectedCardSeq\":1}}"),
+    (3L, "ember", "web", "CHAT-3", "{\"method\":\"comma.say\",\"say\":{\"thread\":3,\"text\":\"stop \\\"here\\\"\",\"key\":\"cm:k3\",\"connect\":\"cm\",\"closeCard\":true}}"),
     (2L, plugin, plugin, "room-1", "{\"method\":\"connect.event\",\"connect\":{\"id\":\"" + PCP_ECHO + "\",\"origin\":\"plugin\"},\"event\":{\"type\":\"cardAnswered\",\"channel\":\"room-1\",\"threadTs\":\"room-1\",\"ts\":\"777\",\"user\":\"" + plugin + ":eve\",\"choices\":[\"stop \\\"here\\\"\"]}}"),
   ] {
     let (chat, connect, surface, channel, asks) = row
@@ -287,6 +288,9 @@ test "open choice: an answer that another station passes on, of a Comma connect 
       "INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-" + id + "','" + key + "'," + id + ",'input',1)",
     ] { jno_must_run(st.db, sql, []) }
     debug_assert(c5_insert_card(st.db, chat, key, "777", OC_ASKS, 2L) == 1L, connect + ": its card")
+    // (its agent needs an answer to that, which was put off)
+    debug_assert(can_put_off(st.db).is_ok(), "room for that")
+    jno_must_run(st.db, "UPDATE turns SET put_off=json_object('declared','need_help','need','which?','about_ts','777','about_in','" + channel + "/room-1') WHERE id='t-" + id + "'", [])
     owner.active.set(key, r2_make_run("cc", "t-" + id, ["cc"]))
     // (passed on twice, as where its answer was lost on the way)
     for _ in 0..<2 {
@@ -297,6 +301,8 @@ test "open choice: an answer that another station passes on, of a Comma connect 
     let told : Array[String] = []
     for note in owner.notices.pending.get(key).unwrap_or([]) { told.push(note.text) }
     debug_assert(told == [PICKED], connect + ": " + told.join(" | "))
+    let needs = chr_text(st.db, "SELECT json_extract(put_off,'$.need') AS v FROM turns WHERE id='t-" + id + "'", [])
+    debug_assert(needs.contains("stop \"here\""), connect + ": it needs " + needs)
   }
   h.close()
 }

@@ -6,6 +6,9 @@ import "station_store"
 // (name_untitled.pion), over well and waiting for nothing.
 let STANDS_SQL : String = "(kind!='title' OR COALESCE(outcome,'')!='completed' OR declared='waiting')"
 
+// Those turns of a chat, the last one first, whatever pause at its account's cap it was told of since.
+let STOOD_SQL : String = STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC"
+
 // How a turn ended that is to go on at another station, its account being gone here and no other left (fb44_revoked.pion).
 let GOES_ELSEWHERE : String = "handoff: profile unavailable locally"
 
@@ -38,7 +41,7 @@ fn standing_turn(db : sql_db::Db, key : String) -> Result[Option[Map[String, bas
 // The turn a pause at its account's cap is for: the last one that is no such pause. What a timer of `key` waits for is
 // this one's: a pause told since changes nothing of it. `but`: nor does that turn.
 fn before_pause(db : sql_db::Db, key : String, but~ : String = "") -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
-  db.first("SELECT * FROM turns WHERE session_key=?1 AND id!=?2 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key), base_codec::json_str(but)])
+  db.first("SELECT * FROM turns WHERE session_key=?1 AND id!=?2 AND " + STOOD_SQL + " LIMIT 1", [base_codec::json_str(key), base_codec::json_str(but)])
 }
 
 // The pause at its account's cap `key` stands by, where it does: its last turn, but for those that only name the chat.
@@ -94,16 +97,37 @@ fn stands_for(before : Map[String, base_codec::Json], now_ms : Int64) -> base_co
   sql_db::int64_to_json(seconds_left(before, now_ms))
 }
 
-// Turn `turn` of `key`, under way and with no state, stands by the one that the turn `before` ended by. How many turns it changed.
+// Turn `turn` of `key`, under way, stands by the state that the turn `before` ended by, and by the wait beside that (kept_ask.pion), which goes on as it
+// was. How many turns it changed.
 fn stands_as(db : sql_db::Db, key : String, turn : String, before : Map[String, base_codec::Json], now_ms : Int64) -> Result[Int, sql_db::SqlError] {
   let col = fn(name : String) -> base_codec::Json { sql_db::row_val(before, name) }
   // (a new conversation it asked for is that turn's own to ask)
   let need = if text_column(before, "declared") == "waiting" && needs_afresh(before) { base_codec::json_null() } else { col("need") }
-  db.run_outflow_session(
-    "UPDATE turns SET declared=?3,need=?4,about_thread=?5,about_n=?6,about_ts=?7,wait_seconds=?8,wait_for=?9,wait_watch=?10 WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL",
-    [base_codec::json_str(turn), base_codec::json_str(key), col("declared"), need, col("about_thread"), col("about_n"), col("about_ts"), stands_for(before, now_ms), col("wait_for"), col("wait_watch")],
-    key,
-  )
+  let row = [base_codec::json_str(turn), base_codec::json_str(key), col("declared"), need, col("about_thread"), col("about_n"), col("about_ts"), stands_for(before, now_ms), col("wait_for"), col("wait_watch")]
+  let beside = if has_wait_beside(before) { row.push(col("wait_seconds")); ",put_off=json_insert(COALESCE(put_off,'{}'),'$.wait_seconds',?11)" } else { "" }
+  db.run_outflow_session("UPDATE turns SET declared=?3,need=?4,about_thread=?5,about_n=?6,about_ts=?7,wait_seconds=?8,wait_for=?9,wait_watch=?10" + beside + " WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", row, key)
+}
+
+// Ends `turn` of `key` by `state`, in that as `stands_as`: written now, or where the store takes nothing now with the turn's end, whenever it takes that
+// (`refused_of`). Whether the turn is under way.
+fn ends_as(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, state : Map[String, base_codec::Json], now_ms : Int64) -> Bool {
+  let refused = owner.failover.turn_ends.refused
+  match stands_as(db, key, turn, state, now_ms) {
+    Ok(changed) => { let _ = refused.remove(key); changed > 0 }
+    Err(_) => { refused.set(key, (turn, state)); true }
+  }
+}
+
+// What `turn` of `key` is to end by and the store did not take yet, laid over its `row`.
+fn refused_of(owner : TurnOwner, key : String, turn : String, row : Map[String, base_codec::Json], now_ms : Int64) -> Option[Map[String, base_codec::Json]] {
+  match owner.failover.turn_ends.refused.get(key) {
+    Some((of, state)) if of == turn => {
+      for name in ["declared", "need", "about_thread", "about_n", "about_ts", "wait_for", "wait_watch"] { row.set(name, sql_db::row_val(state, name)) }
+      row.set("wait_seconds", stands_for(state, now_ms))
+      Some(state)
+    }
+    _ => None
+  }
 }
 
 // True when a failed turn waits to be tried again: at capacity, or its model not reached (sessions_actors

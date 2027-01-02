@@ -423,6 +423,7 @@ fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = No
     ask_over(t, key)?
     if let_be { stands_let_be(t, key)? }
     if turn != "" { stop_asked(t, key, turn)? }
+    wait_beside_stopped(t, key)?
     let ended = t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + waits_sql(way), [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0
     if ended && held is Some(owner) {
       let (ended_at, target_id) = match standing_turn(t, key)? {
@@ -599,7 +600,8 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
 // 1. Restores every eligible session named in `handed_waiting` with its snapshot `waitingMs`/`waitingSeconds`.
 // 2. Always scans SQLite for any remaining unarchived, non-running, non-handed-over session whose latest turn ended
 //    in `declared = 'waiting'` with eligible `outcome` (even when `handover.json` was present, for waits not in the
-//    snapshot), clamping already-elapsed waits to 0 ms so they fire immediately rather than being dropped.
+//    snapshot), clamping already-elapsed waits to 0 ms so they fire immediately rather than being dropped. So with a
+//    wait beside what such a turn asks (kept_ask.pion).
 fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64, owed~ : Option[OwedEnds] = None) -> Unit {
   // (what is armed here is armed by these: a computer that sleeps before the actor first waits is seen to have, `waits_slept`)
   if owner.retries.clocks is None { owner.retries.clocks = Some((now_wall_ms, now_mono_ms)) }
@@ -614,9 +616,9 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     }
     // (a pause at its account's cap since ends no wait)
     let last = match before_pause(db, key) { Ok(Some(r)) => r; _ => continue }
-    // (over, its end yet to be written, owed_ends.pion: its wait stands)
+    // (over, its end yet to be written, owed_ends.pion: its wait stands, or is taken up as that end is, `settle_owed_ends`)
     if matches_null(sql_db::row_val(last, "ended_at")) && !owes_end(owed, key) { continue }
-    if secs > 0L && keeps_wait_beside(last) {
+    if secs > 0L && text_column(last, "kind") == "job" && text_column(last, "declared") == "need_help" {
       owner.failover.turn_ends.kept_waits.set(key, text_column(last, "id"))
     }
     if !still_waits(owner, key, last) { continue }
@@ -650,7 +652,7 @@ fn waits_in_store(db : sql_db::Db) -> Array[Map[String, base_codec::Json]] {
       "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
     }
     match db.all(sql, []) {
-      Ok(xs) => Ok(xs)
+      Ok(xs) => { for row in waits_beside(db) { xs.push(row) }; Ok(xs) }
       Err(e) => Err(e.message)
     }
   }) {
@@ -667,6 +669,7 @@ fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_
   let left = match wait_left_ms(row, now_wall_ms) { Some(ms) => ms; None => return }
   let secs = wait_seconds_of(row)
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + left, seconds: if secs > 0L { secs } else { 1L } })
+  if text_column(row, "beside") != "" { owner.failover.turn_ends.kept_waits.set(key, text_column(row, "beside")) }
   let needs_hold = (is_rate_limit_refill(row) && (left > 0L || secs <= 0L)) || (is_borrow_retry_wait(row) && left > 0L)
   if db.is_some() && needs_hold && !owner.failed_input.contains(key) {
     owner.failover.restored_retry_waits.set(key, true)
@@ -940,7 +943,7 @@ fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     if matches_null(sql_db::row_val(last, "ended_at")) { continue }
     // (what goes on by itself there, and when, the store says as its place is reached, cap_restart.pion: of all but a wait
-    // that it does not know of, kept_ask.pion)
+    // beside what it asks, kept_ask.pion)
     if waits_by_itself(last) || !still_waits(owner, key, last) {
       match standing_pause(db, key) {
         Ok(None) => ()

@@ -16,6 +16,8 @@ struct OwedEnd {
   mut detail : base_codec::Json
   mut declared : base_codec::Json
   mut wait_seconds : base_codec::Json
+  // All of that state, where its turn's row has none of it yet (`TurnEnd::state`).
+  mut state : base_codec::Json
   // When it ended (wall ms), and why it failed.
   at : Int64
   error : Option[String]
@@ -104,7 +106,7 @@ fn OwedEnds::owe_quiet(
   declared~ : base_codec::Json = base_codec::json_null(), wait_seconds~ : base_codec::Json = base_codec::json_null(),
   notice~ : Option[OwedNotice] = None,
 ) -> Unit {
-  self.owe(OwedEnd::{ key, turn, status, detail, declared, wait_seconds, at, error: None, notice, quiet: true, opener: None, due_mono_ms: 0L, tries: 0 })
+  self.owe(OwedEnd::{ key, turn, status, detail, declared, wait_seconds, state: base_codec::json_null(), at, error: None, notice, quiet: true, opener: None, due_mono_ms: 0L, tries: 0 })
 }
 
 // Whether the end owed of `key`'s turn is one it waits by, as its agent said or (`failed`: that alone) for the station's own
@@ -118,10 +120,15 @@ fn OwedEnds::ends_waiting(self : OwedEnds, key : String, failed~ : Bool = false,
 }
 
 // The wait `key`'s turn ended in is let go of before the store took that end: it is to be written as one of a wait that was
-// stopped (`stop_wait_in_db`), and its leader told nothing of it but of that stop (`idle_stop_told`). Whether it ended in one.
+// stopped (`stop_wait_in_db`), and its leader told nothing of it but of that stop (`idle_stop_told`). Whether it ended in one. One
+// beside what it asks is let go of alone.
 fn OwedEnds::wait_stopped(self : OwedEnds, key : String, way~ : Bool = false) -> Bool {
-  if !self.ends_waiting(key, way~) { return false }
+  if !self.ends_waiting(key, way~) {
+    if self.by.get(key) is Some(o) && o.state is Obj(_) { o.state = with_key(o.state, "wait_seconds", base_codec::json_null()) }
+    return false
+  }
   let o = self.by[key]
+  o.state = base_codec::json_null()
   o.status = "aborted"
   o.detail = base_codec::json_str("other: stopped while waiting")
   o.declared = base_codec::json_null()
@@ -153,6 +160,7 @@ fn OwedEnd::to_json(self : OwedEnd) -> base_codec::Json {
     ("detail", self.detail),
     ("declared", self.declared),
     ("waitSeconds", self.wait_seconds),
+    ("state", self.state),
     ("at", sql_db::int64_to_json(self.at)),
     ("error", match self.error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
     ("quiet", base_codec::json_bool(self.quiet)),
@@ -172,7 +180,7 @@ fn OwedEnds::take_up(self : OwedEnds, handed : Array[base_codec::Json]) -> Unit 
     if prop(j, "opener") is Obj(_) { self.telling.set(turn, (key, prop(j, "opener"))) }
     self.by.set(key, OwedEnd::{
       key, turn, status, at,
-      detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"),
+      detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"), state: prop(j, "state"),
       error: match prop(j, "error") { Str(e) => Some(e); _ => None },
       notice: match prop(j, "stopped") { Str(said) => Some(OwedNotice::Stopped(said)); _ => if prop(j, "cutOff") is Bool(true) { Some(OwedNotice::CutOff) } else { None } },
       quiet: prop(j, "quiet") is Bool(true), opener: None, due_mono_ms: 0L, tries: 0,
@@ -191,8 +199,9 @@ fn OwedEnds::hand_on(self : OwedEnds) -> Array[base_codec::Json] {
   out
 }
 
+// Whether the end of `key`'s turn is owed, with no state of its own: what that waits for, its row says.
 fn owes_end(owed : Option[OwedEnds], key : String) -> Bool {
-  match owed { Some(o) => o.by.contains(key); None => false }
+  owed is Some(all) && all.by.get(key) is Some(end) && !(end.state is Obj(_))
 }
 
 // How long after so many tries the next is made.
@@ -304,7 +313,7 @@ fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, own
     if db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? is None { return Ok(false) }
     e.app.gen().counters.now = o.at.to_double()
     let ended = finish_with_length(lengths, db, o.key, clock_monotonic_us() / 1000L, w_opt, fn() -> Result[Unit, String] {
-      e.end_turn(o.turn, o.status, o.detail, o.declared, o.wait_seconds, stop_key=Some(o.key))
+      e.end_turn(o.turn, o.status, o.detail, o.declared, o.wait_seconds, stop_key=Some(o.key), state=o.state)
     })
     match ended { Ok(_) => Ok(true); Err(why) => Err(sql_db::sql_error(5, why)) }
   }
