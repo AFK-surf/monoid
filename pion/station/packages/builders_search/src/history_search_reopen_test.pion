@@ -1,0 +1,572 @@
+// Deterministic pure-Pion tests for single-shot `sidecar_file_replaced` reopen and honest `text_next` errors.
+
+fn hsr_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_search_reopen_test: " + msg)
+  }
+}
+
+fn hsr_empty_hits(word : String) -> HistorySegmentHits {
+  HistorySegmentHits::{
+    seg_hits: [],
+    query_grams: 1,
+    used_grams: 1,
+    candidate_blocks: 0,
+    unindexed_blocks: 0,
+    normalized_words: [word],
+  }
+}
+
+fn hsr_empty_stats(exact : Int) -> HistorySidecarCollectStats {
+  HistorySidecarCollectStats::{
+    source_bytes_read: 0L,
+    logical_bytes_scanned: 0L,
+    blocks_read: 0,
+    blocks_raw_skipped: 0,
+    tail_bytes_read: 0L,
+    zst_frames_decoded: 0,
+    zst_decompressed_bytes: 0L,
+    files_exact: exact,
+    files_appended: 0,
+    files_skipped: 0,
+    files_fallback: 0,
+    sql_queries: 0,
+    stopped_early: false,
+    reread_skipped: 0,
+    reread_max_bytes: 0L,
+    reread_reason: "",
+  }
+}
+
+fn hsr_make_step(label : String) -> HistStep {
+  HistStep::{ index: 0, entry: "assistant", tool: None, at: None, text_units: js_json::utf16_units(label) }
+}
+
+fn hsr_make_session(key : String) -> Map[String, base_codec::Json] {
+  let m : Map[String, base_codec::Json] = Map::new()
+  m.set("key", base_codec::json_str(key))
+  m.set("ws", base_codec::json_str("w1"))
+  m.set("title", base_codec::json_str(key))
+  m
+}
+
+fn hsr_run(stepper : HistoriesStepper, driver : HistDriver, is_cancelled : Bool) -> HistStepResult {
+  for _ in 0..<64 {
+    match stepper.step_with(driver, is_cancelled) {
+      HistStepResult::Yielded => ()
+      other => return other
+    }
+  }
+  panic("history_search_reopen_test: exceeded step budget")
+}
+
+fn hsr_make_driver(
+  clock_ms : Array[Int64],
+  sessions : Array[Map[String, base_codec::Json]],
+  on_open : (String, Bool) -> Result[Option[base_codec::Json], String],
+  on_next : (base_codec::Json) -> Result[Option[String], String],
+  hs_query : Option[(Array[String], () -> Int64, Int64, Bool) -> Result[HistorySegmentLookup, String]],
+  hs_collect : Option[
+    (
+      Array[(String, String)],
+      Array[String],
+      Int,
+      (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      HistorySegmentHits,
+      Option[(Bytes, Int64) -> Result[Bytes, String]],
+      Int64,
+      () -> Int64,
+      Int64,
+      Bool,
+    ) -> HistorySidecarCollectResult,
+  ],
+) -> HistDriver {
+  let clock_us = [0L]
+  HistDriver::{
+    now_ms: fn() -> Int64 { clock_ms[0] },
+    now_us: fn() -> Int64 { clock_us[0] = clock_us[0] + 10L; clock_us[0] },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok(sessions) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    recheck_hits: fn(_ks : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      Ok([Some((base_codec::json_stringify(k), "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      match base_codec::json_parse(s.0) {
+        Ok(base_codec::Json::Str(k)) => [(k + ".jsonl", "claude")]
+        _ => []
+      }
+    },
+    text_open: on_open,
+    text_next: on_next,
+    text_close: fn(_h : base_codec::Json) -> Unit { () },
+    wall_ms: None,
+    zstd_unpack: None,
+    hist_sidecar_query: hs_query,
+    hist_sidecar_collect: hs_collect,
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: fn(_rt : String, _rec : js_json::JValue, _st : ReadState, _out : Array[Entry]) -> Result[Unit, String] { Ok(()) },
+    standard_parse_line: false,
+    format_hit: fn(fields : Array[(String, base_codec::Json)], units : Array[Int]) -> String {
+      mock_pure_format_hit(fields, units)
+    },
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+}
+
+fn hsr_make_asker() -> Asker {
+  let j = match base_codec::json_parse("{\"person\":\"p1\",\"workspace\":\"w1\",\"role\":\"member\"}") {
+    Ok(v) => v
+    Err(_) => panic("history_search_reopen_test: bad asker json")
+  }
+  Asker::from_json(j)
+}
+
+test "history_search: sidecar_file_replaced reopens once and succeeds without fallback (query & collect)" {
+  let asker = hsr_make_asker()
+  let s1 = hsr_make_session("s1")
+
+  // A) Query path: first query fails with sidecar_file_replaced; reopen succeeds once; collect hits via new ops.
+  let clock_a = [100L]
+  let reopens_a = [0]
+  let linear_a = [0]
+  let st_a = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_a[0], until_ms=Some(5000L))
+  st_a.total_sessions = 1
+  st_a.hist_sidecar_reopen_fn = Some(fn() -> Result[Option[HistSidecarOps], String] {
+    reopens_a[0] = reopens_a[0] + 1
+    Ok(Some(HistSidecarOps::{
+      query: fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+        Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle")))
+      },
+      collect: fn(
+        _p : Array[(String, String)], _w : Array[String], _r : Int,
+        _fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+        _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+        _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+      ) -> HistorySidecarCollectResult {
+        HistorySidecarCollectResult::Collected([hsr_make_step("reopened-query-hit")], hsr_empty_stats(1))
+      },
+    }))
+  })
+  let drv_a = hsr_make_driver(
+    clock_a,
+    [s1],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      linear_a[0] = linear_a[0] + 1
+      Ok(None)
+    },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+      Err("sidecar_file_replaced")
+    }),
+    Some(fn(
+      _p : Array[(String, String)], _w : Array[String], _r : Int,
+      _fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+      _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+    ) -> HistorySidecarCollectResult {
+      panic("stale collect must not be called after query reopen")
+    }),
+  )
+  match hsr_run(st_a, drv_a, false) {
+    HistStepResult::Finished(Some(grp)) => hsr_expect(grp.contains("reopened-query-hit"), "missing reopened query hit: " + grp)
+    _ => panic("query reopen expected Finished(Some(grp))")
+  }
+  let (st_status_a, _, st_inv_a) = st_a.history_sidecar_telemetry()
+  hsr_expect(reopens_a[0] == 1 && linear_a[0] == 0, "expected exactly 1 reopen and 0 linear scans")
+  hsr_expect(st_status_a == "ok" && !st_inv_a && st_a.stats().hs_fallback == 0, "expected ok status without fallback: " + st_status_a)
+
+  // B) Collect path: query succeeds, collect returns sidecar_file_replaced once, reopen + retry succeeds.
+  let clock_b = [100L]
+  let reopens_b = [0]
+  let linear_b = [0]
+  let st_b = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_b[0], until_ms=Some(5000L))
+  st_b.total_sessions = 1
+  st_b.hist_sidecar_reopen_fn = Some(fn() -> Result[Option[HistSidecarOps], String] {
+    reopens_b[0] = reopens_b[0] + 1
+    Ok(Some(HistSidecarOps::{
+      query: fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+        Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle")))
+      },
+      collect: fn(
+        _p : Array[(String, String)], _w : Array[String], _r : Int,
+        _fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+        _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+        _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+      ) -> HistorySidecarCollectResult {
+        HistorySidecarCollectResult::Collected([hsr_make_step("reopened-collect-hit")], hsr_empty_stats(1))
+      },
+    }))
+  })
+  let drv_b = hsr_make_driver(
+    clock_b,
+    [s1],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      linear_b[0] = linear_b[0] + 1
+      Ok(None)
+    },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+      Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle")))
+    }),
+    Some(fn(
+      _p : Array[(String, String)], _w : Array[String], _r : Int,
+      _fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+      _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+    ) -> HistorySidecarCollectResult {
+      HistorySidecarCollectResult::Fallback("sidecar_file_replaced")
+    }),
+  )
+  match hsr_run(st_b, drv_b, false) {
+    HistStepResult::Finished(Some(grp)) => hsr_expect(grp.contains("reopened-collect-hit"), "missing reopened collect hit: " + grp)
+    _ => panic("collect reopen expected Finished(Some(grp))")
+  }
+  let (st_status_b, _, _) = st_b.history_sidecar_telemetry()
+  hsr_expect(reopens_b[0] == 1 && linear_b[0] == 0, "collect reopen expected 1 reopen and 0 linear scans")
+  hsr_expect(st_status_b == "ok" && st_b.stats().hs_fallback == 0, "collect reopen expected ok status without fallback")
+}
+
+test "history_search: double sidecar_file_replaced or exhausted budget honestly falls back without looping" {
+  let asker = hsr_make_asker()
+  let s1 = hsr_make_session("s1")
+
+  // A) Consecutive 2x sidecar_file_replaced on collect path -> exactly 1 reopen, honest fallback:sidecar_file_replaced.
+  let clock_a = [100L]
+  let reopens_a = [0]
+  let collect_retry_a = [0]
+  let st_a = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_a[0], until_ms=Some(5000L))
+  st_a.total_sessions = 1
+  st_a.hist_sidecar_reopen_fn = Some(fn() -> Result[Option[HistSidecarOps], String] {
+    reopens_a[0] = reopens_a[0] + 1
+    Ok(Some(HistSidecarOps::{
+      query: fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+        Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle")))
+      },
+      collect: fn(
+        _p : Array[(String, String)], _w : Array[String], _r : Int,
+        _fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+        _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+        _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+      ) -> HistorySidecarCollectResult {
+        collect_retry_a[0] = collect_retry_a[0] + 1
+        HistorySidecarCollectResult::Fallback("sidecar_file_replaced")
+      },
+    }))
+  })
+  let drv_a = hsr_make_driver(
+    clock_a,
+    [s1],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+      Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle")))
+    }),
+    Some(fn(
+      _p : Array[(String, String)], _w : Array[String], _r : Int,
+      _fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+      _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+    ) -> HistorySidecarCollectResult {
+      HistorySidecarCollectResult::Fallback("sidecar_file_replaced")
+    }),
+  )
+  match hsr_run(st_a, drv_a, false) {
+    HistStepResult::Finished(None) => ()
+    _ => panic("double replace expected Finished(None)")
+  }
+  let (status_a, _, _) = st_a.history_sidecar_telemetry()
+  hsr_expect(reopens_a[0] == 1 && collect_retry_a[0] == 1, "double replace must retry at most once")
+  hsr_expect(status_a == "fallback:sidecar_file_replaced" && st_a.stats().hs_fallback == 1, "expected fallback:sidecar_file_replaced, got " + status_a)
+
+  // B) Budget exhausted (now_ms == until) -> 0 reopens, honest fallback:sidecar_file_replaced.
+  let clock_b = [5000L]
+  let reopens_b = [0]
+  let st_b = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, 100L, until_ms=Some(5000L))
+  st_b.total_sessions = 1
+  st_b.hist_sidecar_reopen_fn = Some(fn() -> Result[Option[HistSidecarOps], String] {
+    reopens_b[0] = reopens_b[0] + 1
+    Ok(None)
+  })
+  let drv_b = hsr_make_driver(
+    clock_b,
+    [s1],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+      Err("sidecar_file_replaced")
+    }),
+    None,
+  )
+  match hsr_run(st_b, drv_b, false) {
+    HistStepResult::Finished(None) => ()
+    _ => panic("exhausted budget (now_ms == until) expected Finished(None)")
+  }
+  let (status_b, _, _) = st_b.history_sidecar_telemetry()
+  hsr_expect(reopens_b[0] == 0, "exhausted budget must not reopen")
+  hsr_expect(status_b == "fallback:sidecar_file_replaced", "exhausted budget expected fallback:sidecar_file_replaced, got " + status_b)
+
+  // C) Non-replacement error (sidecar_corrupt) -> 0 reopens, honest fallback:sidecar_corrupt.
+  let clock_c = [100L]
+  let reopens_c = [0]
+  let st_c = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_c[0], until_ms=Some(5000L))
+  st_c.total_sessions = 1
+  st_c.hist_sidecar_reopen_fn = Some(fn() -> Result[Option[HistSidecarOps], String] {
+    reopens_c[0] = reopens_c[0] + 1
+    Ok(None)
+  })
+  let drv_c = hsr_make_driver(
+    clock_c,
+    [s1],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+      Err("sidecar_corrupt")
+    }),
+    None,
+  )
+  match hsr_run(st_c, drv_c, false) {
+    HistStepResult::Finished(None) => ()
+    _ => panic("corrupt error expected Finished(None)")
+  }
+  let (status_c, _, inv_c) = st_c.history_sidecar_telemetry()
+  hsr_expect(reopens_c[0] == 0 && inv_c && status_c == "fallback:sidecar_corrupt", "corrupt error must not reopen")
+}
+
+test "history_search: reopen preserves real errors, cancel stops cleanly, and truncation status survives" {
+  let asker = hsr_make_asker()
+  let s1 = hsr_make_session("s1")
+
+  // A) Reopen returning Err("not_ready") must trigger needs_build instead of masking as sidecar_file_replaced.
+  let clock_a = [100L]
+  let st_a = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_a[0], until_ms=Some(5000L))
+  st_a.total_sessions = 1
+  st_a.hist_sidecar_reopen_fn = Some(fn() -> Result[Option[HistSidecarOps], String] { Err("not_ready") })
+  let drv_a = hsr_make_driver(
+    clock_a, [s1],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] { Err("sidecar_file_replaced") }),
+    None,
+  )
+  match hsr_run(st_a, drv_a, false) {
+    HistStepResult::Finished(None) => ()
+    _ => panic("not_ready reopen expected Finished(None)")
+  }
+  let (status_a, needs_a, _) = st_a.history_sidecar_telemetry()
+  hsr_expect(status_a == "fallback:not_ready" && needs_a, "expected fallback:not_ready + needs_build, got " + status_a)
+
+  // B) Collect reopen returning Err("cancelled") must return Failed("the search took too long"), not Finished(more:true).
+  let clock_b = [100L]
+  let st_b = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_b[0], until_ms=Some(5000L))
+  st_b.total_sessions = 1
+  st_b.hist_sidecar_reopen_fn = Some(fn() -> Result[Option[HistSidecarOps], String] { Err("cancelled") })
+  let drv_b = hsr_make_driver(
+    clock_b, [s1],
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+      Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle")))
+    }),
+    Some(fn(
+      _p : Array[(String, String)], _w : Array[String], _r : Int,
+      _fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+      _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+    ) -> HistorySidecarCollectResult {
+      HistorySidecarCollectResult::Fallback("sidecar_file_replaced")
+    }),
+  )
+  match hsr_run(st_b, drv_b, false) {
+    HistStepResult::Failed(e) => hsr_expect(e == "the search took too long", "unexpected cancel err: " + e)
+    _ => panic("cancelled reopen must fail cleanly, not return Finished(more:true)")
+  }
+
+  // C) Collect q2 returning Hits after truncation must not overwrite truncated hist_idx_status with "ok".
+  let st_c = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, 100L, until_ms=Some(5000L))
+  st_c.mark_reread_truncated(reason="reread_fallback", skipped_bytes=128L)
+  st_c.hist_idx_status = "fallback:reread_budget_exceeded"
+  st_c.apply_hist_query_result(Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle"))))
+  let (status_c, _, _) = st_c.history_sidecar_telemetry()
+  hsr_expect(status_c == "fallback:reread_budget_exceeded", "truncated status must survive Hits retry, got " + status_c)
+}
+
+test "history_search: collect_reread_file_with propagates non-budget text_next Err honestly" {
+  let asker = hsr_make_asker()
+  let s1 = hsr_make_session("s1")
+  let clock = [100L]
+
+  // A) Non-budget Err("io_error") must fail instead of silently becoming Ok(0 hits).
+  let st_io = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock[0], until_ms=Some(5000L))
+  st_io.total_sessions = 1
+  let drv_io = hsr_make_driver(
+    clock,
+    [s1],
+    fn(_p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      Ok(Some(base_codec::json_int(if lines { 2 } else { 1 })))
+    },
+    fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      match hid {
+        base_codec::Json::Num(n, _) if n.to_int() == 1 => Ok(Some("needle"))
+        _ => Err("io_error")
+      }
+    },
+    None,
+    None,
+  )
+  match hsr_run(st_io, drv_io, false) {
+    HistStepResult::Failed(e) => hsr_expect(e == "io_error", "expected io_error, got " + e)
+    _ => panic("text_next Err(io_error) must not silently succeed")
+  }
+
+  // B) Budget Err("reread_budget_exceeded") keeps truncation semantics without failing.
+  let st_bud = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock[0], until_ms=Some(5000L), max_collect_bytes=1024L)
+  st_bud.total_sessions = 1
+  let drv_bud = hsr_make_driver(
+    clock,
+    [s1],
+    fn(_p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      Ok(Some(base_codec::json_int(if lines { 2 } else { 1 })))
+    },
+    fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      match hid {
+        base_codec::Json::Num(n, _) if n.to_int() == 1 => Ok(Some("needle"))
+        _ => Err("reread_budget_exceeded")
+      }
+    },
+    None,
+    None,
+  )
+  match hsr_run(st_bud, drv_bud, false) {
+    HistStepResult::Finished(Some(grp)) => hsr_expect(st_bud.reread_truncated() && grp.contains("\"more\":true"), "budget err must truncate: " + grp)
+    _ => panic("reread_budget_exceeded must return honest truncated result")
+  }
+}
+
+test "history_search: fb_file isolates parse errors from non-budget read IO errors" {
+  let asker = hsr_make_asker()
+  let s_bad = hsr_make_session("s-bad")
+  let s_good = hsr_make_session("s-good")
+  let clock = [100L]
+
+  // A) Unrelated bad-time parse error in fb_file must NOT fail the search; subsequent good session succeeds.
+  let st_a = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock[0], until_ms=Some(5000L))
+  st_a.total_sessions = 2
+  let read_a = [0, 0]
+  let drv_a0 = hsr_make_driver(
+    clock,
+    [s_bad, s_good],
+    fn(_p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      Ok(Some(base_codec::json_int(if lines { 2 } else { 1 })))
+    },
+    fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      match hid {
+        base_codec::Json::Num(n, _) if n.to_int() == 1 =>
+        if read_a[0] == 0 { read_a[0] = 1; Ok(Some("unrelated-no-match")) } else { Ok(None) }
+        base_codec::Json::Num(n, _) if n.to_int() == 2 =>
+        if read_a[1] == 0 { read_a[1] = 1; Ok(Some("{\"type\":\"assistant\",\"text\":\"needle\"}")) } else { Ok(None) }
+        _ => Ok(None)
+      }
+    },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+      Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle")))
+    }),
+    Some(fn(
+      paths : Array[(String, String)], _w : Array[String], _r : Int,
+      fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+      _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+    ) -> HistorySidecarCollectResult {
+      if paths[0].0.contains("s-bad") {
+        match fb(paths[0].0, paths[0].1, 0, 8, true) {
+          Err(e) => HistorySidecarCollectResult::Fallback(e)
+          Ok(_) => panic("expected parse error from bad session")
+        }
+      } else {
+        HistorySidecarCollectResult::Collected([hsr_make_step("good-session-hit")], hsr_empty_stats(1))
+      }
+    }),
+  )
+  let drv_a = HistDriver::{
+    ..drv_a0,
+    parse_line: fn(_rt : String, _rec : js_json::JValue, _st : ReadState, _out : Array[Entry]) -> Result[Unit, String] {
+      Err("Invalid time value")
+    },
+  }
+  match hsr_run(st_a, drv_a, false) {
+    HistStepResult::Finished(Some(grp)) => hsr_expect(grp.contains("good-session-hit"), "expected good hit despite bad parse: " + grp)
+    HistStepResult::Failed(e) => panic("fb_file parse error must not fail whole search, got " + e)
+    _ => panic("fb_file parse error expected good session result")
+  }
+
+  // B) Direct linear-scan hit session with parse error still returns Failed("Invalid time value").
+  let st_b = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock[0], until_ms=Some(5000L))
+  st_b.total_sessions = 1
+  let read_b = [0, 0]
+  let drv_b0 = hsr_make_driver(
+    clock,
+    [s_bad],
+    fn(_p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      Ok(Some(base_codec::json_int(if lines { 2 } else { 1 })))
+    },
+    fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      match hid {
+        base_codec::Json::Num(n, _) if n.to_int() == 1 =>
+        if read_b[0] == 0 { read_b[0] = 1; Ok(Some("needle")) } else { Ok(None) }
+        base_codec::Json::Num(n, _) if n.to_int() == 2 =>
+        if read_b[1] == 0 { read_b[1] = 1; Ok(Some("{\"type\":\"assistant\",\"text\":\"needle\"}")) } else { Ok(None) }
+        _ => Ok(None)
+      }
+    },
+    None,
+    None,
+  )
+  let drv_b = HistDriver::{
+    ..drv_b0,
+    parse_line: fn(_rt : String, _rec : js_json::JValue, _st : ReadState, _out : Array[Entry]) -> Result[Unit, String] {
+      Err("Invalid time value")
+    },
+  }
+  match hsr_run(st_b, drv_b, false) {
+    HistStepResult::Failed(e) => hsr_expect(e == "Invalid time value", "expected Invalid time value, got " + e)
+    _ => panic("linear-scan parse error must still fail")
+  }
+
+  // C) fb_file hitting non-budget text_next Err("io_error") fails directly without linear fallback.
+  let linear_opens_c = [0]
+  let st_c = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock[0], until_ms=Some(5000L))
+  st_c.total_sessions = 1
+  let drv_c = hsr_make_driver(
+    clock,
+    [s_bad],
+    fn(_p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      if !lines { linear_opens_c[0] = linear_opens_c[0] + 1 }
+      Ok(Some(base_codec::json_int(if lines { 2 } else { 1 })))
+    },
+    fn(_hid : base_codec::Json) -> Result[Option[String], String] { Err("io_error") },
+    Some(fn(_w : Array[String], _n : () -> Int64, _dl : Int64, _c : Bool) -> Result[HistorySegmentLookup, String] {
+      Ok(HistorySegmentLookup::Hits(hsr_empty_hits("needle")))
+    }),
+    Some(fn(
+      paths : Array[(String, String)], _w : Array[String], _r : Int,
+      fb : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
+      _h : HistorySegmentHits, _z : Option[(Bytes, Int64) -> Result[Bytes, String]],
+      _wall : Int64, _n : () -> Int64, _dl : Int64, _c : Bool,
+    ) -> HistorySidecarCollectResult {
+      match fb(paths[0].0, paths[0].1, 0, 8, true) {
+        Err(e) => HistorySidecarCollectResult::Fallback(e)
+        Ok(_) => panic("expected io_error from fb_file")
+      }
+    }),
+  )
+  match hsr_run(st_c, drv_c, false) {
+    HistStepResult::Failed(e) => hsr_expect(e == "io_error" && linear_opens_c[0] == 0, "expected direct io_error without linear fallback")
+    _ => panic("fb_file io_error must fail directly without linear fallback")
+  }
+}

@@ -1912,6 +1912,22 @@ fn HistorySidecarCore::record_verified_vals(
   self.verified_meta = meta
 }
 
+fn HistorySidecarCore::record_committed_meta(self : HistorySidecarCore, dv : Int64, tc : Int64, crc : String, meta : HistorySidecarMeta, commit_gen~ : Int64 = meta.commit_gen) -> Unit {
+  self.record_verified_vals(dv, tc, commit_gen, crc, meta=Some(meta))
+  self.record_trusted_commit_if_stable(Some(dv), commit_gen, crc)
+}
+
+fn HistorySidecarCore::check_tx_ready(self : HistorySidecarCore, is_cancelled : Option[() -> Bool]) -> Result[Unit, String] {
+  if self.db.stop_said() { return Err("cancelled") }
+  match is_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+  self.check_usable()?;
+  self.enforce_wal_hard_cap()
+}
+
+fn HistorySidecarCore::reverify_dv(self : HistorySidecarCore, is_cancelled~ : Option[() -> Bool] = None, now_ms~ : Option[() -> Int64] = None, deadline_ms~ : Int64 = 0L) -> Result[Unit, String] {
+  if self.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? { Ok(()) } else { Err("sidecar_corrupt") }
+}
+
 fn HistorySidecarCore::check_usable(self : HistorySidecarCore) -> Result[Unit, String] {
   if self.closed {
     return Err("sidecar_closed")
@@ -3018,21 +3034,29 @@ fn HistorySidecarCore::seal_status_in_held_snapshot(
   if !post_fresh_ok {
     return HistorySealVerifyStatus::RetryLater("racy_seal_window")
   }
+  match self.seal_check_wal_and_stat(expected_sz, expected_mt) {
+    HistorySealVerifyStatus::Healthy => {
+      history_record_inproc_seal(self.file_id, expected_sz, expected_mt, s_crc)
+      HistorySealVerifyStatus::Healthy
+    }
+    bad => bad
+  }
+}
+
+fn HistorySidecarCore::seal_check_wal_and_stat(self : HistorySidecarCore, expected_sz : Int64, expected_mt : Int64) -> HistorySealVerifyStatus {
   match history_wal_clean_status(self.db_path) {
     sql_db::FileStatStatus::Error => return HistorySealVerifyStatus::RetryLater("wal_stat_error")
     sql_db::FileStatStatus::Missing | sql_db::FileStatStatus::Ok(_, 0L, _) => ()
     _ => return HistorySealVerifyStatus::Corrupt("seal_wal_not_empty")
   }
   match sql_db::file_stat_status(self.db_path) {
-    sql_db::FileStatStatus::Error => return HistorySealVerifyStatus::RetryLater("sidecar_stat_error")
-    sql_db::FileStatStatus::Missing => return HistorySealVerifyStatus::Corrupt("sidecar_missing")
-    sql_db::FileStatStatus::NonRegular => return HistorySealVerifyStatus::Corrupt("sidecar_symlink_unsupported")
-    sql_db::FileStatStatus::Ok(post_fid, post_sz, post_mt) => {
-      if post_fid != self.file_id { return HistorySealVerifyStatus::Corrupt("sidecar_file_replaced") }
-      if post_sz != expected_sz || post_mt != expected_mt { return HistorySealVerifyStatus::Corrupt("seal_size_mtime_mismatch") }
-      history_record_inproc_seal(self.file_id, expected_sz, expected_mt, s_crc)
-      HistorySealVerifyStatus::Healthy
-    }
+    sql_db::FileStatStatus::Error => HistorySealVerifyStatus::RetryLater("sidecar_stat_error")
+    sql_db::FileStatStatus::Missing => HistorySealVerifyStatus::Corrupt("sidecar_missing")
+    sql_db::FileStatStatus::NonRegular => HistorySealVerifyStatus::Corrupt("sidecar_symlink_unsupported")
+    sql_db::FileStatStatus::Ok(fid, sz, mt) =>
+    if fid != self.file_id { HistorySealVerifyStatus::Corrupt("sidecar_file_replaced") }
+    else if sz != expected_sz || mt != expected_mt { HistorySealVerifyStatus::Corrupt("seal_size_mtime_mismatch") }
+    else { HistorySealVerifyStatus::Healthy }
   }
 }
 
@@ -4661,6 +4685,9 @@ pub fn HistorySidecarReader::open_fast(
   opened~ : Option[(sql_db::Db) -> Bool] = None,
   format_version~ : String = HISTORY_SIDECAR_FORMAT_VERSION,
   immutable_cold~ : Bool = false,
+  is_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
 ) -> Result[HistorySidecarReader, String] {
   let reader = HistorySidecarReader::open(path, wait_ms=wait_ms, verify=false, wall_ms=wall_ms, opened=opened, format_version=format_version, immutable_cold=immutable_cold)?
   if is_real_file_path(path) && reader.core.file_id == "" {
@@ -4668,7 +4695,7 @@ pub fn HistorySidecarReader::open_fast(
     return Err("sql_retryable:open_stat_io")
   }
   let ok_res = reader.core.run_verified_read(
-    None, 0L, None,
+    now_ms, deadline_ms, is_cancelled,
     fn(meta : HistorySidecarMeta) -> Result[Unit, String] {
       if meta.parser_tag != reader.core.parser_tag {
         return Err("parser_tag_changed")
@@ -5130,26 +5157,6 @@ fn classify_file_against_sidecar_counted(
     }
   } else {
     Ok((HistoryFileMatch::Stale, 0L))
-  }
-}
-
-/// Validates a live open file handle against an indexed `HistorySidecarFileRec`.
-/// Exact matches require a stable 2-second timestamp window and non-zero `ino`, except that
-/// `trust_append_only = true` also accepts unstable (`< 2s`) plain `.jsonl` exact matches after
-/// verifying 8 KiB head/tail anchors and confirming the file stayed the same or grew.
-/// Appended plain `.jsonl` growth verifies the full `[0..indexed_size)` prefix CRC32 (with an
-/// 8 KiB head/tail anchor fast-reject when `indexed_size > 4 MiB`) unless `trust_append_only = true`.
-fn classify_file_against_sidecar(
-  w : World,
-  f : fs::File,
-  live_meta : fs::Metadata,
-  file_rec : HistorySidecarFileRec,
-  trust_append_only : Bool,
-  wall_ms : Int64,
-) -> HistoryFileMatch {
-  match classify_file_against_sidecar_counted(w, f, live_meta, file_rec, trust_append_only, wall_ms) {
-    Ok((m, _)) => m
-    Err(_) => HistoryFileMatch::Stale
   }
 }
 
@@ -5651,20 +5658,10 @@ fn seal_chunk_phase1_write_postings(
     let mut attempt = 0
     let mut done = false
     while attempt < 2 && !done {
-      if core.db.stop_said() { return Err("cancelled") }
-      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
-      core.check_usable()?;
-      core.enforce_wal_hard_cap()?;
+      core.check_tx_ready(is_tx_cancelled)?;
       let tx_res = core.write_tx_err(
         fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
-          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-            Ok(m) => m
-            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-            Err(r) => return Err(TxAbort::Rebuild(r))
-          }
-          check_tx_verified_state(tx, core, cur_meta)?;
+          let cur_meta = load_and_check_tx_meta(tx, core)?;
           let expected_sealing = if is_slice0 { -1L } else { chunk }
           if cur_meta.sealed_max_chunk != chunk - 1L || cur_meta.sealing_chunk != expected_sealing {
             return Err(TxAbort::Conflict("seal_phase_changed"))
@@ -5697,32 +5694,17 @@ fn seal_chunk_phase1_write_postings(
             postings_count: cur_meta.postings_count + d_cnt,
             postings_xor: cur_meta.postings_xor ^ d_xor,
           }
-          match write_history_meta_all(tx, next_meta) {
-            Ok(()) => {
-              let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-              let tc = tx.total_changes()
-              let crc = compute_history_meta_crc(next_meta).to_string()
-              enter_commit()
-              Ok((dv, tc, crc, next_meta))
-            }
-            Err(e) => Err(TxAbort::Err(e)),
-          }
+          commit_history_meta_tx(tx, next_meta, enter_commit)
         },
         history_tx_abort_sql,
         fn(v : (Int64, Int64, String, HistorySidecarMeta)) -> Unit {
           let (pdv, ptc, pcrc, pmeta) = v
-          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
-          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+          core.record_committed_meta(pdv, ptc, pcrc, pmeta)
         },
       )
       match tx_res {
         Ok(_) => done = true
-        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
-            true => attempt = attempt + 1
-            false => return Err("sidecar_corrupt")
-          }
-        }
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1 }
         Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
         Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
         Err(TxAbort::Err(e)) => return Err(e)
@@ -5751,20 +5733,10 @@ fn drain_sealed_active_postings_multi_tx(
     let mut attempt = 0
     let mut step_ok = false
     while attempt < 2 && !step_ok {
-      if core.db.stop_said() { return Err("cancelled") }
-      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
-      core.check_usable()?;
-      core.enforce_wal_hard_cap()?;
+      core.check_tx_ready(is_tx_cancelled)?;
       let tx_res = core.write_tx_err(
         fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Bool, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
-          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-            Ok(m) => m
-            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-            Err(r) => return Err(TxAbort::Rebuild(r))
-          }
-          check_tx_verified_state(tx, core, cur_meta)?;
+          let cur_meta = load_and_check_tx_meta(tx, core)?;
           if cur_meta.sealing_chunk == -1L {
             let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
             return Ok((true, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string(), cur_meta))
@@ -5812,16 +5784,8 @@ fn drain_sealed_active_postings_multi_tx(
               commit_gen: cur_meta.commit_gen + 1L,
               sealing_chunk: -1L,
             }
-            match write_history_meta_all(tx, next_meta) {
-              Ok(()) => {
-                let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-                let tc = tx.total_changes()
-                let crc = compute_history_meta_crc(next_meta).to_string()
-                enter_commit()
-                return Ok((true, dv, tc, crc, next_meta))
-              }
-              Err(e) => return Err(TxAbort::Err(e)),
-            }
+            let (dv, tc, crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+            return Ok((true, dv, tc, crc, m))
           }
           let cap_hit = fetched.length() > HISTORY_DRAIN_AP_MAX_ROWS
           let mut end_idx = if cap_hit { HISTORY_DRAIN_AP_MAX_ROWS } else { fetched.length() }
@@ -5886,22 +5850,13 @@ fn drain_sealed_active_postings_multi_tx(
             active_postings_count: ap_cnt,
             active_postings_xor: cur_meta.active_postings_xor ^ del_xor,
           }
-          match write_history_meta_all(tx, next_meta) {
-            Ok(()) => {
-              let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-              let tc = tx.total_changes()
-              let crc = compute_history_meta_crc(next_meta).to_string()
-              enter_commit()
-              Ok((!has_more, dv, tc, crc, next_meta))
-            }
-            Err(e) => Err(TxAbort::Err(e)),
-          }
+          let (dv, tc, crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+          Ok((!has_more, dv, tc, crc, m))
         },
         history_tx_abort_sql,
         fn(v : (Bool, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
           let (_, pdv, ptc, pcrc, pmeta) = v
-          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
-          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+          core.record_committed_meta(pdv, ptc, pcrc, pmeta)
         },
       )
       match tx_res {
@@ -5909,12 +5864,7 @@ fn drain_sealed_active_postings_multi_tx(
           cleared = done_now
           step_ok = true
         }
-        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
-            true => attempt = attempt + 1
-            false => return Err("sidecar_corrupt")
-          }
-        }
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1 }
         Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
         Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
         Err(TxAbort::Err(e)) => return Err(e)
@@ -5940,20 +5890,10 @@ fn rollback_pending_phase1_multi_tx(
     let mut attempt = 0
     let mut step_ok = false
     while attempt < 2 && !step_ok {
-      if core.db.stop_said() { return Err("cancelled") }
-      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
-      core.check_usable()?;
-      core.enforce_wal_hard_cap()?;
+      core.check_tx_ready(is_tx_cancelled)?;
       let tx_res = core.write_tx_err(
         fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Bool, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
-          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-            Ok(m) => m
-            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-            Err(r) => return Err(TxAbort::Rebuild(r))
-          }
-          check_tx_verified_state(tx, core, cur_meta)?;
+          let cur_meta = load_and_check_tx_meta(tx, core)?;
           if cur_meta.sealing_chunk == -1L {
             let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
             return Ok((true, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string(), cur_meta))
@@ -6017,22 +5957,13 @@ fn rollback_pending_phase1_multi_tx(
             postings_count: p_cnt,
             postings_xor: cur_meta.postings_xor ^ d_xor,
           }
-          match write_history_meta_all(tx, next_meta) {
-            Ok(()) => {
-              let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-              let tc = tx.total_changes()
-              let crc = compute_history_meta_crc(next_meta).to_string()
-              enter_commit()
-              Ok((!has_more, dv, tc, crc, next_meta))
-            }
-            Err(e) => Err(TxAbort::Err(e)),
-          }
+          let (dv, tc, crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+          Ok((!has_more, dv, tc, crc, m))
         },
         history_tx_abort_sql,
         fn(v : (Bool, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
           let (_, pdv, ptc, pcrc, pmeta) = v
-          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
-          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+          core.record_committed_meta(pdv, ptc, pcrc, pmeta)
         },
       )
       match tx_res {
@@ -6040,12 +5971,7 @@ fn rollback_pending_phase1_multi_tx(
           cleared = done_now
           step_ok = true
         }
-        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
-            true => attempt = attempt + 1
-            false => return Err("sidecar_corrupt")
-          }
-        }
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1 }
         Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
         Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
         Err(TxAbort::Err(e)) => return Err(e)
@@ -6121,20 +6047,10 @@ fn seal_disk_chunks_multi_tx(
     let mut attempt = 0
     let mut flipped = false
     while attempt < 2 && !flipped {
-      if core.db.stop_said() { return Err("cancelled") }
-      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
-      core.check_usable()?;
-      core.enforce_wal_hard_cap()?;
+      core.check_tx_ready(is_tx_cancelled)?;
       let tx_res = core.write_tx_err(
         fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
-          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-            Ok(m) => m
-            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-            Err(r) => return Err(TxAbort::Rebuild(r))
-          }
-          check_tx_verified_state(tx, core, cur_meta)?;
+          let cur_meta = load_and_check_tx_meta(tx, core)?;
           let exp_sc = if has_p1 { ch } else { -1L }
           if cur_meta.sealed_max_chunk != ch - 1L || cur_meta.sealing_chunk != exp_sc {
             return Err(TxAbort::Conflict("seal_phase_changed"))
@@ -6146,32 +6062,17 @@ fn seal_disk_chunks_multi_tx(
             sealed_max_chunk: ch,
             sealing_chunk: ch,
           }
-          match write_history_meta_all(tx, next_meta) {
-            Ok(()) => {
-              let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-              let tc = tx.total_changes()
-              let crc = compute_history_meta_crc(next_meta).to_string()
-              enter_commit()
-              Ok((dv, tc, crc, next_meta))
-            }
-            Err(e) => Err(TxAbort::Err(e)),
-          }
+          commit_history_meta_tx(tx, next_meta, enter_commit)
         },
         history_tx_abort_sql,
         fn(v : (Int64, Int64, String, HistorySidecarMeta)) -> Unit {
           let (pdv, ptc, pcrc, pmeta) = v
-          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
-          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+          core.record_committed_meta(pdv, ptc, pcrc, pmeta)
         },
       )
       match tx_res {
         Ok(_) => flipped = true
-        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
-            true => attempt = attempt + 1
-            false => return Err("sidecar_corrupt")
-          }
-        }
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1 }
         Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
         Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
         Err(TxAbort::Err(e)) => return Err(e)
@@ -6959,8 +6860,7 @@ fn HistorySidecarWriter::ensure_initialized(
         if created {
           let crc = compute_history_meta_crc(meta).to_string()
           self.core.initialized = true
-          self.core.record_verified_vals(dv, tc, meta.commit_gen, crc, meta=Some(meta))
-          self.core.record_trusted_commit_if_stable(Some(dv), meta.commit_gen, crc)
+          self.core.record_committed_meta(dv, tc, crc, meta)
         }
       },
     )
@@ -7005,6 +6905,42 @@ fn HistorySidecarWriter::ensure_initialized(
     }
     Ok(meta)
   })
+}
+
+fn load_and_check_tx_meta(
+  tx : sql_db::Db,
+  core : HistorySidecarCore,
+  map_interrupt~ : Bool = false,
+) -> Result[HistorySidecarMeta, TxAbort] {
+  let raw_cur = match meta_get_all(tx) {
+    Ok(m) => m
+    Err(e) => return Err(TxAbort::Err(if map_interrupt && history_is_interrupt_msg(e) { "cancelled" } else { e }))
+  }
+  let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
+    Ok(m) => m
+    Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+    Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+    Err(r) => return Err(TxAbort::Rebuild(r))
+  }
+  check_tx_verified_state(tx, core, cur_meta)?;
+  Ok(cur_meta)
+}
+
+fn commit_history_meta_tx(
+  tx : sql_db::Db,
+  next_meta : HistorySidecarMeta,
+  enter_commit : () -> Unit,
+) -> Result[(Int64, Int64, String, HistorySidecarMeta), TxAbort] {
+  match write_history_meta_all(tx, next_meta) {
+    Ok(()) => {
+      let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+      let tc = tx.total_changes()
+      let crc = compute_history_meta_crc(next_meta).to_string()
+      enter_commit()
+      Ok((dv, tc, crc, next_meta))
+    }
+    Err(e) => Err(TxAbort::Err(e)),
+  }
 }
 
 fn check_tx_verified_state(
@@ -7416,20 +7352,10 @@ fn commit_batch_with_two_phase_sealing(
     let mut attempt = 0
     let mut flipped = false
     while attempt < 2 && !flipped {
-      if core.db.stop_said() { return Err("cancelled") }
-      match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
-      core.check_usable()?;
-      core.enforce_wal_hard_cap()?;
+      core.check_tx_ready(is_tx_cancelled)?;
       let tx_res = core.write_tx_err(
         fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int, Int64, Int64, Int64, String, HistorySidecarMeta, Int, Int64, Option[HistoryBlockSpan]), TxAbort] {
-          let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
-          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-            Ok(m) => m
-            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-            Err(r) => return Err(TxAbort::Rebuild(r))
-          }
-          check_tx_verified_state(tx, core, cur_meta)?;
+          let cur_meta = load_and_check_tx_meta(tx, core)?;
           let exp_sc = if has_p1 { ch } else { -1L }
           if cur_meta.sealed_max_chunk != ch - 1L || cur_meta.sealing_chunk != exp_sc || cur_meta.next_bid != ch_start_bid {
             return Err(TxAbort::Conflict("seal_phase_changed"))
@@ -7603,16 +7529,8 @@ fn commit_batch_with_two_phase_sealing(
             active_postings_count: ap_cnt,
             active_postings_xor: ap_xor,
           }
-          match write_history_meta_all(tx, next_meta) {
-            Ok(()) => {
-              let post_dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-              let post_tc = tx.total_changes()
-              let post_crc = compute_history_meta_crc(next_meta).to_string()
-              enter_commit()
-              Ok((assigned_fid, blocks_added, next_commit_gen, post_dv, post_tc, post_crc, next_meta, ds_n, blk_bid, placed_trig))
-            }
-            Err(e) => Err(TxAbort::Err(e)),
-          }
+          let (post_dv, post_tc, post_crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+          Ok((assigned_fid, blocks_added, next_commit_gen, post_dv, post_tc, post_crc, m, ds_n, blk_bid, placed_trig))
         },
         history_tx_abort_sql,
         fn(v : (Int64, Int, Int64, Int64, Int64, String, HistorySidecarMeta, Int, Int64, Option[HistoryBlockSpan])) -> Unit {
@@ -7620,8 +7538,7 @@ fn commit_batch_with_two_phase_sealing(
           if ds_n > 0 {
             let _ = HISTORY_DIRECT_SEAL_COUNT.fetch_add(ds_n)
           }
-          core.record_verified_vals(pdv, ptc, cgen, pcrc, meta=Some(pmeta))
-          core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+          core.record_committed_meta(pdv, ptc, pcrc, pmeta, commit_gen=cgen)
         },
       )
       match tx_res {
@@ -7647,12 +7564,7 @@ fn commit_batch_with_two_phase_sealing(
           }
           flipped = true
         }
-        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
-            true => attempt = attempt + 1
-            false => return Err("sidecar_corrupt")
-          }
-        }
+        Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1 }
         Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
         Err(TxAbort::Rebuild("bid_ceiling_reached")) => return Err("rebuild:bid_ceiling_reached")
         Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
@@ -7673,20 +7585,10 @@ fn commit_batch_with_two_phase_sealing(
         let mut t_att = 0
         let mut t_done = false
         while t_att < 2 && !t_done {
-          if core.db.stop_said() { return Err("cancelled") }
-          match is_tx_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
-          core.check_usable()?;
-          core.enforce_wal_hard_cap()?;
+          core.check_tx_ready(is_tx_cancelled)?;
           let t_res = core.write_tx_err(
             fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta, Bool, Bool), TxAbort] {
-              let raw_cur = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
-              let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-                Ok(m) => m
-                Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-                Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-                Err(r) => return Err(TxAbort::Rebuild(r))
-              }
-              check_tx_verified_state(tx, core, cur_meta)?;
+              let cur_meta = load_and_check_tx_meta(tx, core)?;
               if cur_meta.sealed_max_chunk != ch || cur_meta.sealing_chunk != exp_trig_sc || cur_meta.next_bid != post_trig_bid {
                 return Err(TxAbort::Conflict("seal_phase_changed"))
               }
@@ -7764,22 +7666,13 @@ fn commit_batch_with_two_phase_sealing(
                 active_postings_count: cur_meta.active_postings_count + d_cnt,
                 active_postings_xor: cur_meta.active_postings_xor ^ d_xor,
               }
-              match write_history_meta_all(tx, next_meta) {
-                Ok(()) => {
-                  let post_dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-                  let post_tc = tx.total_changes()
-                  let post_crc = compute_history_meta_crc(next_meta).to_string()
-                  enter_commit()
-                  Ok((post_dv, post_tc, post_crc, next_meta, is_last_trig, do_final_flip))
-                }
-                Err(e) => Err(TxAbort::Err(e)),
-              }
+              let (post_dv, post_tc, post_crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+              Ok((post_dv, post_tc, post_crc, m, is_last_trig, do_final_flip))
             },
             history_tx_abort_sql,
             fn(v : (Int64, Int64, String, HistorySidecarMeta, Bool, Bool)) -> Unit {
               let (pdv, ptc, pcrc, pmeta, _, _) = v
-              core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
-              core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+              core.record_committed_meta(pdv, ptc, pcrc, pmeta)
             },
           )
           match t_res {
@@ -7800,12 +7693,7 @@ fn commit_batch_with_two_phase_sealing(
               }
               t_done = true
             }
-            Err(TxAbort::Conflict("dv_changed")) if t_att == 0 => {
-              match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
-                true => t_att = t_att + 1
-                false => return Err("sidecar_corrupt")
-              }
-            }
+            Err(TxAbort::Conflict("dv_changed")) if t_att == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; t_att = t_att + 1 }
             Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
             Err(TxAbort::Rebuild("bid_ceiling_reached")) => return Err("rebuild:bid_ceiling_reached")
             Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
@@ -8038,29 +7926,11 @@ fn commit_history_blocks_batch_tx_unsealed(
 
   let mut attempt = 0
   while attempt < 2 && !multi_ready {
-    if core.db.stop_said() {
-      return Err("cancelled")
-    }
-    match is_tx_cancelled {
-      Some(cf) if cf() => return Err("cancelled")
-      _ => ()
-    }
-    core.check_usable()?;
-    core.enforce_wal_hard_cap()?;
+    core.check_tx_ready(is_tx_cancelled)?;
     let tx_res = core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[BatchCommitStep, TxAbort] {
-        let raw_cur = match meta_get_all(tx) {
-          Ok(m) => m
-          Err(e) => return Err(TxAbort::Err(e))
-        }
-        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-          Ok(m) => m
-          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-          Err(r) => return Err(TxAbort::Rebuild(r))
-        }
+        let cur_meta = load_and_check_tx_meta(tx, core)?;
         let allow_tb = core.allows_tombstone()
-        check_tx_verified_state(tx, core, cur_meta)?;
         match core.ensure_seal_unlinked() {
           Ok(()) => ()
           Err(e) => return Err(TxAbort::Err(e))
@@ -8117,19 +7987,8 @@ fn commit_history_blocks_batch_tx_unsealed(
             active_postings_count: cur_meta.active_postings_count + d_cnt,
             active_postings_xor: cur_meta.active_postings_xor ^ d_xor,
           }
-          match write_history_meta_all(tx, next_meta) {
-            Ok(()) => {
-              let post_dv = match tx.data_version() {
-                Ok(v) => v
-                Err(e) => return Err(TxAbort::Err(e.message))
-              }
-              let post_tc = tx.total_changes()
-              let post_crc = compute_history_meta_crc(next_meta).to_string()
-              enter_commit()
-              return Ok(BatchCommitStep::StagedAp(batch_start_bid, batch_end_bid, old_sealed, new_sealed, seal_limit, ap_keys, ap_ranges, post_dv, post_tc, post_crc, next_meta))
-            }
-            Err(e) => return Err(TxAbort::Err(e))
-          }
+          let (post_dv, post_tc, post_crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+          return Ok(BatchCommitStep::StagedAp(batch_start_bid, batch_end_bid, old_sealed, new_sealed, seal_limit, ap_keys, ap_ranges, post_dv, post_tc, post_crc, m))
         }
 
         let next_commit_gen = cur_meta.commit_gen + 1L
@@ -8283,30 +8142,17 @@ fn commit_history_blocks_batch_tx_unsealed(
           active_postings_count: ap_cnt,
           active_postings_xor: ap_xor,
         }
-        match write_history_meta_all(tx, next_meta) {
-          Ok(()) => {
-            let post_dv = match tx.data_version() {
-              Ok(v) => v
-              Err(e) => return Err(TxAbort::Err(e.message))
-            }
-            let post_tc = tx.total_changes()
-            let post_crc = compute_history_meta_crc(next_meta).to_string()
-            enter_commit()
-            Ok(BatchCommitStep::Done(assigned_fid, blocks_added, next_commit_gen, new_sealed > old_sealed, seal_limit > new_sealed, post_dv, post_tc, post_crc, next_meta))
-          }
-          Err(e) => Err(TxAbort::Err(e)),
-        }
+        let (post_dv, post_tc, post_crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+        Ok(BatchCommitStep::Done(assigned_fid, blocks_added, next_commit_gen, new_sealed > old_sealed, seal_limit > new_sealed, post_dv, post_tc, post_crc, m))
       },
       history_tx_abort_sql,
       fn(v : BatchCommitStep) -> Unit {
         match v {
           BatchCommitStep::Done(_, _, cgen, _, _, pdv, ptc, pcrc, pmeta) => {
-            core.record_verified_vals(pdv, ptc, cgen, pcrc, meta=Some(pmeta))
-            core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+            core.record_committed_meta(pdv, ptc, pcrc, pmeta, commit_gen=cgen)
           }
           BatchCommitStep::StagedAp(_, _, _, _, _, _, _, pdv, ptc, pcrc, pmeta) => {
-            core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
-            core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+            core.record_committed_meta(pdv, ptc, pcrc, pmeta)
           }
         }
       },
@@ -8325,19 +8171,7 @@ fn commit_history_blocks_batch_tx_unsealed(
         st_ap_ranges = ars
         multi_ready = true
       }
-      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-        match core.verify_and_record_in_snapshot(
-          is_cancelled=is_cancelled,
-          now_ms=now_ms,
-          deadline_ms=deadline_ms,
-        )? {
-          true => {
-            attempt = attempt + 1
-            continue
-          }
-          false => return Err("sidecar_corrupt")
-        }
-      }
+      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1; continue }
       Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
       Err(TxAbort::Rebuild("bid_ceiling_reached")) => return Err("rebuild:bid_ceiling_reached")
       Err(TxAbort::Rebuild(r)) => {
@@ -8358,28 +8192,10 @@ fn commit_history_blocks_batch_tx_unsealed(
     let mut sub_att = 0
     let mut sub_done = false
     while sub_att < 2 && !sub_done {
-      if core.db.stop_said() {
-        return Err("cancelled")
-      }
-      match is_tx_cancelled {
-        Some(cf) if cf() => return Err("cancelled")
-        _ => ()
-      }
-      core.check_usable()?;
-      core.enforce_wal_hard_cap()?;
+      core.check_tx_ready(is_tx_cancelled)?;
       let sub_res = core.write_tx_err(
         fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-          let raw_cur = match meta_get_all(tx) {
-            Ok(m) => m
-            Err(e) => return Err(TxAbort::Err(e))
-          }
-          let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-            Ok(m) => m
-            Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-            Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-            Err(r) => return Err(TxAbort::Rebuild(r))
-          }
-          check_tx_verified_state(tx, core, cur_meta)?;
+          let cur_meta = load_and_check_tx_meta(tx, core)?;
           if cur_meta.next_bid != st_end_bid || cur_meta.sealed_max_chunk != st_old_sealed {
             return Err(TxAbort::Conflict("batch_meta_changed"))
           }
@@ -8395,35 +8211,17 @@ fn commit_history_blocks_batch_tx_unsealed(
             active_postings_count: cur_meta.active_postings_count + d_cnt,
             active_postings_xor: cur_meta.active_postings_xor ^ d_xor,
           }
-          match write_history_meta_all(tx, next_meta) {
-            Ok(()) => {
-              let post_dv = match tx.data_version() {
-                Ok(v) => v
-                Err(e) => return Err(TxAbort::Err(e.message))
-              }
-              let post_tc = tx.total_changes()
-              let post_crc = compute_history_meta_crc(next_meta).to_string()
-              enter_commit()
-              Ok((post_dv, post_tc, post_crc, next_meta))
-            }
-            Err(e) => Err(TxAbort::Err(e))
-          }
+          commit_history_meta_tx(tx, next_meta, enter_commit)
         },
         history_tx_abort_sql,
         fn(v : (Int64, Int64, String, HistorySidecarMeta)) -> Unit {
           let (pdv, ptc, pcrc, pmeta) = v
-          core.record_verified_vals(pdv, ptc, pmeta.commit_gen, pcrc, meta=Some(pmeta))
-          core.record_trusted_commit_if_stable(Some(pdv), pmeta.commit_gen, pcrc)
+          core.record_committed_meta(pdv, ptc, pcrc, pmeta)
         },
       )
       match sub_res {
         Ok(_) => sub_done = true
-        Err(TxAbort::Conflict("dv_changed")) if sub_att == 0 => {
-          match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
-            true => sub_att = sub_att + 1
-            false => return Err("sidecar_corrupt")
-          }
-        }
+        Err(TxAbort::Conflict("dv_changed")) if sub_att == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; sub_att = sub_att + 1 }
         Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
         Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
         Err(TxAbort::Err(e)) => return Err(e)
@@ -8438,29 +8236,11 @@ fn commit_history_blocks_batch_tx_unsealed(
   let (slast, elast) = st_ap_ranges[last_ci]
   let mut fin_att = 0
   while fin_att < 2 {
-    if core.db.stop_said() {
-      return Err("cancelled")
-    }
-    match is_tx_cancelled {
-      Some(cf) if cf() => return Err("cancelled")
-      _ => ()
-    }
-    core.check_usable()?;
-    core.enforce_wal_hard_cap()?;
+    core.check_tx_ready(is_tx_cancelled)?;
     let fin_res = core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int, Int64, Bool, Bool, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-        let raw_cur = match meta_get_all(tx) {
-          Ok(m) => m
-          Err(e) => return Err(TxAbort::Err(e))
-        }
-        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-          Ok(m) => m
-          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-          Err(r) => return Err(TxAbort::Rebuild(r))
-        }
+        let cur_meta = load_and_check_tx_meta(tx, core)?;
         let allow_tb = core.allows_tombstone()
-        check_tx_verified_state(tx, core, cur_meta)?;
         if cur_meta.next_bid != st_end_bid || cur_meta.sealed_max_chunk != st_old_sealed {
           return Err(TxAbort::Conflict("batch_meta_changed"))
         }
@@ -8623,37 +8403,20 @@ fn commit_history_blocks_batch_tx_unsealed(
           active_postings_count: ap_cnt,
           active_postings_xor: ap_xor,
         }
-        match write_history_meta_all(tx, next_meta) {
-          Ok(()) => {
-            let post_dv = match tx.data_version() {
-              Ok(v) => v
-              Err(e) => return Err(TxAbort::Err(e.message))
-            }
-            let post_tc = tx.total_changes()
-            let post_crc = compute_history_meta_crc(next_meta).to_string()
-            enter_commit()
-            Ok((assigned_fid, blocks_added, next_commit_gen, st_new_sealed > st_old_sealed, st_seal_limit > st_new_sealed, post_dv, post_tc, post_crc, next_meta))
-          }
-          Err(e) => Err(TxAbort::Err(e)),
-        }
+        let (post_dv, post_tc, post_crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+        Ok((assigned_fid, blocks_added, next_commit_gen, st_new_sealed > st_old_sealed, st_seal_limit > st_new_sealed, post_dv, post_tc, post_crc, m))
       },
       history_tx_abort_sql,
       fn(v : (Int64, Int, Int64, Bool, Bool, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
         let (_, _, cgen, _, _, pdv, ptc, pcrc, pmeta) = v
-        core.record_verified_vals(pdv, ptc, cgen, pcrc, meta=Some(pmeta))
-        core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+        core.record_committed_meta(pdv, ptc, pcrc, pmeta, commit_gen=cgen)
       },
     )
     match fin_res {
       Ok((afid, added, cgen, sealed_any, has_more, _, _, _, _)) => {
         return Ok((afid, added, cgen, sealed_any, has_more))
       }
-      Err(TxAbort::Conflict("dv_changed")) if fin_att == 0 => {
-        match core.verify_and_record_in_snapshot(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)? {
-          true => fin_att = fin_att + 1
-          false => return Err("sidecar_corrupt")
-        }
-      }
+      Err(TxAbort::Conflict("dv_changed")) if fin_att == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; fin_att = fin_att + 1 }
       Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
       Err(TxAbort::Rebuild("bid_ceiling_reached")) => return Err("rebuild:bid_ceiling_reached")
       Err(TxAbort::Rebuild(r)) => { core.invalidate(); return Err("rebuild:" + r) }
@@ -8671,17 +8434,7 @@ fn cleanup_staged_file_tx(
   if staged_fid <= 0L || core.closed || core.suspect { return }
   let res = core.write_tx_err(
     fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-      let raw_cur = match meta_get_all(tx) {
-        Ok(m) => m
-        Err(e) => return Err(TxAbort::Err(e))
-      }
-      let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-        Ok(m) => m
-        Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-        Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-        Err(r) => return Err(TxAbort::Rebuild(r))
-      }
-      check_tx_verified_state(tx, core, cur_meta)?;
+      let cur_meta = load_and_check_tx_meta(tx, core)?;
       let st_opt = match db_get_file_rec_by_fid(tx, staged_fid, allow_tombstone=core.allows_tombstone()) {
         Ok(v) => v
         Err(e) => return Err(TxAbort::Err(e))
@@ -8714,20 +8467,13 @@ fn cleanup_staged_file_tx(
         blocks_count: b_cnt,
         blocks_xor: b_xor,
       }
-      match write_history_meta_all(tx, next_meta) {
-        Ok(()) => {
-          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-          enter_commit()
-          Ok((next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
-        }
-        Err(e) => Err(TxAbort::Err(e)),
-      }
+      let (dv, tc, crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+      Ok((next_gen, dv, tc, crc, m))
     },
     history_tx_abort_sql,
     fn(v : (Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
       let (gen, dv, tc, crc, pmeta) = v
-      core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
-      core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+      core.record_committed_meta(dv, tc, crc, pmeta, commit_gen=gen)
     },
   )
   match res {
@@ -8877,17 +8623,7 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(
     self.core.enforce_wal_hard_cap()?;
     let tx_res = self.core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int, Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-        let raw_cur = match meta_get_all(tx) {
-          Ok(m) => m
-          Err(e) => return Err(TxAbort::Err(if history_is_interrupt_msg(e) { "cancelled" } else { e }))
-        }
-        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=self.core.format_version) {
-          Ok(m) => m
-          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-          Err(r) => return Err(TxAbort::Rebuild(r))
-        }
-        check_tx_verified_state(tx, self.core, cur_meta)?;
+        let cur_meta = load_and_check_tx_meta(tx, self.core, map_interrupt=true)?;
         let stale : Array[HistorySidecarFileRec] = []
         let mut bad = false
         match tx.each_row_args(
@@ -8947,8 +8683,7 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(
       map_prune_sql,
       fn(v : (Int, Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
         let (_, gen, dv, tc, crc, pmeta) = v
-        self.core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
-        self.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+        self.core.record_committed_meta(dv, tc, crc, pmeta, commit_gen=gen)
       },
     )
     match tx_res {
@@ -8959,19 +8694,7 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(
         }
         return Ok(removed)
       }
-      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-        match self.core.verify_and_record_in_snapshot(
-          is_cancelled=is_cancelled,
-          now_ms=now_ms,
-          deadline_ms=deadline_ms,
-        )? {
-          true => {
-            attempt = attempt + 1
-            continue
-          }
-          false => return Err("sidecar_corrupt")
-        }
-      }
+      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { self.core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1; continue }
       Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
       Err(TxAbort::Rebuild(r)) => {
         self.core.invalidate()
@@ -9003,28 +8726,10 @@ fn delete_stale_file_tx(
   }
   let mut attempt = 0
   while attempt < 2 {
-    if core.db.stop_said() {
-      return Err("cancelled")
-    }
-    match is_cancelled {
-      Some(cf) if cf() => return Err("cancelled")
-      _ => ()
-    }
-    core.check_usable()?;
-    core.enforce_wal_hard_cap()?;
+    core.check_tx_ready(is_cancelled)?;
     let tx_res = core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-        let raw_cur = match meta_get_all(tx) {
-          Ok(m) => m
-          Err(e) => return Err(TxAbort::Err(e))
-        }
-        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-          Ok(m) => m
-          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-          Err(r) => return Err(TxAbort::Rebuild(r))
-        }
-        check_tx_verified_state(tx, core, cur_meta)?;
+        let cur_meta = load_and_check_tx_meta(tx, core)?;
         let old_opt = match db_get_live_file_rec_by_path(tx, path, allow_tombstone=core.allows_tombstone()) {
           Ok(v) => v
           Err(e) => return Err(TxAbort::Err(e))
@@ -9128,20 +8833,13 @@ fn delete_stale_file_tx(
           blocks_count: b_cnt,
           blocks_xor: b_xor,
         }
-        match write_history_meta_all(tx, next_meta) {
-          Ok(()) => {
-            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-            enter_commit()
-            Ok((next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
-          }
-          Err(e) => Err(TxAbort::Err(e)),
-        }
+        let (dv, tc, crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+        Ok((next_gen, dv, tc, crc, m))
       },
       history_tx_abort_sql,
       fn(v : (Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
         let (gen, dv, tc, crc, pmeta) = v
-        core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
-        core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+        core.record_committed_meta(dv, tc, crc, pmeta, commit_gen=gen)
       },
     )
     match tx_res {
@@ -9149,19 +8847,7 @@ fn delete_stale_file_tx(
         core.maybe_ckpt_if_wal_large()
         return Ok(())
       }
-      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-        match core.verify_and_record_in_snapshot(
-          is_cancelled=is_cancelled,
-          now_ms=now_ms,
-          deadline_ms=deadline_ms,
-        )? {
-          true => {
-            attempt = attempt + 1
-            continue
-          }
-          false => return Err("sidecar_corrupt")
-        }
-      }
+      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1; continue }
       Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
       Err(TxAbort::Rebuild(r)) => {
         core.invalidate()
@@ -9185,28 +8871,10 @@ fn refresh_file_dev_tx(
 ) -> Result[Int64, String] {
   let mut attempt = 0
   while attempt < 2 {
-    if core.db.stop_said() {
-      return Err("cancelled")
-    }
-    match is_cancelled {
-      Some(cf) if cf() => return Err("cancelled")
-      _ => ()
-    }
-    core.check_usable()?;
-    core.enforce_wal_hard_cap()?;
+    core.check_tx_ready(is_cancelled)?;
     let tx_res = core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-        let raw_cur = match meta_get_all(tx) {
-          Ok(m) => m
-          Err(e) => return Err(TxAbort::Err(e))
-        }
-        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=core.format_version) {
-          Ok(m) => m
-          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-          Err(r) => return Err(TxAbort::Rebuild(r))
-        }
-        check_tx_verified_state(tx, core, cur_meta)?;
+        let cur_meta = load_and_check_tx_meta(tx, core)?;
         let old_opt = match db_get_live_file_rec_by_path(tx, path, allow_tombstone=core.allows_tombstone()) {
           Ok(v) => v
           Err(e) => return Err(TxAbort::Err(e))
@@ -9249,20 +8917,13 @@ fn refresh_file_dev_tx(
           commit_gen: next_gen,
           files_xor: next_files_xor,
         }
-        match write_history_meta_all(tx, next_meta) {
-          Ok(()) => {
-            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-            enter_commit()
-            Ok((old_rec.fid, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
-          }
-          Err(e) => Err(TxAbort::Err(e)),
-        }
+        let (dv, tc, crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+        Ok((old_rec.fid, next_gen, dv, tc, crc, m))
       },
       history_tx_abort_sql,
       fn(v : (Int64, Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
         let (_, gen, dv, tc, crc, pmeta) = v
-        core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
-        core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+        core.record_committed_meta(dv, tc, crc, pmeta, commit_gen=gen)
       },
     )
     match tx_res {
@@ -9270,19 +8931,7 @@ fn refresh_file_dev_tx(
         core.maybe_ckpt_if_wal_large()
         return Ok(fid)
       }
-      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-        match core.verify_and_record_in_snapshot(
-          is_cancelled=is_cancelled,
-          now_ms=clock_now_ms,
-          deadline_ms=deadline_ms,
-        )? {
-          true => {
-            attempt = attempt + 1
-            continue
-          }
-          false => return Err("sidecar_corrupt")
-        }
-      }
+      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => { core.reverify_dv(is_cancelled=is_cancelled, now_ms=clock_now_ms, deadline_ms=deadline_ms)?; attempt = attempt + 1; continue }
       Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
       Err(TxAbort::Rebuild(r)) => {
         core.invalidate()
@@ -13405,17 +13054,7 @@ pub fn HistorySidecarWriter::write_tombstone(
     self.core.enforce_wal_hard_cap()?;
     let tx_res = self.core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Array[Int64], Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
-        let raw_cur = match meta_get_all(tx) {
-          Ok(m) => m
-          Err(e) => return Err(TxAbort::Err(e))
-        }
-        let cur_meta = match parse_history_meta(raw_cur, expected_format_version=self.core.format_version) {
-          Ok(m) => m
-          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
-          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
-          Err(r) => return Err(TxAbort::Rebuild(r))
-        }
-        check_tx_verified_state(tx, self.core, cur_meta)?;
+        let cur_meta = load_and_check_tx_meta(tx, self.core)?;
         match self.core.ensure_seal_unlinked() {
           Ok(()) => ()
           Err(e) => return Err(TxAbort::Err(e))
@@ -13490,20 +13129,13 @@ pub fn HistorySidecarWriter::write_tombstone(
           blocks_count: b_cnt,
           blocks_xor: b_xor,
         }
-        match write_history_meta_all(tx, next_meta) {
-          Ok(()) => {
-            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
-            enter_commit()
-            Ok((tomb_fid, removed_fids, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string(), next_meta))
-          }
-          Err(e) => Err(TxAbort::Err(e)),
-        }
+        let (dv, tc, crc, m) = commit_history_meta_tx(tx, next_meta, enter_commit)?
+        Ok((tomb_fid, removed_fids, next_gen, dv, tc, crc, m))
       },
       history_tx_abort_sql,
       fn(v : (Int64, Array[Int64], Int64, Int64, Int64, String, HistorySidecarMeta)) -> Unit {
         let (_, _, gen, dv, tc, crc, pmeta) = v
-        self.core.record_verified_vals(dv, tc, gen, crc, meta=Some(pmeta))
-        self.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+        self.core.record_committed_meta(dv, tc, crc, pmeta, commit_gen=gen)
       },
     )
     match tx_res {
