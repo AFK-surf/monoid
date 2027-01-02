@@ -138,15 +138,13 @@ fn ClientCore::prewarm_model_overviews(self : ClientCore, ws : String, addrs : A
     if addr.length() == 0 || seen.contains(addr) { continue }
     seen.set(addr, true)
     if kept_ws is Some(k) && (k.station_joined(present::choose_station_id(addr)).is_none() || self.overview_readable_cached(addr) == Some(false)) { continue }
-    if !self.can_read_station_key(addr, "chats:" + addr) || self.warm_overview_fields(addr).is_some() { continue }
-    if kept {
-      if let Some(m) = oc.model_overviews.get(addr) {
-        if scoped && !oc.model.contains(addr) { oc.model.set(addr, m.ov) }
-        continue
-      }
-    }
+    if !self.can_read_station_key(addr, "chats:" + addr) { continue }
     if scoped && oc.model.contains(addr) { continue }
-    if self.model_held_whole(addr) { continue }
+    if kept && oc.model_overviews.get(addr) is Some(m) {
+      if scoped { oc.model.set(addr, m.ov) }
+      continue
+    }
+    if self.model_held_whole(addr) || self.warm_overview_fields(addr, promote_base=false).is_some() { continue }
     need.push(addr)
   }
   if need.length() <= 1 { return }
