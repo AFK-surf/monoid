@@ -565,7 +565,8 @@ fn file_search_preflight_with(
   let t_now = now_fn()
   let live_override = file_sidecar_live_ready.is_some()
   let (cap_start, cap_gen_start) = if live_override { (false, 0) } else { GLOBAL_FILE_SIDECAR_LIVE.cap_snapshot() }
-  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq, watch_capped=cap_start, cap_gen=cap_gen_start)
+  let sw_gen_start = if live_override { 0 } else { GLOBAL_FILE_SIDECAR_LIVE.switch_gen() }
+  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq, watch_capped=cap_start, cap_gen=cap_gen_start, sw_gen=sw_gen_start)
   if cache_hit {
     let _ = helper_gate.send(None)
     let (cached_text, cached_incomplete) = match kept_opt {
@@ -702,25 +703,32 @@ fn file_search_preflight_with(
       FileSidecarTry::FellBack(reason) => {
         sidecar_fallback = reason
         let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
-        let walked = file_search_walk_fallback(
-          home, protect, pinned, words, limit, writer, listable, walk_left, now_fn, eff_tok,
-          mode, Some(eff_spot_deps), world=Some(w), listable_verified=Some(listable_verified),
-        )
-        left = walked.left
-        cut = walked.cut
-        walk_read_err = walked.read_err
-        visited = walked.visited
-        max_depth = walked.max_depth
-        read_bytes = walked.read_bytes
-        searched = walked.searched
-        hit_visit_cap = walked.hit_visit_cap
-        content_skipped = walked.content_skipped
-        for p in walked.paths { raw_paths.push(p) }
-        for h in walked.hits { verified_hits.push(h) }
+        let d_try = if mode.darwin_spot_fallback {
+          file_search_try_darwin_sidecar(w, home, protect, words, limit, writer, listable_verified, walk_left, now_fn, eff_tok, mode, Some(eff_spot_deps))
+        } else { FileSidecarDarwinTry::Skip }
+        match d_try {
+          FileSidecarDarwinTry::Hit(sp, sh, sl, sc, s_inc) => {
+            searched = true; sidecar_used = true; sidecar_source_incomplete = s_inc; left = sl; if sc { cut = true }
+            for p in sp { raw_paths.push(p) }
+            for h in sh { verified_hits.push(h) }
+          }
+          FileSidecarDarwinTry::Skip => {
+            let walked = file_search_walk_fallback(
+              home, protect, pinned, words, limit, writer, listable, walk_left, now_fn, eff_tok, mode, Some(eff_spot_deps),
+              world=Some(w), listable_verified=Some(listable_verified),
+            )
+            left = walked.left; cut = walked.cut; walk_read_err = walked.read_err
+            visited = walked.visited; max_depth = walked.max_depth; read_bytes = walked.read_bytes
+            searched = walked.searched; hit_visit_cap = walked.hit_visit_cap; content_skipped = walked.content_skipped
+            for p in walked.paths { raw_paths.push(p) }
+            for h in walked.hits { verified_hits.push(h) }
+          }
+        }
       }
     }
   }
   // Release the file-search concurrency slot immediately before DB finishes so slow DB scans never block peers.
+  if !live_override { state.note_sw_gen(turn_id, sw_gen_start) }
   state.release_slot()
   let end_us = clock_monotonic_us()
   let ms = (end_us - ft0) / 1000L
@@ -753,6 +761,7 @@ fn file_search_preflight_native(
 
 fn file_search_release_preflight(pre : FileSearchPreflight, state : FileSearchState = GLOBAL_FILE_SEARCH) -> Unit {
   if pre.typing_held {
+    let _ = state.take_sw_gen(pre.turn_id, 0)
     state.end_typing(pre.turn_id)
   }
 }
@@ -794,6 +803,7 @@ fn file_search_finish_preflight(
     (g, dhit, csu, None)
   }
   let past_deadline = !combined_cancelled && now_ms() >= deadline
+  let sw_gen_start = if pre.live_override { 0 } else { state.take_sw_gen(pre.turn_id, GLOBAL_FILE_SIDECAR_LIVE.switch_gen()) }
   state.end_typing(pre.turn_id)
   let final_cancelled = combined_cancelled || is_cancelled_fn()
   let rank_deadline_hit = !final_cancelled && (rank_deadline_hit || past_deadline)
@@ -805,7 +815,7 @@ fn file_search_finish_preflight(
   let incomplete = final_cancelled || rank_deadline_hit || cut || pre.read_err || pre.spot_deadline_hit || pre.hit_visit_cap || content_skip_unverified || sidecar_empty_left
   let final_res = if final_cancelled { None } else { res }
   if pre.searched && !final_cancelled && !content_skip_unverified {
-    file_search_finish_cache(state, pre.key, pre.t_now, pre.req_seq, final_res, incomplete, final_hits, pre.limit, pre.cap_start, pre.cap_gen_start, pre.live_override, sidecar_empty_left || sidecar_partial_uncached, verified_canons=verified_canons)
+    file_search_finish_cache(state, pre.key, pre.t_now, pre.req_seq, final_res, incomplete, final_hits, pre.limit, pre.cap_start, pre.cap_gen_start, sw_gen_start, pre.live_override, sidecar_empty_left || sidecar_partial_uncached, verified_canons=verified_canons)
   }
   let stats = FileSearchStats::{
     visited: pre.visited,

@@ -10,6 +10,7 @@ import "sql_db"
 import "station_sys"
 
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
+extern "C" fn rename(oldp : Ptr, newp : Ptr) -> Int
 extern "C" fn symlink(target : Ptr, linkpath : Ptr) -> Int
 
 fn fst_write_inplace(path : String, text : String) -> Bool {
@@ -378,11 +379,15 @@ test "file_sidecar P0-C/P1-J mid-build write, dir recreate, deleted dir on start
   let nm = file_sidecar_build_once(w, builders_search::file_sidecar_gen_path(data, 3L), [home], [data], stop, fn() { false }, open_db=Some(nomem_open), check_disk=false)
   debug_assert(match nm { Err(e) => builders_search::file_sidecar_is_nomem(e); Ok(_) => false }, "NOMEM returns error without corrupting healthy DB")
 
-  // Darwin os_override is a no-op and creates no DB.
+  // Non-linux/non-darwin os_override is a no-op; cancelled darwin override creates no DB.
   let d_data = root + "/darwin_data"
   let _ = station_sys::mkdir_p(d_data)
-  run_file_sidecar_worker(w, d_data, stop, os_override=Some("darwin"), home_override=Some(home))
-  debug_assert(builders_search::file_sidecar_active_path(d_data).is_none(), "darwin override creates no DB")
+  run_file_sidecar_worker(w, d_data, stop, os_override=Some("freebsd"), home_override=Some(home))
+  debug_assert(builders_search::file_sidecar_active_path(d_data).is_none(), "unsupported os override creates no DB")
+  let ctok_d = host_runtime::CancelToken::new()
+  host_runtime::cancel(ctok_d)
+  run_file_sidecar_worker(w, d_data, ctok_d, os_override=Some("darwin"), home_override=Some(home))
+  debug_assert(builders_search::file_sidecar_active_path(d_data).is_none(), "cancelled darwin override creates no DB")
 
   // CancelToken aborts build cleanly.
   let ctok = host_runtime::CancelToken::new()

@@ -762,6 +762,7 @@ struct FileSearchCached {
   full_page : Bool
   tombstone : Bool
   cap_gen : Int
+  sw_gen : Int
   verified_canons : Option[ImmArray[String]]
   seq : Int64
 }
@@ -775,7 +776,7 @@ fn file_search_group_hit_count(group : Option[base_codec::Json]) -> Int {
 
 fn file_search_drop_cache(state : FileSearchState, key : String, t_now : Int64, req_seq : Int64) -> Unit {
   let eff_seq = if req_seq > 0L { req_seq } else { state.next_found_seq() }
-  let tomb = FileSearchCached::{ at: t_now, result: None, incomplete: true, full_page: false, tombstone: true, cap_gen: 0, verified_canons: None, seq: eff_seq }
+  let tomb = FileSearchCached::{ at: t_now, result: None, incomplete: true, full_page: false, tombstone: true, cap_gen: 0, sw_gen: 0, verified_canons: None, seq: eff_seq }
   state.found.with_lock(fn(f_map) {
     match f_map.get(key) {
       Some(prev) if prev.seq > eff_seq => return
@@ -797,18 +798,20 @@ fn file_search_finish_cache(
   limit : Int,
   cap_start : Bool,
   cap_gen_start : Int,
+  sw_gen_start : Int,
   live_override : Bool,
   force_drop : Bool,
   verified_canons~ : Option[ImmArray[String]] = None,
 ) -> Unit {
   let (cap_end, cap_gen_end) = if live_override { (false, 0) } else { GLOBAL_FILE_SIDECAR_LIVE.cap_snapshot() }
+  let sw_gen_end = if live_override { 0 } else { GLOBAL_FILE_SIDECAR_LIVE.switch_gen() }
   let full_page = limit > 0 && final_hits >= limit
   let was_capped = cap_start || cap_end || cap_gen_start != cap_gen_end
-  if force_drop || (was_capped && !full_page) {
+  if force_drop || sw_gen_start != sw_gen_end || (was_capped && !full_page) {
     file_search_drop_cache(state, key, t_now, req_seq)
   } else {
     let result_json = match final_res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
-    file_search_store_cache(state, key, t_now, result_json, incomplete, verified_canons=verified_canons, req_seq=req_seq, full_page=full_page, cap_gen=cap_gen_end)
+    file_search_store_cache(state, key, t_now, result_json, incomplete, verified_canons=verified_canons, req_seq=req_seq, full_page=full_page, cap_gen=cap_gen_end, sw_gen=sw_gen_end)
   }
 }
 
@@ -889,9 +892,10 @@ fn file_search_store_cache(
   req_seq~ : Int64 = 0L,
   full_page~ : Bool = true,
   cap_gen~ : Int = 0,
+  sw_gen~ : Int = 0,
 ) -> Unit {
   let eff_seq = if req_seq > 0L { req_seq } else { state.next_found_seq() }
-  let next = FileSearchCached::{ at: t_now, result, incomplete, full_page, tombstone: false, cap_gen, verified_canons, seq: eff_seq }
+  let next = FileSearchCached::{ at: t_now, result, incomplete, full_page, tombstone: false, cap_gen, sw_gen, verified_canons, seq: eff_seq }
   state.found.with_lock(fn(f_map) {
     match f_map.get(key) {
       Some(prev) if prev.seq > eff_seq => return
@@ -927,6 +931,7 @@ struct FileSearchSlots {
 
 struct FileSearchSeqCell {
   mut seq : Int64
+  turn_sw : Map[Int, Int]
 }
 
 struct FileSearchState {
@@ -946,7 +951,7 @@ fn FileSearchState::new() -> FileSearchState {
     going: Mutex::new([]),
     slots: Mutex::new(FileSearchSlots::{ running: 0, queue: [] }),
     spot_probe: Mutex::new(SpotlightProbeCache::new()),
-    found_seq: Mutex::new(FileSearchSeqCell::{ seq: 0L }),
+    found_seq: Mutex::new(FileSearchSeqCell::{ seq: 0L, turn_sw: Map::new() }),
     next_id: AtomicInt::new(1),
   }
 }
@@ -1145,6 +1150,19 @@ fn FileSearchState::begin_typing(self : FileSearchState, typist : Option[String]
   }
   self.cancel_queued_waiters(cancelled_ids)
   (id, tok)
+}
+
+fn FileSearchState::note_sw_gen(self : FileSearchState, id : Int, gen : Int) -> Unit {
+  self.found_seq.with_lock(fn(c) { c.turn_sw.set(id, gen) })
+}
+
+fn FileSearchState::take_sw_gen(self : FileSearchState, id : Int, fallback : Int) -> Int {
+  self.found_seq.with_lock(fn(c) {
+    match c.turn_sw.get(id) {
+      Some(g) => { let _ = c.turn_sw.remove(id); g }
+      None => fallback
+    }
+  })
 }
 
 fn FileSearchState::end_typing(self : FileSearchState, id : Int) -> Unit {
@@ -1546,6 +1564,7 @@ fn file_search_lookup_cache(
   req_seq~ : Int64 = 0L,
   watch_capped~ : Bool = false,
   cap_gen~ : Int = 0,
+  sw_gen~ : Int = 0,
 ) -> (Option[FileSearchCached], Bool, Bool) {
   let eff_seq = if req_seq > 0L { req_seq } else { state.next_found_seq() }
   let mut kept_opt : Option[FileSearchCached] = None
@@ -1566,7 +1585,7 @@ fn file_search_lookup_cache(
   // Empty or incomplete cached entries are only visible to `again=true` re-queries;
   // human searches (`again=false`) treat them as absent for both cache hits and `guessed`.
   let visible_kept = match kept_opt {
-    Some(kept) if !kept.tombstone && file_search_age_ok(t_now, kept.at, FILE_SEARCH_ASKED_AGAIN_MS) && (!watch_capped || kept.full_page) && (kept.full_page || kept.cap_gen == cap_gen) && (asker.again || kept.is_full_hit()) => Some(kept)
+    Some(kept) if !kept.tombstone && kept.sw_gen == sw_gen && file_search_age_ok(t_now, kept.at, FILE_SEARCH_ASKED_AGAIN_MS) && (!watch_capped || kept.full_page) && (kept.full_page || kept.cap_gen == cap_gen) && (asker.again || kept.is_full_hit()) => Some(kept)
     _ => None
   }
   let guessed = state.asked.with_lock(fn(a_map) {
@@ -1638,7 +1657,8 @@ fn file_search_query(
   let t_now = now()
   let live_override = file_sidecar_live_ready.is_some()
   let (cap_start, cap_gen_start) = if live_override { (false, 0) } else { GLOBAL_FILE_SIDECAR_LIVE.cap_snapshot() }
-  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq, watch_capped=cap_start, cap_gen=cap_gen_start)
+  let sw_gen_start = if live_override { 0 } else { GLOBAL_FILE_SIDECAR_LIVE.switch_gen() }
+  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq, watch_capped=cap_start, cap_gen=cap_gen_start, sw_gen=sw_gen_start)
   if cache_hit {
     let (ans, cached_inc) = match kept_opt {
       Some(kept) => (kept.answer(), kept.incomplete)
@@ -1866,33 +1886,28 @@ fn file_search_query(
                 sidecar_fallback = reason
                 let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
                 used_verified_hits = mode.darwin_spot_fallback
-                let walked = file_search_walk_fallback(
-                  home,
-                  protect,
-                  pinned,
-                  words,
-                  limit,
-                  writer,
-                  listable,
-                  walk_left,
-                  now,
-                  eff_tok,
-                  mode,
-                  spot_deps,
-                  world=world,
-                  listable_verified=Some(listable_verified),
-                )
-                left = walked.left
-                cut = walked.cut
-                walk_read_err = walked.read_err
-                visited = walked.visited
-                max_depth = walked.max_depth
-                read_bytes = walked.read_bytes
-                searched = walked.searched
-                hit_visit_cap = walked.hit_visit_cap
-                content_skipped = walked.content_skipped
-                for p in walked.paths { raw_paths.push(p) }
-                for h in walked.hits { raw_hits.push(h) }
+                let d_try = match (mode.darwin_spot_fallback, world) {
+                  (true, Some(wv)) => file_search_try_darwin_sidecar(wv, home, protect, words, limit, writer, listable_verified, walk_left, now, eff_tok, mode, spot_deps)
+                  _ => FileSidecarDarwinTry::Skip
+                }
+                match d_try {
+                  FileSidecarDarwinTry::Hit(sp, sh, sl, sc, s_inc) => {
+                    sidecar_used = true; sidecar_source_incomplete = s_inc; searched = true; left = sl; if sc { cut = true }
+                    for p in sp { raw_paths.push(p) }
+                    for h in sh { raw_hits.push(h) }
+                  }
+                  FileSidecarDarwinTry::Skip => {
+                    let walked = file_search_walk_fallback(
+                      home, protect, pinned, words, limit, writer, listable, walk_left, now, eff_tok, mode, spot_deps,
+                      world=world, listable_verified=Some(listable_verified),
+                    )
+                    left = walked.left; cut = walked.cut; walk_read_err = walked.read_err
+                    visited = walked.visited; max_depth = walked.max_depth; read_bytes = walked.read_bytes
+                    searched = walked.searched; hit_visit_cap = walked.hit_visit_cap; content_skipped = walked.content_skipped
+                    for p in walked.paths { raw_paths.push(p) }
+                    for h in walked.hits { raw_hits.push(h) }
+                  }
+                }
               }
             }
           }
@@ -1934,7 +1949,7 @@ fn file_search_query(
         let mut eff_csu = content_skip_unverified
         let mut eff_canons = saved_canons
         let mut final_hits = file_search_group_hit_count(eff_group)
-        if !combined_cancelled() && sidecar_used && left && final_hits == 0 && (raw_paths.length() > 0 || !sidecar_source_incomplete) && walk_left() > 0L {
+        if !combined_cancelled() && !mode.darwin_spot_fallback && sidecar_used && left && final_hits == 0 && (raw_paths.length() > 0 || !sidecar_source_incomplete) && walk_left() > 0L {
           sidecar_used = false
           sidecar_fallback = "empty_ranked"
           let walked = file_search_walk_fallback(home, protect, pinned, words, limit, writer, listable, walk_left, now, eff_tok, mode, spot_deps, world=world)
@@ -2013,7 +2028,7 @@ fn file_search_query(
   }
   if should_cache && !final_cancelled {
     let final_hits = file_search_group_hit_count(final_res)
-    file_search_finish_cache(state, key, t_now, req_seq, final_res, incomplete, final_hits, limit, cap_start, cap_gen_start, live_override, false, verified_canons=verified_canons)
+    file_search_finish_cache(state, key, t_now, req_seq, final_res, incomplete, final_hits, limit, cap_start, cap_gen_start, sw_gen_start, live_override, false, verified_canons=verified_canons)
   }
   (final_res, final_stats)
 }
