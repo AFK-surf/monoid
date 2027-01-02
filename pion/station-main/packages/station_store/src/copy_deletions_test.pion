@@ -1,0 +1,33 @@
+// Pure-Pion checks for `copy_deletions.pion` DDL, SQL invariants, and pair classification.
+// Live SQLite tests (EXPLAIN QUERY PLAN, zero write lock, edge cases, benchmark) live in
+// `pion/station-host/host_main/src/copy_deletions_test.pion`.
+
+test "copy_deletions DDL and SQL avoid INDEXED BY and json_each scan" {
+  expect(COPY_DELETIONS_WS_STATION_DDL.contains("copy_deletions (ws, station, id)"), "ws_station index ddl")
+  expect(COPY_DELETIONS_TUPLE_DDL.contains("copy_deletions (ws, session_key, session_created_at, station)"), "tuple index ddl")
+  expect(!COPY_DELETIONS_DISTINCT_WS_SQL.contains("INDEXED BY"), "no INDEXED BY in distinct_ws")
+  expect(!COPY_DELETIONS_DISTINCT_ST_SQL.contains("INDEXED BY"), "no INDEXED BY in distinct_st")
+  expect(!COPY_DELETIONS_SPREAD_INSERT_SQL.contains("INDEXED BY"), "no INDEXED BY in spread_ins")
+  expect(!COPY_DELETIONS_SPREAD_INSERT_SQL.contains("json_each"), "no json_each in spread_ins")
+  expect(!COPY_DELETIONS_OWED_NOW_SQL.contains("json_each"), "no json_each in owed_now")
+  let declared = core_schema_declared_objects()
+  let mut has_ws_st = false
+  let mut has_tuple = false
+  for o in declared {
+    if o.0 == "index" && o.1 == "copy_deletions_ws_station" { has_ws_st = true }
+    if o.0 == "index" && o.1 == "copy_deletions_tuple" { has_tuple = true }
+  }
+  expect(has_ws_st && has_tuple, "both copy_deletions indexes declared in core_schema_declared_objects")
+}
+
+test "copy_deletions_classify splits unspread, known-ws departed, and unknown-ws pairs" {
+  let peers : Map[String, Map[String, Bool]] = Map::new()
+  let ws_a : Map[String, Bool] = Map::new()
+  ws_a.set("keep", true)
+  peers.set("ws-a", ws_a)
+  let pairs = [("", ""), ("ws-a", ""), ("ws-a", "keep"), ("ws-a", "gone"), ("ws-solo", "old"), ("ws\n1", "st\n2")]
+  let (unspread, known, other) = copy_deletions_classify(pairs, peers)
+  expect(unspread.length() == 2 && unspread[0] == "" && unspread[1] == "ws-a", "unspread")
+  expect(known.length() == 1 && known[0] == ("ws-a", "gone"), "gone_known")
+  expect(other.length() == 2 && other[0] == ("ws-solo", "old") && other[1] == ("ws\n1", "st\n2"), "gone_other")
+}

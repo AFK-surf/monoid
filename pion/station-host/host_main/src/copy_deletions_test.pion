@@ -1,0 +1,427 @@
+// Query-plan, zero-write-lock, hot-handover recovery, equivalence, and scale tests for `station_store::copy_deletions`.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn cdel_expect(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn cdel_ids_param(ids : Array[Int64]) -> base_codec::Json {
+  let list : Array[base_codec::Json] = []
+  for id in ids { list.push(sql_db::int64_to_json(id)) }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list)))
+}
+
+fn cdel_cleanup_db(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+fn cdel_open_indexed() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create :memory: db: " + e.message)
+  }
+  cdel_expect(db.exec(station_store::COPY_DELETIONS_DDL).is_ok(), "create table")
+  cdel_expect(db.exec(station_store::COPY_DELETIONS_WS_STATION_DDL).is_ok(), "create ws_station idx")
+  cdel_expect(db.exec(station_store::COPY_DELETIONS_TUPLE_DDL).is_ok(), "create tuple idx")
+  db
+}
+
+fn cdel_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) {
+    Ok(r) => r
+    Err(e) => panic("explain failed for [" + sql + "]: " + e.message)
+  }
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(match sql_db::row_val(r, "detail") { Str(v) => v; _ => "" })
+  }
+  parts.join(" | ")
+}
+
+fn cdel_seed(db : sql_db::Db, ws : String, st : String, key : String, created : Int64, again : Int, tries : Int) -> Unit {
+  match db.run(
+    "INSERT INTO copy_deletions (ws,station,session_key,session_created_at,again,tries) VALUES (?1,?2,?3,?4,?5,?6)",
+    [
+      base_codec::json_str(ws),
+      base_codec::json_str(st),
+      base_codec::json_str(key),
+      sql_db::int64_to_json(created),
+      base_codec::json_int(again),
+      base_codec::json_int(tries),
+    ],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed failed: " + e.message)
+  }
+}
+
+fn cdel_scalar_i64(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Int64 {
+  match db.first(sql, params) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "v")).unwrap_or(-1L)
+    Ok(None) => -1L
+    Err(e) => panic("scalar failed for [" + sql + "]: " + e.message)
+  }
+}
+
+fn cdel_rows(db : sql_db::Db) -> Array[String] {
+  let out : Array[String] = []
+  match db.all("SELECT ws,station,session_key,session_created_at,again,tries FROM copy_deletions ORDER BY ws,station,session_key,session_created_at,id", []) {
+    Ok(rows) => {
+      for r in rows {
+        out.push(
+          (match sql_db::row_val(r, "ws") { Str(v) => v; _ => "" }) + "|" +
+          (match sql_db::row_val(r, "station") { Str(v) => v; _ => "" }) + "|" +
+          (match sql_db::row_val(r, "session_key") { Str(v) => v; _ => "" }) + "|" +
+          station_store::json_i64(sql_db::row_val(r, "session_created_at")).unwrap_or(0L).to_string() + "|" +
+          station_store::json_i64(sql_db::row_val(r, "again")).unwrap_or(0L).to_string() + "|" +
+          station_store::json_i64(sql_db::row_val(r, "tries")).unwrap_or(0L).to_string(),
+        )
+      }
+    }
+    Err(e) => panic("read rows: " + e.message)
+  }
+  out
+}
+
+fn cdel_assert_seek(plan : String, label : String, expect_needle : String) -> Unit {
+  let bad = plan.contains("SCAN copy_deletions") || plan.contains("SCAN q") || plan.contains("SCAN o")
+  cdel_expect(!bad, label + " must not scan copy_deletions: " + plan)
+  cdel_expect(plan.contains(expect_needle), label + " must contain [" + expect_needle + "]: " + plan)
+}
+
+test "copy_deletions query plans use copy_deletions_ws_station and copy_deletions_tuple without table scan" (w : World) {
+  let db = cdel_open_indexed()
+  cdel_seed(db, "w1", "", "k-new", 1L, 0, 0)
+  cdel_seed(db, "w1", "gone", "k-dep", 2L, 0, 0)
+  cdel_seed(db, "w1", "keep", "k-dep", 2L, 0, 0)
+  cdel_seed(db, "w-old", "old", "k-van", 3L, 0, 0)
+  let rosters : Map[String, Array[String]] = Map::new()
+  rosters.set("w1", ["here", "keep", "other"])
+
+  let captured : Array[(String, Array[base_codec::Json])] = []
+  let seen_sql : Map[String, Bool] = Map::new()
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
+    if !sql.contains("copy_deletions") || sql.starts_with("PRAGMA") || sql.contains("AS v") { return }
+    if seen_sql.contains(sql) { return }
+    seen_sql.set(sql, true)
+    captured.push((sql, params))
+  }))
+
+  cdel_expect(station_store::copy_deletions_owed(db).is_ok(), "owed ok")
+  cdel_expect(station_store::copy_deletions_spread(db, "here", rosters).is_ok(), "spread ok")
+  cdel_expect(station_store::copy_deletions_for(db, "w1", "keep", 10).is_ok(), "for ok")
+  let owed_now = station_store::copy_deletions_owed_now(db, "w1", "keep", [("k-new", 1L)]).unwrap_or([])
+  cdel_expect(owed_now.length() == 1, "owed_now returned 1 id")
+  let dep_id = cdel_scalar_i64(db, "SELECT id AS v FROM copy_deletions WHERE ws='w1' AND station='keep' AND session_key='k-dep'", [])
+  cdel_expect(dep_id > 0L, "dep_id found")
+  cdel_expect(station_store::copy_deletions_done(db, [owed_now[0]], false).is_ok(), "done false ok")
+  cdel_expect(station_store::copy_deletions_done(db, [dep_id], true).is_ok(), "done true ok")
+  db.set_query_observer(None)
+
+  let mut saw_ws = false
+  let mut saw_st = false
+  let mut saw_left = false
+  let mut saw_spread_ins = false
+  let mut saw_spread_del_ws = false
+  let mut saw_del_pair = false
+  let mut saw_for = false
+  let mut saw_owed_now = false
+  let mut saw_done_sel = false
+  let mut saw_done_del_ws = false
+  let mut saw_done_ins_ws = false
+  let mut saw_done_del_oth = false
+
+  for entry in captured {
+    let (sql, params) = entry
+    let plan = cdel_plan(db, sql, params)
+    io_println(w, "PLAN: " + plan + " || SQL: " + sql)
+    if sql == station_store::COPY_DELETIONS_DISTINCT_WS_SQL {
+      saw_ws = true
+      cdel_expect(!plan.contains("SCAN copy_deletions |") && !plan.contains("SCAN q") && !plan.contains("SCAN o"), "distinct_ws must not table-scan: " + plan)
+      cdel_expect(plan.contains("USING COVERING INDEX copy_deletions_ws_station") && plan.contains("(ws>?)"), "distinct_ws key seek: " + plan)
+    } else if sql == station_store::COPY_DELETIONS_DISTINCT_ST_SQL {
+      saw_st = true
+      cdel_assert_seek(plan, "distinct_st", "copy_deletions_ws_station (ws=?)")
+      cdel_expect(plan.contains("copy_deletions_ws_station (ws=? AND station>?)"), "distinct_st recursive seek: " + plan)
+    } else if sql == station_store::COPY_DELETIONS_LEFT_SQL {
+      saw_left = true
+      cdel_assert_seek(plan, "left", "copy_deletions_ws_station (ws=? AND station=?)")
+    } else if sql == station_store::COPY_DELETIONS_SPREAD_INSERT_SQL {
+      saw_spread_ins = true
+      cdel_assert_seek(plan, "spread_ins", "copy_deletions_ws_station (ws=? AND station=?)")
+      cdel_expect(plan.contains("copy_deletions_tuple (ws=? AND session_key=? AND session_created_at=? AND station=?)"), "spread_ins tuple seek: " + plan)
+    } else if sql == station_store::COPY_DELETIONS_SPREAD_DELETE_WS_SQL {
+      saw_spread_del_ws = true
+      cdel_assert_seek(plan, "spread_del_ws", "copy_deletions_ws_station (ws=? AND station=?)")
+    } else if sql == station_store::COPY_DELETIONS_DELETE_PAIR_SQL {
+      saw_del_pair = true
+      cdel_assert_seek(plan, "delete_pair", "copy_deletions_ws_station (ws=? AND station=?)")
+    } else if sql.starts_with("SELECT id,session_key,session_created_at FROM copy_deletions") {
+      saw_for = true
+      cdel_assert_seek(plan, "copy_deletions_for", "copy_deletions_ws_station (ws=? AND station=?)")
+    } else if sql == station_store::COPY_DELETIONS_OWED_NOW_SQL {
+      saw_owed_now = true
+      cdel_assert_seek(plan, "owed_now", "copy_deletions_tuple (ws=? AND session_key=? AND session_created_at=? AND station=?)")
+    } else if sql.starts_with("INSERT INTO copy_deletions (ws,station,session_key,session_created_at,again,tries,last_error)") {
+      saw_done_sel = true
+      cdel_assert_seek(plan, "done_sel", "copy_deletions_tuple (ws=? AND session_key=? AND session_created_at=?)")
+    } else if sql.starts_with("DELETE FROM copy_deletions WHERE station=''") {
+      saw_done_del_ws = true
+      cdel_assert_seek(plan, "done_del_ws", "copy_deletions_tuple (ws=? AND session_key=? AND session_created_at=? AND station=?)")
+    } else if sql.starts_with("INSERT INTO copy_deletions (ws,session_key,session_created_at,again)") {
+      saw_done_ins_ws = true
+      cdel_assert_seek(plan, "done_ins_ws", "copy_deletions_tuple (ws=? AND session_key=? AND session_created_at=? AND station=?)")
+    } else if sql.starts_with("DELETE FROM copy_deletions WHERE station<>''") {
+      saw_done_del_oth = true
+      cdel_assert_seek(plan, "done_del_oth", "copy_deletions_tuple (ws=? AND session_key=? AND session_created_at=?)")
+    } else if sql.starts_with("SELECT max(id)") {
+      cdel_expect(!plan.contains("SCAN copy_deletions"), "max(id) must use pk: " + plan)
+    } else if sql.starts_with("DELETE FROM copy_deletions WHERE id IN") {
+      cdel_expect(plan.contains("INTEGER PRIMARY KEY (rowid=?)"), "delete by id must use rowid: " + plan)
+    } else if sql.starts_with("UPDATE copy_deletions SET tries=max(tries,1)") {
+      cdel_expect(plan.contains("INTEGER PRIMARY KEY (rowid=?)"), "update tries must use rowid: " + plan)
+    }
+  }
+
+  cdel_expect(
+    saw_ws && saw_st && saw_left && saw_spread_ins && saw_spread_del_ws && saw_del_pair &&
+    saw_for && saw_owed_now && saw_done_sel && saw_done_del_ws && saw_done_ins_ws && saw_done_del_oth,
+    "observer did not capture all 12 production SQL shapes",
+  )
+  db.close()
+}
+
+test "copy_deletions_spread takes zero write locks in steady state" {
+  let db = cdel_open_indexed()
+  cdel_seed(db, "ws-a", "p1", "k1", 10L, 0, 0)
+  cdel_seed(db, "ws-a", "p2", "k1", 10L, 0, 0)
+  let rosters : Map[String, Array[String]] = Map::new()
+  rosters.set("ws-a", ["here", "p1", "p2"])
+
+  let mut begins = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
+    if sql.contains("BEGIN IMMEDIATE") { begins += 1 }
+  }))
+  cdel_expect(station_store::copy_deletions_spread(db, "here", rosters).is_ok(), "steady spread ok")
+  cdel_expect(begins == 0, "expected 0 BEGIN IMMEDIATE in steady state, got " + begins.to_string())
+
+  // Positive control: observer must see BEGIN IMMEDIATE when real spread work exists.
+  cdel_seed(db, "ws-a", "", "k2", 20L, 0, 0)
+  cdel_expect(station_store::copy_deletions_spread(db, "here", rosters).is_ok(), "active spread ok")
+  db.set_query_observer(None)
+  cdel_expect(begins >= 1, "positive control expected BEGIN IMMEDIATE >= 1, got " + begins.to_string())
+  db.close()
+}
+
+test "copy_deletions_ensure_indexes recovers after hot handover busy lock" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/cdel-hot-busy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  cdel_cleanup_db(path)
+
+  let seed = match sql_db::Db::create(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach seed: " + e.message)
+  }
+  cdel_expect(station_store::reconcile_core_schema(seed).is_ok(), "seed core schema")
+  cdel_expect(seed.exec("DROP INDEX copy_deletions_ws_station").is_ok(), "drop ws_station")
+  cdel_expect(seed.exec("DROP INDEX copy_deletions_tuple").is_ok(), "drop tuple")
+  cdel_seed(seed, "ws-hot", "", "k-hot", 42L, 0, 0)
+  seed.close()
+
+  let lock = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach lock: " + e.message)
+  }
+  let conn_b = match sql_db::Db::attach(path, wait_ms=20) {
+    Ok(d) => d
+    Err(e) => panic("attach conn_b: " + e.message)
+  }
+  cdel_expect(lock.exec("BEGIN IMMEDIATE").is_ok(), "hold lock")
+  match station_store::reconcile_core_schema(conn_b) {
+    Ok(warns) => cdel_expect(warns.length() > 0, "expected warnings when reconcile skipped under busy lock")
+    Err(e) => panic("reconcile_core_schema must skip non-fatal busy lock, got: " + e.message)
+  }
+  let before = conn_b.has_schemas([("table", "copy_deletions"), ("index", "copy_deletions_ws_station"), ("index", "copy_deletions_tuple")]).unwrap_or([])
+  cdel_expect(before.length() == 3 && before[0] && !before[1] && !before[2], "indexes must still be missing under lock")
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+
+  // Same connection without reopen: ensure_indexes recreates both indexes before spread.
+  let rosters : Map[String, Array[String]] = Map::new()
+  rosters.set("ws-hot", ["here", "p1"])
+  cdel_expect(station_store::copy_deletions_ensure_indexes(conn_b).is_ok(), "ensure_indexes after unlock")
+  cdel_expect(station_store::copy_deletions_spread(conn_b, "here", rosters).is_ok(), "spread after unlock")
+  let after = conn_b.has_schemas([("table", "copy_deletions"), ("index", "copy_deletions_ws_station"), ("index", "copy_deletions_tuple")]).unwrap_or([])
+  cdel_expect(after.length() == 3 && after[0] && after[1] && after[2], "both indexes must be restored")
+  cdel_expect(cdel_scalar_i64(conn_b, "SELECT COUNT(*) AS v FROM copy_deletions WHERE ws='ws-hot' AND station='p1' AND session_key='k-hot'", []) == 1L, "spread to p1")
+
+  let mut begins = 0
+  let mut creates = 0
+  conn_b.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
+    if sql.contains("BEGIN IMMEDIATE") { begins += 1 }
+    if sql.contains("CREATE INDEX") { creates += 1 }
+  }))
+  cdel_expect(station_store::copy_deletions_ensure_indexes(conn_b).is_ok(), "steady ensure_indexes")
+  cdel_expect(station_store::copy_deletions_spread(conn_b, "here", rosters).is_ok(), "steady spread")
+  conn_b.set_query_observer(None)
+  cdel_expect(begins == 0 && creates == 0, "expected 0 BEGIN IMMEDIATE and 0 CREATE INDEX, got begins=" + begins.to_string() + " creates=" + creates.to_string())
+
+  conn_b.close()
+  cdel_cleanup_db(path)
+}
+
+test "copy_deletions edge cases match original semantics" {
+  let db = cdel_open_indexed()
+  cdel_expect(station_store::copy_deletions_owed_now(db, "ws", "p1", []).unwrap_or([999L]).length() == 0, "empty owed_now")
+  cdel_expect(station_store::copy_deletions_done(db, [], false).is_ok(), "empty done")
+  cdel_expect(station_store::copy_deletions_failed(db, [], "err").is_ok(), "empty failed")
+
+  let ws_nl = "ws\nline"
+  let st_nl = "st\npeer"
+  cdel_seed(db, "", "", "k-empty", 1L, 0, 0)
+  cdel_seed(db, "ws-solo", "old", "k-solo", 2L, 0, 0)
+  cdel_seed(db, "ws-gone", "old", "k-gone", 3L, 0, 0)
+  cdel_seed(db, ws_nl, "", "k-nl", 4L, 0, 0)
+  cdel_seed(db, "ws-reask", "gone0", "k-same", 5L, 0, 0)
+  cdel_seed(db, "ws-reask", "gone1", "k-same", 5L, 1, 0)
+  cdel_seed(db, "ws-reask", "keep", "k-same", 5L, 0, 0)
+  cdel_seed(db, "ws-reask", "gone0", "k-a1", 6L, 1, 0)
+  cdel_seed(db, "ws-reask", "keep", "k-a1", 6L, 1, 0)
+
+  let old_keep_id = cdel_scalar_i64(db, "SELECT id AS v FROM copy_deletions WHERE ws='ws-reask' AND station='keep' AND session_key='k-same'", [])
+  cdel_expect(old_keep_id > 0L, "old_keep_id found")
+
+  let rosters : Map[String, Array[String]] = Map::new()
+  rosters.set("ws-solo", ["here"])
+  rosters.set(ws_nl, ["here", st_nl, st_nl])
+  rosters.set("ws-reask", ["here", "keep", "other", "other"])
+
+  cdel_expect(station_store::copy_deletions_spread(db, "here", rosters).is_ok(), "spread ok")
+  let rows = cdel_rows(db)
+  let joined = rows.join("\n")
+  cdel_expect(!joined.contains("k-empty"), "empty ws unspread removed: " + joined)
+  cdel_expect(!joined.contains("k-solo"), "solo ws removed: " + joined)
+  cdel_expect(!joined.contains("k-gone"), "vanished ws removed: " + joined)
+  cdel_expect(!joined.contains("ws-reask|gone0|"), "gone0 removed: " + joined)
+  cdel_expect(!joined.contains("ws-reask|gone1|"), "gone1 removed: " + joined)
+  cdel_expect(rows.length() == 4, "expected exactly 4 rows, got " + rows.length().to_string() + ": " + joined)
+  cdel_expect(rows[0] == ws_nl + "|" + st_nl + "|k-nl|4|0|0", "nl row: " + rows[0])
+  cdel_expect(rows[1] == "ws-reask|keep|k-a1|6|1|0", "keep k-a1 preserved: " + rows[1])
+  cdel_expect(rows[2] == "ws-reask|keep|k-same|5|0|0", "keep k-same not duplicated: " + rows[2])
+  cdel_expect(rows[3] == "ws-reask|other|k-same|5|1|0", "other gets k-same again=1: " + rows[3])
+
+  let new_keep_id = cdel_scalar_i64(db, "SELECT id AS v FROM copy_deletions WHERE ws='ws-reask' AND station='keep' AND session_key='k-same'", [])
+  cdel_expect(new_keep_id > old_keep_id, "surviving keep row must be re-issued with newer id")
+
+  // Stale receipt using old_keep_id must NOT cross off the re-issued surviving row.
+  cdel_expect(station_store::copy_deletions_done(db, [old_keep_id], false).is_ok(), "stale done ok")
+  cdel_expect(cdel_scalar_i64(db, "SELECT id AS v FROM copy_deletions WHERE ws='ws-reask' AND station='keep' AND session_key='k-same'", []) == new_keep_id, "stale receipt must leave new keep row")
+
+  let owed = station_store::copy_deletions_owed(db).unwrap_or([])
+  cdel_expect(owed.length() == 3, "owed count: " + owed.length().to_string())
+  cdel_expect(owed[0] == (ws_nl, st_nl) && owed[1] == ("ws-reask", "keep") && owed[2] == ("ws-reask", "other"), "owed sorted")
+
+  let dup_ids = station_store::copy_deletions_owed_now(db, "ws-reask", "keep", [("k-same", 5L), ("k-same", 5L), ("missing", 9L)]).unwrap_or([])
+  cdel_expect(dup_ids.length() == 1 && dup_ids[0] == new_keep_id, "owed_now must return exact re-issued id")
+  db.close()
+}
+
+test "copy_deletions scale benchmark (20000 rows x 35 stations)" (w : World) {
+  let db = cdel_open_indexed()
+  let peers : Array[String] = []
+  for i in 0..<35 { peers.push("st-" + i.to_string()) }
+  let rosters : Map[String, Array[String]] = Map::new()
+  rosters.set("ws-big", peers)
+
+  match db.tx_err(fn(t) {
+    for r in 0..<20000 {
+      let st = peers[r % 35]
+      let _ = t.run(
+        "INSERT INTO copy_deletions (ws,station,session_key,session_created_at,again,tries) VALUES ('ws-big',?1,?2,?3,0,0)",
+        [base_codec::json_str(st), base_codec::json_str("k-" + (r / 35).to_string()), sql_db::int64_to_json((r / 35).to_int64())],
+      )?
+    }
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e }) {
+    Ok(_) => ()
+    Err(e) => panic("bulk seed: " + e.message)
+  }
+
+  let mut vm = 0
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _n : Int, obs_vm : Int) -> Unit { vm += obs_vm }))
+
+  vm = 0
+  let t0 = host_shim::now_ms()
+  cdel_expect(station_store::copy_deletions_spread(db, "here", rosters).is_ok(), "steady spread")
+  let t_steady = host_shim::now_ms() - t0
+  let vm_steady = vm
+
+  db.set_query_observer(None)
+  match db.tx_err(fn(t) {
+    for i in 0..<50 {
+      let _ = t.run(
+        "INSERT INTO copy_deletions (ws,station,session_key,session_created_at,again,tries) VALUES ('ws-big','',?1,?2,0,0)",
+        [base_codec::json_str("new-" + i.to_string()), sql_db::int64_to_json((10000 + i).to_int64())],
+      )?
+    }
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e }) {
+    Ok(_) => ()
+    Err(e) => panic("seed new: " + e.message)
+  }
+
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _n : Int, obs_vm : Int) -> Unit { vm += obs_vm }))
+  vm = 0
+  let t1 = host_shim::now_ms()
+  cdel_expect(station_store::copy_deletions_spread(db, "here", rosters).is_ok(), "spread 50 new")
+  let t_spread = host_shim::now_ms() - t1
+  let vm_spread = vm
+  db.set_query_observer(None)
+
+  let after_spread = cdel_scalar_i64(db, "SELECT COUNT(*) AS v FROM copy_deletions", [])
+  cdel_expect(after_spread == 21750L, "expected 21750 rows after spread50, got " + after_spread.to_string())
+  cdel_expect(cdel_scalar_i64(db, "SELECT COUNT(*) AS v FROM copy_deletions WHERE station=''", []) == 0L, "expected 0 unspread rows")
+
+  match db.run("UPDATE copy_deletions SET again=1 WHERE ws='ws-big' AND station='st-34' AND (session_created_at % 2)=1", []) {
+    Ok(changed) => cdel_expect(changed == 310, "expected 310 st-34 odd rows updated, got " + changed.to_string())
+    Err(e) => panic("update again=1 failed: " + e.message)
+  }
+  let pre_max_id = cdel_scalar_i64(db, "SELECT max(id) AS v FROM copy_deletions", [])
+  let smaller : Array[String] = []
+  for i in 0..<34 { smaller.push(peers[i]) }
+  let rosters2 : Map[String, Array[String]] = Map::new()
+  rosters2.set("ws-big", smaller)
+
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _n : Int, obs_vm : Int) -> Unit { vm += obs_vm }))
+  vm = 0
+  let t2 = host_shim::now_ms()
+  cdel_expect(station_store::copy_deletions_spread(db, "here", rosters2).is_ok(), "depart 1 station")
+  let t_depart = host_shim::now_ms() - t2
+  let vm_depart = vm
+  db.set_query_observer(None)
+
+  let after_depart = cdel_scalar_i64(db, "SELECT COUNT(*) AS v FROM copy_deletions", [])
+  cdel_expect(after_depart == 21129L, "expected 21129 rows after depart1, got " + after_depart.to_string())
+  cdel_expect(cdel_scalar_i64(db, "SELECT COUNT(*) AS v FROM copy_deletions WHERE station=''", []) == 0L, "expected 0 unspread after depart")
+  cdel_expect(cdel_scalar_i64(db, "SELECT COUNT(*) AS v FROM copy_deletions WHERE station='st-34'", []) == 0L, "expected 0 st-34 rows after depart")
+
+  // All 311 even tuples on the 34 surviving peers (10574 rows) must have been re-issued with id > pre_max_id.
+  let reissued = cdel_scalar_i64(
+    db,
+    "SELECT COUNT(*) AS v FROM copy_deletions WHERE ws='ws-big' AND station<>'st-34' AND (session_created_at % 2)=0 AND (session_created_at<=570 OR session_created_at>=10000) AND id>?1",
+    [sql_db::int64_to_json(pre_max_id)],
+  )
+  cdel_expect(reissued == 10574L, "expected 10574 reissued surviving rows, got " + reissued.to_string())
+
+  io_println(w, "BENCH copy_deletions (20000x35): steady=" + t_steady.to_string() + "ms(" + vm_steady.to_string() + "vm) spread50=" + t_spread.to_string() + "ms(" + vm_spread.to_string() + "vm) depart1=" + t_depart.to_string() + "ms(" + vm_depart.to_string() + "vm)")
+  // Deterministic VM-step regression ceiling (steady skip-scan over 35 pairs << 20k row full scan).
+  cdel_expect(vm_steady > 0 && vm_steady < 5000, "steady VM steps out of range: " + vm_steady.to_string())
+  db.close()
+}
