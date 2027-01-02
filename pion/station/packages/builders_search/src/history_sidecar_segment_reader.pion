@@ -182,6 +182,10 @@ fn V3ColdHandlePool::acquire(
   wall_ms : Int64,
   opened : Option[(sql_db::Db) -> Bool],
   allow_full_verify : Bool,
+  wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+  is_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
 ) -> Result[HistorySidecarReader, String] {
   match self.open_map.get(entry.id) {
     Some(r) => {
@@ -191,7 +195,7 @@ fn V3ColdHandlePool::acquire(
     None => ()
   }
   self.reserve_one_slot()
-  let r = open_v3_seg_reader(self.data, entry, wall_ms, opened, allow_full_verify)?;
+  let r = open_v3_seg_reader(self.data, entry, wall_ms, opened, allow_full_verify, wait_ms=wait_ms, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?;
   self.open_count = self.open_count + 1
   self.open_map.set(entry.id, r)
   self.lru_order.push(entry.id)
@@ -288,6 +292,10 @@ fn open_v3_seg_reader(
   wall_ms : Int64,
   opened : Option[(sql_db::Db) -> Bool],
   allow_full_verify : Bool,
+  wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+  is_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
 ) -> Result[HistorySidecarReader, String] {
   let p = history_v3_seg_db_path(data, entry.id)
   if (entry.sealed || entry.files > 0 || entry.tombstones > 0 || entry.live_blocks > 0L || entry.chunks > 0L) && entry.file_id == "" {
@@ -301,11 +309,11 @@ fn open_v3_seg_reader(
   let r_res = if entry.sealed {
     // Sealed cold segments MUST have non-empty file_id, open SQLITE_OPEN_READONLY (`immutable_cold=true`),
     // and validate via `.seal`.
-    HistorySidecarReader::open_fast(p, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3, immutable_cold=true)
+    HistorySidecarReader::open_fast(p, wait_ms=wait_ms, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3, immutable_cold=true, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)
   } else if allow_full_verify {
-    HistorySidecarReader::open(p, verify=true, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3)
+    HistorySidecarReader::open(p, wait_ms=wait_ms, verify=true, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3)
   } else {
-    HistorySidecarReader::open_fast(p, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3)
+    HistorySidecarReader::open_fast(p, wait_ms=wait_ms, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)
   }
   let r = match r_res {
     Ok(x) => x
@@ -359,11 +367,34 @@ fn is_v3_open_race_err(e : String) -> Bool {
   e.contains("no such file")
 }
 
+fn v3_open_budget_wait_ms(
+  stop_hit : () -> Bool,
+  is_cancelled : Option[() -> Bool],
+  now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
+) -> Result[Int, String] {
+  if stop_hit() { return Err("cancelled") }
+  match is_cancelled { Some(cf) if cf() => return Err("cancelled"); _ => () }
+  if deadline_ms > 0L {
+    let cur = match now_ms {
+      Some(nf) => nf()
+      None => host_shim::wall_ms()
+    }
+    let rem = deadline_ms - cur
+    if rem <= 0L { return Err("deadline_exceeded") }
+    return Ok(if rem < SIDECAR_BUSY_WAIT_MS.to_int64() { rem.to_int() } else { SIDECAR_BUSY_WAIT_MS })
+  }
+  Ok(SIDECAR_BUSY_WAIT_MS)
+}
+
 pub fn HistorySegmentReader::open_fast(
   data : String,
   wall_ms~ : Int64 = 0L,
   opened~ : Option[(sql_db::Db) -> Bool] = None,
   stop_word~ : Option[Int64] = None,
+  is_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
 ) -> Result[HistorySegmentReader, String] {
   let stop_hit = fn() -> Bool {
     match stop_word {
@@ -371,9 +402,7 @@ pub fn HistorySegmentReader::open_fast(
       None => false
     }
   }
-  if stop_hit() {
-    return Err("cancelled")
-  }
+  let _ = v3_open_budget_wait_ms(stop_hit, is_cancelled, now_ms, deadline_ms)?
   let eff_opened = match (opened, v3_stop_opened_cb(stop_word)) {
     (Some(f), Some(sw_cb)) => Some(fn(d : sql_db::Db) -> Bool { sw_cb(d) && f(d) })
     (Some(f), None) => Some(f)
@@ -382,9 +411,7 @@ pub fn HistorySegmentReader::open_fast(
   }
   let mut attempt = 0
   while attempt < 2 {
-    if stop_hit() {
-      return Err("cancelled")
-    }
+    let _ = v3_open_budget_wait_ms(stop_hit, is_cancelled, now_ms, deadline_ms)?
     let manifest = match read_history_v3_manifest_status(data) {
       HistoryV3ManifestRead::Ok(m) => m
       HistoryV3ManifestRead::Missing => return Err("no_sidecar")
@@ -399,13 +426,16 @@ pub fn HistorySegmentReader::open_fast(
     let cold_pool = V3ColdHandlePool::new(data, HISTORY_V3_READER_MAX_OPEN_COLD)
     let mut open_err : Option[String] = None
     for i in 0..<manifest.segments.length() {
-      if stop_hit() {
-        cold_pool.close_all()
-        match hot_reader {
-          Some(hp) => close_v3_seg_reader(data, hp.0.id, hp.1)
-          None => ()
+      let seg_wait_ms = match v3_open_budget_wait_ms(stop_hit, is_cancelled, now_ms, deadline_ms) {
+        Ok(wms) => wms
+        Err(be) => {
+          cold_pool.close_all()
+          match hot_reader {
+            Some(hp) => close_v3_seg_reader(data, hp.0.id, hp.1)
+            None => ()
+          }
+          return Err(be)
         }
-        return Err("cancelled")
       }
       let entry = manifest.segments[i]
       // Even if manifest still reports an empty tail segment, peek disk size/WAL: if a crash
@@ -422,9 +452,9 @@ pub fn HistorySegmentReader::open_fast(
         }
       }
       let open_res = if entry.sealed {
-        cold_pool.acquire(entry, wall_ms, eff_opened, false)
+        cold_pool.acquire(entry, wall_ms, eff_opened, false, wait_ms=seg_wait_ms, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)
       } else {
-        open_v3_seg_reader(data, entry, wall_ms, eff_opened, false)
+        open_v3_seg_reader(data, entry, wall_ms, eff_opened, false, wait_ms=seg_wait_ms, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)
       }
       match open_res {
         Ok(r) => {
@@ -506,13 +536,16 @@ pub fn HistorySegmentReader::open_fast(
         // Release all cold handles after initial validation so idle SearchReadConns hold 0 cold DB fds,
         // while keeping the already-acquired per-entry refcount pins alive until `close()`.
         cold_pool.close_all()
-        if stop_hit() {
-          release_pinned()
-          match hot_reader {
-            Some(hp) => close_v3_seg_reader(data, hp.0.id, hp.1)
-            None => ()
+        match v3_open_budget_wait_ms(stop_hit, is_cancelled, now_ms, deadline_ms) {
+          Ok(_) => ()
+          Err(be) => {
+            release_pinned()
+            match hot_reader {
+              Some(hp) => close_v3_seg_reader(data, hp.0.id, hp.1)
+              None => ()
+            }
+            return Err(be)
           }
-          return Err("cancelled")
         }
         return Ok(HistorySegmentReader::{
           data,
@@ -537,6 +570,9 @@ fn HistorySegmentReader::acquire_seg_reader(
   si : Int,
   wall_ms : Int64,
   allow_full_verify : Bool,
+  is_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
 ) -> Result[(HistoryV3SegmentEntry, HistorySidecarReader), String] {
   let entry = self.entries[si]
   if !entry.sealed {
@@ -545,8 +581,9 @@ fn HistorySegmentReader::acquire_seg_reader(
       _ => ()
     }
   }
+  let wait_ms = v3_open_budget_wait_ms(fn() -> Bool { false }, is_cancelled, now_ms, deadline_ms)?
   let seg_allow_fv = if entry.sealed { false } else { allow_full_verify }
-  let r = self.cold_pool.acquire(entry, wall_ms, self.opened, seg_allow_fv)?;
+  let r = self.cold_pool.acquire(entry, wall_ms, self.opened, seg_allow_fv, wait_ms=wait_ms, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?;
   Ok((entry, r))
 }
 
@@ -598,6 +635,35 @@ pub fn HistorySegmentReader::peak_open_cold_count(self : HistorySegmentReader) -
 
 pub fn HistorySegmentReader::manifest_fingerprint(self : HistorySegmentReader) -> String {
   self.fingerprint
+}
+
+/// Reopens this reader once if the manifest fingerprint changed on disk; returns `Ok(None)` when
+/// the manifest is missing, corrupt, or unchanged so non-replacement errors never trigger retries.
+pub fn HistorySegmentReader::reopen_if_replaced(
+  self : HistorySegmentReader,
+  wall_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+) -> Result[Option[HistorySegmentReader], String] {
+  if self.data == "" {
+    return Ok(None)
+  }
+  let _ = v3_open_budget_wait_ms(fn() -> Bool { false }, is_cancelled, now_ms, deadline_ms)?
+  match read_history_v3_manifest_status(self.data) {
+    HistoryV3ManifestRead::Ok(m) if manifest_fingerprint(m, data=self.data) != self.fingerprint => {
+      let r = HistorySegmentReader::open_fast(
+        self.data,
+        wall_ms=wall_ms,
+        opened=self.opened,
+        is_cancelled=is_cancelled,
+        now_ms=now_ms,
+        deadline_ms=deadline_ms,
+      )?
+      Ok(Some(r))
+    }
+    _ => Ok(None)
+  }
 }
 
 pub fn HistorySegmentReader::can_reuse(self : HistorySegmentReader, data : String) -> Bool {
@@ -809,7 +875,7 @@ pub fn HistorySegmentReader::query(
       }
       None => ()
     }
-    let (entry, r) = match self.acquire_seg_reader(si, wall_ms, allow_full_verify) {
+    let (entry, r) = match self.acquire_seg_reader(si, wall_ms, allow_full_verify, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms) {
       Ok(pair) => pair
       Err(e) => {
         self.cold_pool.close_all()
@@ -924,7 +990,7 @@ fn HistorySegmentReader::resolve_owners_for_paths(
           Some(r) => return Err(r)
           None => ()
         }
-        let (entry, r) = self.acquire_seg_reader(si, wall_ms, allow_full_verify)?
+        let (entry, r) = self.acquire_seg_reader(si, wall_ms, allow_full_verify, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms)?
         let seg_allow_fv = if entry.sealed { false } else { allow_full_verify }
         let allow_tb = r.core.allows_tombstone()
         let sql_text = if allow_tb {
@@ -1235,7 +1301,7 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
     }
   }
   if !any_tomb && !multi_seg && unique_seg >= 0 {
-    let (entry, r) = match self.acquire_seg_reader(unique_seg, wall_ms, allow_full_verify) {
+    let (entry, r) = match self.acquire_seg_reader(unique_seg, wall_ms, allow_full_verify, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms) {
       Ok(pair) => pair
       Err(e) => return HistorySidecarCollectResult::Fallback(e)
     }
@@ -1348,7 +1414,7 @@ pub fn HistorySegmentReader::collect_session_with_fallback(
       }
       None => ()
     }
-    let (entry, r) = match self.acquire_seg_reader(oi, wall_ms, allow_full_verify) {
+    let (entry, r) = match self.acquire_seg_reader(oi, wall_ms, allow_full_verify, is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms) {
       Ok(pair) => pair
       Err(e) => return HistorySidecarCollectResult::Fallback(e)
     }
